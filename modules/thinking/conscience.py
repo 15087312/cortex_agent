@@ -12,6 +12,7 @@
   5. 反馈闭环：大模型的回应 → 调整因果图置信度
 """
 import re
+import threading
 from dataclasses import dataclass
 from typing import Optional, List, Set, Dict
 from utils.logger import setup_logger
@@ -69,11 +70,6 @@ class Conscience:
         # 心理活动对话缓存按 session 隔离（owner_id/session_id → buffer），
         # 避免切换会话后心理活动仍引用其它会话的"最近对话"导致跨会话累计
         self._dialog_buffers: Dict[str, list] = {}
-        # 本轮参与分析的节点 ID（think 后清空，analyze_feedback 前由快照接管）
-        self._last_analyzed_node_ids: List[str] = []
-        # 按 session 的反馈闭环节点快照：think 结束时捕获，analyze_feedback 用快照，
-        # 防多会话并发时互相覆盖（§49 同类：全局单例可变状态按 session 隔离）
-        self._pending_feedback_by_session: Dict[str, List[str]] = {}
 
     def add_to_dialog(self, role: str, text: str, session_id: str = "large_primary"):
         if role in ("user", "assistant") and text:
@@ -102,7 +98,8 @@ class Conscience:
             from pathlib import Path
             roles_file = Path(__file__).resolve().parents[2] / "config" / "prompts" / "roles.yaml"
             roles = yaml.safe_load(roles_file.read_text(encoding="utf-8")).get("roles", {})
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[Conscience] 角色配置读取失败，回退默认: {e}")
             roles = {}
         owner = owner_id or "large_primary"
         for r in roles.values():
@@ -127,7 +124,8 @@ class Conscience:
         try:
             from config.settings import settings as _s
             persona = _s.get_role_persona(role.get("role") or "")
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[Conscience] 人设读取失败，回退内置字段: {e}")
             persona = ""
         if not persona:
             # 回退：roles.yaml 内置字段（settings 异常时兜底）
@@ -170,8 +168,6 @@ class Conscience:
                     continue
                 seen_labels.add(et.node.label)
 
-                self._last_analyzed_node_ids.append(nid)
-
                 parts.append(f"【{et.node.label}】(置信度 {et.confidence:.0%})")
                 if et.parent_chain:
                     chain = " ← ".join(n.label for n in et.parent_chain)
@@ -187,7 +183,6 @@ class Conscience:
             if not parts:
                 anchors = graph.find_anchor_nodes(user_input, top_k=3)
                 for node, score in anchors[:2]:
-                    self._last_analyzed_node_ids.append(node.id)
                     et = tree.expand_node(node.id)
                     parts.append(f"【{et.node.label}】(置信度 {et.confidence:.0%})")
                     if et.parent_chain:
@@ -203,7 +198,7 @@ class Conscience:
             return "\n".join(parts) if parts else "（暂无相关因果经验）"
 
         except Exception as e:
-            logger.debug(f"[Conscience] 因果知识提取失败: {e}")
+            logger.warning(f"[Conscience] 因果知识提取失败: {e}", exc_info=True)
             return "（暂无相关因果经验）"
 
     def _get_node_ids_from_events(self, user_input: str, owner_id: str = "large_primary") -> List[str]:
@@ -244,7 +239,7 @@ class Conscience:
             return sorted_ids[:5]
 
         except Exception as e:
-            logger.debug(f"[Conscience] 事件检索失败: {e}")
+            logger.warning(f"[Conscience] 事件检索失败: {e}", exc_info=True)
             return []
 
     @staticmethod
@@ -266,110 +261,6 @@ class Conscience:
                         keywords.add(bigram)
         return list(keywords)[:10]
 
-    async def analyze_feedback(self, user_input: str, model_response: str,
-                               owner_id: str = "large_primary"):
-        """反馈闭环：复用 EventReducer 的模型分析回应，确认/修正因果关系
-
-        在模型回应后异步执行，不阻塞主流程。节点集合取 think 结束时按 session
-        捕获的快照（多会话并发互不覆盖）；直接调用（测试）回退 _last_analyzed_node_ids。
-        """
-        key = owner_id or "large_primary"
-        nids = self._pending_feedback_by_session.get(key) or list(self._last_analyzed_node_ids)
-        if not nids:
-            return
-
-        try:
-            from modules.memory.event_reducer import get_reducer
-            from modules.memory.causal_graph import CausalGraph
-
-            reducer = get_reducer()
-            if not reducer._model_client:
-                return
-
-            # 获取节点标签供 LLM 理解
-            graph = CausalGraph.get_instance()
-            known_nodes = {}
-            for nid in nids:
-                node = graph.get_node(nid)
-                if node:
-                    known_nodes[nid] = node.label
-            if not known_nodes:
-                return
-
-            prompt = (
-                "分析以下对话，判断助手是否确认或否定了某些因果关系。\n\n"
-                "【已知的因果概念】\n"
-                + "\n".join(f"- {label} ({nid})" for nid, label in known_nodes.items()) + "\n\n"
-                f"对话：\n"
-                f"用户: {user_input}\n"
-                f"助手: {model_response}\n\n"
-                f"请输出 JSON，格式如下：\n"
-                f'{{"confirmed": ["node_id1", "node_id2"], "contradicted": []}}\n'
-                f"confirmed: 助手的回应中确认/支持/引用了哪些概念\n"
-                f"contradicted: 助手的回应中否定/反驳/质疑了哪些概念\n"
-                f"只返回 JSON，不要多余文字。"
-            )
-
-            try:
-                text = await reducer._model_client.generate(
-                    prompt,
-                    max_tokens=500,
-                    temperature=0.1,
-                    system_prompt=CONSCIENCE_SYSTEM_PROMPT,
-                )
-            except Exception:
-                return
-
-            # 解析 JSON
-            import json
-            text = text.strip()
-            if "```" in text:
-                text = text.split("```json", 1)[-1] if "```json" in text else text.split("```", 1)[-1]
-                if "```" in text:
-                    text = text.rsplit("```", 1)[0]
-            text = text.strip()
-            start = text.find("{")
-            end = text.rfind("}")
-            if start < 0 or end <= start:
-                return
-            try:
-                data = json.loads(text[start:end+1])
-            except json.JSONDecodeError:
-                return
-
-            confirmed = data.get("confirmed", [])
-            contradicted = data.get("contradicted", [])
-            adjustments = 0
-
-            for nid in confirmed:
-                node = graph.get_node(nid)
-                if node and nid in nids:
-                    node.confidence = min(0.99, node.confidence + 0.05)
-                    graph.save_node(node)
-                    for pred in graph.get_predecessors(nid):
-                        pred.confidence = min(0.99, pred.confidence + 0.02)
-                        graph.save_node(pred)
-                    for succ in graph.get_successors(nid):
-                        succ.confidence = min(0.99, succ.confidence + 0.02)
-                        graph.save_node(succ)
-                    adjustments += 1
-
-            for nid in contradicted:
-                node = graph.get_node(nid)
-                if node and nid in nids:
-                    node.confidence = max(0.1, node.confidence - 0.1)
-                    graph.save_node(node)
-                    adjustments += 1
-
-            if adjustments:
-                logger.info(f"[Conscience] 反馈闭环: {adjustments} 个节点置信度已调整 "
-                           f"(+{len(confirmed)}, -{len(contradicted)})")
-        except Exception as e:
-            logger.debug(f"[Conscience] 反馈闭环失败: {e}")
-        finally:
-            self._pending_feedback_by_session.pop(key, None)
-            self._last_analyzed_node_ids = []
-
     async def think(self, user_input: str, owner_id: str = "large_primary") -> str:
         """生成良知内心独白
 
@@ -385,11 +276,10 @@ class Conscience:
                 from config.settings import settings as _cfg
                 if not getattr(_cfg, "MENTAL_ACTIVITY_ENABLED", True):
                     return ""
-            except Exception as _swallowed_err:
-                logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+            except Exception as e:
+                logger.warning(f"[Conscience] 心理活动开关读取失败，按默认处理: {e}")
 
-            # 1. 从因果图提取相关知识（先清本轮残留，防 analyze_feedback 未跑时累积）
-            self._last_analyzed_node_ids = []
+            # 1. 从因果图提取相关知识
             causal_knowledge = self._get_causal_knowledge(user_input, owner_id=owner_id)
             # 2. 读取静态价值观
             values_text = ""
@@ -401,7 +291,8 @@ class Conscience:
                         values_text = f.read().strip()
                 if not values_text:
                     values_text = "诚实、负责、安全、有益"
-            except Exception:
+            except Exception as e:
+                logger.warning(f"[Conscience] 价值观文件读取失败，回退内置: {e}")
                 values_text = "诚实、负责、安全、有益"
             
             # 3. 获取最近对话（按 owner_id/session 隔离，不跨会话引用）
@@ -413,7 +304,7 @@ class Conscience:
 
             # 4. 调用 LLM 生成内心独白
             if not self._model_client:
-                logger.debug("[Conscience] 无模型客户端，跳过内心独白生成")
+                logger.warning("[Conscience] 心理活动已启用但无模型客户端，跳过生成")
                 return ""
 
             # 空间增强：心理活动额外输出当前空间位置/动作序列
@@ -427,8 +318,8 @@ class Conscience:
                         "每一步写明身体朝向、四肢姿势、移动距离、障碍物；\n"
                         "只输出文本，不需要图片，步骤清晰，遵守现实人体物理约束。\n"
                     )
-            except Exception as _swallowed_err:
-                logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+            except Exception as e:
+                logger.warning(f"[Conscience] 空间增强配置读取失败，跳过: {e}")
 
             # 有因果知识 → "回忆经验"；无历史经验（空或"暂无相关因果经验"占位）→ 明确"不编造，仅基于当前情境与价值观推测"
             _has_knowledge = bool(causal_knowledge) and causal_knowledge.strip() and "暂无相关因果经验" not in causal_knowledge
@@ -465,12 +356,20 @@ class Conscience:
             )
             
             try:
+                # 心理活动专用模型的输出预算/温度也走设置页（MENTAL_MODEL_*）
+                try:
+                    from config.settings import settings as _cfg
+                    _max_tokens = int(getattr(_cfg, "MENTAL_MODEL_MAX_TOKENS", 1500) or 1500)
+                    _temperature = float(getattr(_cfg, "MENTAL_MODEL_TEMPERATURE", 0.7) or 0.7)
+                except Exception as e:
+                    logger.warning(f"[Conscience] 心理活动模型参数读取失败，回退默认: {e}")
+                    _max_tokens, _temperature = 1500, 0.7
                 inner_thoughts = await self._model_client.generate(
                     prompt,
                     # max_tokens 给足空间：思考型（Reasoner）模型会先输出长思维链再产出正式独白，
                     # 500 太小会在思考阶段被截断 → content 为空 → 默认不再用思维链兜底（§51）
-                    max_tokens=1500,
-                    temperature=0.7,
+                    max_tokens=_max_tokens,
+                    temperature=_temperature,
                     system_prompt=CONSCIENCE_SYSTEM_PROMPT,
                 )
                 inner_thoughts = inner_thoughts.strip()
@@ -478,20 +377,119 @@ class Conscience:
                     logger.info(f"[Conscience] 生成内心独白：{inner_thoughts[:100]}...")
                     # 添加到对话历史（用于下一轮，按 session 隔离）
                     self.add_to_dialog("assistant", f"[良知]{inner_thoughts}", session_id=owner_id)
-                # 快照本轮分析节点到按 session 的反馈池，防多会话并发互相覆盖（§49）
-                self._pending_feedback_by_session[owner_id or "large_primary"] = list(self._last_analyzed_node_ids)
-                self._last_analyzed_node_ids = []
                 return inner_thoughts
             except Exception as e:
-                logger.debug(f"[Conscience] LLM 生成失败：{e}")
+                logger.warning(f"[Conscience] 心理活动模型调用失败: {e}", exc_info=True)
                 return ""
-                
+
         except Exception as e:
-            logger.debug(f"[Conscience] think 失败：{e}")
+            logger.warning(f"[Conscience] 心理活动生成失败: {e}", exc_info=True)
             return ""
 
 
-# 单例
+# 心理活动专用模型客户端缓存（按配置指纹重建）
+_mental_client_lock = threading.Lock()
+_mental_client = None
+_mental_client_key = None
+
+
+def get_mental_model_client():
+    """心理活动专用模型客户端。
+
+    - 配置了任意 ``MENTAL_MODEL_*`` 接入字段 → 用独立模型（OpenAI 兼容客户端）；
+    - 否则回退到小模型（expert 档），保持旧行为。
+    """
+    global _mental_client, _mental_client_key
+    try:
+        from config.settings import settings
+        configured = bool(
+            settings.MENTAL_MODEL_API_URL
+            or settings.MENTAL_MODEL_NAME
+            or settings.MENTAL_MODEL_API_KEY
+        )
+        cache_key = (
+            "mental" if configured else "fallback",
+            settings.MENTAL_MODEL_API_KEY,
+            settings.MENTAL_MODEL_API_URL,
+            settings.MENTAL_MODEL_NAME,
+            settings.MENTAL_MODEL_API_FORMAT,
+            settings.MENTAL_MODEL_PROVIDER,
+            settings.MENTAL_MODEL_OPENROUTER_SUPPLIER,
+            settings.MENTAL_MODEL_MAX_TOKENS,
+            settings.MENTAL_MODEL_TEMPERATURE,
+            settings.MENTAL_MODEL_TIMEOUT,
+            settings.SMALL_MODEL_API_KEY,
+            settings.SMALL_MODEL_API_URL,
+            settings.SMALL_MODEL_NAME,
+            settings.SMALL_MODEL_PROVIDER,
+            settings.LARGE_MODEL_API_KEY,
+            settings.LARGE_MODEL_API_URL,
+            settings.LARGE_MODEL_NAME,
+        )
+        with _mental_client_lock:
+            if _mental_client is not None and _mental_client_key == cache_key:
+                return _mental_client
+            old = _mental_client
+            client = None
+            if configured:
+                from infra.model.large_model_client import LargeModelClient
+                # api_provider 显式给 "openai" 兜底，避免未填时误用 LARGE_MODEL_PROVIDER
+                _mental_url = (
+                    settings.MENTAL_MODEL_API_URL
+                    or settings.SMALL_MODEL_API_URL
+                    or settings.LARGE_MODEL_API_URL
+                )
+                _provider = settings.MENTAL_MODEL_PROVIDER or (
+                    "openai" if settings.MENTAL_MODEL_API_URL
+                    else (settings.SMALL_MODEL_PROVIDER or "openai")
+                )
+                client = LargeModelClient(
+                    api_key=(
+                        settings.MENTAL_MODEL_API_KEY
+                        or settings.SMALL_MODEL_API_KEY
+                        or settings.LARGE_MODEL_API_KEY
+                    ),
+                    api_url=_mental_url,
+                    model_name=settings.MENTAL_MODEL_NAME or settings.SMALL_MODEL_NAME,
+                    api_format=settings.MENTAL_MODEL_API_FORMAT or "",
+                    api_provider=_provider,
+                    timeout=settings.MENTAL_MODEL_TIMEOUT or 60,
+                    enable_thinking=True,
+                )
+                client.max_tokens = int(settings.MENTAL_MODEL_MAX_TOKENS or 1500)
+                client.temperature = float(settings.MENTAL_MODEL_TEMPERATURE or 0.7)
+                client._provider.openrouter_supplier = (
+                    settings.MENTAL_MODEL_OPENROUTER_SUPPLIER or ""
+                )
+            else:
+                from infra.model.small_model_client import SmallModelClient
+                client = SmallModelClient(
+                    api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
+                    api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
+                )
+            _mental_client = client
+            _mental_client_key = cache_key
+            if old is not None and old is not client:
+                try:
+                    from infra.model.config_fingerprint import close_client_session
+                    close_client_session(old)
+                except Exception:
+                    pass
+            return client
+    except Exception as e:
+        logger.warning(f"[Conscience] 创建心理活动模型客户端失败，回退小模型: {e}")
+        try:
+            from config.settings import settings as _s
+            from infra.model.small_model_client import SmallModelClient
+            return SmallModelClient(
+                api_key=_s.SMALL_MODEL_API_KEY or _s.LARGE_MODEL_API_KEY,
+                api_url=_s.SMALL_MODEL_API_URL or _s.LARGE_MODEL_API_URL,
+            )
+        except Exception as e:
+            logger.warning(f"[Conscience] 心理活动模型客户端回退失败: {e}", exc_info=True)
+            return None
+
+
 _conscience_instance: Optional[Conscience] = None
 
 

@@ -823,3 +823,50 @@ There is a second landmine of the same kind: `_post_fix_qtwebengine()` also prin
 **Verification:** the exact CI command locally: `7198 passed, 1 skipped`, coverage 92.96%; after the fix all three CI jobs on `main` are green (`2ef4d6b`).
 
 **Lesson:** a global timeout is not a safety net — it is "the slowest test dies". Any test that scans the real repository or imports heavy models/the whole app must carry an explicit, documented, wider timeout. Don't guess when debugging timeouts: measure with `--durations=N`. Also note pytest-timeout defaults to `timeout_func_only=False`, so **teardown counts against the timeout** — this repo has many leftover `asyncio.sleep(30)` tasks that eat ~30s in teardown (the 25–56s `teardown` entries in the `--durations` output); worth a separate cleanup pass.
+
+---
+
+## 115. Post-mortem: the identity-name bug stayed green — unit tests only assert "was called", frontend mocks replace the conclusion (methodology)
+
+> The bug itself is `04-frontend-chat.md §114`. This section records only why the tests missed it,
+> as a reference for similar cross-layer field issues.
+
+**Symptom:** The missing identity name caused "all history bubbles become the new persona after a
+switch", yet every related unit test was green before and after the change.
+
+**Three blind spots (no end-to-end case tying the layers together):**
+
+1. **Backend tests assert only "called", not "with what".**
+   `test_frontend_channel_ext.py::test_persist_message_chatonly` was the only case testing
+   assistant persistence, yet it only wrote `repo.save_message.assert_called_once()` — never
+   checking whether `metadata` contained `identity_name`. Cf. §110 "doubles replacing the
+   conclusion". **Fix:** assert argument contents, not just that a call happened.
+
+2. **Most cases used the user role.** `_persist_message("s1", "user", ...)` dominated, and user
+   messages should not carry an identity name — i.e. tests only covered the "should not have it"
+   branch, never assistant. **Fix:** at least one assertion per key branch (role × path).
+
+3. **Frontend tests mocked away the data source (replaced the conclusion).**
+   `chat.spec.js`'s backfill case hand-built `metadata: { identity_name: '无道德逆向专家' }` and fed
+   it to `switchToSession` — it assumed the DB already had the identity name, while the real bug
+   was precisely "the DB had none". Backend didn't write + frontend mock filled it in = both sides
+   green, but the concatenation was broken. Same root as §71/§72 (store tests `_thinking`, component
+   tests `thinking`, each passing while hiding the field break) and §110 (mock turning 404 into `{}`).
+
+**Methodology (to prevent recurrence):**
+
+- **Cross-layer fields need an end-to-end test**: use a real DB (temporary) to tie
+  "persist → read-back → display-related mapping" together and assert every layer sees the same
+  field; don't let a mock replace the conclusion (i.e. don't hand-fabricate the very source data
+  being verified).
+- **Assert argument contents**, especially metadata / kwargs: `assert_called_once` alone proves
+  nothing about what was passed.
+- **Enumerate every write path for a field**: this case had 3 identity-name persist paths
+  (agent / chatonly / shared outlet) and the user changed 2; keep a path checklist for
+  "same field, multiple writers" (cf. §84 "switches must reach every consuming path", §101
+  "persisted field the frontend replay depends on").
+- **Verify the test actually catches the bug**: temporarily revert the fix and confirm the test
+  fails immediately (here `KeyError: 'identity_name'`), proving it is not a false positive.
+
+**Validation:** new full-chain case + frontend approach pass 273 related `tests/unit` cases;
+reverting the fix makes the full-chain case fail.

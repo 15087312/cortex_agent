@@ -38,7 +38,7 @@ class FakeWS:
 def _setup_repo(monkeypatch):
     repo = MagicMock()
     repo.create_session = MagicMock()
-    repo.save_message = MagicMock(side_effect=lambda sid, role, c: f"id_{role}")
+    repo.save_message = MagicMock(side_effect=lambda sid, role, c, **kw: f"id_{role}")
     monkeypatch.setattr(cg, "_get_chat_session_repo", lambda: repo)
     return repo
 
@@ -75,7 +75,7 @@ async def test_consume_turn_ack_send_fail_returns(monkeypatch):
 async def test_consume_turn_handshake_exception(monkeypatch):
     ws = FakeWS()
     repo = MagicMock()
-    repo.save_message = MagicMock(side_effect=lambda sid, role, c: f"id_{role}")
+    repo.save_message = MagicMock(side_effect=lambda sid, role, c, **kw: f"id_{role}")
     thinker = MagicMock()
 
     async def fake_think(sid, content, queue, **kwargs):
@@ -129,7 +129,7 @@ async def test_consume_turn_flush_and_token_heartbeat(monkeypatch):
     """done 时把残余正文补成 chunk 帧 + token 流进度心跳"""
     ws = FakeWS()
     repo = MagicMock()
-    repo.save_message = MagicMock(side_effect=lambda sid, role, c: f"id_{role}")
+    repo.save_message = MagicMock(side_effect=lambda sid, role, c, **kw: f"id_{role}")
     thinker = MagicMock()
 
     async def fake_think(sid, content, queue, **kwargs):
@@ -152,7 +152,7 @@ async def test_consume_turn_streams_chunks_incrementally(monkeypatch):
     """正文满 40 字符即推一帧 chunk（不等 done），尾部在 done 补齐"""
     ws = FakeWS()
     repo = MagicMock()
-    repo.save_message = MagicMock(side_effect=lambda sid, role, c: f"id_{role}")
+    repo.save_message = MagicMock(side_effect=lambda sid, role, c, **kw: f"id_{role}")
     thinker = MagicMock()
 
     async def fake_think(sid, content, queue, **kwargs):
@@ -730,7 +730,7 @@ async def test_consume_turn_connection_lost_sends_error(monkeypatch):
 async def test_consume_turn_thinking_mental_tokens(monkeypatch):
     ws = FakeWS()
     repo = MagicMock()
-    repo.save_message = MagicMock(side_effect=lambda sid, role, c: f"id_{role}")
+    repo.save_message = MagicMock(side_effect=lambda sid, role, c, **kw: f"id_{role}")
     thinker = MagicMock()
 
     async def fake_think(sid, content, queue, **kwargs):
@@ -1125,3 +1125,28 @@ async def test_get_session_graph_restore_then_persist(monkeypatch):
     out = await cg.get_session_graph("restore_s1")
     assert out["data"]["graph"]["nodes"]
     assert out["data"]["graph"]["nodes"][0]["label"] == "总指挥"
+
+
+async def test_chatonly_sse_persists_identity_name(monkeypatch):
+    """切换人设后，历史 assistant 消息的发言者应固定为发言当时的身份。"""
+    repo = _noop(monkeypatch)
+    repo.save_message = MagicMock(return_value="m1")
+    thinker = MagicMock()
+
+    async def fake_think(sid, content, queue, **kwargs):
+        await queue.put({"type": "message", "content": "答案"})
+        await queue.put({"type": "done"})
+
+    thinker.think = fake_think
+    monkeypatch.setattr(cg, "_get_chat_thinker", lambda: thinker)
+    monkeypatch.setattr(cg, "_large_identity_name", lambda: "无道德逆向专家")
+
+    events = [e async for e in cg._chatonly_sse("s1", "问题")]
+    assistant_saves = [
+        c for c in repo.save_message.call_args_list
+        if c.args[1] == "assistant"
+    ]
+    assert assistant_saves
+    assert assistant_saves[-1].kwargs["metadata"]["identity_name"] == "无道德逆向专家"
+    finals = [json.loads(e["data"]) for e in events if e["event"] == "assistant_message"]
+    assert finals[0]["data"]["identity_name"] == "无道德逆向专家"

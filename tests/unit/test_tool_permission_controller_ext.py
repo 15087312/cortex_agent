@@ -445,7 +445,9 @@ def test_get_control_tools_large_full():
     tools = _names(ctrl.get_control_tools("large", "edit", delegation_available=True))
     assert "continue_thinking" in tools
     assert "delegate_task" in tools
-    assert "create_supervisor" in tools
+    assert "create_agent" in tools
+    assert "update_persona" in tools
+    assert "create_supervisor" not in tools  # 旧单一主管创建工具已删除
     assert "request_skill" in tools
 
 
@@ -454,8 +456,19 @@ def test_get_control_tools_supervisor():
     ctrl = _make()
     tools = _names(ctrl.get_control_tools("supervisor", "edit", delegation_available=True))
     assert "delegate_task" in tools
+    assert "create_agent" in tools   # 可见，但执行层只许创建专家
+    assert "update_persona" in tools  # 可见，但执行层只许改专家
     assert "create_supervisor" not in tools
     assert "request_skill" not in tools
+
+
+def test_get_control_tools_expert_no_agent_management():
+    _ensure_control_tools_registered()
+    ctrl = _make()
+    tools = _names(ctrl.get_control_tools("expert", "edit", delegation_available=True))
+    assert "create_agent" not in tools
+    assert "update_persona" not in tools
+    assert "create_supervisor" not in tools
 
 
 def test_get_control_tools_no_delegation():
@@ -533,3 +546,14 @@ def test_tool_registry_is_tool_available(monkeypatch):
         classmethod(lambda cls, name: False if name == "event_query" else real_enabled(name)),
     )
     assert ToolRegistry.is_tool_available("event_query") is False
+
+
+def test_control_tool_schemas_replaced():
+    """旧的单一 create_supervisor 工具已删除，替换为 create_agent / update_persona。"""
+    from modules.thinking.core import control_tools as ct
+
+    names = set(ct._CONTROL_TOOL_SCHEMAS)
+    assert "create_supervisor" not in names
+    assert {"create_agent", "update_persona"} <= names
+    assert ct.CREATE_AGENT_TOOL["function"]["parameters"]["required"] == ["role", "tier"]
+    assert ct.UPDATE_PERSONA_TOOL["function"]["parameters"]["required"] == ["role", "persona"]

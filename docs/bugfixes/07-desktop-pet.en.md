@@ -93,3 +93,26 @@ lock, so they wait on each other. `conn.close()`, queued after `resp.close()`, n
 - `pytest tests/unit/test_pet_voice.py tests/unit/test_pet_voice_tts_chain.py tests/unit/test_frontend_api_contract.py tests/unit/test_pet_store_personas.py` → 46 passed; real-device `-m external` → 3 passed; `vitest src/pages/Pet.spec.js` → 38 passed.
 
 **Lesson:** for features that only "work" when you can see/hear them, assert on the **artifact** (a WAV's duration and waveform, a real microphone's noise floor), not on return values and logs. Cross-boundary calls need a route contract test, otherwise frontend mocks turn 404s into `{}`.
+
+---
+
+## 118. Pet memory extraction switches to a per-conversation-turn threshold + stale comment cleanup
+
+**Background:** §117 changed main-chat memory extraction to "per-owner message-count threshold"; the pet still extracted on "the first final answer of every user-initiated conversation" (the `memory_scheduled` debounce in `pet_engine.py`), too frequent. Now unified to **extract once every 30 user turns** (reuses `MEMORY_EXTRACT_THRESHOLD`, default 30).
+
+**Implementation:**
+- New table `PetStore.pet_memory_extract` (persona_id PK, pending_count, last_history_id watermark, last_extract_time), auto-created by `_init_schema` on old DBs.
+- `PetStore.add_history` now returns the new row id (for count dedup, backward-compatible).
+- `bump_memory_extract_count(pid, history_id)` (no double count for the same id), `reset_memory_extract_count`, `get_history_after_id` (un-extracted dialogs after watermark).
+- `PetMemoryBank.should_extract(pid)` (threshold reached), `schedule_batch_extract` / `_batch_extract` (one reduce over all un-extracted dialogs after the watermark, then advance watermark + reset count; reuses `_pending` mutex).
+- `pet_engine.on_message`: increments turn count on user-message persist; on assistant output, if `should_extract`, schedules batch extraction (tool observations / proactive thinking don't trigger; one schedule per send).
+- Old `schedule_extract` kept as a compat method (tests still use it), no longer called in production.
+
+**Stale comment cleanup:** `config/settings.py` (both `MEMORY_SUMMARY_ENABLED` spots), `chat_light/continuous_thinker.py` (top flow + `_extract_memory` docstring), `memory/event_reducer.py`, `memory/__init__.py`, `README.md`, `docs/ARCHITECTURE.md`, `docs/EVALUATION_REPORT.md`, `docs/MEMORY_INJECTION.md`, `docs/KNOWLEDGE_BASE_DESIGN.md` — "extract at session end / every turn" → "threshold-triggered".
+
+**Concepts clarified (this Q&A):**
+- **Conscience feedback** (`Conscience.analyze_feedback`, agent every turn): the LLM judges which concepts used this turn were confirmed/contradicted by the reply; confirmed node +0.05, neighbor edges +0.02, contradicted node -0.1 — an "experience calibration loop".
+- **Conscience causal tree** (`Conscience._get_causal_knowledge`): `EventRetrieval` events → nodes → `CausalTree.expand_node` (evidence + cause chain + effect chain) → fills the inner-monologue prompt; differs from deep recall's `trace_up/down` (which has confidence/time-window filters and incremental updates).
+- **Dead code**: `set_node_confidence`/`set_edge_confidence` (early "AI explicit calibration" design, replaced by conscience feedback / auto boost), `merge_similar_nodes` (graph granularity maintenance, no scheduler) — no production callers repo-wide (only tests; no reflection/API exposure). Kept conservatively this round (public methods, external plugins may reach them via get_instance), only annotated.
+
+**Validation:** 136 pet/memory tests pass; new table migration verified on an old DB; all changed files py_compile clean.

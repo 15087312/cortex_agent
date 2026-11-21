@@ -355,13 +355,8 @@ class MultiModelOrchestrator:
         if turn_context is not None and getattr(turn_context, "state", None) == TurnState.INTEGRATING:
             _advance_turn_state(turn_context, TurnState.COMPLETE, session_id)
 
-        # ---- 6. 反馈闭环：良知系统分析模型回应，调整因果图置信度 ----
-        asyncio.create_task(self._conscience_feedback(
-            user_input, final_response, session_id=session_id or "large_primary"))
-
-        # ---- 7. 价值观演化 (fire-and-forget, 不阻塞主流程) ----
-        asyncio.create_task(self._maybe_evolve_values(user_input, final_response))
-
+        # 因果置信度反馈已合并进记忆总结（threshold_extract），按消息数阈值触发，
+        # 不再在每轮回复后单独调用模型。
         elapsed_ms = (time.time() - start_time) * 1000
 
         # @link:block Orch_Emit = Emit
@@ -897,41 +892,3 @@ class MultiModelOrchestrator:
     # ------------------------------------------------------------------
     # 工具方法
     # ------------------------------------------------------------------
-
-    async def _conscience_feedback(self, user_input: str, model_response: str,
-                                   session_id: str = "large_primary"):
-        """良知反馈闭环（fire-and-forget）：分析模型回应是否采纳因果建议"""
-        try:
-            from modules.thinking.conscience import get_conscience
-            cons = get_conscience()
-            await cons.analyze_feedback(user_input, model_response, owner_id=session_id or "large_primary")
-        except Exception as e:
-            logger.debug(f"[良知反馈] 非致命错误: {e}")
-
-    async def _maybe_evolve_values(self, user_input: str, response: str):
-        """价值观演化（fire-and-forget）：高风险对话后自动反思"""
-        try:
-            from modules.thinking.conscience import get_conscience
-            from infra.model.small_model_client import SmallModelClient
-            from config.settings import settings
-
-            if len(response) < 20:
-                return
-
-            risk_keywords = ["删除", "rm ", "DROP", "格式化", "密码", "sudo ", "生产", "prod"]
-            if not any(kw in user_input + response for kw in risk_keywords):
-                return
-
-            cons = get_conscience()
-            client = SmallModelClient(
-                api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
-                api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
-            )
-            cons._model_client = client
-            await cons.review_and_evolve(  # type: ignore[attr-defined]
-                full_dialog=f"用户: {user_input}\n助手: {response}",
-                trigger_reason="检测到高风险关键词",
-            )
-        except Exception as e:
-            logger.debug(f"[价值观演化] 非致命错误: {e}")
-

@@ -11,16 +11,19 @@ import subprocess
 import sys
 import threading
 import time
-import weakref
 from queue import Queue, Empty
 from typing import Optional
 
 from utils.logger import setup_logger
+from modules.perception.difference.sources._stderr_drain import StderrDrain
 
 logger = setup_logger("screen_monitor_source")
 
 DEFAULT_INTERVAL = 3.0
 _RESPONSE_TIMEOUT = 30.0
+# 连续 N 次无响应即重启。stderr 排空已消除"管道写满假死"，存活进程连续 2 次
+# 无响应基本可判定为真卡死；阈值取 2 以保证恢复及时。
+_FORCE_RESTART_TIMEOUTS = 2
 
 
 class ScreenMonitorSource:
@@ -28,8 +31,10 @@ class ScreenMonitorSource:
 
     source_type = "screen_monitor"
 
-    # 活跃实例追踪（weakref）：测试/退出时统一 stop，避免后台线程遗留
-    _all_instances: "weakref.WeakSet[ScreenMonitorSource]" = weakref.WeakSet()
+    # 活跃实例追踪（强引用）：WeakSet 会在对象被 GC 后丢失追踪，conftest 清理
+    # 找不到它就无法 stop()，但它 spawn 的子进程仍存活 → 遗留幽灵进程。
+    # stop() 里会显式 discard，不会无限增长。
+    _all_instances: "set[ScreenMonitorSource]" = set()
 
     def __init__(self, server_script: str = None, interval: float = None):
         self._interval = interval or DEFAULT_INTERVAL
@@ -44,6 +49,8 @@ class ScreenMonitorSource:
         self._reader_running = False
         self._reader_thread: Optional[threading.Thread] = None
         self._resp_queue: Queue = Queue()
+        # stderr 排空：子进程 stderr=PIPE 若不读会写满 → 阻塞 → "存活但无响应"
+        self._stderr_drain = StderrDrain(logger, "screen_monitor_server")
         self._proc_restarts = 0
         self._consecutive_timeouts = 0  # 连续超时计数：>=2 才强制重启，避免误杀健康进程
 
@@ -98,6 +105,9 @@ class ScreenMonitorSource:
                     target=self._read_stdout_loop, daemon=True, name="screen-monitor-reader"
                 )
                 self._reader_thread.start()
+                drain = getattr(self, "_stderr_drain", None)
+                if drain:
+                    drain.start(self._proc)
 
                 init_req = {"jsonrpc": "2.0", "id": "init_1", "method": "initialize",
                             "params": {"protocolVersion": "2024-11-05", "capabilities": {},
@@ -135,6 +145,9 @@ class ScreenMonitorSource:
         if self._reader_thread:
             self._reader_thread.join(timeout=3)
             self._reader_thread = None
+        drain = getattr(self, "_stderr_drain", None)
+        if drain:
+            drain.stop()
         while not self._resp_queue.empty():
             try:
                 self._resp_queue.get_nowait()
@@ -168,14 +181,21 @@ class ScreenMonitorSource:
                         return self._parse_ui_elements(text)
                     return {"text": text}
         else:
-            # 连续超时达到阈值才强制重启：单次超时可能是慢但健康（如 OCR 对复杂画面），
-            # 连续超时说明子进程已卡死（如 OCR/轮廓检测死循环）——kill 后由 _run_loop 下轮 _ensure_process 拉起新进程
+            # 单次超时只记日志；连续 2 次无响应即重启（stderr 已持续排空，不会假死）。
             self._consecutive_timeouts += 1
-            if self._consecutive_timeouts >= 2:
-                logger.error(f"[{tool_name}] 连续 {self._consecutive_timeouts} 次无响应 (超时 {_RESPONSE_TIMEOUT}s, 实际等待 {elapsed:.1f}s)，强制重启子进程")
+            if self._consecutive_timeouts >= _FORCE_RESTART_TIMEOUTS:
+                alive = self._proc is not None and self._proc.poll() is None
+                logger.error(
+                    f"[{tool_name}] 连续 {self._consecutive_timeouts} 次无响应 "
+                    f"(超时 {_RESPONSE_TIMEOUT}s, 等待 {elapsed:.1f}s, 进程{'存活' if alive else '已退出'})，"
+                    "强制重启子进程"
+                )
                 self._close_process()
             else:
-                logger.error(f"[{tool_name}] 无响应 (超时 {_RESPONSE_TIMEOUT}s, 实际等待 {elapsed:.1f}s)")
+                logger.error(
+                    f"[{tool_name}] 无响应 (超时 {_RESPONSE_TIMEOUT}s, 实际等待 {elapsed:.1f}s)，"
+                    "下轮重试"
+                )
         return None
 
     def _read_response(self, timeout: float = 5.0, expected_id: Optional[str] = None) -> Optional[dict]:

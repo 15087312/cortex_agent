@@ -75,3 +75,85 @@ class TestReasoningContent:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+class TestOpenRouterReasoning:
+    """OpenRouter 返回 reasoning / reasoning_details，而不是 reasoning_content。"""
+
+    def test_extract_reasoning_text_variants(self):
+        from config.providers.base import extract_reasoning_text
+        assert extract_reasoning_text({"reasoning_content": "a"}) == "a"
+        assert extract_reasoning_text({"reasoning": "b"}) == "b"
+        assert extract_reasoning_text({
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "c"},
+                {"type": "reasoning.summary", "summary": "d"},
+                {"type": "reasoning.encrypted", "data": "xxx"},
+            ]
+        }) == "cd"
+        assert extract_reasoning_text({}) == ""
+
+    def test_parse_openrouter_reasoning_field(self):
+        from config.providers.openai import OpenAIProvider
+        p = OpenAIProvider(
+            api_key="k", base_url="https://openrouter.ai/api/v1",
+            model_name="deepseek/deepseek-v4.1-flash",
+        )
+        parsed = p.parse_response({
+            "choices": [{
+                "message": {"role": "assistant", "content": "答案", "reasoning": "思考"},
+                "finish_reason": "stop",
+            }]
+        })
+        assert parsed["content"] == "答案"
+        assert parsed["reasoning_content"] == "思考"
+
+    def test_parse_openrouter_reasoning_details(self):
+        from config.providers.openai import OpenAIProvider
+        p = OpenAIProvider(
+            api_key="k", base_url="https://openrouter.ai/api/v1",
+            model_name="deepseek/deepseek-v4.1-flash",
+        )
+        parsed = p.parse_response({
+            "choices": [{
+                "message": {
+                    "role": "assistant", "content": "答案",
+                    "reasoning_details": [
+                        {"type": "reasoning.text", "text": "思考1"},
+                        {"type": "reasoning.text", "text": "思考2"},
+                    ],
+                },
+                "finish_reason": "stop",
+            }]
+        })
+        assert parsed["reasoning_content"] == "思考1思考2"
+
+    def test_openrouter_build_request_uses_reasoning(self):
+        from config.providers.openai import OpenAIProvider
+        p = OpenAIProvider(
+            api_key="k", base_url="https://openrouter.ai/api/v1",
+            model_name="deepseek/deepseek-v4.1-flash",
+        )
+        payload = p.build_request([], 100, 0.7, enable_thinking=True)
+        assert payload["reasoning"] == {"enabled": True}
+        assert "thinking" not in payload
+
+        payload_off = p.build_request([], 100, 0.7, enable_thinking=False)
+        assert payload_off["reasoning"] == {"enabled": False}
+
+        payload_effort = p.build_request(
+            [], 100, 0.7, enable_thinking=True, reasoning_effort="high",
+        )
+        assert payload_effort["reasoning"] == {"effort": "high"}
+
+    def test_deepseek_native_build_request_uses_thinking(self):
+        from config.providers.openai import OpenAIProvider
+        p = OpenAIProvider(
+            api_key="k", base_url="https://api.deepseek.com/v1",
+            model_name="deepseek-chat",
+        )
+        payload = p.build_request([], 100, 0.7, enable_thinking=True)
+        assert payload["thinking"] == {"type": "enabled"}
+        assert "reasoning" not in payload
+
+        payload_off = p.build_request([], 100, 0.7, enable_thinking=False)
+        assert payload_off["thinking"] == {"type": "disabled"}

@@ -1,6 +1,9 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import ChatInput from '@/components/ChatInput.vue'
+import { dialogState, resolveDialog } from '@/composables/useDialog.js'
+import { routeFetch } from '@/test/helpers.js'
 
 // jsdom 无 FileReader：用同步假实现模拟 dataURL 读取
 class FakeFileReader {
@@ -338,6 +341,109 @@ describe('ChatInput 技能选择下拉', () => {
     expect(wrapper.findAll('.chat-skill-item')).toHaveLength(1)
     await sendClick(wrapper, '还能发')
     expect(wrapper.emitted('send')[0][0].skillId).toBe('')
+    wrapper.unmount()
+  })
+})
+
+describe('ChatInput 工作区设置与对话框权限切换', () => {
+  function mockConfigApi(initial = {}) {
+    const state = { WORKSPACE_DIR: '', EXECUTION_MODE: 'edit', ...initial }
+    const writes = []
+    routeFetch([
+      { match: '/api/management/skills', data: { success: true, data: { skills: [] } } },
+      { match: '/api/management/pick-folder', data: { success: true, data: { path: '/tmp/my_project', cancelled: false } } },
+      {
+        match: '/api/config/',
+        data: (u, init) => {
+          const key = decodeURIComponent(String(u).split('/api/config/')[1])
+          const body = JSON.parse(init.body)
+          writes.push({ key, value: body.value })
+          state[key] = body.value
+          return { success: true, data: { key, new_value: body.value } }
+        },
+      },
+      { match: '/api/config', data: () => ({ success: true, data: { ...state } }) },
+    ])
+    return { state, writes }
+  }
+
+  function mountWithPinia() {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    return mount(ChatInput, {
+      props: { processing: false, hint: '' },
+      global: { plugins: [pinia], stubs: { Icon: true } },
+    })
+  }
+
+  it('选择文件夹后显示目录名并高亮，点击不限制可清除工作区', async () => {
+    const { writes } = mockConfigApi()
+    const wrapper = mountWithPinia()
+    await flushPromises()
+
+    const wsBtn = wrapper.find('.chat-workspace-picker .chat-context-chip')
+    expect(wsBtn.text()).toContain('不限制')
+    expect(wsBtn.classes()).not.toContain('is-bound')
+
+    // 展开工作区菜单并点「选择文件夹…」
+    await wsBtn.trigger('click')
+    const pickItem = wrapper.findAll('.chat-workspace-menu .chat-popover-item')[0]
+    await pickItem.trigger('click')
+    await flushPromises()
+
+    expect(writes).toContainEqual({ key: 'WORKSPACE_DIR', value: '/tmp/my_project' })
+    expect(wsBtn.text()).toContain('my_project')
+    expect(wsBtn.classes()).toContain('is-bound')
+
+    // 切回不限制
+    await wsBtn.trigger('click')
+    const clearItem = wrapper.findAll('.chat-workspace-menu .chat-popover-item')[2]
+    await clearItem.trigger('click')
+    await flushPromises()
+
+    expect(writes).toContainEqual({ key: 'WORKSPACE_DIR', value: '' })
+    expect(wsBtn.text()).toContain('不限制')
+    expect(wsBtn.classes()).not.toContain('is-bound')
+    wrapper.unmount()
+  })
+
+  it('手动输入路径通过非阻塞 prompt 弹窗生效', async () => {
+    const { writes } = mockConfigApi()
+    const wrapper = mountWithPinia()
+    await flushPromises()
+
+    await wrapper.find('.chat-workspace-picker .chat-context-chip').trigger('click')
+    const manualItem = wrapper.findAll('.chat-workspace-menu .chat-popover-item')[1]
+    manualItem.trigger('click')
+    await flushPromises()
+
+    expect(dialogState().visible).toBe(true)
+    resolveDialog('/Users/demo/repo')
+    await flushPromises()
+
+    expect(writes).toContainEqual({ key: 'WORKSPACE_DIR', value: '/Users/demo/repo' })
+    expect(wrapper.find('.chat-workspace-picker .chat-context-chip').text()).toContain('repo')
+    wrapper.unmount()
+  })
+
+  it('对话框权限模式切换实时持久化 EXECUTION_MODE', async () => {
+    const { writes } = mockConfigApi({ EXECUTION_MODE: 'edit' })
+    const wrapper = mountWithPinia()
+    await flushPromises()
+
+    const permBtn = wrapper.find('.chat-perm-picker .chat-context-chip')
+    expect(permBtn.text()).toContain('确认')
+
+    await permBtn.trigger('click')
+    const items = wrapper.findAll('.chat-perm-menu .chat-popover-item')
+    expect(items).toHaveLength(5)
+    // 第 1 项为「只读」(plan)
+    await items[0].trigger('click')
+    await flushPromises()
+
+    expect(writes).toContainEqual({ key: 'EXECUTION_MODE', value: 'plan' })
+    expect(permBtn.text()).toContain('只读')
+    expect(wrapper.emitted('toast')).toBeTruthy()
     wrapper.unmount()
   })
 })

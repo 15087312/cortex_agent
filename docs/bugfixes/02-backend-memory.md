@@ -322,3 +322,72 @@ def add_to_dialog(self, role, text):       # 无 session 参数
 **验证：** `test_delegation_chain_full_flow` 断言 `state["final_response"] == blackboard.final_response`；相关 503+ 通过。
 
 **教训：** 黑板持久化要覆盖"终态"字段（final_response 等），不能只持久化过程态；写终态的方法本身应触发落库。
+
+---
+
+## 117. 记忆提炼重构：从"每轮两条链"改为"按 owner 消息数阈值" + 检索隔离 + 情绪记忆
+
+**现象/动机：**
+1. 会话结束后记忆分析被调用两次（N 个子 runner 时 N+1 次）——两条独立触发链文本不同、hash 去重失效（见 §114 相关调查）。
+2. 两条链存的其实是同一个 EventStore/events 表，仅 owner_id 标签不同；总指挥检索又能绕过 owner 过滤看全部，导致重复记忆 + 职责不清。
+3. 情绪记忆（type=emotion）从未产出——prompt 要求"保持客观"，LLM 从不生成 emotion 事件（实测 36 条记忆 emotion=0）。
+
+**新设计（用户决策）：**
+- 删除两条旧触发链（`model_runner` 子 runner 结束触发 + `api_stream` 整轮 done 后触发 + chatonly `_extract_memory`）。
+- 改为：每条带 `identity_name` 的消息落库时累加该 owner 的计数（新表 `memory_extract_state`，全局累计、重启不丢）；某 owner 计数达 `MEMORY_EXTRACT_THRESHOLD`（默认 30，前端可配 5~500）时，只取该 owner 水位线之后的新消息总结一次，owner_id 固定为它，总结后清零计数并推进水位线。
+- 归属来源：`chat_messages.metadata.identity_name`（落库时已写）。
+- 检索隔离：被动检索 `EventRetrieval.retrieve` 去掉 large 全局豁免——每个 owner（含总指挥）只整合自己的记忆；总指挥如需查他人记忆，显式调用 `event_query` 工具（新增 owner_id 参数，留空=全局）。
+
+**实现要点：**
+- `modules/memory/threshold_extract.py`（新）：`record_message()`（计数+去重）、`check_and_extract()`（达阈值 owner 逐个总结）、`_list_owners()`、`_summarize()`。
+- `memory_extract_state` 表：owner_id 主键、pending_count、last_message_id（已总结水位线）、last_counted_id（计数去重）、last_extract_time。
+- 水位线推进用 (created_at, id) 定位锚点行的位置，**不用 id 字典序**（msg_ 后跟随机 hex，字典序不可靠——曾因此漏计第二条消息）。
+- 三个落库钩子都接入计数：agent `_append_message`、chatonly `chat_gateway` 两处、统一出口 `frontend_channel._persist_message`。
+- 兼容 shim：`_post_task_extraction` / `_post_task_extraction_helper` 保留（显式调用/旧测试用），但不再自动触发；去掉旧 hash 去重（改由阈值+水位线去重）。
+- `event_reducer` prompt 去掉"保持客观"，要求识别明确、持续的情绪时产出 type=emotion 事件。
+- 前端 Settings.vue 加阈值数字输入（两处面板）+ zh/en i18n；`config/settings.py` 加 `MEMORY_EXTRACT_THRESHOLD` 并进热更新白名单。
+
+**验证：**
+- `tests/unit/test_memory_threshold_extract.py`（新 4 例：按 owner 计数/同 id 去重/只总结该 owner/开关关闭）；
+- 相关回归 678 例（Python）+ 前端 673 例全过；
+- 全部 Python 改动文件 py_compile 通过。
+
+**已知未改（P2 后续）：** 因果图无 owner 区分（全局共享）、深度回忆不做 owner 隔离、`increment_mention` 无调用方、`retrieve_mixed` 无 large 豁免语义不一致、死代码 `event_memory_source`/`result_fusion`。
+
+**教训：** ① 同一字段多条写入路径要集中到一个共享模块，避免各自触发导致重复（本例三条落库钩子都收敛到 threshold_extract）；② 水位线不能用随机 id 字典序比较，要用有序行位置；③ "某身份的记忆隔离"要贯通写入（owner_id 落库）、检索（被动过滤）与主动查询（工具显式 owner_id）三层，任一层漏掉都会串味。
+
+---
+
+## 119. 因果图置信度日上限从未生效 + 良知反馈无上限膨胀 —— 删除死代码改公共增量方法
+
+**现象/根因（两个叠加 bug）：**
+1. `CausalGraph.save_node` 的 `INSERT OR REPLACE` **没有写入** `confidence_daily_count` / `confidence_last_reset` / `updated_at` / `version` 列（表里有这些列，`save_edge` 也没有遗漏）。结果 `event_reducer` 精心实现的 `MAX_DAILY_BOOST` 日上限**从未持久化**——每次读回 `confidence_daily_count` 都是 0，等于日上限失效。
+2. 良知反馈 `Conscience.analyze_feedback` 直接 `node.confidence + 0.05`（confirmed），完全绕过日上限，每轮确认都会提升，长期反复确认把节点顶满 0.99。
+
+**修复：**
+- `save_node` 补齐 4 个列的持久化（顺带修复了 event_reducer 日上限长期失效的隐藏 bug）。
+- 新增公共方法 `CausalGraph.boost_confidence(node_id, delta, daily_cap=0.2)`：正向 boost 每天累计不超过 cap（带 1e-9 容差抵消浮点误差），负向（抑制）不受限；`clamp [0.01, 0.99]`。
+- 良知反馈 confirmed（+0.05）与前驱/后继（+0.02）改用 `boost_confidence`，softmax 式膨胀被日上限约束；contradicted（-0.1）保持直接减（抑制不需防膨胀）。
+- `CausalNode.confidence_daily_count` 类型标注由 int 改为 float（实际存的是累计 boost 量，如 0.05）。
+
+**死代码删除：** `set_node_confidence` / `set_edge_confidence`（早期"AI 显式设绝对值"设计，被 boost + 良知反馈取代）、`merge_similar_nodes` 及 `_转移边`/`_转移事件关联`（粒度归一化维护，无调度器接入，且 `_转移事件关联` 写死全局 EventStore、对桌宠物理分库会串库）——全仓无生产调用方，删除并清掉相关测试。
+
+**验证：** `tests/unit/test_causal_graph_ops.py` 新增日上限用例（累计封顶/跨日重置/负向不受限）+ 良知反馈、event_reducer、因果系统相关 148 例通过。
+
+**教训：** ① 持久化方法（save_*）必须与 dataclass 字段同步，漏列会让上层的所有防御逻辑静默失效——这类 bug 单测不易发现（值仍写入内存对象，只是没落库），要靠"写入→重新读出"的断言覆盖；② 多处直接改同一字段时，收敛到一个带约束的公共方法（boost_confidence），避免各自为政遗漏约束；③ 删除死代码前要检查它是否暗含跨实例假设（本例 merge 写死全局 EventStore，对分库是隐患，删比接更安全）。
+
+
+---
+
+## 135. 良知反馈并入记忆总结 —— 取消每轮独立模型调用
+
+**变更：** 原本 `Conscience.analyze_feedback` 在每轮回复后单独调用一次记忆模型，判断哪些因果概念被确认/反驳，再调整置信度。该链路依赖心理活动节点快照，且 `MENTAL_ACTIVITY_ENABLED=false` 时完全空转。
+
+**处理：**
+- 删除 `Conscience.analyze_feedback`、`_pending_feedback_by_session`、`_last_analyzed_node_ids`，以及编排器 step 6 的 `_conscience_feedback` 调用/方法。
+- `EventReducer.reduce` 的同一次 LLM 调用新增 `feedback` 字段：`confirmed_nodes` / `contradicted_nodes`（只允许本次提供的已有节点 id）。
+- prompt 增加【已有经验】段（最多 12 条，按关键词重叠+重要性筛选）；节点 id 白名单校验，冲突时以 contradicted 为准。
+- `_save_causal_graph` 应用反馈：confirmed +0.05、邻居 +0.02（走日上限），contradicted -0.1（下限 0.1）；被反馈调整的节点不再叠加原有的 +0.02 重复出现加成。
+- 触发时机完全沿用记忆总结机制（按 owner 消息数阈值），不再每轮调用；无额外模型开销。
+
+**验证：** 新增 `tests/unit/test_event_reducer_feedback.py`（白名单/确认/反驳/邻居/prompt/旧格式兼容），相关单测 122 例通过。

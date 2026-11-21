@@ -304,3 +304,45 @@ The backend persists every round of continuous thinking as `role='thought'`; at 
 4. `ChatMessage.vue` removes the now-unreachable thinking fold and tool list inside expert bubbles.
 
 **Tests:** the `chat.spec.js` replay case now asserts bubbles have no `_tools` and that tool text lands in `processFlow`; `ChatMessage.spec.js` now asserts expert bubbles do not render thinking/tools (regression guard). All 583 frontend cases pass.
+
+---
+
+## 114. Switching personas makes all history bubbles show the new persona — identity name missing at the unified push outlet (frontend + backend)
+
+**Symptom:** The user changed the frontend "model role-name display" (`chat.js::_applyHistoryRows`
+backfills `lastLargeIdentity` from the same turn's large-thought identity), yet after switching
+personas **past message bubbles still all show the new persona** instead of the persona at each
+message's speaking time.
+
+**Root cause (one of the persist paths was missed):** An assistant message's `identity_name`
+must be persisted with the message, otherwise speakers in history all fall back to a default after
+a persona switch. There are three persist paths:
+
+1. agent main dialog: `api_stream._append_message(..., identity_name=...)` — already fixed by the user;
+2. chatonly dialog: `chat_gateway._chatonly_sse/_consume_turn` calls `save_message(..., metadata=...)` — fixed by the user (not active under the current `CORTEX_MODE=agent`);
+3. **unified push outlet `frontend_channel.push_content/generate_and_push` → `_persist_message`** — **missed**.
+
+Path 3 carries scheduled tasks, proactive replies and some final replies. It called
+`system._append_message` / `save_message` without `identity_name`, so those rows had empty
+metadata; the frontend then relied on the `lastLargeIdentity` fallback — a single shared state
+across the whole history loop, updated only by large thoughts. After a persona switch the new
+persona's thoughts rewrote it, so rebuilt old messages were mislabeled with the new persona.
+
+**Note:** the running mode is `CORTEX_MODE=agent`, so the user's §2 change (chatonly) is not active
+locally; the real gap is §3, the mode-independent shared outlet.
+
+**Fix:** `frontend_channel.py` adds `_resolve_persist_identity(role, explicit)`: for non-user/system
+messages, prefer the caller's explicit identity name, otherwise resolve the active persona
+(`_api_stream._resolve_active_identity_name()`, which at this point is the speaker).
+`_persist_message` forwards it to `_append_message(identity_name=...)` and
+`save_message(metadata=...)`; `push_content` / `generate_and_push` gain an `identity_name` param
+and pass it through. The kwarg is only passed when non-empty, staying compatible with old stubs.
+
+**Tests:**
+- `tests/unit/test_frontend_channel_deep.py`: 2 new cases — active persona auto-tagging, explicit value priority;
+- full chain `tests/unit/test_identity_full_chain.py`: real temporary SQLite runs
+  "persona A speaks → switch to persona B → speaks → get_messages read-back", asserting both
+  assistant messages keep their own identity and user messages carry none; temporarily reverting
+  the fix makes it fail with `KeyError: 'identity_name'` (proves the test catches the bug).
+
+**Methodology lesson see §115** (filed under `08-testing-ci.md`) — this section is about the bug, §115 about "why tests stayed green".

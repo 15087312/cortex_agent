@@ -1,6 +1,8 @@
 """工具展示投影（Phase 2）：卡片视图 / meta 有界 / 实时与回放同构。"""
 import json
 
+import modules.thinking.tool_view as tv
+
 from modules.thinking.tool_view import (
     CARD_DIFF,
     CARD_READ,
@@ -30,10 +32,11 @@ def test_present_call_read_and_search():
     read = present_call("read_text_file", {"path": "/repo/modules/a.py"})
     assert read == {
         "card": CARD_READ, "title": "a.py", "path": "/repo/modules/a.py",
-        "lines": [], "total_lines": 0, "truncated": False,
+        "lines": [], "total_lines": 0, "offset": 1, "truncated": False,
     }
     search = present_call("knowledge_search", {"query": "检索协议"})
     assert search["card"] == CARD_SEARCH
+    assert search["shape"] == "matches"
     assert search["title"] == "检索协议"
     assert search["matches"] == []
 
@@ -195,3 +198,65 @@ def test_unparsable_result_falls_back_to_generic():
 def test_status_recorded_for_failure_without_output():
     meta = build_meta("web_search", {"query": "q"}, "{'error': 'boom'}", status="timeout")
     assert meta["error_status"] == "timeout"
+
+
+def test_read_image_file_uses_read_card():
+    """read_image_file 返回视觉描述文本 → 复用 read 卡片，而不是 generic。"""
+    result = {
+        "success": True,
+        "path": "/repo/icon.png",
+        "kind": "image",
+        "content": "一张图标\n第二行",
+        "description": "一张图标\n第二行",
+        "truncated": False,
+    }
+    view = present_result("read_image_file", {"path": "/repo/icon.png"}, result=result)
+    assert view is not None
+    assert view["card"] == "read"
+    assert view["title"] == "icon.png"
+    assert view["lines"][0][1] == "一张图标"
+
+
+def test_truncation_constants_are_enforced():
+    """文档要求的 5 个此前无断言的上限常量逐项验证。"""
+    import modules.thinking.tool_view as tv
+
+    view = tv.present_call("exec_command", {
+        "command": "x" * (tv.MAX_COMMAND + 50),
+        "cwd": "y" * (tv.MAX_TITLE + 50),
+    })
+    assert len(view["command"]) <= tv.MAX_COMMAND + 1 and view["command"].endswith("…")
+    assert len(view["title"]) <= tv.MAX_TITLE + 1 and view["title"].endswith("…")
+
+    read_meta = tv.build_meta("read_text_file", {"path": "/a.py"}, {
+        "path": "/a.py", "content": "z" * (tv.MAX_LINE_CHARS + 50),
+    })
+    result = tv.present_result("read_text_file", {"path": "/a.py"}, meta=read_meta)
+    assert len(result["lines"][0][1]) <= tv.MAX_LINE_CHARS
+
+    diff_meta = tv.build_meta("write_text_file", {"path": "/a.py"}, {
+        "path": "/a.py", "diff": ["+" + "q" * (tv.MAX_DIFF_LINE_CHARS + 50)],
+    })
+    diff = tv.present_result("write_text_file", {"path": "/a.py"}, meta=diff_meta)
+    assert len(diff["diffs"][0]["lines"][0]) <= tv.MAX_DIFF_LINE_CHARS
+
+    search_meta = tv.build_meta("knowledge_search", {"query": "q"}, {
+        "query": "q", "count": 100,
+        "matches": [{"path": f"p{i}", "line": i, "text": "x"} for i in range(tv.MAX_MATCHES + 10)],
+    })
+    search = tv.present_result("knowledge_search", {"query": "q"}, meta=search_meta)
+    assert len(search["matches"]) == tv.MAX_MATCHES
+
+
+def test_read_offset_and_search_shape_fields():
+    """设计文档 §4.4 的 offset / shape 字段必须出现在 view 中。"""
+    read = tv.present_result("read_text_file", {"path": "/a.py"}, meta={
+        "path": "/a.py", "lines": [[3, "line3"]], "total_lines": 10,
+        "offset": 3, "truncated": True,
+    })
+    assert read["offset"] == 3
+
+    search = tv.present_result("knowledge_search", {"query": "q"}, meta={
+        "query": "q", "total": 0, "matches": [],
+    })
+    assert search["shape"] == "matches"

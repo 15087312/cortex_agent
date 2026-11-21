@@ -95,7 +95,7 @@ async def test_reduce_dedup_query_failure(store, monkeypatch):
 
 def test_call_llm_no_client():
     r = EventReducer(model_client=None)
-    assert asyncio.run(r._call_llm("对话")) == {"events": [], "causal_nodes": [], "causal_edges": []}
+    assert asyncio.run(r._call_llm("对话")) == {"events": [], "causal_nodes": [], "causal_edges": [], "feedback": {"confirmed_nodes": [], "contradicted_nodes": []}}
 
 
 def test_call_llm_success():
@@ -103,7 +103,7 @@ def test_call_llm_success():
     client.generate = AsyncMock(return_value='{"events": []}')
     r = EventReducer(model_client=client)
     out = asyncio.run(r._call_llm("对话"))
-    assert out == {"events": [], "causal_nodes": [], "causal_edges": []}
+    assert out == {"events": [], "causal_nodes": [], "causal_edges": [], "feedback": {"confirmed_nodes": [], "contradicted_nodes": []}}
 
 
 def test_parse_response_extract_json_from_text():

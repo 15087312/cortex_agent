@@ -157,3 +157,34 @@ def test_openai_stream_tool_calls_key_missing():
     r = _run(c._parse_openai_stream(resp, None))
     assert r.message.content == "正常输出继续"
     assert r.message.tool_calls is None
+
+
+def test_openai_stream_openrouter_reasoning_field():
+    """OpenRouter 的 delta.reasoning 也要进入 reasoning_content（前端看不到的根因）。"""
+    c = _client()
+    reasoning = []
+    resp = _FakeResponse([
+        'data: {"choices":[{"delta":{"reasoning":"想","content":null}}]}',
+        'data: {"choices":[{"delta":{"reasoning":"一","content":null}}]}',
+        'data: {"choices":[{"delta":{"content":"好"}}]}',
+        'data: [DONE]',
+    ])
+    r = _run(c._parse_openai_stream(resp, None, reasoning.append))
+    assert r.message.content == "好"
+    assert r.message.reasoning_content == "想一"
+    assert reasoning == ["想", "一"]
+
+
+def test_openai_stream_openrouter_reasoning_details():
+    """只有 reasoning_details 时提取 reasoning.text，且不与 reasoning 重复。"""
+    c = _client()
+    reasoning = []
+    resp = _FakeResponse([
+        'data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"甲"}]}}]}',
+        'data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"乙"}]}}]}',
+        'data: {"choices":[{"delta":{"reasoning":"丙","reasoning_details":[{"type":"reasoning.text","text":"丙"}]}}]}',
+        'data: [DONE]',
+    ])
+    r = _run(c._parse_openai_stream(resp, None, reasoning.append))
+    assert r.message.reasoning_content == "甲乙丙"
+    assert reasoning == ["甲", "乙", "丙"]

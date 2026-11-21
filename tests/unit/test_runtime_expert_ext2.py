@@ -452,3 +452,13 @@ async def test_execute_tool_call_none_result(monkeypatch):
     monkeypatch.setattr("infra.mcp.factory.get_mcp_tool_service", lambda: svc)
     monkeypatch.setattr("infra.mcp.types.ToolCallRequest", MagicMock)
     assert await e._execute_tool_call({"name": "x", "arguments": {}}) == "(无返回值)"
+
+
+def test_write_response_stores_real_identity_name():
+    """自定义专家的真实人设名随最终回复写入 metadata，切人设后历史不漂移。"""
+    e = _expert(name="逆向工程专家")
+    d = _dialog()
+    e._blackboard = d
+    assert e.write_response("最终回复") == "e2"
+    meta = d.write_response.call_args.kwargs["metadata"]
+    assert meta["identity_name"] == "逆向工程专家"

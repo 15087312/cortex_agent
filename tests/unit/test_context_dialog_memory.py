@@ -119,6 +119,22 @@ def test_load_dialog_from_db_empty_session_skips_repo(settings_stub):
     repo.get_messages.assert_not_called()
 
 
+def test_load_dialog_from_db_carries_identity_name(settings_stub):
+    """metadata.identity_name 随对话行带出，供构造 assistant.name（多 agent 区分发言者）。"""
+    settings_stub(CONTEXT_LIMIT_MODE="messages", CHAT_CONTEXT_MAX_MESSAGES=20)
+    repo = MagicMock()
+    repo.get_messages = MagicMock(return_value=[
+        {"role": "assistant", "content": "方案A", "id": "m1", "created_at": "",
+         "metadata": {"identity_name": "无道德逆向专家"}},
+        {"role": "user", "content": "问题", "id": "m2", "created_at": "", "metadata": {}},
+        {"role": "assistant", "content": "裸回复", "id": "m3", "created_at": "", "metadata": None},
+    ])
+    dialog = dialog_memory.load_dialog_from_db("s1", repo=repo)
+    assert dialog[0]["identity_name"] == "无道德逆向专家"
+    assert dialog[1]["identity_name"] == ""
+    assert dialog[2]["identity_name"] == ""
+
+
 # ── budget_trim 三种口径 ──────────────────────────────────────────────
 
 def test_budget_trim_messages_mode(settings_stub, engine):

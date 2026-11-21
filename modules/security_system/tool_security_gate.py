@@ -204,8 +204,10 @@ class ToolSecurityGate:
 
         session_id: 关联审批请求到所属会话，前端断开时可批量拒绝（reject_session_reviews）。
         """
-        # 相同调用缓存：完全相同的 tool_name + params + 执行模式 跳过重复审批
-        cache_key = f"{self._execution_mode}|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
+        # 相同调用缓存：完全相同的 tool_name + params + 执行模式 + 工作区 跳过重复审批
+        from infra.workspace import get_workspace_dir
+        ws_dir = get_workspace_dir()
+        cache_key = f"{self._execution_mode}|{ws_dir}|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
         cached = self._check_cache.get(cache_key)
         # @link:block Gate_Guard = Guard
         if cached is not None:
@@ -231,6 +233,21 @@ class ToolSecurityGate:
         session_id: str = "",
     ) -> Tuple[bool, str]:
         """审查工具调用请求（实际实现，不带缓存）"""
+        # ── 工作区目录围栏（用户指定了工作区文件夹时生效；为空则不限制）──
+        from infra.workspace import check_workspace_boundary
+        ws_ok, ws_reason = check_workspace_boundary(tool_name, tool_params)
+        if not ws_ok:
+            _emit_security_event("工作区拦截", tool_name, caller_model_id, False, ws_reason)
+            try:
+                self._audit.log(
+                    event_type="tool_blocked", level="HIGH",
+                    content=tool_name, result=False,
+                    metadata={"caller_model_id": caller_model_id, "reason": ws_reason},
+                )
+            except Exception as _swallowed_err:
+                logger.debug(f"[_check_impl] workspace audit ignored: {_swallowed_err}")
+            return False, ws_reason
+
         exec_mode = self._execution_mode
 
         # ── 完全不审查模式（nocheck）：所有工具直接放行，不做任何安全审查 ──

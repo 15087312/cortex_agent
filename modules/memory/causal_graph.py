@@ -37,7 +37,7 @@ class CausalNode:
     keywords: List[str] = field(default_factory=list)
     importance: float = 0.5      # 节点重要性
     confidence: float = 0.5      # 因果置信度 0-1
-    confidence_daily_count: int = 0  # 今日置信度增强计数（用于防止膨胀）
+    confidence_daily_count: float = 0  # 今日累计置信度增强量（用于防止膨胀）
     confidence_last_reset: str = ""  # 最后重置日期标识（ISO 格式，用于每日重置）
     event_count: int = 0         # 挂载的事件数
     version: int = 0             # 版本号（用于缓存失效）
@@ -260,70 +260,40 @@ class CausalGraph:
         if self._metrics["query_time_samples"]:
             self._metrics["avg_query_time"] = sum(self._metrics["query_time_samples"]) / len(self._metrics["query_time_samples"])
 
+    # ── 置信度增量调整（带每日上限，防御膨胀） ──
 
-    # AI Confidence Control ---
+    def boost_confidence(self, node_id: str, delta: float,
+                         daily_cap: float = 0.2) -> float:
+        """带「每日累计上限」的置信度增量调整（防御长期膨胀）。
 
+        正向 boost 每天累计不超过 daily_cap；负向（delta<0）不受上限约束
+        （抑制性调整不会膨胀，无需防）。置信度永远 clamp 在 [0.01, 0.99]。
 
-    def set_node_confidence(self, node_id: str, confidence: float, reason: str = "ai_adjustment") -> bool:
-        """AI 显式设置节点置信度
-
-        Args:
-            node_id: 节点 ID
-            confidence: 目标置信度 (0-1)
-            reason: 调整原因（用于日志审计）
+        Returns:
+            调整后的置信度；节点不存在时返回 0.0
         """
         from datetime import datetime
 
         node = self.get_node(node_id)
         if not node:
-            logger.warning(f"[Confidence] 节点 {node_id} 不存在，无法设置置信度")
-            return False
-
-        # 重置日计数（AI 显式调整视为新的“日”）
+            return 0.0
         today = datetime.now().date().isoformat()
-        node.confidence_daily_count = 0
-        node.confidence_last_reset = today
+        if node.confidence_last_reset != today:
+            node.confidence_daily_count = 0
+            node.confidence_last_reset = today
 
-        # 设置置信度（有上下限保护，确保永远在有效范围内）
-        node.confidence = min(0.99, max(0.01, confidence))
+        applied = delta
+        if delta > 0:
+            # 日累计 boost 不超过 daily_cap（留 1e-9 容差抵消浮点误差）
+            remaining = max(0.0, daily_cap - node.confidence_daily_count - 1e-9)
+            applied = min(delta, remaining)
+            node.confidence_daily_count = min(
+                daily_cap, node.confidence_daily_count + applied
+            )
+        node.confidence = min(0.99, max(0.01, node.confidence + applied))
         node.updated_at = datetime.now().isoformat()
-
         self.save_node(node)
-        logger.info(
-            f"[Confidence] AI 显式设置节点 {node.id}({node.label}): "
-            f"{node.confidence:.2f} (原因: {reason})"
-        )
-        return True
-
-    def set_edge_confidence(self, edge_id: str, confidence: float, reason: str = "ai_adjustment") -> bool:
-        """AI 显式设置边置信度
-
-        Args:
-            edge_id: 边 ID
-            confidence: 目标置信度 (0-1)
-            reason: 调整原因（用于日志审计）
-        """
-        from datetime import datetime
-
-        edge = self.get_edge(edge_id)
-        if not edge:
-            logger.warning(f"[Confidence] 边 {edge_id} 不存在，无法设置置信度")
-            return False
-
-        # 重置日计数
-        today = datetime.now().date().isoformat()
-        # 辫子结构也有 confidence_daily_count 等字段（通过 from_dict 兼容）
-        edge.confidence_daily_count = 0
-        edge.confidence_last_reset = today
-
-        # 设置置信度（有上下限保护）
-        edge.confidence = min(0.99, max(0.01, confidence))
-
-        self.save_edge(edge)
-        logger.info(
-            f"[Confidence] AI 显式设置边 {edge.id}: {edge.confidence:.2f} (原因: {reason})"
-        )
-        return True
+        return node.confidence
 
 
     def get_metrics_prometheus(self) -> str:
@@ -387,11 +357,14 @@ class CausalGraph:
             conn = self._get_conn()
             conn.execute(
             """INSERT OR REPLACE INTO nodes
-               (id, label, node_type, description, keywords, importance, confidence, event_count)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+               (id, label, node_type, description, keywords, importance, confidence, event_count,
+                confidence_daily_count, confidence_last_reset, updated_at, version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (node.id, node.label, node.node_type, node.description,
              json.dumps(node.keywords, ensure_ascii=False),
-             node.importance, node.confidence, node.event_count),
+             node.importance, node.confidence, node.event_count,
+             node.confidence_daily_count, node.confidence_last_reset,
+             node.updated_at, node.version),
         )
         conn.commit()
         return node.id
@@ -838,78 +811,6 @@ class CausalGraph:
             "oldest_edge": row["oldest"],
             "newest_edge": row["newest"],
         }
-
-    # ── 节点合并（粒度归一化）──
-
-    def merge_similar_nodes(self, similarity_threshold: float = 0.9):
-        """合并语义相似的节点（标签包含关系 + 关键词重合）
-
-        合并策略：保留标签更长的节点，将被合并节点的边和事件转移过来。
-        """
-        nodes = self.list_nodes(limit=500)
-        merged = set()
-        merge_count = 0
-
-        for i, n1 in enumerate(nodes):
-            if n1.id in merged:
-                continue
-            for j in range(i + 1, len(nodes)):
-                n2 = nodes[j]
-                if n2.id in merged:
-                    continue
-
-                # 判断是否应合并：标签包含关系 或 关键词高度重合
-                should_merge = False
-                if n1.label in n2.label or n2.label in n1.label:
-                    should_merge = True
-                elif n1.keywords and n2.keywords:
-                    common = set(k.lower() for k in n1.keywords) & set(k.lower() for k in n2.keywords)
-                    total = set(k.lower() for k in n1.keywords) | set(k.lower() for k in n2.keywords)
-                    if total and len(common) / len(total) >= similarity_threshold:
-                        should_merge = True
-
-                if should_merge:
-                    # 保留标签更长的
-                    keep, remove = (n1, n2) if len(n1.label) >= len(n2.label) else (n2, n1)
-                    # 转移边
-                    self._转移边(remove.id, keep.id)
-                    # 转移事件关联
-                    self._转移事件关联(remove.id, keep.id)
-                    # 合并关键词
-                    keep.keywords = list(set(keep.keywords + remove.keywords))
-                    keep.event_count += remove.event_count
-                    self.save_node(keep)
-                    # 删除被合并节点
-                    self.delete_node(remove.id)
-                    merged.add(remove.id)
-                    merge_count += 1
-
-        if merge_count:
-            logger.info(f"[因果图] 节点合并: {merge_count} 对")
-        return merge_count
-
-    def _转移边(self, old_id: str, new_id: str):
-        """将指向 old_id 的边重定向到 new_id"""
-        conn = self._get_conn()
-        # 更新 from_id
-        conn.execute("UPDATE edges SET from_id=? WHERE from_id=?", (new_id, old_id))
-        # 更新 to_id
-        conn.execute("UPDATE edges SET to_id=? WHERE to_id=?", (new_id, old_id))
-        # 删除自环
-        conn.execute("DELETE FROM edges WHERE from_id=to_id")
-        conn.commit()
-
-    def _转移事件关联(self, old_id: str, new_id: str):
-        """将事件的 causal_node_ids 中的 old_id 替换为 new_id"""
-        from modules.memory.event_store import EventStore
-        store = EventStore.get_instance()
-        for ev in store.list_events(limit=1000):
-            ids = ev.causal_node_ids or []
-            if old_id in ids:
-                ids = [new_id if x == old_id else x for x in ids]
-                ids = list(dict.fromkeys(ids))  # 去重保序
-                ev.causal_node_ids = ids
-                store.save_event(ev)
 
     # ── 清理 ──
 

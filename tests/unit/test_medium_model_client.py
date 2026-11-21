@@ -21,6 +21,14 @@ ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 DASHSCOPE_URL = "https://dashscope.aliyuncs.com/api/v1/apps/call"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_provider_from_user_config(monkeypatch):
+    """§27：测试不能读用户真实 provider 配置，否则本机 OpenRouter 会污染断言。"""
+    for key in ("LARGE_MODEL_PROVIDER", "MEDIUM_MODEL_PROVIDER", "SMALL_MODEL_PROVIDER"):
+        if hasattr(settings, key):
+            monkeypatch.setattr(settings, key, "")
+
+
 class _MockResponse:
     def __init__(self, status=200, data=None, text=None):
         self.status = status

@@ -212,6 +212,34 @@ def test_save_message_updates_counts(repo):
     assert repo.save_message("ghost", "user", "x")
 
 
+def test_get_messages_pagination_by_before_id(repo):
+    """上滑分页：before_id 取严格更早的一页，到头返回空（不重复/不无限请求）"""
+    import time
+
+    repo.create_session("s1")
+    ids = []
+    for i in range(5):
+        ids.append(repo.save_message("s1", "user", f"m{i}"))
+        time.sleep(0.002)
+
+    page = repo.get_messages("s1", limit=2)
+    assert [m["content"] for m in page] == ["m3", "m4"]
+    assert page[0]["id"] == ids[3]
+
+    older = repo.get_messages("s1", limit=2, before_id=page[0]["id"])
+    assert [m["content"] for m in older] == ["m1", "m2"]
+
+    oldest = repo.get_messages("s1", limit=2, before_id=older[0]["id"])
+    assert [m["content"] for m in oldest] == ["m0"]
+
+    # 到头 / 锚点不存在（被删）→ 空，不抛
+    assert repo.get_messages("s1", limit=2, before_id=oldest[0]["id"]) == []
+    assert repo.get_messages("s1", limit=2, before_id="msg_missing") == []
+
+    # limit 上限收紧（防一次拉全库）
+    assert len(repo.get_messages("s1", limit=10000)) == 5
+
+
 def test_delete_message(repo):
     repo.create_session("s1")
     mid = repo.save_message("s1", "user", "a")
@@ -401,3 +429,86 @@ def test_get_session_repo_singleton(monkeypatch):
     r2 = sr.get_session_repo()
     assert r1 is r2
     monkeypatch.setattr(sr, "_session_repo", None)
+
+
+# ── 上下文滚动摘要（跨轮复用） ──────────────────────────────────────────
+
+def _set_created(repo, message_id, dt):
+    from modules.database.chat_models import ChatMessage
+    with repo._session() as s:
+        row = s.query(ChatMessage).filter_by(id=message_id).first()
+        row.created_at = dt
+
+
+def test_get_messages_after_watermark(repo):
+    from datetime import datetime
+    repo.create_session("s1")
+    id1 = repo.save_message("s1", "user", "u1")
+    id2 = repo.save_message("s1", "assistant", "a1")
+    id3 = repo.save_message("s1", "user", "u2")
+    t1 = datetime(2026, 1, 1, 0, 0, 0)
+    t2 = datetime(2026, 1, 1, 0, 0, 1)
+    t3 = datetime(2026, 1, 1, 0, 0, 2)
+    _set_created(repo, id1, t1)
+    _set_created(repo, id2, t2)
+    _set_created(repo, id3, t3)
+
+    rows = repo.get_messages_after(
+        "s1", after_created_at=t1.isoformat(), after_id=id1,
+    )
+    assert [r["content"] for r in rows] == ["a1", "u2"]
+
+    # 水位线必须用该消息自己的 created_at；越过 a1 后只剩 u2
+    rows3 = repo.get_messages_after(
+        "s1", after_created_at=t2.isoformat(), after_id=id2,
+    )
+    assert [r["content"] for r in rows3] == ["u2"]
+
+    # 同一时刻：按 id 二级键推进（id 是随机 UUID，需按实际排序取锚点）
+    id4 = repo.save_message("s1", "user", "u3")
+    id5 = repo.save_message("s1", "assistant", "a2")
+    t4 = datetime(2026, 1, 1, 0, 0, 3)
+    _set_created(repo, id4, t4)
+    _set_created(repo, id5, t4)
+    first, second = sorted([id4, id5])
+    contents = {id4: "u3", id5: "a2"}
+    rows4 = repo.get_messages_after(
+        "s1", after_created_at=t4.isoformat(), after_id=first,
+    )
+    assert [r["content"] for r in rows4] == [contents[second]]
+
+
+def test_context_summary_roundtrip_and_invalidate(repo):
+    from datetime import datetime
+    repo.create_session("s1")
+    mid = repo.save_message("s1", "user", "原始问题")
+
+    assert repo.get_context_summary("s1") is None
+    assert repo.save_context_summary(
+        "s1", "摘要内容", summarized_until_id=mid,
+        summarized_until_created_at=datetime(2026, 1, 1),
+        mode="ratio", context_window=1000, compress_ratio="0.8",
+        model_id="large_primary",
+    ) is True
+    state = repo.get_context_summary("s1")
+    assert state["summary"] == "摘要内容"
+    assert state["summarized_until_id"] == mid
+    assert state["mode"] == "ratio"
+
+    # 编辑对话 → 摘要失效
+    assert repo.update_message("s1", mid, "改过的问题") is True
+    assert repo.get_context_summary("s1") is None
+
+
+def test_context_summary_cleared_on_delete_and_clear(repo):
+    repo.create_session("s1")
+    mid = repo.save_message("s1", "user", "问题")
+    repo.save_context_summary("s1", "摘要", summarized_until_id=mid, mode="ratio")
+    assert repo.get_context_summary("s1") is not None
+    repo.delete_message("s1", mid)
+    assert repo.get_context_summary("s1") is None
+
+    mid2 = repo.save_message("s1", "user", "问题2")
+    repo.save_context_summary("s1", "摘要2", summarized_until_id=mid2, mode="ratio")
+    repo.clear_messages("s1")
+    assert repo.get_context_summary("s1") is None

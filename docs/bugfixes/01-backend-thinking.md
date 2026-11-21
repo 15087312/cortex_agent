@@ -25,7 +25,7 @@ OpenAI API 严格校验：**每条 `tool` 消息的 `tool_call_id` 必须在前�
    `normal_calls + query_calls + result_control_calls`
 2. 删除 normal 块中重复的 assistant 追加
 3. 控制工具异常路径补错误 tool 响应（已声明的调用必须应答）
-4. 不产生结果的调用（`continue_thinking`/`respond_to_user`/`delegate_task`/`request_mode_change`/`ask_user_intent`/`create_supervisor`）**不写入** `tool_calls`，避免反向错误
+4. 不产生结果的调用（`continue_thinking`/`respond_to_user`/`delegate_task`/`request_mode_change`/`ask_user_intent`）**不写入** `tool_calls`，避免反向错误；`create_agent`/`update_persona` 会产生 tool 结果，必须写入。
 
 **验证：** 4 个场景断言测试通过——每个 `tool` 消息的 id 都有前序 `assistant.tool_calls` 声明。
 
@@ -179,7 +179,7 @@ OpenAI API 严格校验：**每条 `tool` 消息的 `tool_call_id` 必须在前�
 2. `chat_light/ContextSlicer._get_client` → 已修
 3. `desktop_pet/pet_engine._build_messages`（桌宠懒建缓存 LargeModelClient）→ **本轮同样加配置指纹重建**（pet_engine.py）
 
-其余 client 均每次新建（心理活动/价值观演化 `SmallModelClient(...)` 按需 new）或由 `model_factory` 统一管理（`update_config` 会 `reload_from_config()` 重建），无此问题。
+其余 client 均由 `model_factory` 统一管理（`update_config` 会 `reload_from_config()` 重建），心理活动专用 client 按配置指纹重建，无此问题。
 
 **验证：** 新增 `tests/unit/test_config_hot_reload.py`（指纹变化/复用、ModelRunner 重建、ContextSlicer 重建、base.yaml 热重载），相关 119 项测试通过。
 

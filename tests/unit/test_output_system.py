@@ -66,11 +66,14 @@ def test_keyboard_type(monkeypatch):
 
 
 def test_text_output_error(monkeypatch):
+    """底层抛错 → 转成 AppError；用 pytest.raises 而非 try/except 吞掉自己的断言。"""
+    import pytest
+    from infra.errors import AppError, ErrorCode
+
     def boom():
         raise RuntimeError("x")
+
     monkeypatch.setattr(os_api, "OutputSystem", boom)
-    try:
+    with pytest.raises(AppError) as exc:
         _run(os_api.text_output(text="x"))
-        assert False
-    except Exception:
-        pass
+    assert exc.value.code == ErrorCode.INTERNAL_ERROR

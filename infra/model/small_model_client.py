@@ -99,6 +99,9 @@ class SmallModelClient(BaseModelClient):
                 ]
             if msg.tool_call_id:
                 d["tool_call_id"] = msg.tool_call_id
+            if msg.reasoning_content:
+                # thinking 模型工具循环需要把推理回传；OpenRouter 也接受该字段别名
+                d["reasoning_content"] = msg.reasoning_content
             api_messages.append(d)
 
         if model != self._provider.model_name:
@@ -159,7 +162,12 @@ class SmallModelClient(BaseModelClient):
                 for tc in raw_tool_calls
             ]
         return ChatResponse(
-            message=ChatMessage(role="assistant", content=parsed.get("content"), tool_calls=tool_calls),
+            message=ChatMessage(
+                role="assistant",
+                content=parsed.get("content"),
+                tool_calls=tool_calls,
+                reasoning_content=parsed.get("reasoning_content"),
+            ),
             usage={"prompt_tokens": data.get("usage", {}).get("prompt_tokens", 0), "completion_tokens": data.get("usage", {}).get("completion_tokens", 0)},
         )
 

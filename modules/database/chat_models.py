@@ -52,6 +52,43 @@ class ChatMessage(Base):
     )
 
 
+class MemoryExtractState(Base):
+    """记忆提炼计数表 —— 按 owner_id 全局累计未总结的消息数。
+
+    新方案：不再按"每轮会话结束"提炼记忆，而是每个 owner 的消息累计到阈值
+    （MEMORY_EXTRACT_THRESHOLD，前端可配）才触发一次总结，且只总结该 owner 的消息。
+    水位线 last_message_id 表示"已总结到哪条"，避免重复总结老消息。
+    """
+    __tablename__ = "memory_extract_state"
+
+    owner_id = Column(String(200), primary_key=True)   # 如 "large::large_primary" / "expert::xxx"
+    pending_count = Column(Integer, default=0)          # 自上次总结以来累计的消息数
+    last_message_id = Column(String(100), default="")   # 水位线：已总结到的最后一条消息 id
+    last_counted_id = Column(String(100), default="")   # 去重：最近一次计数的消息 id（防钩子重入）
+    last_extract_time = Column(DateTime, default=None)
+    updated_at = Column(DateTime, default=_utcnow_default, onupdate=_utcnow_default)
+
+
+class SessionContextSummary(Base):
+    """会话上下文滚动摘要（跨轮复用，避免每次超窗都重读/重总结全量历史）
+
+    水位线 summarized_until_id / summarized_until_created_at 表示：
+    截至该消息（含）之前的对话已全部浓缩进 summary，下一轮只读取它之后的消息。
+    """
+    __tablename__ = "session_context_summaries"
+
+    id = Column(String(100), primary_key=True, default=lambda: f"scs_{uuid.uuid4().hex[:12]}")
+    session_id = Column(String(100), nullable=False, unique=True, index=True)
+    summary = Column(Text, nullable=False)
+    summarized_until_id = Column(String(100), default="", index=True)
+    summarized_until_created_at = Column(DateTime, nullable=True, index=True)
+    mode = Column(String(20), default="ratio")          # ratio / tokens
+    context_window = Column(Integer, default=0)
+    compress_ratio = Column(String(20), default="")
+    model_id = Column(String(100), default="")
+    updated_at = Column(DateTime, default=_utcnow_default, index=True)
+
+
 class BlackboardObservation(Base):
     """agent 黑板协作观察（落库追溯；内存保持 MAX_OBSERVATIONS 上限，旧的可查此表）"""
     __tablename__ = "blackboard_observations"

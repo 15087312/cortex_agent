@@ -260,6 +260,51 @@ textarea.input { resize: vertical; min-height: 60px; font-family: var(--font-mon
 .chat-skill-item.is-active { background: var(--info-bg); color: var(--info); font-weight: 550; }
 .chat-skill-empty { padding: 8px 10px; font-size: var(--text-xs); color: var(--text-muted); }
 
+/* 输入区下方快捷控制栏（工作区目录 + 对话框执行权限） */
+.chat-context-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; padding: 0 2px; }
+.chat-workspace-picker, .chat-perm-picker { position: relative; display: inline-flex; }
+.chat-context-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 24px; padding: 0 9px; max-width: 240px;
+    border-radius: 999px; border: 1px solid var(--border-light);
+    background: var(--bg-secondary); color: var(--text-muted);
+    font-size: 12px; font-family: var(--font); cursor: pointer;
+    transition: all var(--duration-fast) var(--ease-in-out);
+}
+.chat-context-chip:hover { background: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border); }
+.chat-context-chip:disabled { opacity: 0.6; cursor: wait; }
+.chat-context-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-context-chip.is-bound { background: var(--info-bg); color: var(--info); border-color: transparent; }
+.chat-context-chip.tone-safe { color: var(--info); }
+.chat-context-chip.tone-warn { color: var(--warning, #d97706); }
+.chat-context-chip.tone-danger { background: var(--error-bg, rgba(239, 68, 68, 0.12)); color: var(--error, #dc2626); border-color: transparent; }
+
+.chat-popover-menu {
+    position: absolute; bottom: calc(100% + 6px); left: 0; z-index: var(--z-dropdown);
+    min-width: 220px; max-width: 320px; max-height: 320px; overflow-y: auto;
+    padding: 4px; background: var(--bg-elevated); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-md);
+    animation: fadeIn var(--duration-fast) var(--ease-out);
+}
+.chat-popover-header { padding: 5px 10px 4px; font-size: 11px; color: var(--text-muted); font-weight: 500; border-bottom: 1px solid var(--border-light); margin-bottom: 3px; }
+.chat-popover-path {
+    padding: 6px 10px; font-size: 11px; color: var(--text-muted);
+    font-family: var(--font-mono, monospace); word-break: break-all;
+    border-bottom: 1px solid var(--border-light); margin-bottom: 3px;
+}
+.chat-popover-item {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    width: 100%; padding: 6px 10px; border: none; border-radius: var(--radius-sm);
+    background: transparent; color: var(--text-secondary);
+    font-family: var(--font); text-align: left; cursor: pointer;
+}
+.chat-popover-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+.chat-popover-item.is-active { background: var(--info-bg); color: var(--info); }
+.chat-popover-item.tone-danger .chat-popover-item-title { color: var(--error, #dc2626); }
+.chat-popover-item-title { font-size: var(--text-sm); font-weight: 500; line-height: 1.3; }
+.chat-popover-item-desc { font-size: 11px; color: var(--text-muted); line-height: 1.35; }
+.chat-popover-item.is-active .chat-popover-item-desc { color: var(--info); opacity: 0.85; }
+
 .chat-sessions-empty { text-align: center; padding: 20px; color: var(--text-muted); font-size: 12px; }
 
 /* ── Streaming ── */
@@ -712,6 +757,9 @@ textarea.input { resize: vertical; min-height: 60px; font-family: var(--font-mon
 .trace-status.tr-denied,
 .trace-status.tr-invalid { color: var(--danger); background: var(--danger-bg); }
 .trace-dur { flex-shrink: 0; color: var(--text-muted); font-size: 10px; }
+.trace-item.trace-toggle { cursor: pointer; user-select: none; }
+.trace-item.trace-toggle:hover { background: var(--bg-tertiary); }
+.trace-chevron { flex-shrink: 0; width: 10px; color: var(--text-muted); font-size: 10px; }
 .trace-preview { padding: 0 12px 4px 26px; color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trace-preview.is-error { color: var(--danger); }
 

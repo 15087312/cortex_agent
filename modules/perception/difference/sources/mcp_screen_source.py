@@ -22,7 +22,6 @@ import subprocess
 import sys
 import threading
 import time
-import weakref
 from queue import Empty, Queue
 from typing import Optional
 
@@ -31,6 +30,7 @@ from modules.perception.events.types import PerceptionEvent, PerceptionEventType
 from modules.perception.difference.sources.base import DifferenceSource
 from config.settings import settings
 from utils.logger import setup_logger
+from modules.perception.difference.sources._stderr_drain import StderrDrain
 
 logger = setup_logger("mcp_screen_source")
 
@@ -40,6 +40,11 @@ _CHANGE_THRESHOLD = 0.01         # 最小变化面积比例 (1%)
 _HIGH_CHANGE_THRESHOLD = 0.15    # 高变化阈值 (15%) 触发高强度差异
 _IDLE_RESET_INTERVAL = 30        # 连续无变化超过 N 秒后重置强度
 _PERCEPTION_EVENT_IDLE_INTERVAL = 2.0  # 事件发布最小间隔（秒），避免刷屏
+# MCP 工具调用超时。原 10s 小于最坏截图链路耗时（取帧+ping），会把"慢"误判成"无响应"。
+_RESPONSE_TIMEOUT = 20.0
+# 连续 N 次无响应即重启。stderr 排空已消除"管道写满假死"，存活进程连续 2 次
+# 无响应基本可判定为真卡死；阈值取 2 以保证恢复及时（原来取 4 曾拖到 64s）。
+_FORCE_RESTART_TIMEOUTS = 2
 
 
 class ScreenDiffSource(DifferenceSource):
@@ -47,10 +52,13 @@ class ScreenDiffSource(DifferenceSource):
 
     后台线程持续检测屏幕像素变化，将结果注入 DifferenceDetector。
 
-    活跃实例追踪（weakref）：测试/退出时统一 stop，避免后台线程遗留。
+    活跃实例追踪：测试/退出时统一 stop，避免后台线程/子进程遗留。
     """
 
-    _all_instances: "weakref.WeakSet[ScreenDiffSource]" = weakref.WeakSet()
+    # 必须用强引用：WeakSet 会在 source 对象被 GC 后丢失追踪，conftest 的
+    # autouse 清理就找不到它、无法 stop()，但它 spawn 的子进程仍存活 → 遗留幽灵进程。
+    # stop() 里会显式 discard，不会无限增长。
+    _all_instances: "set[ScreenDiffSource]" = set()
 
     @property
     def source_type(self) -> str:
@@ -72,6 +80,8 @@ class ScreenDiffSource(DifferenceSource):
         self._resp_queue: Queue = Queue()  # 跨平台：工作线程读 stdout 放入队列
         self._reader_thread: Optional[threading.Thread] = None
         self._reader_running = False
+        # stderr 排空：子进程 stderr=PIPE 若不读会写满 64KB → 阻塞 → "存活但无响应"
+        self._stderr_drain = StderrDrain(logger, "screen_diff_server")
 
         # 状态跟踪
         self._last_change_ratio = 0.0
@@ -202,6 +212,10 @@ class ScreenDiffSource(DifferenceSource):
                     name="mcp-screen-reader",
                 )
                 self._reader_thread.start()
+                # 排空 stderr，防管道写满死锁；同时让子进程埋点日志可见
+                drain = getattr(self, "_stderr_drain", None)
+                if drain:
+                    drain.start(self._proc)
 
                 # 发送 initialize 请求
                 init_req = {
@@ -254,6 +268,9 @@ class ScreenDiffSource(DifferenceSource):
         if self._reader_thread:
             self._reader_thread.join(timeout=3)
             self._reader_thread = None
+        drain = getattr(self, "_stderr_drain", None)
+        if drain:
+            drain.stop()
         # 清空响应队列
         while not self._resp_queue.empty():
             try:
@@ -286,19 +303,27 @@ class ScreenDiffSource(DifferenceSource):
         }
         t0 = time.time()
         self._send_request(req)
-        resp = self._read_response(timeout=10.0, expected_id=req_id)
+        resp = self._read_response(timeout=_RESPONSE_TIMEOUT, expected_id=req_id)
         elapsed = time.time() - t0
         if elapsed > 5:
             logger.debug(f"[{tool_name}] {elapsed:.1f}s (慢)")
         if resp is None:
-            # 连续超时达到阈值才强制重启：单次超时可能是慢但健康，
-            # 连续超时说明子进程已卡死（如截图/帧差处理死循环）——kill 后由 _run_loop 下轮 _ensure_process 拉起新进程
+            # 单次超时只记 warn（可能是偶发慢）；连续 2 次无响应即重启，保证恢复及时。
+            # stderr 已由 StderrDrain 持续排空，不会再出现"管道写满假死"。
             self._consecutive_timeouts += 1
-            if self._consecutive_timeouts >= 2:
-                logger.warning(f"[{tool_name}] 连续 {self._consecutive_timeouts} 次无响应 (超时 10s, 等待 {elapsed:.1f}s)，强制重启子进程")
+            if self._consecutive_timeouts >= _FORCE_RESTART_TIMEOUTS:
+                alive = self._proc is not None and self._proc.poll() is None
+                logger.error(
+                    f"[{tool_name}] 连续 {self._consecutive_timeouts} 次无响应 "
+                    f"(超时 {_RESPONSE_TIMEOUT:.0f}s, 等待 {elapsed:.1f}s, 进程{'存活' if alive else '已退出'})，"
+                    "强制重启子进程"
+                )
                 self._close_process()
             else:
-                logger.warning(f"[{tool_name}] 无响应 (超时 10s, 等待 {elapsed:.1f}s)")
+                logger.warning(
+                    f"[{tool_name}] 无响应 (超时 {_RESPONSE_TIMEOUT:.0f}s, 等待 {elapsed:.1f}s)，"
+                    "下轮重试"
+                )
             return None
         if resp and "result" in resp:
             content = resp["result"].get("content", [])

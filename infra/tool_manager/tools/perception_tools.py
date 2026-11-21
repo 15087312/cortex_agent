@@ -18,11 +18,13 @@ logger = setup_logger("perception_tools")
 
 @ToolRegistry.register(
     "transcribe_audio",
-    description="将音频文件转为文字。支持 WAV/MP3/FLAC/OGG/WebM 格式。使用 Whisper 本地模型识别。",
+    description="将音频文件转为文字。支持 WAV/MP3/FLAC/OGG/WebM。用本地 Whisper，可指定模型与大小上限。",
     params={
         "audio_base64": "音频文件的 base64 编码（与 file_path 二选一）",
         "file_path": "音频文件路径（与 audio_base64 二选一）",
         "language": "可选，语言代码（zh/en/ja 等，默认自动检测）",
+        "model": "可选，Whisper 模型名（默认 tiny；可选 base/small/medium 等）",
+        "max_bytes": "可选，音频大小上限（默认 50MB）",
     },
     risk_level="LOW",
     category="perception",
@@ -32,19 +34,29 @@ async def transcribe_audio(
     audio_base64: str = "",
     file_path: str = "",
     language: str = "",
+    model: str = "tiny",
+    max_bytes: int = 50 * 1024 * 1024,
 ) -> Dict[str, Any]:
     """语音转文字"""
     try:
         from infra.data_process.core.speech_recognizer import SpeechRecognizer
 
-        recognizer = SpeechRecognizer(model_name="tiny", language="auto")
+        recognizer = SpeechRecognizer(model_name=model or "tiny", language="auto")
         await recognizer.initialize()
 
         if file_path:
             if not os.path.exists(file_path):
                 return {"error": f"文件不存在: {file_path}"}
+            try:
+                size = os.path.getsize(file_path)
+            except Exception as e:
+                return {"error": f"读取音频大小失败: {e}"}
+            if size > max_bytes:
+                return {"error": f"音频过大: {size} bytes（上限 {max_bytes} bytes）"}
             result = await recognizer.recognize_file(file_path, language=language or None)
         elif audio_base64:
+            if len(audio_base64) > int(max_bytes * 4 / 3):
+                return {"error": f"base64 音频过大（上限 {max_bytes} bytes）"}
             audio_bytes = base64.b64decode(audio_base64)
             result = await recognizer.recognize(audio_bytes, language=language or None)
         else:
@@ -63,8 +75,9 @@ async def transcribe_audio(
 @ToolRegistry.register(
     "understand_screen",
     description=(
-        "截取当前屏幕并调用视觉模型（MLX-VLM）对屏幕内容进行智能理解。"
-        "返回结构化的屏幕理解：当前应用、主要文字内容、界面布局。"
+        "截取当前屏幕并调用视觉模型对屏幕内容进行智能理解。"
+        "视觉后端由 VISION_BACKEND 决定：本地 MLX-VLM / transformers，或云端视觉 API；"
+        "返回当前应用、主要文字内容、界面布局。"
     ),
     params={
         "focus": "可选，关注重点（如「关注错误信息」「关注表格数据」）",

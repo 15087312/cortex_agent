@@ -12,6 +12,13 @@ from infra.model.small_model_client import SmallModelClient
 DEFAULT_URL = "https://api.deepseek.com/v1/chat/completions"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 
+
+@pytest.fixture(autouse=True)
+def _isolate_provider_from_user_config(monkeypatch):
+    """文档 §27：测试不能读用户真实 provider 配置，否则本地 OpenRouter 设置会污染断言。"""
+    monkeypatch.setattr(settings, "SMALL_MODEL_PROVIDER", "")
+    monkeypatch.setattr(settings, "LARGE_MODEL_PROVIDER", "")
+
 OPENAI_OK = {"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
              "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
 
@@ -341,3 +348,30 @@ class TestHealthCheckAndClose:
         s = _attach(client)
         asyncio.run(client.close())
         assert s.closed is True
+
+
+class TestChatReasoningPreservation:
+    def test_chat_keeps_reasoning_content_from_response(self):
+        """OpenRouter/DeepSeek 的 reasoning_content 必须进入 ChatResponse，供工具循环回传。"""
+        client = _make_client()
+        _attach(client, responses=[_MockResponse(status=200, data={
+            "choices": [{"message": {
+                "role": "assistant", "content": "答案",
+                "reasoning_content": "内部推理",
+            }, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        })])
+        resp = asyncio.run(client.chat([ChatMessage(role="user", content="hi")]))
+        assert resp.message.content == "答案"
+        assert resp.message.reasoning_content == "内部推理"
+
+    def test_chat_serializes_reasoning_content_back(self):
+        client = _make_client()
+        session = _attach(client, responses=[_MockResponse(status=200, data=OPENAI_OK)])
+        asyncio.run(client.chat([
+            ChatMessage(role="assistant", content="答案",
+                        reasoning_content="上轮推理"),
+            ChatMessage(role="user", content="继续"),
+        ]))
+        api_messages = session.captured[0]["json"]["messages"]
+        assert api_messages[0]["reasoning_content"] == "上轮推理"

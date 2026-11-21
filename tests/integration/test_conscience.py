@@ -100,8 +100,6 @@ def test_get_causal_knowledge_finds_nodes_from_events(clean_state):
     assert knowledge.count("事实:") >= 1, f"应包含佐证事件: {knowledge}"
     assert "置信度" in knowledge, f"应包含置信度: {knowledge}"
 
-    # 验证 _last_analyzed_node_ids 已记录
-    assert len(cons._last_analyzed_node_ids) > 0
 
 
 def test_get_causal_knowledge_fallback_to_anchors(clean_state):
@@ -199,20 +197,6 @@ def test_get_causal_knowledge_deduplicates(clean_state):
     assert knowledge.count("事实:") >= 1
 
 
-def test_analyze_feedback_requires_model_client(clean_state):
-    """analyze_feedback 在没有 model_client 时不应崩溃"""
-    graph, store = clean_state
-
-    from modules.thinking.conscience import Conscience
-    cons = Conscience()
-    cons._last_analyzed_node_ids = ["some_node_id"]
-
-    # 不应抛异常
-    import asyncio
-    asyncio.run(cons.analyze_feedback("用户输入", "模型回复"))
-    # 如果没有 model_client，应该静默返回
-
-
 def test_extract_keywords(clean_state):
     """关键词提取功能正常"""
     from modules.thinking.conscience import Conscience
@@ -236,66 +220,3 @@ def test_add_to_dialog():
     assert any("助手: 在的" in x for x in buf)
 
 
-def test_analyze_feedback_no_nodes():
-    c = Conscience(model_client=None)
-    import asyncio
-    asyncio.run(c.analyze_feedback("hi", "hi"))  # 无节点直接返回
-
-
-def test_analyze_feedback_no_model_client(clean_state, monkeypatch):
-    """真实 reducer（无模型 client）：analyze_feedback 直接返回"""
-    graph, _ = clean_state
-    graph.save_node(CausalNode(label="概念A", keywords=["a"]))
-    c = Conscience(model_client=None)
-    c._last_analyzed_node_ids = [graph.find_nodes_by_label("概念A")[0].id]
-    from modules.memory.event_reducer import EventReducer
-    reducer = EventReducer(model_client=None)
-    import modules.memory.event_reducer as er_mod
-    monkeypatch.setattr(er_mod, "get_reducer", lambda: reducer)
-    import asyncio
-    asyncio.run(c.analyze_feedback("hi", "hi"))
-    assert c._last_analyzed_node_ids == []
-
-
-def test_analyze_feedback_adjusts_confidence(clean_state, monkeypatch):
-    """真实因果图：确认/反驳节点 → 置信度真实调整"""
-    graph, _ = clean_state
-    node = CausalNode(label="概念A", keywords=["a"])
-    graph.save_node(node)
-    nid = node.id
-    c = Conscience(model_client=None)
-    c._last_analyzed_node_ids = [nid]
-    from modules.memory.event_reducer import EventReducer
-
-    class MC:
-        """真实 LLM 接口实现（注入，返回确认 JSON）"""
-        async def generate(self, prompt, max_tokens=0, temperature=0, system_prompt=None):
-            return '{"confirmed": ["%s"], "contradicted": []}' % nid
-
-    reducer = EventReducer(model_client=MC())
-    import modules.memory.event_reducer as er_mod
-    monkeypatch.setattr(er_mod, "get_reducer", lambda: reducer)
-    import asyncio
-    asyncio.run(c.analyze_feedback("hi", "hi"))
-    assert graph.get_node(nid).confidence > node.confidence  # 置信度已上调
-
-
-def test_analyze_feedback_json_parse_fail(clean_state, monkeypatch):
-    """真实图 + LLM 返回非 JSON：容错返回"""
-    graph, _ = clean_state
-    node = CausalNode(label="概念A", keywords=["a"])
-    graph.save_node(node)
-    c = Conscience(model_client=None)
-    c._last_analyzed_node_ids = [node.id]
-    from modules.memory.event_reducer import EventReducer
-
-    class MC:
-        async def generate(self, prompt, max_tokens=0, temperature=0, system_prompt=None):
-            return "不是 JSON"
-
-    reducer = EventReducer(model_client=MC())
-    import modules.memory.event_reducer as er_mod
-    monkeypatch.setattr(er_mod, "get_reducer", lambda: reducer)
-    import asyncio
-    asyncio.run(c.analyze_feedback("hi", "hi"))
-    assert c._last_analyzed_node_ids == []

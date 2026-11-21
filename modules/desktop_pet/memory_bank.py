@@ -156,7 +156,80 @@ class PetMemoryBank:
             logger.debug(f"[PetMemoryBank] 因果上下文失败 (persona={pid}): {e}")
             return []
 
-    # ── 自动提炼（用户对话 → 事件 + 因果图） ──
+    # ── 自动提炼（按对话轮次阈值触发 → 事件 + 因果图） ──
+
+    def should_extract(self, pid: int) -> bool:
+        """该人设累计的未提炼对话轮次是否已达阈值（复用 MEMORY_EXTRACT_THRESHOLD）。"""
+        from modules.memory.threshold_extract import get_threshold
+        from modules.desktop_pet.store import PetStore
+        state = PetStore.get_instance().get_memory_extract_state(pid)
+        return state["pending_count"] >= get_threshold()
+
+    def schedule_batch_extract(self, pid: int, model_client=None) -> None:
+        """达阈值后调度一次批量提炼：取水位线后的全部对话一起总结，成功后推进水位线。
+
+        同一人设同时只跑一个提炼任务（复用 _pending 互斥）。
+        """
+        if model_client is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        pid = int(pid)
+        with self._state_lock:
+            if pid in self._pending:
+                return
+            self._pending.add(pid)
+        task = loop.create_task(self._batch_extract(pid, model_client))
+        self._tasks.add(task)
+
+        def _done(t: asyncio.Task):
+            self._tasks.discard(t)
+            with self._state_lock:
+                self._pending.discard(pid)
+
+        task.add_done_callback(_done)
+
+    async def _batch_extract(self, pid: int, model_client) -> None:
+        """读取未提炼对话 → 一次 reduce → 成功后清零计数并推进水位线。"""
+        from modules.desktop_pet.store import PetStore
+        store = PetStore.get_instance()
+        state = store.get_memory_extract_state(pid)
+        rows = store.get_history_after_id(pid, state["last_history_id"])
+        # 只取成对的 user/assistant 文本（跳过空内容），拼成对话
+        parts = []
+        for r in rows:
+            role = r.get("role", "")
+            content = str(r.get("content", "") or "")
+            if role in ("user", "assistant") and content.strip():
+                parts.append(f"{'用户' if role == 'user' else '桌宠'}：{content}")
+        if not parts:
+            return
+        conversation = "\n".join(parts)
+        last_id = rows[-1].get("id", 0) if rows else 0
+        try:
+            from modules.memory.event_reducer import EventReducer, get_memory_model_client
+            from config.settings import settings
+            reducer = EventReducer(
+                model_client=get_memory_model_client() or model_client,
+                store=self.store(pid),
+                graph=self.graph(pid),
+                max_tokens=settings.MEMORY_MODEL_MAX_TOKENS,
+            )
+            saved = await reducer.reduce(
+                session_id=f"pet:{pid}",
+                conversation_text=conversation,
+                owner_id=f"pet:{pid}",
+            )
+            if saved:
+                store.reset_memory_extract_count(pid, last_history_id=int(last_id or 0))
+                logger.info(
+                    f"[PetMemoryBank] 人设 {pid} 达阈值，批量提炼 {len(rows)} 轮对话 "
+                    f"→ {len(saved)} 条记忆"
+                )
+        except Exception as e:
+            logger.debug(f"[PetMemoryBank] 批量提炼失败 (persona={pid}): {e}")
 
     def schedule_extract(self, pid: int, user_text: str, assistant_text: str,
                          model_client=None) -> None:

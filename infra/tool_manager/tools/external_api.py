@@ -13,36 +13,24 @@ logger = setup_logger("external_api")
 
 
 def _is_private_ip(url: str) -> bool:
-    """检查 URL 是否指向私有/内部 IP（防 SSRF）"""
+    """检查 URL 是否指向私有/内部 IP（防 SSRF）。
+
+    与 web_fetch 共用同一套口径：不要直接用 ip.is_reserved（会把公网保留段
+    误判为内网），IPv6 也只认 ULA / link-local。
+    """
     try:
         from urllib.parse import urlparse
-        parsed = urlparse(url)
-        hostname = parsed.hostname
-        if not hostname:
-            return False
-
-        # 解析主机名
-        try:
-            ip = ipaddress.ip_address(hostname)
-        except ValueError:
-            # 是域名，解析为 IP
-            try:
-                addr = socket.getaddrinfo(hostname, None, socket.AF_INET)
-                if addr:
-                    ip = ipaddress.ip_address(addr[0][4][0])
-                else:
-                    return False
-            except (socket.gaierror, OSError):
-                return False
-
-        # 检查是否为私有/保留地址
-        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or str(ip) == "169.254.169.254"
+        from infra.tool_manager.tools.web_fetch import _is_private_ip as _check
+        hostname = urlparse(url).hostname or ""
+        if hostname:
+            return _check(hostname)
+        return False
     except Exception:
         return False
 
 
 # @link:block HTTP_Get_Emit = Emit
-@ToolRegistry.register("http_get", description="发送 HTTP GET 请求到指定 URL。用于调用 REST API 和获取网页数据。", params={
+@ToolRegistry.register("http_get", description="发送 HTTP GET（同步）。模型链路优先用异步非阻塞的 web_fetch；本工具保留给同步调用场景。", params={
     "url": "请求的 URL",
     "headers": "可选，请求头（JSON 格式字符串）",
     "timeout": "可选，超时秒数（默认30）",
@@ -67,7 +55,7 @@ def http_get(url: str, headers: Optional[str] = None, timeout: Optional[int] = 3
     except Exception as e: return {"error": str(e)}
 
 
-@ToolRegistry.register("http_post", description="发送 HTTP POST 请求到指定 URL。用于调用 REST API。", params={
+@ToolRegistry.register("http_post", description="发送 HTTP POST（同步）。模型链路优先用异步非阻塞的 web_fetch。", params={
     "url": "请求的 URL",
     "data": "可选，请求体数据",
     "headers": "可选，请求头（JSON 格式字符串）",
@@ -93,17 +81,55 @@ def http_post(url: str, data: Optional[str] = None, headers: Optional[str] = Non
     except Exception as e: return {"error": str(e)}
 
 
-@ToolRegistry.register("call_external_api", description="调用外部 API（需安全审批）。支持指定方法和格式。", params={
+@ToolRegistry.register("call_external_api", description=(
+    "调用外部 API（HIGH 风险，由外层安全门决定是否审批）。"
+    "真正按 method 发送 GET/POST/PUT/PATCH/DELETE，不会静默改成 POST。"
+), params={
     "url": "API 请求 URL",
-    "method": "可选，HTTP 方法（默认 GET）",
-    "data": "可选，请求体（JSON 格式字符串）",
+    "method": "可选，HTTP 方法（默认 GET）：GET/POST/PUT/PATCH/DELETE",
+    "data": "可选，请求体（字符串，通常为 JSON）",
     "headers": "可选，请求头（JSON 格式字符串）",
+    "timeout": "可选，超时秒数（默认 30）",
 }, risk_level="HIGH", category="admin")
-def call_external_api(url: str, method: str = "GET", data: Optional[str] = None, headers: Optional[str] = None) -> Dict[str, Any]:
-    """调用外部 API（带安全审批标记）"""
+def call_external_api(url: str, method: str = "GET", data: Optional[str] = None,
+                      headers: Optional[str] = None,
+                      timeout: Optional[int] = 30) -> Dict[str, Any]:
+    """调用外部 API — 按真实 method 发请求（修复 PUT/PATCH/DELETE 被改 POST）"""
+    if not url:
+        return {"error": "URL 不能为空"}
+    if _is_private_ip(url):
+        return {"error": "禁止访问内部/私有网络地址（SSRF 防护）"}
     method = method.upper().strip()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         return {"error": f"不支持的 HTTP 方法: {method}"}
-    if method == "GET":
-        return http_get(url, headers)
-    return http_post(url, data, headers)
+    try:
+        timeout = max(5, min(int(timeout or 30), 120))
+    except (TypeError, ValueError):
+        timeout = 30
+    parsed_headers: Dict[str, Any] = {}
+    if headers:
+        import json
+        try:
+            parsed_headers = json.loads(headers)
+        except json.JSONDecodeError:
+            return {"error": "headers 不是有效的 JSON"}
+
+    try:
+        import requests
+        resp = requests.request(
+            method=method, url=url, data=data,
+            headers=parsed_headers, timeout=timeout, allow_redirects=True,
+        )
+        content = resp.text[:100000]
+        return {
+            "success": resp.ok,
+            "status_code": resp.status_code,
+            "method": method,
+            "url": resp.url,
+            "content": content,
+            "content_type": resp.headers.get("content-type", ""),
+            "content_length": len(resp.text),
+            "truncated": len(resp.text) > 100000,
+        }
+    except Exception as e:
+        return {"error": f"{method} {url} 失败: {e}"}

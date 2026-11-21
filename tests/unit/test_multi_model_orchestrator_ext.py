@@ -72,8 +72,6 @@ async def test_process_full_flow(monkeypatch):
         "response": "原始回复", "thinking_history": [], "thinking_turns": 1,
         "probe_signals": [], "blackboard": None,
     })
-    orch._conscience_feedback = AsyncMock()
-    orch._maybe_evolve_values = AsyncMock()
     # 主动搭话重置
     ps = MagicMock()
     monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: ps)
@@ -115,8 +113,6 @@ async def test_process_auto_session_id(monkeypatch):
     })
     orch._output_reviewer = MagicMock()
     orch._output_reviewer.review = AsyncMock(return_value="r")
-    orch._conscience_feedback = AsyncMock()
-    orch._maybe_evolve_values = AsyncMock()
     result = await orch.process("hi")
     assert result["response"] == "r"
 
@@ -302,33 +298,6 @@ async def test_review_output_security_block():
 
 
 # ── 反馈 / 价值观演化 ──────────────────────────────────────────────────
-
-async def test_conscience_feedback(monkeypatch):
-    orch = _orch()
-    cons = MagicMock()
-    cons.analyze_feedback = AsyncMock()
-    monkeypatch.setattr("modules.thinking.conscience.get_conscience", lambda: cons)
-    await orch._conscience_feedback("u", "r")
-    cons.analyze_feedback.assert_awaited_once()
-
-
-async def test_conscience_feedback_error(monkeypatch):
-    orch = _orch()
-    def boom():
-        raise RuntimeError("no conscience")
-    monkeypatch.setattr("modules.thinking.conscience.get_conscience", boom)
-    await orch._conscience_feedback("u", "r")  # 不抛异常
-
-
-async def test_maybe_evolve_values_short_response():
-    orch = _orch()
-    await orch._maybe_evolve_values("u", "短")  # len < 20 → 直接返回
-
-
-async def test_maybe_evolve_values_no_risk():
-    orch = _orch()
-    await orch._maybe_evolve_values("普通问题", "这是一个正常长度的回复内容")  # 无风险词 → 返回
-
 
 # ── get_active_sessions ────────────────────────────────────────────────
 

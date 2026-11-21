@@ -1,4 +1,4 @@
-"""causal_graph 扩展测试：CRUD / 环路检测 / 邻域扩散 / 共现 / 合并"""
+"""causal_graph 扩展测试：CRUD / 环路检测 / 邻域扩散 / 共现 / 置信度日上限"""
 import pytest
 
 from modules.memory.causal_graph import (
@@ -311,39 +311,30 @@ def test_metrics(graph):
     assert "causal_graph_nodes_total" in prom
 
 
-# ── 节点合并 ───────────────────────────────────────────────────────────
+# ── 置信度增量日上限（防御长期膨胀） ───────────────────────────────────
 
-def test_merge_similar_nodes_label_contains(graph, store, monkeypatch):
-    a = CausalNode(label="性能优化")
-    b = CausalNode(label="性能优化方案")
-    graph.save_node(a)
-    graph.save_node(b)
-    graph.save_edge(CausalEdge(from_id=a.id, to_id=b.id, confidence=0.9))
-    store.save_event(MemoryEvent(fact="e", causal_node_ids=[a.id]))
-    monkeypatch.setattr(EventStore, "_instance", store)
-    count = graph.merge_similar_nodes()
-    assert count == 1
-    # 边已转移，被合并节点删除
-    assert graph.get_node(a.id) is None or graph.get_node(b.id) is None
-    assert graph.list_all_edges() == []
-
-
-def test_merge_similar_nodes_keyword_overlap(graph):
-    a = CausalNode(label="A", keywords=["缓存", "性能"])
-    b = CausalNode(label="B", keywords=["缓存", "性能", "延迟"])
-    graph.save_node(a)
-    graph.save_node(b)
-    # 重合率 2/3 = 0.67 < 0.9 → 不合并
-    assert graph.merge_similar_nodes(similarity_threshold=0.9) == 0
-    assert graph.merge_similar_nodes(similarity_threshold=0.6) == 1
+def test_boost_confidence_daily_cap(graph):
+    """正向 boost 每天累计不超过 cap，次日重置后可继续。"""
+    from datetime import date, timedelta
+    n = graph.save_node(CausalNode(label="X", confidence=0.5))
+    # cap=0.1，单次 delta=0.05 → 前两次生效，第三次被上限拦截
+    assert graph.boost_confidence(n, 0.05, daily_cap=0.1) == pytest.approx(0.55)
+    assert graph.boost_confidence(n, 0.05, daily_cap=0.1) == pytest.approx(0.6)
+    assert graph.boost_confidence(n, 0.05, daily_cap=0.1) == pytest.approx(0.6)  # 已到上限
+    assert graph.get_node(n).confidence_daily_count == pytest.approx(0.1)
+    # 模拟跨日：改 last_reset 为昨天，今天再 boost 生效
+    node = graph.get_node(n)
+    node.confidence_last_reset = (date.today() - timedelta(days=1)).isoformat()
+    graph.save_node(node)
+    assert graph.boost_confidence(n, 0.05, daily_cap=0.1) == pytest.approx(0.65)
 
 
-def test_merge_similar_nodes_no_merge(graph):
-    a = CausalNode(label="甲")
-    b = CausalNode(label="乙")
-    graph.save_node(a)
-    graph.save_node(b)
-    assert graph.merge_similar_nodes() == 0
+def test_boost_confidence_negative_unbounded(graph):
+    """负向调整（抑制）不受日上限约束。"""
+    n = graph.save_node(CausalNode(label="Y", confidence=0.8))
+    assert graph.boost_confidence(n, -0.1, daily_cap=0.1) == pytest.approx(0.7)
+    assert graph.boost_confidence(n, -0.1, daily_cap=0.1) == pytest.approx(0.6)  # 仍生效
+    assert graph.get_node(n).confidence_daily_count == 0  # 负向不消耗日额度
 
 
 def test_clear_all_and_close(graph):

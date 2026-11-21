@@ -49,12 +49,18 @@ def tools_search(
         if source and info.get("source", "") != source:
             continue
 
+        try:
+            params = list((info.get("params") or {}).keys())
+        except Exception:
+            params = []
         results.append({
             "name": name,
             "description": info.get("description", ""),
             "category": info.get("category", ""),
             "risk_level": info.get("risk_level", ""),
             "source": info.get("source", ""),
+            "params": params,
+            "core": bool(info.get("core", False)),
         })
 
     return {

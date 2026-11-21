@@ -1234,10 +1234,31 @@ def test_lifespan_memory_lib_apply_failure(life):
 
 def test_lifespan_embedding_load_failure(life):
     from api.main import app
+    life["settings"].EMBEDDING_PRELOAD_BLOCKING = True
     life["eng"]._load_model.return_value = False
     with pytest.raises(RuntimeError, match="Embedding 模型加载失败"):
         with TestClient(app):
             pass
+
+
+def test_lifespan_embedding_non_blocking_startup(life):
+    """默认 EMBEDDING_PRELOAD_BLOCKING=False 时后台异步预热，不阻塞启动"""
+    from api.main import app
+    life["settings"].EMBEDDING_PRELOAD_BLOCKING = False
+    life["eng"]._load_model.return_value = False
+    with TestClient(app) as c:
+        assert c.get("/").status_code == 200
+    assert life["mf"].ensure_ready.called
+
+
+def test_system_legal_notice_endpoint(life):
+    from api.main import app
+    with TestClient(app) as c:
+        r = c.get("/system/legal")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["success"] is True
+        assert "不提供任何人工智能" in body["data"]["content"]
 
 
 def test_lifespan_vision_timeout(life):
@@ -1419,6 +1440,7 @@ def test_lifespan_unwinds_in_reverse_start_order(life):
 
 def test_lifespan_startup_failure_unwinds_what_already_started(life):
     from api.main import app
+    life["settings"].EMBEDDING_PRELOAD_BLOCKING = True
     life["eng"]._load_model.return_value = False
     with pytest.raises(RuntimeError, match="Embedding 模型加载失败"):
         with TestClient(app):
@@ -1644,11 +1666,13 @@ def test_system_doctor_endpoint_never_raises(client, auth_key, reset_rate_limit,
 
 
 def test_system_endpoints_require_key_when_configured(client, auth_key, reset_rate_limit):
-    """回归：/system/* 无头 → 401（曾因此前端裸 fetch 在带 Key 部署拿到 401）"""
-    for path in ("/system/doctor", "/system/licenses"):
-        resp = client.get(path)
-        assert resp.status_code == 401, path
-        assert resp.json()["error"]["code"] == "UNAUTHORIZED"
+    """回归：/system/doctor 无头 → 401；/system/licenses 按设计是公开声明页。"""
+    resp = client.get("/system/doctor")
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "UNAUTHORIZED"
+
+    resp = client.get("/system/licenses")
+    assert resp.status_code == 200
 
 
 def test_system_licenses_serves_meipass_package_copy(client, auth_key, reset_rate_limit, monkeypatch, tmp_path):
@@ -1677,3 +1701,22 @@ def test_system_licenses_missing_returns_404(client, auth_key, reset_rate_limit,
     body = resp.json()
     assert body["success"] is False
     assert body["error"]["code"] == "LICENSES_NOT_FOUND"
+
+
+def test_auth_mental_model_config_requires_key(client, auth_key, reset_rate_limit):
+    """心理活动模型 API Key 属于敏感配置，和主模型 Key 一样不能走白名单。"""
+    resp = client.put("/config/MENTAL_MODEL_API_KEY", json={"value": "sk-mental"})
+    assert resp.status_code == 401
+
+
+def test_update_config_mental_model_success(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
+    """心理活动模型配置可写且立即应用到内存 settings（无需重启）。"""
+    from config.settings import Settings
+    _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
+    resp = client.put("/config/MENTAL_MODEL_NAME", json={"value": "dots/mental-test"})
+    assert resp.status_code == 200
+    assert fake_settings.MENTAL_MODEL_NAME == "dots/mental-test"
+
+    resp = client.put("/config/MENTAL_MODEL_MAX_TOKENS", json={"value": 2048})
+    assert resp.status_code == 200
+    assert fake_settings.MENTAL_MODEL_MAX_TOKENS == 2048

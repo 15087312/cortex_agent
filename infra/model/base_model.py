@@ -67,6 +67,7 @@ class ChatMessage:
     name: Optional[str] = None        # DashScope: tool role 时标识函数名
     tool_call_id: Optional[str] = None  # OpenAI: tool role 时关联 tool_call
     reasoning_content: Optional[str] = None  # thinking模式下的推理内容
+    is_context_summary: bool = False  # 内部标记：该 system 消息是滚动摘要（不参与再总结/不回传 API）
 
     def to_dict(self) -> dict:
         d: dict = {
@@ -78,6 +79,8 @@ class ChatMessage:
         }
         if self.tool_calls:
             d["tool_calls"] = [tc.to_dict() for tc in self.tool_calls]
+        if self.is_context_summary:
+            d["is_context_summary"] = True
         return d
 
     @classmethod
@@ -91,6 +94,7 @@ class ChatMessage:
             name=d.get("name"),
             tool_call_id=d.get("tool_call_id"),
             reasoning_content=d.get("reasoning_content"),
+            is_context_summary=bool(d.get("is_context_summary", False)),
             tool_calls=tool_calls,
         )
 

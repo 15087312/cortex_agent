@@ -357,6 +357,53 @@ describe('useChatStore', () => {
     vi.restoreAllMocks()
   })
 
+  it('loadOlderHistory 用最旧行的 id 做游标向前翻页', async () => {
+    const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    session.sessions = [{ session_id: 's2', title: '长会话' }]
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      role: 'user', content: 'm' + i, id: 'id' + i, created_at: '2026-11-01T00:00:00Z',
+    }))
+    const older = Array.from({ length: 100 }, (_, i) => ({
+      role: 'user', content: 'old' + i, id: 'old' + i, created_at: '2026-10-01T00:00:00Z',
+    }))
+    const spy = vi.spyOn(endpoints, 'sessionMessages')
+      .mockResolvedValueOnce({ data: page })
+      .mockResolvedValueOnce({ data: older })
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    await chat.switchToSession('s2')
+    expect(chat.messages).toHaveLength(100)
+    expect(chat.hasMoreHistory).toBe(true)
+
+    const added = await chat.loadOlderHistory()
+    expect(added).toBe(100)
+    expect(spy.mock.calls[1]).toEqual(['s2', 100, 'id0'])
+    expect(chat.messages).toHaveLength(200)
+    expect(chat.messages[0].content).toBe('old0')
+    vi.restoreAllMocks()
+  })
+
+  it('loadOlderHistory 到最早一页后标记耗尽并停止请求', async () => {
+    const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    session.sessions = [{ session_id: 's2', title: '边界会话' }]
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      role: 'user', content: 'm' + i, id: 'id' + i,
+    }))
+    const spy = vi.spyOn(endpoints, 'sessionMessages')
+      .mockResolvedValueOnce({ data: page })
+      .mockResolvedValueOnce({ data: [] })
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    await chat.switchToSession('s2')
+    expect(await chat.loadOlderHistory()).toBe(0)
+    expect(chat.hasMoreHistory).toBe(false)
+    expect(await chat.loadOlderHistory()).toBe(0)
+    expect(spy).toHaveBeenCalledTimes(2)   // 首屏 + 唯一一次翻页
+    vi.restoreAllMocks()
+  })
+
   it('switchToSession 消息为空时回退 management dialog', async () => {
     const chat = useChatStore()
     const session = useSessionStore()
@@ -1190,4 +1237,41 @@ describe('可应答请求', () => {
     expect(chat.pendingRequests).toEqual([])
     expect(chat.messages).toHaveLength(0)
   })
+})
+
+
+it('历史 assistant 无 identity_name 时用同轮大模型思考身份回填', async () => {
+  const chat = useChatStore()
+  const session = useSessionStore()
+  session.sessionId = 's1'
+  session.sessions = [{ session_id: 's3', title: '人设历史' }]
+  vi.spyOn(endpoints, 'sessionMessages').mockResolvedValue({ data: [
+    { role: 'user', content: '问', id: 'u1' },
+    {
+      role: 'thought', content: '思考', tier: 'large', id: 't1',
+      metadata: { identity_name: '无道德逆向专家', entry_type: 'thought' },
+    },
+    { role: 'assistant', content: '答', id: 'a1', tier: 'large' },
+  ] })
+  vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+  await chat.switchToSession('s3')
+  const answer = chat.messages.find((m) => m.role === 'assistant')
+  expect(answer.identity_name).toBe('无道德逆向专家')
+  vi.restoreAllMocks()
+})
+
+
+it('addMentalStep / markTurnDone 写入运行轨迹且去重', () => {
+  setActivePinia(createPinia())
+  const chat = useChatStore()
+  chat.trajectory.length = 0
+  chat.addMentalStep({ content: '   ' })
+  expect(chat.trajectory).toHaveLength(0)
+  chat.addMentalStep({ content: '（内心独白内容）' })
+  expect(chat.trajectory).toHaveLength(1)
+  expect(chat.trajectory[0]).toMatchObject({ kind: 'thinking', title: '（内心独白内容）' })
+  chat.markTurnDone()
+  expect(chat.trajectory[1]).toMatchObject({ kind: 'done', title: '已完成' })
+  chat.markTurnDone()
+  expect(chat.trajectory).toHaveLength(2)
 })

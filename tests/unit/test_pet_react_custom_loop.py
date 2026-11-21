@@ -376,8 +376,10 @@ def test_native_tools_builds_full_openai_schema(monkeypatch):
     }
     monkeypatch.setattr(tm_mod, "ToolManager", lambda: fake)
     tools = CustomLoop._native_tools()
-    assert len(tools) == 1
-    t = tools[0]
+    by_name = {item["function"]["name"]: item for item in tools}
+    assert "calc" in by_name
+    assert "sleep" in by_name
+    t = by_name["calc"]
     assert t["type"] == "function"
     assert t["function"]["name"] == "calc"
     assert t["function"]["description"].startswith("计算器")
@@ -1017,3 +1019,59 @@ def test_build_react_loop_falls_back_when_init_raises():
 
     register_loop(_Broken)
     assert isinstance(build_react_loop("test_broken_loop_xyz"), DirectLoop)
+
+
+async def test_pet_sleep_tool_adds_extra_sleep_on_top_of_base_interval(monkeypatch):
+    """桌宠调用 sleep 工具可在用户设定的基础 min_think_interval 之上叠加额外睡眠秒数，并在下一轮消费后清零"""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    loop = CustomLoop()
+    obs = await loop._run_tool(MagicMock(), "sleep", {"seconds": 25, "reason": "用户正在写代码"})
+    assert "额外休眠 25 秒" in obs
+    assert loop._extra_sleep == 25.0
+
+    # 边界保护：超上限封顶，负数归零，缺参提示
+    missing_obs = await loop._run_tool(MagicMock(), "sleep", {})
+    assert "需要参数：seconds" in missing_obs
+    bad_obs = await loop._run_tool(MagicMock(), "sleep", {"seconds": "abc"})
+    assert "必须是数字" in bad_obs
+
+    # 验证 run() 中等待时长 = min_think_interval + extra_sleep，且消费一次后复位
+    loop2 = CustomLoop()
+    slept = []
+
+    async def fake_sleep(sec):
+        slept.append(sec)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(CustomLoop, "_native_tools", classmethod(lambda cls: []))
+    monkeypatch.setattr(CustomLoop, "_tool_listing", classmethod(lambda cls: ""))
+
+    engine = MagicMock()
+    engine.config = {
+        "min_think_interval": 10.0,
+        "idle_backoff_max": 1,
+        "tools_enabled": True,
+        "max_loop_rounds": 3,
+        "max_output_tokens": 128,
+    }
+    engine.build_context = AsyncMock(return_value="")
+    engine.build_messages = MagicMock(return_value=[])
+
+    # 第1轮调用 sleep(15) 并回复；第2轮应等待 10 + 15 ≈ 25s；第3轮应仅等待 10s
+    calls = {"n": 0}
+    async def fake_react_cycle(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await loop2._run_tool(engine, "sleep", {"seconds": 15})
+            return "我去歇一会儿"
+        if calls["n"] == 2:
+            return "回来看看你"
+        return "继续陪着你"
+
+    monkeypatch.setattr(loop2, "_react_cycle", fake_react_cycle)
+    await loop2.run(engine, "")
+    assert len(slept) == 2
+    assert 24.0 <= slept[0] <= 25.5   # 基础 10s + 自主额外 15s
+    assert 9.0 <= slept[1] <= 10.5    # 额外休眠已清零，仅基础 10s

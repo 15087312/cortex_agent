@@ -22,7 +22,9 @@ SOCKET_PATH = os.environ.get(
     "CORTEX_SCREEN_CAPTURE_SOCKET",
     "/tmp/cortex_screen_capture.sock",
 )
-DEFAULT_TIMEOUT = 8.0  # 单次请求超时（秒）。daemon 截图约 1s + 并发排队，需大于单帧耗时
+# 单次请求超时（秒）。daemon 正常截图约 1s；压到 4s 让取帧快速失败，
+# 避免把 MCP 子进程的调用链拖到父进程超时阈值（原来 8s + ping 1s 已逼近 10s）。
+DEFAULT_TIMEOUT = 4.0
 _DAEMON_START_LOCK = threading.Lock()
 
 

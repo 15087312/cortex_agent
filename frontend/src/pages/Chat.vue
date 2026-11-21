@@ -80,6 +80,8 @@ const visibleMessages = computed(() =>
 )
 const msgOffset = computed(() => chat.messages.length - visibleMessages.value.length)
 const hasMoreMessages = computed(() => chat.messages.length > visibleMessages.value.length)
+// 本地还没渲染完 → 先扩大渲染窗口；本地已到底 → 再从服务端取一页更早历史
+const canLoadOlder = computed(() => hasMoreMessages.value || chat.hasMoreHistory)
 
 // 正在等待 AI 回复：最后一条消息是 user（或消息为空）→ 在用户消息下方显示“正在思考”
 // 已经开始流式输出正文时不显示（避免“思考中”与正在写的答案同时出现）
@@ -89,16 +91,26 @@ const showThinkingWaiting = computed(() =>
   (chat.messages.length === 0 || chat.messages[chat.messages.length - 1].role === 'user')
 )
 
-function loadMoreMessages() {
+async function loadMoreMessages() {
   if (loadingOlder.value) return
   loadingOlder.value = true
   const el = messagesWrap.value
   const prevHeight = el ? el.scrollHeight : 0
-  renderLimit.value += RENDER_STEP
-  nextTick(() => {
-    if (el) el.scrollTop = el.scrollHeight - prevHeight
+  const prevTop = el ? el.scrollTop : 0
+  try {
+    if (hasMoreMessages.value) {
+      renderLimit.value += RENDER_STEP
+    } else if (chat.hasMoreHistory) {
+      // 本地已全部渲染但服务端还有更早的页：取回后按新增条数扩大渲染窗口
+      const added = await chat.loadOlderHistory()
+      if (added > 0) renderLimit.value += added
+    }
+  } finally {
+    await nextTick()
+    // 内容插在顶部：保持用户当前看到的位置不跳
+    if (el) el.scrollTop = Math.max(0, prevTop + (el.scrollHeight - prevHeight))
     loadingOlder.value = false
-  })
+  }
 }
 
 // ── 滚动状态：底部悬浮按钮 + 上滑到顶部附近自动加载更早消息（分批渲染，不一次性全量） ──
@@ -112,7 +124,7 @@ function onMessagesScroll() {
   if (!el) return
   const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight
   isNearBottom.value = distBottom < NEAR_BOTTOM_PX
-  if (el.scrollTop < LOAD_MORE_TOP_PX && hasMoreMessages.value && !loadingOlder.value) {
+  if (el.scrollTop < LOAD_MORE_TOP_PX && canLoadOlder.value && !loadingOlder.value) {
     loadMoreMessages()
   }
 }
@@ -657,8 +669,8 @@ function handleAnswerIntent(requestId, answer) {
           </div>
         </div>
 
-        <div class="chat-load-more" v-if="hasMoreMessages" @click="loadMoreMessages">
-          {{ loadingOlder ? $t('common.loading') : $t('chat.loadEarlier', { count: chat.messages.length - visibleMessages.length }) }}
+        <div class="chat-load-more" v-if="canLoadOlder" @click="loadMoreMessages">
+          {{ loadingOlder ? $t('common.loading') : (hasMoreMessages ? $t('chat.loadEarlier', { count: chat.messages.length - visibleMessages.length }) : $t('chat.loadEarlierMore')) }}
         </div>
 
         <template v-for="(item, i) in visibleMessages" :key="item._id">

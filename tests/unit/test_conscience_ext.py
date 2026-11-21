@@ -137,7 +137,6 @@ def test_get_causal_knowledge_from_events(monkeypatch, tmp_path):
     c._get_node_ids_from_events = MagicMock(return_value=[node.id])
     out = c._get_causal_knowledge("性能问题")
     assert "性能" in out
-    assert node.id in c._last_analyzed_node_ids
 
 
 def test_get_causal_knowledge_fallback_to_anchors(monkeypatch, tmp_path):
@@ -301,79 +300,6 @@ async def test_think_values_file_missing(monkeypatch, tmp_path):
     await c.think("q")
     prompt = c._model_client.generate.call_args.args[0]
     assert "诚实、负责、安全、有益" in prompt
-
-
-# ── analyze_feedback ───────────────────────────────────────────────────
-
-async def test_analyze_feedback_no_nodes():
-    c = Conscience()
-    await c.analyze_feedback("q", "r")  # 无节点 → 直接返回
-
-
-async def test_analyze_feedback_adjusts_confidence(monkeypatch, tmp_path):
-    from modules.memory.causal_graph import CausalGraph, CausalNode
-    from modules.memory.event_reducer import EventReducer
-    import modules.memory.event_reducer as er_mod
-
-    graph = CausalGraph(db_path=str(tmp_path / "cg6.db"))
-    node = CausalNode(label="原因", confidence=0.5)
-    graph.save_node(node)
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: graph))
-
-    reducer = EventReducer(model_client=_client('{"confirmed": ["%s"], "contradicted": []}' % node.id))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-
-    c = Conscience()
-    c._last_analyzed_node_ids = [node.id]
-    await c.analyze_feedback("q", "r")
-    assert graph.get_node(node.id).confidence > 0.5
-    assert c._last_analyzed_node_ids == []
-
-
-async def test_analyze_feedback_contradicted(monkeypatch, tmp_path):
-    from modules.memory.causal_graph import CausalGraph, CausalNode
-    from modules.memory.event_reducer import EventReducer
-    import modules.memory.event_reducer as er_mod
-
-    graph = CausalGraph(db_path=str(tmp_path / "cg7.db"))
-    node = CausalNode(label="原因", confidence=0.8)
-    graph.save_node(node)
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: graph))
-    reducer = EventReducer(model_client=_client('{"confirmed": [], "contradicted": ["%s"]}' % node.id))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [node.id]
-    await c.analyze_feedback("q", "r")
-    assert graph.get_node(node.id).confidence < 0.8
-
-
-async def test_analyze_feedback_no_model_client(monkeypatch, tmp_path):
-    from modules.memory.causal_graph import CausalGraph
-    from modules.memory.event_reducer import EventReducer
-    import modules.memory.event_reducer as er_mod
-    graph = CausalGraph(db_path=str(tmp_path / "cg8.db"))
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: graph))
-    reducer = EventReducer(model_client=None)
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = ["n1"]
-    await c.analyze_feedback("q", "r")  # 无 client → 直接返回
-
-
-async def test_analyze_feedback_bad_json(monkeypatch, tmp_path):
-    from modules.memory.causal_graph import CausalGraph, CausalNode
-    from modules.memory.event_reducer import EventReducer
-    import modules.memory.event_reducer as er_mod
-    graph = CausalGraph(db_path=str(tmp_path / "cg9.db"))
-    node = CausalNode(label="L")
-    graph.save_node(node)
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: graph))
-    reducer = EventReducer(model_client=_client("不是json"))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [node.id]
-    await c.analyze_feedback("q", "r")  # 解析失败不抛异常
-    assert c._last_analyzed_node_ids == []
 
 
 def test_get_conscience_singleton(monkeypatch):

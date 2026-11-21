@@ -1,4 +1,5 @@
 """multi_model_orchestrator 纯方法测试（此前 14% 覆盖）"""
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -148,22 +149,6 @@ def test_review_output_no_block():
     import asyncio
     out = asyncio.run(o._review_output("结果文本", "y", blackboard=None))
     assert isinstance(out, str) and out
-
-
-def test_conscience_feedback_real():
-    """真实 conscience：无分析节点时 analyze_feedback 早退（不崩）"""
-    from modules.thinking.multi_model_orchestrator import MultiModelOrchestrator
-    o = MultiModelOrchestrator()
-    import asyncio
-    asyncio.run(o._conscience_feedback("u", "r"))
-
-
-def test_maybe_evolve_values_short_response():
-    """响应过短 → 不触发价值观演化（不崩）"""
-    from modules.thinking.multi_model_orchestrator import MultiModelOrchestrator
-    o = MultiModelOrchestrator()
-    import asyncio
-    asyncio.run(o._maybe_evolve_values("hi", "短"))
 
 
 def test_process_security_blocked(monkeypatch):

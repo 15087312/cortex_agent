@@ -31,6 +31,8 @@ SAFETY_ONLY = {
     "test_leak_pet_loop.py",           # 桌宠持续循环空拍退避有界
     "test_leak_frontend_proxy.py",     # SSE 代理每请求线程/上游连接有界
     "test_leak_viz_events.py",         # 事件表/投影/待办表有界
+    "test_leak_connection_manager.py", # SSE 订阅表/异步任务有界
+    "test_leak_session_repo.py",       # 真实 SQLite 会话仓储反复读写有界
 }
 ENV_DELIBERATE = {"LEAK_INTERVAL": "1", "LEAK_RATE_THRESHOLD": "50"}
 ENV_SAFETY = {"LEAK_INTERVAL": "1", "LEAK_RATE_THRESHOLD": "500"}
@@ -59,7 +61,11 @@ def run_single(test_file: str) -> str:
         "-q", "-p", "no:cacheprovider", "-m", "leak", "-s",
     ]
     r = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
-    return r.stdout + r.stderr
+    out = r.stdout + r.stderr
+    if r.returncode != 0:
+        # 不能把「测试自身断言失败」当绿灯：原实现只看告警字符串，假绿灯。
+        out = f"[TEST_FAILED exit={r.returncode}]\n" + out
+    return out
 
 
 def main() -> int:
@@ -74,6 +80,12 @@ def main() -> int:
         is_safety = name in SAFETY_ONLY
         try:
             out = run_single(f)
+            if "[TEST_FAILED" in out:
+                ok = False
+                mark = "❌"
+                print(f"{mark} {name}: 测试自身失败（不是泄漏检测结果）")
+                results.append((name, ok))
+                continue
             detected = ALERT_MARK in out
             if is_safety:
                 ok = not detected

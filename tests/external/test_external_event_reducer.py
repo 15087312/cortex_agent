@@ -39,7 +39,7 @@ def reducer(tmp_path, monkeypatch):
     return r
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="无大模型 API key")
+@pytest.mark.usefixtures("require_api_key")
 async def test_reduce_real_llm(reducer):
     """真实 LLM：长对话提炼为记忆事件并落库"""
     long_text = ("用户讨论了项目延期的主要原因和应对方案。" * 6)

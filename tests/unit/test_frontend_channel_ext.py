@@ -114,9 +114,16 @@ async def test_persist_message_chatonly(env, monkeypatch):
     repo = MagicMock()
     repo.save_message = MagicMock(return_value="db-mid")
     monkeypatch.setattr("modules.database.session_repo.get_session_repo", lambda: repo)
+    # 控制身份解析，避免测试依赖本机配置；验证身份名随消息落库（切人设后历史保持原样）
+    monkeypatch.setattr(fc._api_stream, "_resolve_active_identity_name", lambda: "当前人设")
     msg_id = await fc._persist_message("chatonly-1", "assistant", "落库")
     assert msg_id == "db-mid"
     repo.save_message.assert_called_once()
+    assert repo.save_message.call_args.kwargs["metadata"] == {"identity_name": "当前人设"}
+    # user 消息不应带身份名
+    repo.save_message.reset_mock()
+    await fc._persist_message("chatonly-1", "user", "提问")
+    assert "metadata" not in repo.save_message.call_args.kwargs
 
 
 async def test_persist_message_exception(env, monkeypatch):

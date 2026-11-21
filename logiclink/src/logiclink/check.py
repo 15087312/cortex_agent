@@ -761,12 +761,6 @@ def _check_evidence(blocks, resolve, cfg: Config, facts_for, py_texts, strict: b
     return diags
 
 
-def _match(actual: str, rule: str) -> bool:
-    from .evidence import call_matches
-
-    return call_matches(actual, rule)
-
-
 # ---------------------------------------------------------------- E007-E012
 
 def _check_atom_constraints(blocks, resolve, cfg: Config, facts_for) -> list[Diagnostic]:

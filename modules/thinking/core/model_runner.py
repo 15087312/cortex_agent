@@ -102,6 +102,19 @@ class ModelRunner:
         # 断点续思考：保存工具循环累积的 messages 快照；超时后从断点继续而非从头重试
         self._resume_context: Optional[list] = None
         self._resume_requested = False
+        # 滚动摘要：_load_structured_history 读取到的已持久化摘要文本 + 水位线
+        self._loaded_context_summary: str = ""
+        self._loaded_context_summary_until_id: str = ""
+        self._loaded_context_summary_until_created_at: str = ""
+
+        # 流式内容 → MessageBus 广播的节流/聚合状态。
+        # 过去每个换行/100 字符就广播一次，专家多行输出时 1 秒能刷 20+ 条广播日志。
+        # 现在按时间窗聚合：窗口内只合并成一条，尾部由一次性定时器补发，不丢内容。
+        self._stream_bc_interval = 0.5          # 广播最小间隔（秒）
+        self._stream_bc_parts: list = []        # 窗口内累积的增量
+        self._stream_bc_turn: int = -1          # 当前轮次（换轮清空缓冲）
+        self._stream_bc_last_ts: float = 0.0    # 上次实际广播时间
+        self._stream_bc_timer = None            # 尾部补发的一次性定时器
 
         # 委托链身份：本 runner 对应的委托节点（probe_id）与根任务
         self._delegation_id: str = ""
@@ -621,7 +634,57 @@ class ModelRunner:
         await self._notify_thinking_complete()
 
     def _emit_streaming_content(self, delta: str, turn: int):
-        """将流式生成的增量内容推送到 TUI（通过 MessageBus）"""
+        """将流式生成的增量内容推送到 TUI（通过 MessageBus）。
+
+        节流/聚合：窗口内（默认 0.5s）的增量先累积，达到间隔才合并成一条广播；
+        尾部不足一个窗口的内容由一次性定时器在静默后补发，保证不丢字。
+        这样专家多行输出从"每换行一条"降到"每 0.5s 一条"，消除广播日志刷屏。
+        """
+        if not delta:
+            return
+        # 兼容 __new__ 构造的测试桩（未走 __init__）：惰性初始化节流状态
+        if not hasattr(self, "_stream_bc_turn"):
+            self._stream_bc_interval = 0.5
+            self._stream_bc_parts = []
+            self._stream_bc_turn = -1
+            self._stream_bc_last_ts = 0.0
+            self._stream_bc_timer = None
+        now = time.time()
+        # 换轮：先把上一轮残留补发掉，再重置缓冲
+        if turn != self._stream_bc_turn:
+            self._flush_streaming_broadcast()
+            self._stream_bc_turn = turn
+        self._stream_bc_parts.append(delta)
+        elapsed = now - self._stream_bc_last_ts
+        if elapsed >= self._stream_bc_interval:
+            # 达到间隔：立即合并广播一次
+            self._flush_streaming_broadcast()
+        else:
+            # 未到间隔：安排一次性定时器，在窗口末尾补发（多次调用只保留一个定时器）
+            if self._stream_bc_timer is None:
+                delay = max(0.01, self._stream_bc_interval - elapsed)
+                try:
+                    loop = asyncio.get_running_loop()
+                    self._stream_bc_timer = loop.call_later(delay, self._flush_streaming_broadcast)
+                except RuntimeError:
+                    # 不在事件循环线程（如同步测试桩）：直接补发，避免内容滞留
+                    self._flush_streaming_broadcast()
+
+    def _flush_streaming_broadcast(self):
+        """把窗口内累积的流式增量合并成一条 MessageBus 广播并清空缓冲。"""
+        if not hasattr(self, "_stream_bc_turn"):
+            return
+        if self._stream_bc_timer is not None:
+            try:
+                self._stream_bc_timer.cancel()
+            except Exception:
+                pass
+            self._stream_bc_timer = None
+        if not self._stream_bc_parts:
+            return
+        aggregated = "".join(self._stream_bc_parts)
+        self._stream_bc_parts = []
+        self._stream_bc_last_ts = time.time()
         try:
             from modules.thinking.communication.message_bus import (
                 Message, MessageType, get_message_bus,
@@ -631,14 +694,14 @@ class ModelRunner:
                 sender=self.model_id,
                 recipient="broadcast",
                 content={
-                    "content": delta,
+                    "content": aggregated,
                     "entry_type": "streaming_delta",
                     "model_id": self.model_id,
                     "tier": self.tier,
-                    "round": turn,
+                    "round": self._stream_bc_turn,
                 },
                 metadata={
-                    "dialog_id": f"stream_{self.model_id}_{turn}",
+                    "dialog_id": f"stream_{self.model_id}_{self._stream_bc_turn}",
                     "tier": self.tier,
                     "streaming": True,
                     "session_id": self.session_id,
@@ -650,7 +713,7 @@ class ModelRunner:
                     loop = asyncio.get_running_loop()
                     loop.create_task(bus.broadcast(msg))
                 except RuntimeError as _swallowed_err:
-                    logger.debug(f"[_emit_streaming_content] ignored RuntimeError: {_swallowed_err}")
+                    logger.debug(f"[_flush_streaming_broadcast] ignored RuntimeError: {_swallowed_err}")
         except Exception as e:
             logger.debug(f"[ModelRunner] 流式推送失败 (非致命): {e}")
 
@@ -823,18 +886,8 @@ class ModelRunner:
                         f"[ModelRunner] {self.model_id} 写入观察: {observation_id}"
                     )
 
-            # ── 专家/主管：异步触发记忆提取 ──
-            if self.tier in ("supervisor", "expert"):
-                try:
-                    from modules.thinking.api_stream import _post_task_extraction_helper
-                    await _post_task_extraction_helper(
-                        session_id=self.session_id,
-                        user_input=self._task_description,
-                        final_response=final_thought,
-                        owner_id=f"{self.tier}::{self.model_id}",
-                    )
-                except Exception as e:
-                    logger.debug(f"[ModelRunner] 专家记忆提取失败: {e}")
+            # 记忆提取已改为按 owner 消息数阈值触发（见 api_stream.maybe_extract_memory），
+            # 由 _append_message 落库时累加计数，不再在子 runner 结束时逐次触发。
         except Exception as e:
             logger.debug(f"[ModelRunner] 最终响应写入失败: {e}")
 
@@ -1464,17 +1517,57 @@ class ModelRunner:
         """读取当前会话的真实多轮历史，构造 OpenAI messages 结构。
 
         - DB 为唯一真源，过滤 thought/process/mental；
-        - 先完整读取，超阈值由 _maybe_summarize_context 摘要（失败才 budget_trim 兜底）；
+        - 滚动摘要（ratio/tokens 阈值模式）存在时只读取水位线之后的新消息，
+          已浓缩的历史不再重复读入；摘要文本由 _loaded_context_summary 交给上层注入；
+        - 超阈值由 _maybe_summarize_context 摘要（失败才 budget_trim 兜底）；
         - 剔除本轮 user（本轮问题由 _build_prompt 的【当前任务】承载）。
         """
+        # 每次加载都重置，避免上一次加载的摘要残留到别的会话/模式
+        self._loaded_context_summary = ""
+        self._loaded_context_summary_until_id = ""
+        self._loaded_context_summary_until_created_at = ""
         if not self.session_id:
             return []
         try:
             from infra.model.base_model import ChatMessage
-            from modules.thinking.context.dialog_memory import load_dialog_from_db
-            # 先加载完整历史；超阈值时由 _maybe_summarize_context 做真正的摘要压缩，
-            # 只有摘要失败才退回 budget_trim（见 _trim_messages_to_budget）。
-            rows = load_dialog_from_db(self.session_id)
+            from modules.thinking.context.dialog_memory import (
+                context_config, load_dialog_from_db,
+            )
+
+            cfg = context_config()
+            after_created_at = None
+            after_id = ""
+            # 只有阈值口径（ratio/tokens）才复用滚动摘要；条数口径不走摘要，
+            # 否则切到 messages 模式会误跳过被摘要过的消息。
+            if cfg.get("mode") in ("ratio", "tokens"):
+                try:
+                    from modules.database.session_repo import get_session_repo
+                    state = get_session_repo().get_context_summary(self.session_id)
+                except Exception as _e:
+                    logger.debug(f"[ModelRunner] 读取滚动摘要失败 (非致命): {_e}")
+                    state = None
+                if state and str(state.get("summary") or "").strip():
+                    # 没有水位线的历史摘要不可信：退回全量，避免漏读
+                    if state.get("summarized_until_created_at") or state.get("summarized_until_id"):
+                        self._loaded_context_summary = str(state.get("summary") or "")
+                        self._loaded_context_summary_until_id = str(
+                            state.get("summarized_until_id") or ""
+                        )
+                        self._loaded_context_summary_until_created_at = str(
+                            state.get("summarized_until_created_at") or ""
+                        )
+                        after_created_at = state.get("summarized_until_created_at") or None
+                        after_id = state.get("summarized_until_id") or ""
+
+            if after_created_at or after_id:
+                rows = load_dialog_from_db(
+                    self.session_id,
+                    after_created_at=after_created_at,
+                    after_id=after_id,
+                )
+            else:
+                # 无摘要水位线时保持旧调用签名，兼容测试/外部 monkeypatch
+                rows = load_dialog_from_db(self.session_id)
             question = str(getattr(self, "_current_question", "") or "").strip()
             if rows and question and str(rows[-1].get("role", "")).lower() == "user":
                 last = str(rows[-1].get("content", "") or "").strip()
@@ -1485,7 +1578,23 @@ class ModelRunner:
                 content = str(m.get("content", "") or "")
                 if not content.strip():
                     continue
-                out.append(ChatMessage(role=self._to_chat_role(m.get("role")), content=content))
+                msg = ChatMessage(role=self._to_chat_role(m.get("role")), content=content)
+                # 发言者身份名 → assistant.name（OpenAI 格式支持），让模型区分多 agent 谁说的。
+                # 受配置开关控制，关闭时保持旧的"裸 assistant"行为（兼容不接受 name 的端点）。
+                if msg.role == "assistant":
+                    try:
+                        from config.settings import settings as _cfg
+                        _with_name = bool(getattr(_cfg, "LLM_ASSISTANT_NAME_ENABLED", True))
+                    except Exception:
+                        _with_name = True
+                    if _with_name:
+                        identity = str(m.get("identity_name") or "")
+                        if identity:
+                            msg.name = identity
+                # 内部水位线标记：摘要推进时据此确定“已总结到哪条 DB 消息”
+                msg.db_id = str(m.get("id", "") or "")
+                msg.db_created_at = str(m.get("created_at", "") or "")
+                out.append(msg)
             return out
         except Exception as e:
             logger.debug(f"[ModelRunner] 结构化历史读取失败 (非致命): {e}")
@@ -1899,6 +2008,174 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 委托链记录失败 (非致命): {e}")
 
+    def _caller_tier(self) -> str:
+        tier = getattr(self.identity, "tier", "") or getattr(self, "tier", "")
+        return str(tier or "").strip().lower()
+
+    def _caller_role(self) -> str:
+        role = getattr(self.identity, "role", "") or getattr(self, "model_id", "")
+        return str(role or "").strip()
+
+    @staticmethod
+    def _resolve_role_tier(role: str) -> str:
+        """解析角色层级：动态/自定义身份优先，其次内置 roles.yaml。"""
+        try:
+            from modules.thinking.identity import get_identities
+            info = get_identities().get(role) or {}
+            tier = str(info.get("tier") or "").lower()
+            if tier:
+                return tier
+        except Exception as _swallowed_err:
+            logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
+        try:
+            from config.prompts.loader import get_loader
+            builtin = ((get_loader().load("roles") or {}).get("roles") or {}).get(role) or {}
+            return str(builtin.get("tier") or "").lower()
+        except Exception as _swallowed_err:
+            logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
+        return ""
+
+    def _handle_create_agent(self, args: Dict[str, Any]) -> str:
+        """create_agent：按 tier 权限创建持久化自定义角色。"""
+        role = str(args.get("role") or "").strip()
+        if not role:
+            return "【创建角色失败】缺少必填参数 role"
+        tier = str(args.get("tier") or "expert").strip().lower()
+        if tier not in ("large", "supervisor", "expert"):
+            return "【创建角色失败】tier 必须是 large / supervisor / expert"
+
+        caller = self._caller_tier()
+        if caller not in ("large", "supervisor"):
+            return "【创建角色被拒绝】只有总指挥和主管可以创建角色；专家不可调用此工具。"
+        if caller == "supervisor" and tier != "expert":
+            return "【创建角色被拒绝】主管只能创建专家，不能创建总指挥或主管。"
+
+        from config.prompts.loader import get_loader
+        builtin_roles = ((get_loader().load("roles") or {}).get("roles") or {})
+        if role in builtin_roles:
+            return f"【创建角色失败】角色「{role}」与内置角色冲突，请换一个名字。"
+
+        personality = str(args.get("personality") or "").strip()
+        speaking_style = str(args.get("speaking_style") or "").strip()
+        expertise = args.get("expertise") or []
+        if isinstance(expertise, str):
+            expertise = [s.strip() for s in expertise.split(",") if s.strip()]
+        elif not isinstance(expertise, list):
+            expertise = []
+
+        # 可选：从内置模板继承默认值（人格/风格/擅长/模型）
+        model_id = str(args.get("model_id") or "").strip()
+        tpl_key = str(args.get("template_key") or "").strip()
+        if tpl_key:
+            from modules.thinking import identity as id_mod
+            try:
+                resolved = id_mod.resolve_template_key(tpl_key) if hasattr(id_mod, "resolve_template_key") else tpl_key
+                tpl = id_mod.ModelIdentity.from_template(resolved)
+                personality = personality or str(getattr(tpl, "personality", "") or "")
+                speaking_style = speaking_style or str(getattr(tpl, "speaking_style", "") or "")
+                if not expertise:
+                    expertise = list(getattr(tpl, "expertise", []) or [])
+                model_id = model_id or str(getattr(tpl, "model_id", "") or "")
+            except Exception as e:
+                logger.debug(f"[_handle_create_agent] 模板继承失败: {e}")
+
+        responsibilities = str(args.get("responsibilities") or "").strip()
+        if responsibilities:
+            personality = f"{personality}\n职责：{responsibilities}".strip()
+        personality = personality or f"你是{role}。"
+        name = str(args.get("name") or role).strip()
+        model_id = model_id or f"{role}_001"
+
+        agent_data = {
+            "role": role,
+            "name": name,
+            "tier": tier,
+            "personality": personality,
+            "speaking_style": speaking_style or "自然",
+            "expertise": expertise,
+            "model_id": model_id,
+        }
+        try:
+            from config.settings import settings
+            settings.set_custom_agent(role, agent_data)
+            # 总指挥层只能有一个激活：新角色激活时停用同层其他 agent
+            if tier == "large":
+                settings.deactivate_and_set_active(role, "large", builtin_roles, True)
+        except Exception as e:
+            return f"【创建角色失败】持久化失败: {e}"
+
+        # 运行期身份表立即生效（set_custom_agent 已让缓存失效，这里注册动态身份）
+        try:
+            from modules.thinking import identity as id_mod
+            id_mod.register_dynamic_identity(role, {
+                "name": name, "tier": tier, "role": role,
+                "model_id": model_id, "personality": personality,
+                "speaking_style": speaking_style or "自然",
+                "expertise": expertise, "weaknesses": [], "tool_whitelist": [],
+            })
+        except Exception as e:
+            logger.debug(f"[_handle_create_agent] 动态身份注册失败: {e}")
+
+        logger.info(f"[ModelRunner] create_agent: role={role}, tier={tier}, caller={caller}")
+        return (
+            f"【创建角色成功】角色「{role}」({name}) 已创建，层级={tier}，model_id={model_id}。"
+            f"现在可通过 delegate_task(role=\"{role}\", task=..., wait_seconds=120) 委托任务。"
+        )
+
+    def _handle_update_persona(self, args: Dict[str, Any]) -> str:
+        """update_persona：按 tier 权限修改角色人设。"""
+        role = str(args.get("role") or "").strip()
+        if not role:
+            return "【修改人设失败】缺少必填参数 role"
+        persona = str(args.get("persona", args.get("value", "")) or "")
+        system_override = args.get("system_override")
+        target_tier = self._resolve_role_tier(role)
+        caller = self._caller_tier()
+        caller_role = self._caller_role()
+        own_model_id = str(getattr(self, "model_id", "") or "").strip()
+        # 专家可能只知道自己的 model_id（如 code_writer_001），
+        # 这里映射到规范 role，避免"只能改自己"因名字不匹配被误拒。
+        if not target_tier and role and role == own_model_id and caller_role:
+            role = caller_role
+            target_tier = self._resolve_role_tier(role) or caller
+        if not target_tier:
+            return f"【修改人设失败】角色「{role}」不存在"
+
+        if caller == "expert":
+            if role != caller_role:
+                return "【修改人设被拒绝】专家只能修改自己的人设。"
+        elif caller == "supervisor":
+            if target_tier != "expert":
+                return "【修改人设被拒绝】主管只能修改专家的人设。"
+        elif caller == "large":
+            pass
+        else:
+            return "【修改人设被拒绝】当前角色无权修改人设。"
+
+        try:
+            from config.settings import settings
+            settings.set_persona_and_override(role, persona, system_override)
+        except Exception as e:
+            return f"【修改人设失败】持久化失败: {e}"
+
+        # 自定义角色的运行期身份同步更新，下一轮 prompt 无需重启
+        try:
+            from config.settings import settings as _cfg
+            custom_roles = {str(a.get("role") or "") for a in _cfg.get_custom_agents()}
+            if role in custom_roles:
+                from modules.thinking import identity as id_mod
+                ident = id_mod.get_identities().get(role)
+                if ident:
+                    id_mod.register_dynamic_identity(
+                        role, {**ident, "personality": persona or str(ident.get("personality") or "")},
+                    )
+        except Exception as e:
+            logger.debug(f"[_handle_update_persona] 动态身份同步失败: {e}")
+
+        logger.info(f"[ModelRunner] update_persona: role={role}, caller={caller}")
+        hint = "（已恢复默认人设）" if not persona.strip() else ""
+        return f"【人设已更新】角色「{role}」的人设已保存，下一轮对话生效。{hint}"
+
     async def _handle_query_delegation(self, args: Dict[str, Any]) -> str:
         """query_delegation：查看委托进度 + 截取上下文（context_limit 必填）"""
         try:
@@ -2238,35 +2515,85 @@ class ModelRunner:
                 system_prompt_orig = "你是智能助手。"
                 body = messages
 
-            user_indexes = [i for i, m in enumerate(body) if m.role == "user"]
+            # 滚动摘要消息是已浓缩前缀的载体，不参与“更早对话”的再次切分。
+            summary_messages = [m for m in body if getattr(m, "is_context_summary", False)]
+            dialog_body = [m for m in body if not getattr(m, "is_context_summary", False)]
+            previous_summary = "\n".join(
+                str(m.content or "")
+                .replace("【更早对话摘要】", "", 1)
+                .strip()
+                for m in summary_messages
+                if str(m.content or "").strip()
+            ).strip()
+
+            user_indexes = [i for i, m in enumerate(dialog_body) if m.role == "user"]
             keep_turns = 4
             if len(user_indexes) > 1:
                 # 至少留一个更早轮次给摘要，剩余最近 1~4 轮完整保留。
                 keep_turns = min(keep_turns, len(user_indexes) - 1)
                 split = user_indexes[-keep_turns]
-                old_messages = body[:split]
-                recent_messages = body[split:]
+                old_messages = dialog_body[:split]
+                recent_messages = dialog_body[split:]
+            elif previous_summary:
+                # 已有摘要 + 只剩本轮 user：没有新的更早对话可总结。
+                # 只有摘要本身把上下文顶爆时才压缩摘要本身（极端情况）。
+                old_messages = []
+                recent_messages = [ChatMessage(role="user", content=user_prompt)]
             else:
                 # 只有本轮 user 时没有更早轮次可保留；总结整段工具循环，
                 # 用本轮任务作为最后一条 user 继续。
-                old_messages = body
+                old_messages = dialog_body
                 recent_messages = [ChatMessage(role="user", content=user_prompt)]
 
-            summary = await self._summarize(old_messages)
+            summary = await self._summarize(old_messages, previous_summary=previous_summary)
             if not summary or not summary.strip():
                 logger.warning(f"[ModelRunner] {self.model_id} 自动总结失败，回退到预算裁剪")
                 self._trim_messages_to_budget(messages)
+                # 兜底裁剪不能丢摘要：若裁剪把摘要消息删了，补回 system 之后
+                if previous_summary and not any(
+                    getattr(m, "is_context_summary", False) for m in messages
+                ):
+                    messages.insert(1, ChatMessage(
+                        role="system",
+                        content=f"【更早对话摘要】\n{previous_summary}",
+                        is_context_summary=True,
+                    ))
                 return False
+
             # 摘要单独作为 system 消息；最近几轮保持 user/assistant/tool 原结构。
             messages[:] = [
                 ChatMessage(role="system", content=system_prompt_orig),
-                ChatMessage(role="system", content=f"【更早对话摘要】\n{summary.strip()}"),
+                ChatMessage(
+                    role="system",
+                    content=f"【更早对话摘要】\n{summary.strip()}",
+                    is_context_summary=True,
+                ),
                 *recent_messages,
             ]
             self._record_context_summary(summary)
+
+            # 水位线：推进到最后一条被总结的 DB 消息（工具消息不落库，跳过）。
+            until_id = ""
+            until_created_at = ""
+            for m in reversed(old_messages):
+                db_id = getattr(m, "db_id", "")
+                if db_id:
+                    until_id = str(db_id)
+                    until_created_at = str(getattr(m, "db_created_at", "") or "")
+                    break
+            if not until_id:
+                # 没有新的 DB 消息被总结（例如只压缩了旧摘要）→ 沿用已加载的水位线
+                until_id = str(getattr(self, "_loaded_context_summary_until_id", "") or "")
+                until_created_at = str(
+                    getattr(self, "_loaded_context_summary_until_created_at", "") or ""
+                )
+            self._persist_context_summary(
+                summary.strip(), until_id, until_created_at,
+            )
             logger.info(
                 f"[ModelRunner] 上下文总结压缩完成: 旧消息 {len(old_messages)} 条 → 摘要, "
-                f"保留最近 {max(1, len(user_indexes)) if len(user_indexes) <= keep_turns else keep_turns} 轮"
+                f"水位线={until_id[:12] or '-'}, 保留最近 "
+                f"{max(1, len(user_indexes)) if len(user_indexes) <= keep_turns else keep_turns} 轮"
             )
             return True
         except Exception as e:
@@ -2294,21 +2621,37 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 兜底裁剪失败 (非致命): {e}")
 
-    async def _summarize(self, messages: list) -> str:
-        """调当前模型对已有工具循环上下文做精炼总结，返回摘要文本"""
+    async def _summarize(self, messages: list, previous_summary: str = "") -> str:
+        """调当前模型对已有工具循环上下文做精炼总结，返回摘要文本。
+
+        previous_summary：上一轮已持久化的滚动摘要。有值时要求模型把旧摘要
+        与新增历史合并，避免跨轮重复总结同一段历史。
+        """
         try:
             from infra.model.base_model import ChatMessage as _CM
             text = "\n".join(
                 f"[{m.role}] {(m.content or '')[:2000]}" for m in messages
             )
-            prompt = (
-                "你是一个上下文总结器。以下是一段更早的对话/工具调用历史，请精炼总结：\n"
-                "1. 已完成的目标和关键结论\n"
-                "2. 尚未完成的任务和下一步\n"
-                "3. 重要的工具调用结果\n"
-                "要求：保留关键事实、决定和未完成事项，去掉无关细节；简洁优先，一段话即可（可以是一行），直接输出总结，不要客套。\n\n"
-                f"上下文历史：\n{text}"
-            )
+            if previous_summary.strip():
+                prompt = (
+                    "你是一个上下文总结器。请把【已有摘要】和【新增历史】合并成一份新的精炼摘要：\n"
+                    "1. 已完成的目标和关键结论\n"
+                    "2. 尚未完成的任务和下一步\n"
+                    "3. 重要的工具调用结果\n"
+                    "要求：保留关键事实、决定和未完成事项，去掉无关细节；不要重复已有摘要里已经写过的内容；"
+                    "简洁优先，一段话即可（可以是一行），直接输出总结，不要客套。\n\n"
+                    f"【已有摘要】\n{previous_summary.strip()}\n\n"
+                    f"【新增历史】\n{text or '（无新增历史，仅压缩已有摘要）'}"
+                )
+            else:
+                prompt = (
+                    "你是一个上下文总结器。以下是一段更早的对话/工具调用历史，请精炼总结：\n"
+                    "1. 已完成的目标和关键结论\n"
+                    "2. 尚未完成的任务和下一步\n"
+                    "3. 重要的工具调用结果\n"
+                    "要求：保留关键事实、决定和未完成事项，去掉无关细节；简洁优先，一段话即可（可以是一行），直接输出总结，不要客套。\n\n"
+                    f"上下文历史：\n{text}"
+                )
             client = getattr(self.instance, "client", None)
             if client is None:
                 return ""
@@ -2346,6 +2689,37 @@ class ModelRunner:
                 bb.persist()
         except Exception as e:
             logger.debug(f"[ModelRunner] 上下文总结记录失败 (非致命): {e}")
+
+    def _persist_context_summary(self, summary: str, until_id: str,
+                                 until_created_at: str = "") -> None:
+        """持久化滚动摘要 + 水位线，供下一轮直接复用，避免重读/重总结。
+
+        只在阈值口径（ratio/tokens）下持久化；messages 条数口径仍走原逻辑。
+        """
+        if not summary or not until_id or not self.session_id:
+            return
+        try:
+            from modules.thinking.context.dialog_memory import context_config
+            cfg = context_config()
+            if cfg.get("mode") not in ("ratio", "tokens"):
+                return
+            from modules.database.session_repo import get_session_repo
+            ok = get_session_repo().save_context_summary(
+                session_id=self.session_id,
+                summary=summary,
+                summarized_until_id=until_id,
+                summarized_until_created_at=until_created_at,
+                mode=cfg.get("mode", ""),
+                context_window=int(self.context_window_size or 0),
+                compress_ratio=str(cfg.get("ratio", "")),
+                model_id=self.model_id,
+            )
+            if ok:
+                self._loaded_context_summary = summary
+                self._loaded_context_summary_until_id = until_id
+                self._loaded_context_summary_until_created_at = until_created_at
+        except Exception as e:
+            logger.debug(f"[ModelRunner] 滚动摘要持久化失败 (非致命): {e}")
 
     def _visible_tool_whitelist(self) -> List[str]:
         """获取当前模型可见工具列表（唯一出口：ToolPermissionController）
@@ -2467,6 +2841,13 @@ class ModelRunner:
                 tool_count=len(self._visible_tool_whitelist()),
                 conscience_guidance=conscience_guidance,
             ))
+            # 注入当前工作区提示（未设置则不限制）
+            ws_dir = getattr(_cfg, "effective_workspace_dir", "") or ""
+            if ws_dir:
+                result += (
+                    f"\n\n【当前工作区】{ws_dir}\n"
+                    f"所有相对路径与命令工作目录均默认指向此工作区，且文件/目录访问限制在此目录范围内。"
+                )
             # 非核心工具名称列表
             non_core_section = ""
             try:
@@ -2584,7 +2965,9 @@ class ModelRunner:
         if _cfg.is_delegation_available:
             delegation_rules = (
                 "- 需要委托其他模型时，只使用内部控制工具 delegate_task，不要直接调用 probe_start。\n"
-                "- 需要创建新主管时，使用 create_supervisor(role, template_key)。\n"
+                "- 需要创建新角色时，使用 create_agent(role, tier=\"large\"|\"supervisor\"|\"expert\", personality=..., responsibilities=...)。只有总指挥可创建三类，主管只能创建专家，专家不可调用。\n"
+                "- 需要修改人设时，使用 update_persona(role, persona, system_override=...)。总指挥可改任意角色，主管只能改专家，专家只能改自己。\n"
+                "- 需要多个主管按顺序接力（前一个完成后直接交棒给下一个，全部完成后再统一汇报）时，使用 delegate_pipeline(steps=[...])。\n"
                 "- 用户请求最新数据、网页信息、玩家数量、文件/桌面/系统状态时，必须先用 delegate_task 委托专家执行明确工具任务。\n"
             )
         else:
@@ -2675,14 +3058,22 @@ class ModelRunner:
         # 原生 tool chat：构造真正的多轮 messages，而不是把全部历史塞进一个 user 文本。
         # large 用 DB 结构化历史；supervisor/expert 保留原有格式化对话上下文（其 prompt 已含【对话记录】）。
         structured_history = self._load_structured_history() if self.tier == "large" else []
-        if structured_history:
+        summary_text = getattr(self, "_loaded_context_summary", "") if self.tier == "large" else ""
+        if structured_history or summary_text:
             user_prompt = self._strip_dialog_section(user_prompt)
             messages = [ChatMessage(role="system", content=system_prompt)]
+            if summary_text:
+                # 已总结过的历史只以摘要形式进入上下文；水位线之后的消息按原样跟在后面。
+                messages.append(ChatMessage(
+                    role="system",
+                    content=f"【更早对话摘要】\n{summary_text}",
+                    is_context_summary=True,
+                ))
             messages.extend(structured_history)
             messages.append(ChatMessage(role="user", content=user_prompt))
             logger.info(
                 f"[ModelRunner] 结构化对话历史: {len(structured_history)} 条 "
-                f"(tier={self.tier}, session={self.session_id[:8]})"
+                f"(摘要复用={bool(summary_text)}, tier={self.tier}, session={self.session_id[:8]})"
             )
         else:
             messages = [
@@ -2928,16 +3319,16 @@ class ModelRunner:
                     # 不写入 assistant/tool 对话，避免污染模型可见上下文。
                     control_calls = []
                     delegate_calls = []
-                    supervisor_calls = []
+                    role_calls = []
                     normal_calls = []
                     query_calls = []
                     for tc in tool_calls:
                         if tc.name == "continue_thinking":
                             control_calls.append(tc)
-                        elif tc.name == "delegate_task":
+                        elif tc.name in ("delegate_task", "delegate_pipeline"):
                             delegate_calls.append(tc)
-                        elif tc.name == "create_supervisor":
-                            supervisor_calls.append(tc)
+                        elif tc.name in ("create_agent", "update_persona"):
+                            role_calls.append(tc)
                         elif tc.name == "respond_to_user":
                             control_calls.append(tc)
                         elif tc.name in ("request_skill", "list_skills", "stop_skill", "set_memory_focus", "stop_task"):
@@ -2957,11 +3348,12 @@ class ModelRunner:
                     #   "Messages with role 'tool' must be a response to a preceding message with 'tool_calls'"
                     # 于是模型收不到结果 → 反复调用同一工具死循环。
                     # continue_thinking / respond_to_user / set_memory_focus / request_mode_change /
-                    # ask_user_intent / delegate_task / create_supervisor 不产生 tool 结果，
+                    # ask_user_intent / delegate_task 不产生 tool 结果，
                     # 不写入 assistant.tool_calls（避免"未应答的 tool_calls"错误）。
+                    # create_agent / update_persona 会产生 tool 结果，见下方 role_calls。
                     _CONTROL_RESULT_TOOLS = ("request_skill", "stop_skill", "list_skills", "stop_task", "query_delegation", "resume_delegation", "inspect_delegation", "read_context", "narrow_my_tools", "reset_my_tools")
                     result_control_calls = [tc for tc in control_calls if tc.name in _CONTROL_RESULT_TOOLS]
-                    all_result_calls = normal_calls + query_calls + result_control_calls
+                    all_result_calls = normal_calls + query_calls + result_control_calls + role_calls
                     if all_result_calls:
                         messages.append(ChatMessage(
                             role="assistant",
@@ -2980,7 +3372,7 @@ class ModelRunner:
                         query_calls=query_calls,
                         control_calls=control_calls,
                         delegate_calls=delegate_calls,
-                        supervisor_calls=supervisor_calls,
+                        role_calls=role_calls,
                         normal_calls=normal_calls,
                         expert_errors=expert_errors,
                     )
@@ -3017,7 +3409,7 @@ class ModelRunner:
         query_calls: list,
         control_calls: list,
         delegate_calls: list,
-        supervisor_calls: list,
+        role_calls: list,
         normal_calls: list,
         expert_errors: list,
     ) -> Optional[str]:
@@ -3153,7 +3545,13 @@ class ModelRunner:
                         logger.info(
                             f"[ModelRunner] {self.model_id} 停止任务: {target} ({reason})"
                         )
-                        if self.manager and hasattr(self.manager, 'stop_runner'):
+                        from modules.thinking.core.workflow_orchestration import cancel_delegation_pipeline
+                        if cancel_delegation_pipeline(target, reason=reason):
+                            result = (
+                                f"【接力工作流已停止】已中止接力流水线 {target}，原因: {reason}\n"
+                                f"你可以重新调用 delegate_task 或 delegate_pipeline。"
+                            )
+                        elif self.manager and hasattr(self.manager, 'stop_runner'):
                             success = await self.manager.stop_runner(target)
                             if success:
                                 result = (
@@ -3200,10 +3598,82 @@ class ModelRunner:
 
         # 2. delegate_task → 执行模式检查 + 委托 + 记录到 thinker
         if delegate_calls:
-            logger.info(f"[ModelRunner] {self.model_id} 检测到 delegate_task 工具调用: {len(delegate_calls)} 个")
+            logger.info(f"[ModelRunner] {self.model_id} 检测到委托工具调用: {len(delegate_calls)} 个")
         for tc in delegate_calls:
             try:
                 args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
+                if tc.name == "delegate_pipeline":
+                    try:
+                        from config.settings import settings
+                        exec_mode = settings.effective_execution_mode
+                    except Exception:
+                        exec_mode = "edit"
+                    from modules.thinking.core.workflow_orchestration import (
+                        start_delegation_pipeline,
+                        validate_pipeline_steps,
+                    )
+                    from modules.thinking.core.delegation_port import DelegationResult
+
+                    raw_steps = args.get("steps")
+                    on_error = str(args.get("on_error") or "abort_and_report").strip()
+                    ok, norm_steps, err_msg = validate_pipeline_steps(
+                        raw_steps, caller_tier=self.tier, exec_mode=exec_mode
+                    )
+                    if not ok:
+                        logger.warning(f"[ModelRunner] delegate_pipeline 预检失败: {err_msg}")
+                        if self._thinker:
+                            self._thinker.record_delegation(
+                                "pipeline",
+                                str(raw_steps)[:200],
+                                DelegationResult(success=False, error=err_msg),
+                            )
+                        return (
+                            f"【接力委托失败】{err_msg}\n"
+                            f"请修正 steps 参数与角色后重新调用 delegate_pipeline。"
+                        )
+
+                    runner_pipe = start_delegation_pipeline(
+                        session_id=self.session_id,
+                        caller_model_id=self.model_id,
+                        caller_tier=self.tier,
+                        steps=norm_steps,
+                        on_error=on_error,
+                        return_to_session_id=self._return_to_session_id,
+                        task_id=self._task_id,
+                        parent_delegation_id=getattr(self, "_delegation_id", ""),
+                        origin_task_id=getattr(self, "_origin_task_id", "") or self._task_id,
+                    )
+                    role_chain = runner_pipe.role_chain
+                    total_wait = sum(s.wait_seconds for s in norm_steps)
+                    summary_desc = " → ".join(f"{s.role}({s.task[:30]})" for s in norm_steps)
+                    dlg_result = DelegationResult(
+                        success=True,
+                        probe_id=runner_pipe.pipeline_id,
+                        metadata={
+                            "probe_id": runner_pipe.pipeline_id,
+                            "task_id": self._task_id,
+                            "target_tier": norm_steps[0].target_tier,
+                            "pipeline_id": runner_pipe.pipeline_id,
+                            "steps": [s.role for s in norm_steps],
+                        },
+                    )
+                    if self._thinker:
+                        self._thinker.record_delegation(role_chain, summary_desc, dlg_result)
+                    self._status = "waiting_delegation"
+                    self._status_detail = f"接力 {role_chain}"
+                    self._record_delegation_chain(
+                        role=role_chain,
+                        task=summary_desc,
+                        probe_id=runner_pipe.pipeline_id,
+                        target_tier=norm_steps[0].target_tier,
+                        wait_seconds=total_wait,
+                    )
+                    logger.info(
+                        f"[ModelRunner] 启动接力工作流: pipeline_id={runner_pipe.pipeline_id}, "
+                        f"chain={role_chain}, steps={len(norm_steps)}"
+                    )
+                    continue
+
                 role = args.get("role", "").strip()
                 task = args.get("task", "").strip()
                 if role and task:
@@ -3295,47 +3765,42 @@ class ModelRunner:
             except Exception as e:
                 logger.warning(f"[ModelRunner] 直通委托失败: {e}")
 
-        # 3. create_supervisor → 直接创建主管模型
-        sv_result = ""
-        for tc in supervisor_calls:
+        # 3. create_agent / update_persona → 角色与人设管理，执行层按 tier 二次校验权限
+        for tc in role_calls:
             try:
                 args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
-                role = args.get("role", "").strip()
-                template_key = args.get("template_key", "").strip()
-                task = args.get("task", "").strip()
-                if role and template_key:
-                    from modules.thinking.model_factory import get_model_factory
-                    from modules.thinking.identity import ModelIdentity
-                    factory = get_model_factory()
-                    # 先基于模板创建基础实例，再自定义 role
-                    identity = ModelIdentity.from_template(template_key)
-                    identity.role = role
-                    # 如果 identity 的 name 还是模板默认名，改成自定义 role
-                    from modules.thinking.identity import get_identities
-                    get_identities().get(template_key, {})
-                    identity.name = f"{role}_{self.session_id[:8]}"
-                    instance = factory.create_supervisor(identity=identity)
-                    sv_result = (
-                        f"【创建主管成功】角色「{role}」已创建，model_id={instance.model_id}\n"
-                    )
-                    if task:
-                        sv_result += f"初始任务：{task}\n"
-                        sv_result += f"请使用 delegate_task(role=\"{role}\", task=\"{task}\") 来委托。"
-                    else:
-                        sv_result += f"现在可以通过 delegate_task(role=\"{role}\", task=...) 来委托。"
-                    logger.info(f"[ModelRunner] create_supervisor: role={role}, model_id={instance.model_id}")
+                if tc.name == "create_agent":
+                    result = self._handle_create_agent(args)
+                elif tc.name == "update_persona":
+                    result = self._handle_update_persona(args)
                 else:
-                    sv_result = "【创建主管失败】缺少必填参数 role 或 template_key"
+                    result = f"【未知角色管理工具】{tc.name}"
             except Exception as e:
-                sv_result = f"【创建主管异常】{e}"
-                logger.warning(f"[ModelRunner] create_supervisor 异常: {e}")
+                result = f"【{tc.name} 执行异常】{e}"
+                logger.warning(f"[ModelRunner] {tc.name} 异常: {e}")
+            tc_id = getattr(tc, "id", None)
+            if tc_id:
+                messages.append(ChatMessage(
+                    role="tool",
+                    content=result[:4000] if len(result) > 4000 else result,
+                    tool_call_id=tc_id,
+                ))
 
-        if delegate_calls and not normal_calls and not supervisor_calls:
-            # 仅有 delegate_task，生成通知文本供 thinking_step 展示
+        if delegate_calls and not normal_calls and not role_calls:
+            # 仅有 delegate_task / delegate_pipeline，生成通知文本供 thinking_step 展示
             delegate_notices = []
             for tc in delegate_calls:
                 try:
                     args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
+                    if tc.name == "delegate_pipeline":
+                        raw_steps = args.get("steps") or []
+                        chain = " → ".join(
+                            str(s.get("role", "")).strip() for s in raw_steps if isinstance(s, dict) and s.get("role")
+                        )
+                        delegate_notices.append(
+                            f"预约接力流水线（{chain}，共 {len(raw_steps)} 步）" if chain else "正在预约接力流水线"
+                        )
+                        continue
                     role = args.get("role", "").strip()
                     task = args.get("task", "").strip()
                     if role:
@@ -3344,12 +3809,8 @@ class ModelRunner:
                         delegate_notices.append("正在委托任务")
                 except Exception:
                     delegate_notices.append("正在委托任务")
-            logger.info(f"[ModelRunner] {self.model_id} ⭐ DELEGATE_ONLY: {len(delegate_calls)} 个 delegate_task")
+            logger.info(f"[ModelRunner] {self.model_id} ⭐ DELEGATE_ONLY: {len(delegate_calls)} 个委托调用")
             return "【委托】" + "；".join(delegate_notices)
-
-        if supervisor_calls and not normal_calls and not delegate_calls:
-            # 仅有 create_supervisor，返回创建结果给模型
-            return sv_result
 
         if control_calls and not normal_calls and not delegate_calls:
             # 控制工具（continue_thinking / respond_to_user / request_skill / list_skills）
@@ -3583,7 +4044,7 @@ class ModelRunner:
                 )
                 logger.info(f"[ModelRunner] {self.model_id} 第{turn}轮 {tc.name} → {result[:400]}")
                 # 写入 Blackboard — 简洁的一行摘要，让 TUI 直观显示
-                if self.blackboard and tc.name not in ("continue_thinking", "respond_to_user", "delegate_task", "create_supervisor", "request_skill", "list_skills"):
+                if self.blackboard and tc.name not in ("continue_thinking", "respond_to_user", "delegate_task", "create_agent", "update_persona", "request_skill", "list_skills"):
                     try:
                         # 生成简洁摘要
                         if tc.name == "web_search":
@@ -4398,6 +4859,12 @@ async def remove_runner_manager(session_id: str) -> None:
         # 会话结束：清理事件记忆/临时上下文缓存，防多会话无界增长
         _session_memory_context.pop(session_id, None)
         _session_extra_context.pop(session_id, None)
+    # 会话结束：取消该会话下所有活跃接力流水线
+    try:
+        from modules.thinking.core.workflow_orchestration import cancel_session_pipelines
+        cancel_session_pipelines(session_id, reason="会话移除")
+    except Exception as _swallowed_err:
+        logger.debug(f"[remove_runner_manager] 清理接力工作流失败 (非致命): {_swallowed_err}")
     # 会话结束：清理活动时钟（仍有引用的地方继续可用，只是不再被复用）
     try:
         from utils.activity import drop_activity_clock

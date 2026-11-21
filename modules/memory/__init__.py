@@ -2,7 +2,7 @@
 事件记忆系统 + 因果树深度回忆
 
 架构：
-   会话结束 → EventReducer (LLM) → MemoryEvent → EventStore (SQLite + FAISS)
+   按阈值触发（主对话按 owner 消息数 / 桌宠按对话轮次）→ EventReducer (LLM) → MemoryEvent → EventStore (SQLite + FAISS)
    用户提问 → EventRetrieval (RAG) → 相关事件 → 注入 prompt
    深度分析 → CausalGraph (因果图) → CausalTree (树下钻) → 事件池精准召回
 

@@ -433,7 +433,7 @@ ModelPermissions:
 | Supervisor | Management tools | delegate_task, continue_thinking, etc. |
 | Expert | Role-restricted | Defined by identity templates; HIGH/CRITICAL risk tools are automatically blocked |
 
-Control tools (continue_thinking, delegate_task, create_supervisor, respond_to_user) are not registered in the ToolRegistry; ModelRunner injects them dynamically in `_generate_with_tools()`.
+Control tools (continue_thinking, delegate_task, create_agent, update_persona, respond_to_user) are not registered in the ToolRegistry; ModelRunner injects them dynamically in `_generate_with_tools()`. create_agent/update_persona persist to personas.yaml and enforce tier permissions: large manages all tiers, supervisor only experts, expert cannot call them.
 
 ---
 

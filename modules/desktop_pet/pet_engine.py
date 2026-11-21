@@ -465,8 +465,12 @@ class PetEngine:
                 store = PetStore.get_instance()
                 # 主动思考模式（text 为空）不存 user 历史，只存 assistant 自言自语
                 if not user_saved and text and text.strip():
-                    store.add_history("user", text)
+                    user_history_id = store.add_history("user", text)
                     user_saved = True
+                    # 记忆提炼计数：每次用户对话累加一轮，达阈值后由 assistant 产出时调度提炼
+                    if self.config.get("memory_enabled", True):
+                        active_pid = store.get_active_persona_id()
+                        store.bump_memory_extract_count(active_pid, user_history_id)
                 # 防重护栏：主动思考产出与库内最近一条 assistant 完全相同 →
                 # 模型在复述旧话，不落库（否则重开页面历史里全是同一句）
                 # <say> 只是发声标记，不写入历史/气泡
@@ -482,16 +486,20 @@ class PetEngine:
                 persisted = True
                 self.last_reply = {"time": time.time(), "text": m}
                 logger.info(f"[Pet] 思考产出: {m[:40]}")
-                # 自动提炼：仅用户主动对话的首个最终答案，工具观察不提炼
+                # 记忆提炼：按对话轮次阈值触发（默认 30 轮一次，MEMORY_EXTRACT_THRESHOLD）。
+                # 达阈值时取水位线后的全部未提炼对话批量总结，成功后推进水位线、清零计数。
+                # 工具观察不触发；一次 send 内只调度一次（memory_scheduled 去抖）。
                 if (not is_tool and not memory_scheduled and text.strip()
                         and self.config.get("memory_enabled", True)):
-                    memory_scheduled = True
                     try:
                         from modules.desktop_pet.memory_bank import PetMemoryBank
                         pid = store.get_active_persona_id()
-                        PetMemoryBank.get_instance().schedule_extract(
-                            pid, text, m, self._get_memory_model_client(),
-                        )
+                        bank = PetMemoryBank.get_instance()
+                        if bank.should_extract(pid):
+                            memory_scheduled = True
+                            bank.schedule_batch_extract(
+                                pid, self._get_memory_model_client(),
+                            )
                     except Exception as _mem_err:
                         logger.debug(f"[Pet] 记忆提炼调度失败: {_mem_err}")
                 # 通知 SSE 层一轮完整回复已产出（前端结束"接收中"，准备下一轮）

@@ -123,7 +123,7 @@ class FakeWS:
 async def test_consume_turn_message_flow(monkeypatch):
     ws = FakeWS()
     repo = MagicMock()
-    repo.save_message = MagicMock(side_effect=lambda sid, role, c: f"id_{role}")
+    repo.save_message = MagicMock(side_effect=lambda sid, role, c, **kw: f"id_{role}")
     thinker = MagicMock()
 
     async def fake_think(sid, content, queue, **kwargs):

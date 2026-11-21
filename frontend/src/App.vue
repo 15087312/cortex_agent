@@ -1,6 +1,7 @@
 <script setup>
-import { onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { endpoints } from '@/api.js'
 import { useThemeStore } from '@/stores/theme.js'
 import { useConfigStore } from '@/stores/config.js'
 import { useWakeLock, useGeolocation } from '@/composables/index.js'
@@ -93,7 +94,42 @@ function onKeydown(e) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+// ── 首次启动法律声明确认（纯本地工具，不提供任何 AI 服务）──
+const LEGAL_ACCEPT_KEY = 'cortex_legal_accepted_v1'
+const showLegalConsent = ref(false)
+const legalConsentContent = ref('')
+
+function _shouldShowLegalConsent() {
+  if (import.meta.env?.MODE === 'test') return false
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(LEGAL_ACCEPT_KEY) !== '1'
+  } catch {
+    return false
+  }
+}
+
+async function openLegalConsentIfNeeded() {
+  if (!_shouldShowLegalConsent()) return
+  showLegalConsent.value = true
+  try {
+    const r = await endpoints.legal()
+    legalConsentContent.value = r?.data?.content || t('settings.general.legalFallback')
+  } catch {
+    legalConsentContent.value = t('settings.general.legalFallback')
+  }
+}
+
+function acceptLegalConsent() {
+  try {
+    localStorage.setItem(LEGAL_ACCEPT_KEY, '1')
+  } catch {}
+  showLegalConsent.value = false
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  openLegalConsentIfNeeded()
+})
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
@@ -125,4 +161,17 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   </div>
   <Toast />
   <DialogHost />
+  <div v-if="showLegalConsent" class="modal-overlay">
+    <div class="modal" style="max-width: 640px; width: 92vw;">
+      <div class="modal-header">
+        <span>{{ $t('settings.general.legalTitle') }}</span>
+      </div>
+      <div class="modal-body" style="max-height: 62vh; overflow-y: auto;">
+        <pre style="white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 13px; line-height: 1.7; margin: 0;">{{ legalConsentContent || $t('settings.general.legalFallback') }}</pre>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px;">
+        <button class="btn btn-primary" @click="acceptLegalConsent">{{ $t('settings.general.legalAccept') }}</button>
+      </div>
+    </div>
+  </div>
 </template>

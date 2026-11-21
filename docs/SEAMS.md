@@ -7,9 +7,9 @@
 import/调用关系算出来的，不是人写的。它按「今天能不能真的接管」分三档：
 
 - 端口 73 个（业务 58 / 门面 15）：有人经端口取用 73 个，**死端口 0 个**
-- 候选缝隙 182 处：单例访问器 64 处，端口优先访问器 76 处，端口包装的对象 39 处，import 期快照 4 处
+- 候选缝隙 183 处：单例访问器 65 处，端口优先访问器 76 处，端口包装的对象 39 处，import 期快照 4 处
 - ✅ 已可接管（端口在用、无人硬 import）：**137 处**
-- ❌ 还没有端口、又被别的文件硬 import：**2 处**
+- ❌ 还没有端口、又被别的文件硬 import：**3 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**2 处**
 - 只在类型标注里点名、行为不绕过的：3 处（见文末附表）
 
@@ -123,7 +123,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | 符号 | 种类 | 端口 | 调用点 | 标注引用 |
 |---|---|---|---|---|
 | `config.prompts.loader:_default_loader` | 访问器 | `prompt_loader` | — | — |
-| `config.prompts.loader:get_loader` | 端口访问器 | `prompt_loader` | 5 | — |
+| `config.prompts.loader:get_loader` | 端口访问器 | `prompt_loader` | 6 | — |
 | `config.values_store:_default_value_system` | 访问器 | `value_system` | — | — |
 | `config.values_store:get_value_system` | 端口访问器 | `value_formatter` | 1 | — |
 | `infra.data_process.core.cdp_scanner:_default_cdp_scanner` | 访问器 | `cdp_scanner` | — | — |
@@ -156,7 +156,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.database.session_projections:_default_projection_repo` | 访问器 | `projection_repo` | — | — |
 | `modules.database.session_projections:get_projection_repo` | 端口访问器 | `projection_repo` | 1 | — |
 | `modules.database.session_repo:_default_session_repo` | 访问器 | `session_repo` | — | — |
-| `modules.database.session_repo:get_session_repo` | 端口访问器 | `session_repo` | 8 | — |
+| `modules.database.session_repo:get_session_repo` | 端口访问器 | `session_repo` | 9 | — |
 | `modules.desktop_pet.memory:PetMemory` | 端口包装 | `pet_memory` | — | — |
 | `modules.desktop_pet.memory:PetMemory._builtin_instance` | 端口包装 | `pet_memory` | — | — |
 | `modules.desktop_pet.memory:PetMemory.get_instance` | 端口访问器 | `pet_memory` | 1 | — |
@@ -169,7 +169,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.desktop_pet.pet_engine:get_running_pet_engine` | 端口访问器 | `pet_engine` | 1 | — |
 | `modules.desktop_pet.store:PetStore` | 端口包装 | `pet_store` | — | 1 |
 | `modules.desktop_pet.store:PetStore._builtin_instance` | 端口包装 | `pet_store` | — | — |
-| `modules.desktop_pet.store:PetStore.get_instance` | 端口访问器 | `pet_store` | 3 | — |
+| `modules.desktop_pet.store:PetStore.get_instance` | 端口访问器 | `pet_store` | 4 | — |
 | `modules.desktop_pet.task_queue:PetTaskQueue` | 端口包装 | `pet_task_queue` | — | — |
 | `modules.desktop_pet.task_queue:PetTaskQueue._builtin_instance` | 端口包装 | `pet_task_queue` | — | — |
 | `modules.desktop_pet.task_queue:PetTaskQueue.get_instance` | 端口访问器 | `pet_task_queue` | 1 | — |
@@ -189,7 +189,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.memory.embedding:EmbeddingEngine._builtin_instance` | 端口包装 | `embedding_engine` | — | — |
 | `modules.memory.embedding:get_embedding_engine` | 端口访问器 | `embedding_engine` | 9 | — |
 | `modules.memory.event_reducer:_default_reducer` | 访问器 | `event_reducer` | — | — |
-| `modules.memory.event_reducer:get_reducer` | 端口访问器 | `event_reducer` | 2 | — |
+| `modules.memory.event_reducer:get_reducer` | 端口访问器 | `event_reducer` | 1 | — |
 | `modules.memory.event_retrieval:EventRetrieval.get_instance` | 端口访问器 | `event_retrieval` | 2 | — |
 | `modules.memory.event_retrieval:_default_event_retrieval` | 端口包装 | `event_retrieval` | — | — |
 | `modules.memory.event_retrieval:get_event_retrieval` | 端口访问器 | `event_retrieval` | 3 | — |
@@ -213,10 +213,11 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 | 访问器 | 文件 | 硬 import 的读者 |
 |---|---|---|
-| `modules.memory.event_reducer:get_memory_model_client` | `modules/memory/event_reducer.py` | `modules/desktop_pet/memory_bank.py`, `modules/thinking/api_stream.py`, `modules/thinking/chat_light/continuous_thinker.py` |
-| `modules.thinking.core.workflow_checkpoint:get_checkpoint_manager` | `modules/thinking/core/workflow_checkpoint.py` | `modules/thinking/core/model_runner.py` |
+| `modules.memory.event_reducer:get_memory_model_client` | `modules/memory/event_reducer.py` | `modules/desktop_pet/memory_bank.py`, `modules/memory/threshold_extract.py`, `modules/thinking/chat_light/continuous_thinker.py` |
+| `modules.thinking.conscience:get_mental_model_client` | `modules/thinking/conscience.py` | `modules/thinking/adapters.py`, `modules/thinking/chat_light/continuous_thinker.py` |
+| `modules.thinking.core.workflow_checkpoint:get_checkpoint_manager` | `modules/thinking/core/workflow_checkpoint.py` | `modules/thinking/core/model_runner.py`, `modules/thinking/core/workflow_orchestration.py` |
 
-（本表列前 60 行，共 2 处；完整数据用 `--json` 取。）
+（本表列前 60 行，共 3 处；完整数据用 `--json` 取。）
 
 ## ⚠️ 三、有端口、但代码绕过它的（只接了一半）
 

@@ -87,6 +87,8 @@
 | `test_leak_pet_loop.py` | 桌宠持续循环空拍退避有界（§103） |
 | `test_leak_frontend_proxy.py` | SSE 代理每请求「上游连接 + 读线程 + 队列」有界（§103.1） |
 | `test_leak_viz_events.py` | 事件表 seq 计数器 / 投影单行覆盖 / 待办表清理有界 |
+| `test_leak_connection_manager.py` | SSE 订阅表反复订阅/退订有界 + 异步任务不残留 |
+| `test_leak_session_repo.py` | 真实 SQLite 会话仓储反复读写/删除有界 |
 
 `scripts/verify_leak_detection.py` 的 `SAFETY_ONLY` 维护这份清单（阈值 500 KiB/测试）。
 

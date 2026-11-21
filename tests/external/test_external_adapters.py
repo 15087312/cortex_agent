@@ -22,7 +22,7 @@ def _has_api_key() -> bool:
     )
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="无大模型 API key")
+@pytest.mark.usefixtures("require_api_key")
 async def test_pregen_expert_guidance_real():
     """真实良知系统：生成内心独白（无输出时返回 {}）"""
     adapter = PreGenExpertGuidanceAdapter()

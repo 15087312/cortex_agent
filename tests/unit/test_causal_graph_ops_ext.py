@@ -210,11 +210,3 @@ def test_list_all_edges_time_window(graph):
     minutes = graph.list_all_edges(node_ids=[a_id], time_window="15m")
     assert len(minutes) == 2
 
-
-# ── 节点合并：跳过已合并节点 ─────────────────────────────────────────
-
-def test_merge_skip_already_merged(graph):
-    graph.save_node(CausalNode(label="abc", importance=1.0))
-    graph.save_node(CausalNode(label="zzz", importance=0.5))
-    graph.save_node(CausalNode(label="ab", importance=0.1))
-    assert graph.merge_similar_nodes() == 1  # "ab" 被合并后，i=1 再次遇到 → continue

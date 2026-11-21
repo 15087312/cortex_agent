@@ -172,7 +172,7 @@ async def test_append_message_backfill_index_guard(monkeypatch):
     s.sessions["s1"] = {"messages": []}
     repo = MagicMock()
 
-    def save(sid, role, content, tier=""):
+    def save(sid, role, content, tier="", metadata=None):
         s.sessions["s1"]["messages"].clear()  # 模拟并发裁剪
         return "mid"
 

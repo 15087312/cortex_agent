@@ -25,7 +25,7 @@ The OpenAI API validates strictly: **every `tool` message's `tool_call_id` must 
    `normal_calls + query_calls + result_control_calls`
 2. Remove the duplicated assistant append inside the normal block
 3. Add error tool responses on control-tool exception paths (every declared call must be answered)
-4. Calls that produce no result (`continue_thinking`/`respond_to_user`/`delegate_task`/`request_mode_change`/`ask_user_intent`/`create_supervisor`) are **not written into** `tool_calls`, avoiding the reverse error
+4. Calls that produce no result (`continue_thinking`/`respond_to_user`/`delegate_task`/`request_mode_change`/`ask_user_intent`) are **not written into** `tool_calls`, avoiding the reverse error; `create_agent`/`update_persona` do produce results and must be declared.
 
 **Verification:** 4 scenario assertion tests pass — every `tool` message id is declared by a preceding `assistant.tool_calls`.
 
@@ -179,7 +179,7 @@ Meanwhile callers (`EventReducer._call_llm`, `context_slicer._summarize_chunk`, 
 2. `chat_light/ContextSlicer._get_client` → fixed
 3. `desktop_pet/pet_engine._build_messages` (desktop pet lazily caching LargeModelClient) → **also given config-fingerprint-based rebuilding this round** (pet_engine.py)
 
-All other clients either create fresh instances per call (psychological activity/values evolution `SmallModelClient(...)` news on demand) or are managed centrally by `model_factory` (`update_config` triggers `reload_from_config()` to rebuild) — no such problem.
+All other clients are managed centrally by `model_factory` (`update_config` triggers `reload_from_config()`), and the mental-activity client rebuilds on config-fingerprint change — no such problem.
 
 **Verification:** Added `tests/unit/test_config_hot_reload.py` (fingerprint change/reuse, ModelRunner rebuild, ContextSlicer rebuild, base.yaml hot reload); 119 related tests pass.
 

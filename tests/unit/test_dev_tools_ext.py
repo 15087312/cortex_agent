@@ -2,7 +2,7 @@
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -627,3 +627,230 @@ class TestDirectoryTreeDefensive:
         r = dt.directory_tree(max_depth=1)
         assert r["success"] is True
         assert r["max_depth"] == 1
+
+
+class TestReadImageFile:
+    def _png(self, path):
+        from PIL import Image
+        Image.new("RGB", (3, 2), (200, 30, 30)).save(path)
+        return path
+
+    def _fake_analyzer(self, monkeypatch, description="红色图片，宽 3 高 2", error=None, method="mock"):
+        import infra.data_process.core.image_analyzer as ia
+        fake = MagicMock()
+        fake.model_type = method
+        if error:
+            fake.analyze = AsyncMock(return_value={"error": error})
+        else:
+            fake.analyze = AsyncMock(return_value={"description": description, "format": method})
+        monkeypatch.setattr(ia, "get_default_analyzer", AsyncMock(return_value=fake))
+        return fake
+
+    async def test_read_image_success(self, tmp_path, monkeypatch):
+        p = self._png(tmp_path / "a.png")
+        fake = self._fake_analyzer(monkeypatch)
+        r = await dt.read_image_file(str(p))
+        assert r["success"] is True
+        assert r["kind"] == "image"
+        assert r["content"] == "红色图片，宽 3 高 2"
+        assert r["description"] == r["content"]
+        assert r["width"] == 3 and r["height"] == 2
+        assert r["format"] == "png"
+        assert r["method"] == "mock"
+        fake.analyze.assert_awaited_once()
+
+    async def test_read_image_custom_prompt_and_truncate(self, tmp_path, monkeypatch):
+        p = self._png(tmp_path / "a.png")
+        fake = self._fake_analyzer(monkeypatch, description="x" * 150)
+        r = await dt.read_image_file(str(p), prompt="只转写文字", max_length=10)
+        assert r["truncated"] is True
+        assert "[截断]" in r["content"]
+        assert fake.analyze.await_args.kwargs["prompt"] == "只转写文字"
+
+    async def test_read_image_rejects_non_image_suffix(self, tmp_path):
+        p = tmp_path / "a.txt"
+        p.write_text("x", encoding="utf-8")
+        r = await dt.read_image_file(str(p))
+        assert "不是支持的图片格式" in r["error"]
+
+    async def test_read_image_rejects_invalid_bytes(self, tmp_path):
+        p = tmp_path / "a.png"
+        p.write_bytes(b"not an image")
+        r = await dt.read_image_file(str(p))
+        assert "不是有效图片" in r["error"]
+
+    async def test_read_image_missing(self, tmp_path):
+        r = await dt.read_image_file(str(tmp_path / "nope.png"))
+        assert "文件不存在" in r["error"]
+
+    async def test_read_image_analyzer_error(self, tmp_path, monkeypatch):
+        p = self._png(tmp_path / "a.png")
+        self._fake_analyzer(monkeypatch, error="视觉后端不可用")
+        r = await dt.read_image_file(str(p))
+        assert r["success"] is False
+        assert "视觉后端不可用" in r["error"]
+
+    async def test_read_image_empty_description(self, tmp_path, monkeypatch):
+        p = self._png(tmp_path / "a.png")
+        self._fake_analyzer(monkeypatch, description="")
+        r = await dt.read_image_file(str(p))
+        assert r["success"] is False
+        assert "没有返回可用描述" in r["error"]
+
+    def test_read_text_file_points_to_image_tool(self, tmp_path):
+        p = self._png(tmp_path / "a.png")
+        r = dt.read_text_file(str(p))
+        assert "read_image_file" in r["error"]
+        assert r["hint"] == "read_image_file"
+
+
+# ── 基础工具改进（P0/P1/P2） ──────────────────────────────────────────────
+
+class TestToolImprovements:
+    def test_run_pytest_parses_summary(self, monkeypatch):
+        monkeypatch.setattr(
+            dt.subprocess, "run",
+            lambda cmd, **k: _run_result(0, "5 passed, 2 failed in 1.20s"),
+        )
+        r = dt.run_pytest(verbose=False)
+        assert r["passed"] == 5
+        assert r["failed"] == 2
+
+    def test_list_dependencies_from_requirements(self, tmp_path):
+        (tmp_path / "requirements.txt").write_text(
+            "# comment\nflask>=2.0\nrequests==2.31\n", encoding="utf-8"
+        )
+        r = dt.list_dependencies(str(tmp_path))
+        assert r["success"] is True
+        assert len(r["dependencies"]) == 2
+        assert r["dependencies"][0]["source"] == "requirements.txt"
+
+    def test_list_dependencies_from_pyproject(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname="x"\ndependencies=["click>=8", "rich"]\n', encoding="utf-8"
+        )
+        r = dt.list_dependencies(str(tmp_path / "pyproject.toml"))
+        assert r["success"] is True
+        assert any(d["name"] == "click" for d in r["dependencies"])
+
+    def test_read_text_file_line_range_and_numbers(self, tmp_path):
+        p = tmp_path / "a.py"
+        p.write_text("l1\nl2\nl3\nl4", encoding="utf-8")
+        r = dt.read_text_file(str(p), start_line=2, end_line=3, with_line_numbers=True)
+        assert r["content"] == "     2  l2\n     3  l3"
+        assert r["total_lines"] == 4
+        assert r["end_line"] == 3
+
+    def test_read_text_file_rejects_binary(self, tmp_path):
+        p = tmp_path / "a.bin"
+        p.write_bytes(b"\x00\x01binary")
+        r = dt.read_text_file(str(p))
+        assert "二进制" in r["error"]
+
+    def test_write_text_file_max_bytes(self, tmp_path):
+        p = tmp_path / "a.txt"
+        r = dt.write_text_file(str(p), "x" * 100, max_bytes=10)
+        assert "内容过大" in r["error"]
+        assert not p.exists()
+
+    def test_write_text_file_backup(self, tmp_path):
+        p = tmp_path / "a.txt"
+        p.write_text("old", encoding="utf-8")
+        r = dt.write_text_file(str(p), "new", backup=True)
+        assert r["success"] is True
+        assert r["backup_path"].endswith(".bak")
+        assert (tmp_path / "a.txt.bak").read_text(encoding="utf-8") == "old"
+
+    def test_list_directory_entries_metadata(self, tmp_path):
+        (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+        r = dt.list_directory(str(tmp_path))
+        assert r["entries"][0]["type"] == "file"
+        assert "size" in r["entries"][0]
+
+    def test_directory_tree_can_disable_default_excludes(self, tmp_path):
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules" / "x.js").write_text("x")
+        r1 = dt.directory_tree(str(tmp_path), max_depth=2)
+        assert "node_modules" not in r1["tree"]
+        r2 = dt.directory_tree(str(tmp_path), max_depth=2, use_default_excludes=False)
+        assert "node_modules" in r2["tree"]
+
+    def test_js_parse_ast(self, tmp_path):
+        p = tmp_path / "a.ts"
+        p.write_text(
+            "import x from 'y'\nexport function hello(a, b) { return a }\nclass Foo {}\nconst bar = 1\n",
+            encoding="utf-8",
+        )
+        r = dt.parse_ast(str(p))
+        assert r["language"] == "js/ts"
+        assert any(f["name"] == "hello" for f in r["functions"])
+        assert any(c["name"] == "Foo" for c in r["classes"])
+
+    def test_js_find_definition_and_signature(self, tmp_path):
+        p = tmp_path / "a.js"
+        p.write_text("export function hello(a, b) { return a }\n", encoding="utf-8")
+        d = dt.find_definition("hello", path=str(tmp_path))
+        assert d["count"] >= 1
+        s = dt.get_function_signature(str(p), "hello")
+        assert [a["name"] for a in s["args"]] == ["a", "b"]
+
+    def test_find_references_truncated_flag(self, tmp_path):
+        p = tmp_path / "a.py"
+        p.write_text("\n".join(["marker"] * 40), encoding="utf-8")
+        r = dt.find_references("marker", path=str(tmp_path), limit=5)
+        assert r["count"] == 5
+        assert r["total"] == 40
+        assert r["truncated"] is True
+
+    def test_read_multiple_files(self, tmp_path):
+        (tmp_path / "a.txt").write_text("A", encoding="utf-8")
+        (tmp_path / "b.txt").write_text("B", encoding="utf-8")
+        r = dt.read_multiple_files(f"{tmp_path/'a.txt'},{tmp_path/'b.txt'}")
+        assert r["read"] == 2
+        assert [x["content"] for x in r["results"]] == ["A", "B"]
+
+    def test_npm_run_and_install(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            dt.subprocess, "run",
+            lambda cmd, **k: (calls.append(cmd), _run_result(0, "ok"))[1],
+        )
+        r1 = dt.npm_run("build", cwd="frontend", args="--mode x")
+        assert r1["success"] is True
+        assert calls[-1][:3] == ["npm", "run", "build"]
+        r2 = dt.npm_install("vite@5", cwd="frontend", dev=True)
+        assert r2["success"] is True
+        assert "--save-dev" in calls[-1]
+
+    def test_calc_expr_secure(self):
+        from infra.tool_manager.tools import calculator
+        assert calculator.calc_expr("sqrt(16) + 2 * pi").split(" = ")[-1] not in ("", None)
+        assert "不支持" in calculator.calc_expr("__import__('os').system('echo hi')")
+
+    def test_tools_search_includes_params(self):
+        from infra.tool_manager.tools.tools_search import tools_search
+        r = tools_search(keyword="read_text_file")
+        assert r["count"] >= 1
+        assert "path" in r["tools"][0]["params"]
+
+
+async def test_transcribe_audio_rejects_oversize(monkeypatch, tmp_path):
+    """音频大小上限必须在加载 Whisper 前就拒绝，避免大文件把内存打爆。"""
+    import sys
+    import types
+    from unittest.mock import AsyncMock
+
+    fake_mod = types.ModuleType("infra.data_process.core.speech_recognizer")
+
+    class FakeRecognizer:
+        def __init__(self, *a, **kw):
+            self.initialize = AsyncMock()
+
+    fake_mod.SpeechRecognizer = FakeRecognizer
+    monkeypatch.setitem(sys.modules, "infra.data_process.core.speech_recognizer", fake_mod)
+
+    from infra.tool_manager.tools import perception_tools
+    p = tmp_path / "big.wav"
+    p.write_bytes(b"x" * 64)
+    r = await perception_tools.transcribe_audio(file_path=str(p), max_bytes=16)
+    assert "过大" in r["error"]

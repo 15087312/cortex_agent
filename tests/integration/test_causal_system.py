@@ -186,12 +186,6 @@ class TestCausalTreeAndReasoning:
             tr = self.tree.expand_node(nodes[0].id)
             assert tr.node.label == "项目延期"
 
-    def test_node_merge(self):
-        a = CausalNode(label="性能问题"); self.graph.save_node(a)
-        b = CausalNode(label="性能问题严重"); self.graph.save_node(b)
-        count = self.graph.merge_similar_nodes(similarity_threshold=0.5)
-        assert count >= 1
-
     def test_cache_invalidation(self):
         nodes = self.graph.find_nodes_by_label("项目延期")
         assert len(nodes) > 0

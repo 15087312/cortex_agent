@@ -6,7 +6,7 @@ Flow per user message:
 2. Build context (recent messages + memory context)
 3. Compose system prompt + context
 4. Run model (streaming to user via queue)
-5. Post-session: extract memory events
+5. Memory extraction is threshold-triggered on message persist (see threshold_extract.py)
 """
 import asyncio
 import threading
@@ -89,14 +89,11 @@ class ContinuousThinker:
 
                 # 3.5 生成心理活动（conscience 内心独白）：注入 system prompt + 推送前端
                 try:
-                    from modules.thinking.conscience import get_conscience
-                    from infra.model.small_model_client import SmallModelClient
-                    from config.settings import settings
-                    _cons = get_conscience()
-                    _cons._model_client = SmallModelClient(
-                        api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
-                        api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
+                    from modules.thinking.conscience import (
+                        get_conscience, get_mental_model_client,
                     )
+                    _cons = get_conscience()
+                    _cons._model_client = get_mental_model_client()
                     _cons.add_to_dialog("user", user_message, session_id=session_id or "large_primary")
                     _mental = await _cons.think(user_message, owner_id=session_id or "large_primary")
                     if _mental:
@@ -108,10 +105,10 @@ class ContinuousThinker:
                                 "content": _mental,
                                 "identity_name": "总指挥",
                             })
-                        except Exception as _swallowed_err:
-                            logger.debug(f"[think] ignored Exception: {_swallowed_err}")
-                except Exception as _swallowed_err:
-                    logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+                        except Exception as e:
+                            logger.warning(f"[think] 心理活动事件推送失败: {e}", exc_info=True)
+                except Exception as e:
+                    logger.warning(f"[think] 心理活动生成失败: {e}", exc_info=True)
 
                 # 3.6 环境感知注入（纯对话：感知系统实时采集 → PerceptionPool → 注入模型上下文）
                 try:
@@ -217,9 +214,8 @@ class ContinuousThinker:
                 # 6. Signal completion
                 await message_queue.put({"type": "done"})
 
-                # 7. Post-session memory extraction (background)
-                #    从 DB 取完整对话历史（DB 为唯一真源，含全量消息）
-                asyncio.create_task(self._extract_memory(session_id))
+                # 7. 记忆提取已改为按 owner 消息数阈值触发：
+                #    消息落库时（_persist_message / chat_gateway）累加计数，达阈值才总结。
 
             except Exception as e:
                 logger.error(f"Thinking failed: {e}")
@@ -310,9 +306,9 @@ class ContinuousThinker:
             return ""
 
     async def _extract_memory(self, session_id: str) -> None:
-        """Post-session memory extraction（从 DB 取完整对话，不依赖黑板窗口）。"""
-        # 纯对话路径的门控与 agent 模式保持一致：UI「记忆总结」开关（MEMORY_SUMMARY_ENABLED）
-        # 同样生效；同时尊重此前的 MEMORY_REDUCE_ENABLED（隐藏配置，默认 True）。
+        """兼容旧调用：显式对整段对话提炼一次（生产自动触发已改为阈值机制，见 threshold_extract）。"""
+        # 门控与 agent 模式一致：UI「记忆提炼」开关（MEMORY_SUMMARY_ENABLED）同样生效；
+        # 同时尊重此前的 MEMORY_REDUCE_ENABLED（隐藏配置，默认 True）。
         if not settings.MEMORY_REDUCE_ENABLED or not settings.MEMORY_SUMMARY_ENABLED:
             return
 

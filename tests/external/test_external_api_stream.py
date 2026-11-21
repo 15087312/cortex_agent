@@ -37,7 +37,7 @@ def system(tmp_path, monkeypatch):
     return sys_
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="无大模型 API key")
+@pytest.mark.usefixtures("require_api_key")
 async def test_think_real_orchestrator(system):
     """真实多模型编排 think：需前端 WS 连接（消息推送可达）"""
     system.sessions["s_ext"] = {"messages": [], "processing": False, "running": True, "model_id": "large_primary"}

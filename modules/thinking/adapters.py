@@ -44,14 +44,9 @@ class PreGenExpertGuidanceAdapter:
 
     async def run(self, user_input: str, owner_id: str = "large_primary") -> Dict[str, Any]:
         try:
-            from modules.thinking.conscience import get_conscience
-            from infra.model.small_model_client import SmallModelClient
-            from config.settings import settings
+            from modules.thinking.conscience import get_conscience, get_mental_model_client
 
-            client = SmallModelClient(
-                api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
-                api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
-            )
+            client = get_mental_model_client()
             conscience = get_conscience()
             conscience._model_client = client
             thoughts = await conscience.think(user_input, owner_id=owner_id)

@@ -28,7 +28,7 @@ def pe(tmp_path, monkeypatch):
     store_mod.PetStore._instance = None
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="无大模型 API key")
+@pytest.mark.usefixtures("require_api_key")
 async def test_pet_chat_real(pe):
     """真实桌宠对话：桌宠已改为独立 SSE 形态，不再依赖前端 WS 握手。"""
     reply = await pe.chat("你好")

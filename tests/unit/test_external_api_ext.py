@@ -30,17 +30,19 @@ def test_domain_getaddrinfo_empty(monkeypatch):
 
 
 def test_domain_gaierror(monkeypatch):
+    # 与 web_fetch 同一口径：解析失败按内网处理（fail-closed）
     with patch("socket.getaddrinfo", side_effect=socket.gaierror("nxdomain")):
-        assert ea._is_private_ip("https://bad.example.com") is False
+        assert ea._is_private_ip("https://bad.example.com") is True
 
 
 def test_domain_oserror(monkeypatch):
+    # 通用 OSError 不进 web_fetch 的 gaierror 兜底，由外层 except 返回 False
     with patch("socket.getaddrinfo", side_effect=OSError("conn")):
         assert ea._is_private_ip("https://bad.example.com") is False
 
 
 def test_reserved_ip():
-    # 192.0.2.0/24 是保留段（is_reserved）
+    # Python ipaddress 把 192.0.2.0/24 判为 private；沿用 web_fetch 口径（非旧 is_reserved）
     assert ea._is_private_ip("http://192.0.2.1/") is True
     # 链路本地
     assert ea._is_private_ip("http://169.254.10.10/") is True
@@ -176,26 +178,42 @@ def test_http_post_generic_error(monkeypatch):
 
 # ── call_external_api ─────────────────────────────────────────────────────────
 
-def test_call_external_api_invalid_method():
+def test_call_external_api_invalid_method(monkeypatch):
+    monkeypatch.setattr(ea, "_is_private_ip", lambda u: False)
     r = ea.call_external_api("https://example.com", method="OPTIONS")
     assert "不支持的 HTTP 方法" in r["error"]
 
 
-def test_call_external_api_get(monkeypatch):
+def _patch_request(monkeypatch):
     import requests as req_mod
-    _patch_req(monkeypatch)
-    monkeypatch.setattr(ea, "http_get", lambda *a, **k: {"success": True, "method": "get"})
+    monkeypatch.setattr(ea, "_is_private_ip", lambda u: False)
+    captured = {}
+
+    def fake_request(method, **kwargs):
+        captured["method"] = method
+        captured.update(kwargs)
+        return _Resp()
+
+    monkeypatch.setattr(req_mod, "request", fake_request)
+    return captured
+
+
+def test_call_external_api_get(monkeypatch):
+    captured = _patch_request(monkeypatch)
     r = ea.call_external_api("https://example.com", method="get")
-    assert r["method"] == "get"
+    assert captured["method"] == "GET"
+    assert r["method"] == "GET" and r["success"] is True
 
 
 def test_call_external_api_post(monkeypatch):
-    monkeypatch.setattr(ea, "http_post", lambda *a, **k: {"success": True, "method": "post"})
+    captured = _patch_request(monkeypatch)
     r = ea.call_external_api("https://example.com", method="POST", data="{}")
-    assert r["method"] == "post"
+    assert captured["method"] == "POST" and captured["data"] == "{}"
+    assert r["method"] == "POST"
 
 
 def test_call_external_api_put(monkeypatch):
-    monkeypatch.setattr(ea, "http_post", lambda *a, **k: {"success": True, "method": "post"})
+    """PUT/PATCH/DELETE 必须按真实 method 发，不能静默改成 POST。"""
+    captured = _patch_request(monkeypatch)
     r = ea.call_external_api("https://example.com", method="PUT", data="{}")
-    assert r["method"] == "post"
+    assert captured["method"] == "PUT" and r["method"] == "PUT"

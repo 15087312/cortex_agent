@@ -18,6 +18,14 @@ DASHSCOPE_URL = "https://dashscope.aliyuncs.com/api/v1"
 OPENAI_OK = {"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}
 
 
+@pytest.fixture(autouse=True)
+def _isolate_provider_from_user_config(monkeypatch):
+    """§27：测试不能读用户真实 provider 配置，否则本机 OpenRouter 会污染断言。"""
+    for key in ("LARGE_MODEL_PROVIDER", "MEDIUM_MODEL_PROVIDER", "SMALL_MODEL_PROVIDER"):
+        if hasattr(settings, key):
+            monkeypatch.setattr(settings, key, "")
+
+
 class _MockResponse:
     def __init__(self, status=200, data=None, text=None, lines=None, headers=None):
         self.status = status
@@ -674,6 +682,29 @@ class TestMessagesToApi:
             {"type": "function", "function": {"name": "f", "arguments": "{}"}, "id": "tc1"}
         ]
         assert msgs[1]["tool_call_id"] == "tc1"
+
+    def test_openai_assistant_name_carries_speaker_identity(self):
+        """OpenAI 格式 assistant.name 带发言者身份名，多 agent 历史让模型区分谁说的。"""
+        client = _make_client()
+        msgs = client._messages_to_api([
+            ChatMessage(role="assistant", content="方案A", name="无道德逆向专家"),
+        ])
+        assert msgs[0]["role"] == "assistant"
+        assert msgs[0]["name"] == "无道德逆向专家"
+
+    def test_assistant_name_only_openai_not_anthropic_dashscope(self):
+        """assistant.name 仅 openai 格式输出；anthropic/dashscope 不带（name 是 tool 专用/无此字段）。"""
+        openai_msgs = _make_client()._messages_to_api([
+            ChatMessage(role="assistant", content="x", name="专家A")])
+        assert "name" in openai_msgs[0]
+
+        anthropic_msgs = _make_client(ANTHROPIC_URL)._messages_to_api([
+            ChatMessage(role="assistant", content="x", name="专家A")])
+        assert "name" not in anthropic_msgs[0]
+
+        dashscope_msgs = _make_client(DASHSCOPE_URL)._messages_to_api([
+            ChatMessage(role="assistant", content="x", name="专家A")])
+        assert "name" not in dashscope_msgs[0]
 
     def test_dashscope_tool_role_uses_name(self):
         client = _make_client(DASHSCOPE_URL)

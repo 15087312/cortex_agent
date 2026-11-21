@@ -2,6 +2,7 @@
 大模型调用客户端 - 封装 API、异步优先
 """
 from .base_model import BaseModelClient, ChatMessage, ChatResponse, ToolCall
+from config.providers.base import extract_reasoning_text
 from typing import AsyncGenerator, Callable, Dict, Any, List, Optional
 import aiohttp
 import asyncio
@@ -155,12 +156,12 @@ class LargeModelClient(BaseModelClient):
                                 message = choices[0].get("message", {})
                                 content = message.get("content", "")
 
-                                # 默认不兜底：思考过程（reasoning_content）不冒充正式输出
-                                if not content and fallback_to_reasoning and "reasoning_content" in message:
-                                    reasoning = message.get("reasoning_content", "")
+                                # 默认不兜底：思考过程（reasoning_content/reasoning）不冒充正式输出
+                                if not content and fallback_to_reasoning:
+                                    reasoning = extract_reasoning_text(message)
                                     if reasoning:
                                         content = reasoning
-                                        logger.debug(f"[generate] 使用 reasoning_content: {len(content)} 字符")
+                                        logger.debug(f"[generate] 使用 reasoning: {len(content)} 字符")
 
                                 logger.debug(f"[generate] content length: {len(content) if content else 0}")
                                 return content
@@ -468,8 +469,10 @@ class LargeModelClient(BaseModelClient):
                     if on_token:
                         on_token(content)
 
-                # 思考 token（deepseek reasoning_content）— 逐段回调给上层
-                reasoning = delta.get("reasoning_content")
+                # 思考 token — 逐段回调给上层。
+                # DeepSeek 原生是 reasoning_content；OpenRouter 是 reasoning
+                # （结构化时在 reasoning_details），统一走 extract_reasoning_text。
+                reasoning = extract_reasoning_text(delta)
                 if reasoning:
                     reasoning_parts.append(reasoning)
                     if on_reasoning:
@@ -684,6 +687,12 @@ class LargeModelClient(BaseModelClient):
             msg: Dict[str, Any] = {"role": m.role}
             if m.content is not None:
                 msg["content"] = m.content
+
+            # OpenAI 格式支持 assistant.name（发言者身份名）——多 agent 历史里
+            # 总指挥/主管/专家都折叠成 role=assistant，靠 name 让模型区分谁说的。
+            # 仅 openai 格式输出：Anthropic 无此字段，DashScope 的 name 是 tool 专用。
+            if fmt == "openai" and m.role == "assistant" and m.name:
+                msg["name"] = m.name
 
             # thinking模式：传回reasoning_content
             if m.reasoning_content and fmt == "openai":

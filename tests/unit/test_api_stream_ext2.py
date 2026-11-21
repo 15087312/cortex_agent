@@ -192,7 +192,9 @@ async def test_persist_thought_error(monkeypatch):
     repo = MagicMock()
     repo.save_message = MagicMock(side_effect=RuntimeError("save fail"))
     monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
-    await s._persist_thought("s1", "x")  # 不抛异常
+    await s._persist_thought("s1", "x")
+    repo.save_message.assert_called_once()
+    assert repo.save_message.call_args.args[1] == "thought"
 
 
 async def test_budget_trim_settings_fail(monkeypatch):
@@ -216,7 +218,8 @@ async def test_emit_send_error(monkeypatch):
     cm = MagicMock()
     cm.send_json = AsyncMock(side_effect=RuntimeError("ws down"))
     monkeypatch.setattr(stream, "connection_manager", cm)
-    await s._emit("s1", {"type": "x"})  # 不抛异常
+    await s._emit("s1", {"type": "x"})
+    cm.send_json.assert_awaited_once()
 
 
 # ── _format_scheduler_event 深分支 ─────────────────────────────────────
@@ -379,7 +382,7 @@ async def test_think_module_results_thinking_history(monkeypatch):
     s._persist_thought = AsyncMock()
     _patch_think_deps(monkeypatch, s)
 
-    async def real_append(session_id, role, content, tier=""):
+    async def real_append(session_id, role, content, tier="", identity_name=""):
         s.sessions[session_id]["messages"].append(
             {"role": role, "content": content, "id": "mid_" + role, "timestamp": 0})
         return "mid_" + role
@@ -598,8 +601,10 @@ async def test_post_task_extraction_hash_dup(monkeypatch):
     ], "_processed_hashes": set()}}
     s.logger = MagicMock()
     await s._post_task_extraction("s1", "u", "r", owner_id="x")
-    await s._post_task_extraction("s1", "u", "r", owner_id="x")  # hash 去重
-    assert reducer.reduce.await_count == 1
+    await s._post_task_extraction("s1", "u", "r", owner_id="x")
+    # 新方案：hash 去重已移除，改由 threshold_extract 的消息数阈值 + 水位线去重。
+    # _post_task_extraction 仅作兼容 shim，每次显式调用都会总结。
+    assert reducer.reduce.await_count == 2
 
 
 async def test_post_task_extraction_infer_owner(monkeypatch):

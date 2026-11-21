@@ -7,6 +7,41 @@ from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional
 
 
+def extract_reasoning_text(message: Dict[str, Any]) -> str:
+    """从 OpenAI/OpenRouter 的 message/delta 中提取推理文本。
+
+    兼容三种返回形态：
+    - DeepSeek 原生：``reasoning_content``
+    - OpenRouter 归一化：``reasoning``
+    - OpenRouter 结构化：``reasoning_details``（reasoning.text / reasoning.summary）
+
+    只提取可见文本；encrypted 类型没有明文，直接跳过。
+    """
+    if not isinstance(message, dict):
+        return ""
+    for key in ("reasoning_content", "reasoning"):
+        value = message.get(key)
+        if isinstance(value, str) and value:
+            return value
+    details = message.get("reasoning_details")
+    if isinstance(details, str):
+        return details
+    if not isinstance(details, list):
+        return ""
+    parts: List[str] = []
+    for item in details:
+        if isinstance(item, str):
+            parts.append(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        # reasoning.text / reasoning.summary 的文本字段；不同 provider 可能用 text/summary
+        text = item.get("text") or item.get("summary")
+        if isinstance(text, str) and text:
+            parts.append(text)
+    return "".join(parts)
+
+
 @dataclass
 class ProviderSpec:
     """供应商目录条目（opencode 风格）

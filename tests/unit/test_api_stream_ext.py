@@ -400,7 +400,8 @@ async def test_think_error(monkeypatch):
 async def test_safe_think_success(monkeypatch):
     s = _system()
     s.think = AsyncMock(return_value="ok")
-    await _safe_think(s, "s1", "输入")  # 不抛异常
+    await _safe_think(s, "s1", "输入")
+    s.think.assert_awaited_once_with("s1", "输入", callback=None)
 
 
 async def test_safe_think_error(monkeypatch):
@@ -583,3 +584,47 @@ def test_ws_auth_ok_no_key(monkeypatch):
     monkeypatch.setattr(cfg, "settings", types.SimpleNamespace(SIMPLE_API_KEY=""))
     ws = MagicMock()
     assert _ws_auth_ok(ws) is True
+
+
+async def test_append_message_persists_identity_name(monkeypatch):
+    s = _system()
+    s.sessions["s1"] = {"messages": []}
+    repo = MagicMock()
+    repo.save_message = MagicMock(return_value="m1")
+    monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
+    assert await s._append_message("s1", "assistant", "回复", identity_name="无道德逆向专家") == "m1"
+    kwargs = repo.save_message.call_args.kwargs
+    assert kwargs["metadata"]["identity_name"] == "无道德逆向专家"
+
+
+def test_resolve_active_identity_name_prefers_custom_agent(monkeypatch):
+    from config.settings import settings
+    fake_agent = {"name": "无道德逆向专家"}
+    monkeypatch.setattr(type(settings), "get_custom_agent", lambda self, role: fake_agent)
+    monkeypatch.setattr("modules.thinking.multi_model_orchestrator.resolve_active_large_role", lambda: "no_moral_re")
+    monkeypatch.setattr("modules.thinking.api_stream._resolve_identity_name", lambda mid: "")
+    from modules.thinking.api_stream import _resolve_active_identity_name
+    assert _resolve_active_identity_name() == "无道德逆向专家"
+
+
+def test_format_model_comm_uses_real_identity_from_metadata():
+    """自定义主管/专家的真实人设名来自广播 metadata，而不是内置 roles.yaml。"""
+    event = {
+        "type": "model_comm",
+        "source": "expert_custom_001",
+        "target": "broadcast",
+        "payload": {
+            "msg_type": "broadcast",
+            "tier": "expert",
+            "metadata": {"dialog_id": "d1", "tier": "expert"},
+            "content": {
+                "content": "专家回复",
+                "entry_type": "response",
+                "model_id": "expert_custom_001",
+                "metadata": {"identity_name": "逆向工程专家"},
+            },
+        },
+    }
+    out = _fmt(event)
+    assert out["data"]["identity_name"] == "逆向工程专家"
+    assert "逆向工程专家" in out["content"]

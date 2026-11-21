@@ -263,6 +263,30 @@ def _resolve_identity_name(model_id: str) -> str:
     return ""
 
 
+def _resolve_active_identity_name() -> str:
+    """当前激活的大模型显示名（如「无道德逆向专家」）。
+
+    切换人设后必须按「发言当时」的显示名落库，否则历史恢复会统一回退成
+    「总指挥」。自定义 large agent 的 name 在 personas.yaml 的 custom_agents 里。
+    """
+    try:
+        from modules.thinking.multi_model_orchestrator import resolve_active_large_role
+        role = resolve_active_large_role()
+    except Exception:
+        role = ""
+    name = _resolve_identity_name(role) if role else ""
+    if name:
+        return name
+    try:
+        from config.settings import settings as _cfg
+        agent = _cfg.get_custom_agent(role) if role else None
+        if agent and agent.get("name"):
+            return str(agent["name"])
+    except Exception:
+        pass
+    return _resolve_identity_name("large_primary") or "总指挥"
+
+
 # ── 事件缓冲区（进程内，供断线重连补发瞬态事件） ──
 # 持久事件另写 session_events 表（Phase 1）；缓冲只解决“同一个连接断一下”的补发，
 # 刷新/重开会话由事件表重建。seq 统一由 SessionEventRepository 分配。
@@ -423,8 +447,12 @@ class StreamThinkingSystem:
             else:
                 self._running = False
 
-    async def _append_message(self, session_id: str, role: str, content: str, tier: str = "") -> str:
-        """追加消息到内存并持久化，返回消息 ID"""
+    async def _append_message(self, session_id: str, role: str, content: str,
+                              tier: str = "", identity_name: str = "") -> str:
+        """追加消息到内存并持久化，返回消息 ID。
+
+        identity_name 必须随消息落库：切换人设后历史不能整体回退成默认「总指挥」。
+        """
         msg_id = ""
         msg_index = -1
         async with self._lock:
@@ -445,11 +473,22 @@ class StreamThinkingSystem:
             self.sessions[session_id]["messages"] = msgs[-200:]
             msg_index = len(self.sessions[session_id]["messages"]) - 1
 
-        # 持久化到 SQLite
+        # 持久化到 SQLite（身份名随消息落库，切人设不改历史发言者）
         repo = self._get_session_repo()
         if repo:
             try:
-                msg_id = repo.save_message(session_id, role, content, tier=tier)
+                metadata = {"identity_name": identity_name} if identity_name else None
+                msg_id = repo.save_message(
+                    session_id, role, content, tier=tier, metadata=metadata,
+                )
+                # 记忆提炼计数：带身份的消息累加到该 owner，达阈值后异步总结（取代旧的每轮两链）
+                if msg_id and identity_name and role not in ("system", "tool"):
+                    try:
+                        from modules.memory.threshold_extract import record_message
+                        if record_message(repo, identity_name, msg_id):
+                            asyncio.create_task(self.maybe_extract_memory(session_id))
+                    except Exception as e:
+                        logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
             except Exception as e:
                 logger.debug(f"[SessionRepo] 保存消息失败: {e}")
         if msg_id and session_id in self.sessions and msg_index >= 0:
@@ -600,7 +639,13 @@ class StreamThinkingSystem:
                 # model_id 和 metadata 在 raw_content（payload.content）里
                 model_id = raw_content.get("model_id", "") if isinstance(raw_content, dict) else ""
                 entry_meta = raw_content.get("metadata", {}) if isinstance(raw_content, dict) else {}
-                identity_name = _resolve_identity_name(model_id)
+                # 优先用广播自带的真实人设名（自定义主管/专家由 write_response 写入 metadata），
+                # 找不到再回退按 model_id 查内置 roles.yaml —— 否则自定义人设会显示成通用「主管/专家」
+                identity_name = (
+                    (entry_meta or {}).get("identity_name")
+                    or raw_content.get("identity_name")
+                    or _resolve_identity_name(model_id)
+                )
                 if identity_name:
                     label = f"[{identity_name}]"
                 else:
@@ -1069,7 +1114,10 @@ class StreamThinkingSystem:
 
                 if partial_response:
                     try:
-                        await self._append_message(session_id, "assistant", partial_response)
+                        await self._append_message(
+                            session_id, "assistant", partial_response,
+                            identity_name=_resolve_active_identity_name(),
+                        )
                     except Exception as _swallowed_err:
                         logger.debug(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}")
                     await self._emit(
@@ -1080,6 +1128,7 @@ class StreamThinkingSystem:
                             event="assistant_message",
                             content=partial_response,
                             role="large",
+                            data={"identity_name": _resolve_active_identity_name()},
                         ),
                         callback,
                     )
@@ -1188,7 +1237,12 @@ class StreamThinkingSystem:
                     callback,
                 )
 
-            await self._append_message(session_id, "assistant", final_response)
+            # 身份名取「本轮发言当时」激活的人设，避免切人设后历史头像/名字被统一改掉
+            large_identity = _resolve_active_identity_name()
+            await self._append_message(
+                session_id, "assistant", final_response,
+                identity_name=large_identity,
+            )
             # 获取刚保存的 assistant 消息 ID（前端删除/修改需要）
             assistant_msg_id = ""
             async with self._lock:
@@ -1226,7 +1280,8 @@ class StreamThinkingSystem:
                         content=final_response,
                         role="main",
                         data={"trace_id": result.get("trace_id", ""), "output_mode": output_mode,
-                              "message_id": assistant_msg_id, "meta": meta},
+                              "message_id": assistant_msg_id, "meta": meta,
+                              "identity_name": large_identity},
                     ),
                     callback,
                 )
@@ -1291,12 +1346,9 @@ class StreamThinkingSystem:
                 callback,
             )
 
-            # T5: 任务完成后30秒异步提取偏好/教训/状态变更
-            asyncio.create_task(
-                self._post_task_extraction(session_id, user_input, final_response)
-            )
+            # 记忆提取已改为按 owner 消息数阈值触发（_append_message 落库时累加计数，
+            # 达阈值后调 maybe_extract_memory），不再在整轮结束后无条件提取。
 
-            # 事件记忆由 _post_task_extraction 在会话结束后处理
             return final_response
 
         except Exception as e:
@@ -1334,127 +1386,40 @@ class StreamThinkingSystem:
                 logger.debug(f"[think] ignored Exception: {_swallowed_err}")
             await self._set_processing(session_id, False)
 
+    async def maybe_extract_memory(self, session_id: str):
+        """兼容入口：委托给共享的阈值提炼模块（见 modules/memory/threshold_extract）。"""
+        from modules.memory.threshold_extract import check_and_extract
+        await check_and_extract(session_id)
+
     async def _post_task_extraction(
         self, session_id: str, user_input: str, final_response: str, owner_id: str = None
     ):
-        """任务完成后提取记忆事件（hash 去重，重启安全）
-        
-        Args:
-            session_id: 会话 ID
-            user_input: 用户输入
-            final_response: 模型回复
-            owner_id: 记忆所属模型 ID（如 "large::large_primary", "supervisor::pm_001"）
-                      None 时自动从会话消息角色推断
+        """兼容旧签名：直接对传入内容做一次总结（不再自动触发，供显式调用/测试用）。
+
+        旧的每轮自动触发已移除，改为消息落库时按 owner 累计到阈值再触发。
+        保留此方法以免外部显式调用断裂；owner_id 缺省时归为 large。
         """
-        await asyncio.sleep(30 if owner_id is None else 0)
-        try:
-            # 记忆总结开关：关闭则跳过自动提炼事件记忆（EventReducer），避免误标 _processed_hashes
-            try:
-                from config.settings import settings as _cfg
-                if not getattr(_cfg, "MEMORY_SUMMARY_ENABLED", True):
-                    return
-            except Exception as _swallowed_err:
-                logger.debug(f"[_post_task_extraction] ignored Exception: {_swallowed_err}")
+        from modules.memory.threshold_extract import _summarize
+        parts = []
+        if user_input:
+            parts.append(f"user: {user_input}")
+        if final_response:
+            parts.append(f"{owner_id or 'large::large_primary'}: {final_response}")
+        text = "\n".join(parts)
+        # 兼容旧行为：传入内容过短时回退到会话最近消息（旧方法 is_sub_runner=False 分支）
+        if len(text.strip()) < 50:
+            session = self.sessions.get(session_id, {})
+            recent = session.get("messages", [])[-20:]
+            parts = [
+                f"{m.get('role', '')}: {m.get('content', '')}"
+                for m in recent if m.get("content")
+            ]
+            text = "\n".join(parts)
+        if len(text.strip()) < 50:
+            return
+        await _summarize(session_id, text, owner_id or "large::large_primary")
 
-            session = self.sessions.get(session_id)
-            if not session:
-                return
-
-            messages = session.get("messages", [])
-            # 取最近 20 条消息构造文本；若为主管/专家独立触发且传入完整任务与结论，优先提取其自身产出
-            parts = []
-            is_sub_runner = bool(
-                owner_id
-                and (owner_id.startswith("supervisor::") or owner_id.startswith("expert::"))
-                and (user_input or final_response)
-                and len(f"{user_input or ''}\n{final_response or ''}".strip()) >= 50
-            )
-            if is_sub_runner:
-                if user_input:
-                    parts.append(f"user: {user_input}")
-                if final_response:
-                    parts.append(f"{owner_id}: {final_response}")
-            else:
-                for msg in messages[-20:]:
-                    role = msg.get("role", "unknown")
-                    content = msg.get("content", "")
-                    if content and isinstance(content, str):
-                        parts.append(f"{role}: {content}")
-
-            conversation_text = "\n".join(parts)
-            if len(conversation_text.strip()) < 50:
-                return
-
-            # hash 去重：同一段对话只处理一次
-            import hashlib
-            text_hash = hashlib.md5(conversation_text.encode()).hexdigest()[:16]
-            processed = session.setdefault("_processed_hashes", set())
-            if text_hash in processed:
-                logger.debug(f"[事件记忆] 会话 {session_id} 已处理过，跳过")
-                return
-            processed.add(text_hash)
-
-            # 自动推断 owner_id（如果未提供）
-            if owner_id is None:
-                # 从消息角色中提取模型 ID
-                for msg in messages[-10:]:
-                    role = msg.get("role", "")
-                    # 格式: "assistant::large_primary" 或 "supervisor_code_001"
-                    if "::" in role:
-                        parts = role.split("::", 1)
-                        if len(parts) == 2:
-                            owner_id = f"{parts[0]}::{parts[1]}"
-                            break
-                    elif role.startswith("supervisor_") or role.startswith("expert_"):
-                        owner_id = role
-                        break
-                    elif role.startswith("assistant"):
-                        # 尝试从 session 元数据获取 model_id
-                        owner_id = session.get("model_id", "large::large_primary")
-                        break
-                if not owner_id:
-                    owner_id = "large::large_primary"
-
-            # 获取 EventReducer（依赖注入）
-            from modules.memory.event_reducer import EventReducer, get_memory_model_client
-            from modules.memory.event_store import EventStore
-            from modules.memory.embedding import get_embedding_engine
-            from config.settings import settings
-
-            # 记忆提取优先走独立模型（OpenRouter 免费模型），与主聊天模型解耦；
-            # 未配置时回退到小模型，保持旧部署兼容。
-            model_client = get_memory_model_client()
-            if model_client is None:
-                try:
-                    from infra.model.small_model_client import SmallModelClient
-                    model_client = SmallModelClient(
-                        api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
-                        api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
-                        enable_thinking=False,
-                    )
-                except Exception as e:
-                    logger.debug(f"[事件记忆] 模型客户端创建失败: {e}")
-
-            # 使用依赖注入创建 reducer
-            reducer = EventReducer(
-                model_client=model_client,
-                store=EventStore.get_instance(),
-                embedder=get_embedding_engine(),
-                max_tokens=settings.MEMORY_MODEL_MAX_TOKENS,
-            )
-            # 同步到模块级单例，供 Conscience 反馈闭环复用
-            if model_client:
-                try:
-                    from modules.memory.event_reducer import get_reducer
-                    get_reducer()._model_client = model_client
-                except Exception as _swallowed_err:
-                    logger.debug(f"[_post_task_extraction] ignored Exception: {_swallowed_err}")
-
-            events = await reducer.reduce(session_id, conversation_text, owner_id=owner_id)
-            if events:
-                logger.info(f"[事件记忆] 会话 {session_id} 提取 {len(events)} 个事件 (hash={text_hash})")
-        except Exception as e:
-            logger.debug(f"[事件记忆] 后处理失败: {e}")
+    # 兼容旧的模块级 helper 调用（见 model_runner 已不再使用，保留避免外部导入断裂）
 
     def get_context(self, session_id: str) -> List[Dict[str, Any]]:
         """获取会话真实对话（DB 为唯一真源，内存仅兜底）
@@ -1526,13 +1491,11 @@ async def initialize_system():
 async def _post_task_extraction_helper(
     session_id: str, user_input: str, final_response: str, owner_id: str
 ):
-    """供 ModelRunner 调用的记忆提取入口（fire-and-forget）"""
+    """兼容旧调用：直接对传入内容总结一次（不再自动触发）。"""
     system = get_thinking_system()
     await system._post_task_extraction(
-        session_id=session_id,
-        user_input=user_input,
-        final_response=final_response,
-        owner_id=owner_id,
+        session_id=session_id, user_input=user_input,
+        final_response=final_response, owner_id=owner_id,
     )
 
 
@@ -1558,7 +1521,10 @@ async def _safe_think(system, session_id: str, user_input: str, callback=None) -
         logger.error(f"[think] 调度失败: {e}")
         error_text = f"[模型调用失败: {e}]"
         try:
-            await system._append_message(session_id, "assistant", error_text)
+            await system._append_message(
+                session_id, "assistant", error_text,
+                identity_name=_resolve_active_identity_name(),
+            )
         except Exception as _swallowed_err:
             logger.debug(f"[_safe_think] ignored Exception: {_swallowed_err}")
         try:
@@ -2142,14 +2108,18 @@ async def get_sessions():
 
 
 @router.get("/sessions/{session_id}/messages")
-async def get_session_messages(session_id: str, limit: int = 100):
-    """获取会话历史消息（DB 优先，内存兜底保证切换会话不丢）"""
+async def get_session_messages(session_id: str, limit: int = 100, before_id: str = None):
+    """获取会话历史消息（DB 优先，内存兜底保证切换会话不丢）
+
+    before_id 用于上滑分页：只返回严格早于该消息的一页；此时不再回退内存尾部，
+    否则会把「最新消息」当成「更早历史」重复返回。
+    """
     repo = get_thinking_system()._get_session_repo()
     if not repo:
         return {"success": True, "data": []}
     try:
-        messages = repo.get_messages(session_id, limit=limit)
-        if messages:
+        messages = repo.get_messages(session_id, limit=limit, before_id=before_id)
+        if messages or before_id:
             return {"success": True, "data": messages}
     except Exception as e:
         logger.debug(f"[SessionRepo] 读取消息失败，尝试内存兜底: {e}")

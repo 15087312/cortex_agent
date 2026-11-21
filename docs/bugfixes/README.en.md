@@ -3,7 +3,8 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Section numbers match the original, so
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§119 were added later.
+> Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
 > High-risk behavior changes awaiting confirmation live in [`pending.en.md`](./pending.en.md).
 
@@ -162,4 +163,10 @@ in code comments and other docs therefore remain valid.
 | §111 | Release/packaging | Release upload rejected with `size must be less than 2147483648` — `.app` symlinks expanded into a 5.4GB zip (release) | [08-testing-ci](./08-testing-ci.en.md) |
 | §112 | Release/encoding | Windows PyInstaller dies in seconds — CJK `print` in the spec vs the cp1252 console (release) | [08-testing-ci](./08-testing-ci.en.md) |
 | §113 | Testing/CI | coverage job killed by the global 60s timeout — real-tree scans + coverage tracer (testing/CI) | [08-testing-ci](./08-testing-ci.en.md) |
+| §114 | Chat/Bubble | Switching personas makes all history bubbles show the new persona — identity name missing at the unified push outlet (frontend + backend) | [04-frontend-chat](./04-frontend-chat.en.md) |
+| §115 | Testing | Post-mortem: the identity-name bug stayed green — unit tests only assert "was called", frontend mocks replace the conclusion (methodology) | [08-testing-ci](./08-testing-ci.en.md) |
+| §116 | Process/Observability | Unread child stderr pipe fills up → "alive but unresponsive" (backend) | [09-process-docs](./09-process-docs.en.md) |
+| §117 | Memory/Causal | Memory extraction refactor: two chains per turn → per-owner message-count threshold + retrieval isolation + emotion memory (backend + frontend) | [02-backend-memory](./02-backend-memory.en.md) |
+| §118 | Pet | Pet memory extraction switches to a per-conversation-turn threshold (30 turns) + stale comment cleanup | [07-desktop-pet](./07-desktop-pet.en.md) |
+| §119 | Memory/Causal | Causal-graph confidence daily cap never persisted + conscience feedback unbounded — remove dead code, add a shared increment method | [02-backend-memory](./02-backend-memory.en.md) |
 | §108 | Pages/Styling | Session list / input widened by long text — missing units in Vue inline sizes + flex children without min-width:0 (frontend styling) | [05-frontend-ui](./05-frontend-ui.en.md) |

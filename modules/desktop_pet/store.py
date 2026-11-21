@@ -123,6 +123,12 @@ class PetStore:
                     created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_pet_memory_created ON pet_memory(created_at DESC);
+                CREATE TABLE IF NOT EXISTS pet_memory_extract (
+                    persona_id INTEGER PRIMARY KEY,
+                    pending_count INTEGER NOT NULL DEFAULT 0,
+                    last_history_id INTEGER NOT NULL DEFAULT 0,
+                    last_extract_time REAL
+                );
                 """
             )
             self._migrate(conn)
@@ -463,16 +469,94 @@ class PetStore:
 
     # ── 对话历史（按人设隔离） ──
 
-    # @link:block PetHistoryWrite = Write
-    def add_history(self, role: str, content: str, persona_id: Optional[int] = None) -> None:
-        pid = int(persona_id) if persona_id else self.get_active_persona_id()
+    # ── 记忆提炼计数（按人设累计用户对话轮次，达阈值才提炼） ──
+
+    def get_memory_extract_state(self, persona_id: int) -> Dict[str, Any]:
+        """读取人设的记忆提炼计数状态（不存在返回默认）。"""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT pending_count, last_history_id, last_extract_time "
+                "FROM pet_memory_extract WHERE persona_id = ?",
+                (int(persona_id),),
+            ).fetchone()
+            if not row:
+                return {"pending_count": 0, "last_history_id": 0, "last_extract_time": None}
+            return {
+                "pending_count": int(row["pending_count"] or 0),
+                "last_history_id": int(row["last_history_id"] or 0),
+                "last_extract_time": row["last_extract_time"],
+            }
+        finally:
+            conn.close()
+
+    def bump_memory_extract_count(self, persona_id: int, history_id: int) -> int:
+        """累加人设的待提炼对话轮次；同一个 history_id 不重复计数。
+
+        Returns:
+            累加后的 pending_count
+        """
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT pending_count, last_history_id FROM pet_memory_extract WHERE persona_id = ?",
+                (int(persona_id),),
+            ).fetchone()
+            cur_count = int(row["pending_count"] or 0) if row else 0
+            last_id = int(row["last_history_id"] or 0) if row else 0
+            if history_id <= last_id:
+                # 已计过（防 on_message 多次调用/重复落库）
+                return cur_count
+            cur_count += 1
+            conn.execute(
+                "INSERT INTO pet_memory_extract (persona_id, pending_count, last_history_id) "
+                "VALUES (?, ?, ?) ON CONFLICT(persona_id) DO UPDATE SET "
+                "pending_count=excluded.pending_count, last_history_id=excluded.last_history_id",
+                (int(persona_id), cur_count, history_id),
+            )
+            conn.commit()
+            return cur_count
+        finally:
+            conn.close()
+
+    def reset_memory_extract_count(self, persona_id: int, last_history_id: int = 0) -> None:
+        """提炼完成后清零计数并推进水位线。"""
         conn = self._connect()
         try:
             conn.execute(
+                "UPDATE pet_memory_extract SET pending_count=0, last_history_id=?, "
+                "last_extract_time=? WHERE persona_id=?",
+                (int(last_history_id), time.time(), int(persona_id)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_history_after_id(self, persona_id: int, after_id: int,
+                             limit: int = 500) -> List[Dict[str, Any]]:
+        """读取人设 id 严格大于 after_id 的对话（正序），用于按水位线取未提炼的对话。"""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, role, content FROM pet_history "
+                "WHERE persona_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+                (int(persona_id), int(after_id), max(1, int(limit))),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    # @link:block PetHistoryWrite = Write
+    def add_history(self, role: str, content: str, persona_id: Optional[int] = None) -> int:
+        pid = int(persona_id) if persona_id else self.get_active_persona_id()
+        conn = self._connect()
+        try:
+            cur = conn.execute(
                 "INSERT INTO pet_history (role, content, persona_id, created_at) VALUES (?, ?, ?, ?)",
                 (role, content, pid, time.time()),
             )
             conn.commit()
+            return int(cur.lastrowid or 0)
         finally:
             conn.close()
 

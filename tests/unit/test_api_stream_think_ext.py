@@ -158,35 +158,37 @@ async def test_think_stopped_cancelled(monkeypatch):
 
 
 async def test_post_task_extraction_owner_inference(monkeypatch):
-    monkeypatch.setattr(stream.asyncio, "sleep", AsyncMock())
-    from config.settings import settings as _cfg
-    monkeypatch.setattr(_cfg, "MEMORY_SUMMARY_ENABLED", True)
+    """兼容入口缺省 owner 固定为 large::large_primary。"""
+    from modules.memory import threshold_extract as te
+    captured = {}
+
+    async def fake_summarize(session_id, text, owner_id):
+        captured.update(session_id=session_id, text=text, owner=owner_id)
+        return True
+
+    monkeypatch.setattr(te, "_summarize", fake_summarize)
     s = _system()
-    s.sessions["s1"] = {"messages": [
-        {"role": "user", "content": "a" * 60},
-        {"role": "assistant::large_primary", "content": "b" * 60},
-    ], "_processed_hashes": set()}
-    reducer = MagicMock()
-    reducer.reduce = AsyncMock(return_value=[MagicMock()])
-    monkeypatch.setattr("modules.memory.event_reducer.EventReducer", lambda **kw: reducer)
-    monkeypatch.setattr("modules.memory.event_store.EventStore.get_instance", staticmethod(lambda: MagicMock()))
-    monkeypatch.setattr("modules.memory.embedding.EmbeddingEngine.get_instance", staticmethod(lambda: MagicMock()))
-    await s._post_task_extraction("s1", "输入", "回复", owner_id=None)
-    assert "assistant::large_primary" in reducer.reduce.call_args.kwargs["owner_id"]
+    s.sessions["s1"] = {"messages": [], "_processed_hashes": set()}
+    await s._post_task_extraction("s1", "输入" * 30, "回复" * 30, owner_id=None)
+    assert captured["owner"] == "large::large_primary"
+    assert "输入" in captured["text"] and "回复" in captured["text"]
 
 
-async def test_post_task_extraction_hash_dedup(monkeypatch):
-    from config.settings import settings as _cfg
-    monkeypatch.setattr(_cfg, "MEMORY_SUMMARY_ENABLED", True)
+async def test_post_task_extraction_delegates_each_call(monkeypatch):
+    """兼容入口每次调用都委托总结；去重已上移到 threshold_extract.record_message。"""
+    from modules.memory import threshold_extract as te
+    calls = []
+
+    async def fake_summarize(session_id, text, owner_id):
+        calls.append(owner_id)
+        return True
+
+    monkeypatch.setattr(te, "_summarize", fake_summarize)
     s = _system()
-    s.sessions["s1"] = {"messages": [{"role": "user", "content": "a" * 60}], "_processed_hashes": set()}
-    reducer = MagicMock()
-    reducer.reduce = AsyncMock(return_value=[MagicMock()])
-    monkeypatch.setattr("modules.memory.event_reducer.EventReducer", lambda **kw: reducer)
-    await s._post_task_extraction("s1", "x", "y", owner_id="large::large_primary")
-    assert reducer.reduce.await_count == 1
-    await s._post_task_extraction("s1", "x", "y", owner_id="large::large_primary")
-    assert reducer.reduce.await_count == 1  # hash 去重
+    s.sessions["s1"] = {"messages": [], "_processed_hashes": set()}
+    await s._post_task_extraction("s1", "x" * 60, "y" * 60, owner_id="large::large_primary")
+    await s._post_task_extraction("s1", "x" * 60, "y" * 60, owner_id="large::large_primary")
+    assert calls == ["large::large_primary", "large::large_primary"]
 
 
 async def test_think_resets_started_at_per_round(monkeypatch):

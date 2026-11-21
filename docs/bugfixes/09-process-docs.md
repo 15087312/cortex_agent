@@ -78,3 +78,34 @@
 **修复：** 对齐 `event_store.__del__` 防护模式：`is_finalizing()` 提前返回 + try/except 吞异常。验证 171 passed。
 
 **经验：** 把已知 bug 的根因做成"可搜索模式"清单（`sys.modules` 污染 / `__del__` 无防护 / 缺 import / 版本硬编码），每次审计按清单批量 grep，能高效发现同类问题。
+
+---
+
+## 116. 子进程 stderr 管道无人读 → 写满后"存活但无响应"（后端 / 可观测性）
+
+**现象：** `mcp_screen_source` 周期性报 `[check_screen_changes] 无响应 (超时 20s)`，
+日志明确写"进程仍存活，暂不重启"，连续多次后兜底强杀。而且为定位此问题加的子进程
+耗时埋点日志（`_log_warn`）**一条都看不到**。
+
+**根因：** 两个 source 都用 `subprocess.Popen(..., stderr=subprocess.PIPE)` 启动
+screen_diff_server / screen_monitor_server，但**只有 stdout 读取线程，没有任何线程读 stderr**。
+子进程 `_log_warn` 持续往 stderr 写；管道缓冲区（macOS 64KB）写满后，子进程阻塞在
+`sys.stderr.write()`，无法再处理 MCP 请求 —— 表现为"进程 poll() 仍存活但持续无响应"，
+父进程只能干等超时。`lsof` 证实：子进程 fd 2 是 64KB PIPE、后端持有读端却无人 read。
+
+**修复：**
+1. 新增 `modules/perception/difference/sources/_stderr_drain.py::StderrDrain` —— 守护线程
+   持续 `stderr.readline()` 排空管道，每行按 WARNING 落日志（内容去重 + 5s 限频防刷屏）。
+   两个 source 在 `_ensure_process` 启动、`_close_process` 停止（用 `getattr` 兼容 `__new__` 构造的测试桩）。
+2. 修正判活策略回归：此前为避免"慢被误杀"把连续无响应阈值提到 4 次 × 20s = 64~80s 才重启，
+   恢复过慢。既然 stderr 排空已消除"管道写满假死"，改回连续 2 次无响应即重启，
+   `poll()` 存活状态仅写入日志作诊断，不再延迟重启。
+
+**验证：** `tests/unit/test_stderr_drain.py`（排空读数 + 日志可见 + 去重）；
+source 相关 187 例全过；回退修复后 stderr 会再次写满并复现无响应。
+
+**教训：** ① 凡 `stderr=PIPE` / `stdout=PIPE` 启动的子进程，必须配套排空线程，否则
+"管道写满 → 子进程阻塞"是定时炸弹（高日志量下尤为致命）；② 加埋点日志后若完全看不到，
+优先怀疑日志通道本身（管道没人读 / 级别不对），而不是埋点没触发；③ "进程存活"与
+"进程健康"是两回事，poll() 不能替代真实健康探测，但也不能因怕误杀把恢复拖到分钟级 ——
+排空根因 + 短阈值重启才是正解。

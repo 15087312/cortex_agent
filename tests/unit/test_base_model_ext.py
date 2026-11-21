@@ -426,24 +426,48 @@ class TestUsageStats:
 
 
 class TestLogging:
-    def test_log_request(self):
+    def _info(self, monkeypatch):
+        from unittest.mock import MagicMock
+        info = MagicMock()
+        monkeypatch.setattr("infra.model.base_model.logger.info", info)
+        return info
+
+    def test_log_request(self, monkeypatch):
+        info = self._info(monkeypatch)
         _client()._log_request("POST", "http://u", 10)
+        text = info.call_args.args[0]
+        assert "POST http://u" in text and "payload=10B" in text
 
-    def test_log_payload_no_tools(self):
+    def test_log_payload_no_tools(self, monkeypatch):
+        info = self._info(monkeypatch)
         _client()._log_payload({"a": 1})
+        assert '"a": 1' in info.call_args.args[0]
 
-    def test_log_payload_short_tools(self):
+    def test_log_payload_short_tools(self, monkeypatch):
+        info = self._info(monkeypatch)
         _client()._log_payload({"tools": [{"function": {"name": "f"}}]})
+        text = info.call_args.args[0]
+        assert '"tools":' in text and '"f"' in text
 
-    def test_log_payload_long_tools(self):
+    def test_log_payload_long_tools(self, monkeypatch):
+        info = self._info(monkeypatch)
         long_tools = [{"function": {"name": "f", "parameters": {"x": "y" * 300}}}]
         _client()._log_payload({"tools": long_tools})
+        text = info.call_args.args[0]
+        assert "..." in text and "1 tools" in text
 
-    def test_log_response_body(self):
+    def test_log_response_body(self, monkeypatch):
+        info = self._info(monkeypatch)
         _client()._log_response_body(200, 12.5, "ok", tokens=3)
+        text = info.call_args.args[0]
+        assert "status=200" in text and "elapsed=12ms" in text and "tokens=3" in text
+        assert text.endswith("ok")
 
-    def test_log_response(self):
+    def test_log_response(self, monkeypatch):
+        info = self._info(monkeypatch)
         _client()._log_response(200, 1.0, tokens=2)
+        text = info.call_args.args[0]
+        assert "status=200" in text and "elapsed=1ms" in text and "tokens=2" in text
 
 
 class TestAsyncContextManager:
@@ -487,3 +511,16 @@ def test_chat_message_to_dict_no_tool_calls():
     assert "tool_calls" not in d
     restored = ChatMessage.from_dict(d)
     assert restored.tool_calls is None
+
+
+def test_chat_message_context_summary_marker_roundtrip():
+    """滚动摘要标记必须随断点快照往返，恢复后不被当成普通 system 再总结。"""
+    from infra.model.base_model import ChatMessage
+    msg = ChatMessage(
+        role="system", content="【更早对话摘要】\n旧摘要",
+        is_context_summary=True,
+    )
+    restored = ChatMessage.from_dict(msg.to_dict())
+    assert restored.is_context_summary is True
+    assert "旧摘要" in restored.content
+    assert ChatMessage(role="system", content="x").to_dict().get("is_context_summary") is None

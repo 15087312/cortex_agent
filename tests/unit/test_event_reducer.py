@@ -45,7 +45,7 @@ def test_parse_response_markdown_and_list():
 def test_parse_response_invalid():
     r = _reducer()
     data = r._parse_response("不是 json")
-    assert data == {"events": [], "causal_nodes": [], "causal_edges": []}
+    assert data == {"events": [], "causal_nodes": [], "causal_edges": [], "feedback": {"confirmed_nodes": [], "contradicted_nodes": []}}
 
 
 def test_parse_events_list_skips_invalid():

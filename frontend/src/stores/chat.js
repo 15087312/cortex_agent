@@ -107,6 +107,18 @@ export const useChatStore = defineStore('chat', () => {
   const streamTail = ref(null)
   const _thinkingSeen = new Set()
 
+  // ── 历史分页（上滑加载更早消息） ──
+  // 首屏只取最近 HISTORY_PAGE_SIZE 条；用户在顶部继续上滑时，用最旧一行的 id
+  // 作为 before_id 向 DB 再取一页（严格更早），而不是把「最多 100 条」写死在前端。
+  const HISTORY_PAGE_SIZE = 100
+  const historyExhausted = ref(true)   // true = 没有更早消息 / 尚未进入会话
+  const historyLoading = ref(false)
+  const hasMoreHistory = computed(() =>
+    !!session.sessionId && !historyExhausted.value
+  )
+  let _historyRows = []                // 已加载的原始消息行（正序，含 thought/process）
+  let _historyCursor = ''              // 已加载最旧一行的 id（下一页的 before_id）
+
   function _tierOf(d) {
     return String(d.data?.tier || d.data?.dialog_tier || d.tier || '').toLowerCase()
   }
@@ -151,6 +163,10 @@ export const useChatStore = defineStore('chat', () => {
     resetProjections()
     resetPending()
     _thinkingSeen.clear()
+    _historyRows = []
+    _historyCursor = ''
+    historyExhausted.value = true
+    historyLoading.value = false
     ws.reset()
   }
 
@@ -164,36 +180,85 @@ export const useChatStore = defineStore('chat', () => {
     resetPending()
     // 处理状态按会话隔离（_processingSids 集合），切换会话不重置其他会话的处理状态
     _stopped.value = false
+    // 上一会话的分页请求即使还在路上，回来后也会因 sid 不匹配被丢弃
+    historyLoading.value = false
+    historyExhausted.value = true
+    _historyRows = []
+    _historyCursor = ''
     // 双源加载：优先 /stream 消息，空则回退 /management dialog
     let msgs = []
+    let usedFallback = false
     try {
-      const r = await endpoints.sessionMessages(sid, 100)
+      const r = await endpoints.sessionMessages(sid, HISTORY_PAGE_SIZE)
       msgs = (r.data && Array.isArray(r.data)) ? r.data : (r.data?.messages || [])
     } catch {}
     if (msgs.length === 0) {
       try {
         const r2 = await endpoints.sessionDialog(sid, 100)
-        msgs = (r2.data?.dialog || []).map(d => ({
+        const dialog = (r2.data?.dialog || []).map(d => ({
           role: d.role || d.sender || 'assistant',
           content: d.content || d.text || '',
           created_at: d.timestamp || d.time,
         }))
+        if (dialog.length) {
+          msgs = dialog
+          usedFallback = true
+        }
       } catch {}
     }
     // ── 统一重放：持久化消息用同一 classifyThinking 分类（保证与运行时规则唯一） ──
-    messages.value = []
     traces.value = []
     streamTail.value = null
-    processFlow.value = []
     processSnapshot.value = null
     trajectory.value = []
+    // 历史分页状态：_historyRows 是「已加载的原始行」，_historyCursor 指向其中最早的一条。
+    _historyRows = msgs
+    _historyCursor = msgs[0]?.id || ''
+    // 恰好一页时不确定后面还有没有：保留入口，下一次请求返回空再判定到头
+    historyExhausted.value = usedFallback || msgs.length < HISTORY_PAGE_SIZE
+    const userAnchors = _applyHistoryRows(msgs)
+    // 末尾仍未挂出的思考 → 丢弃（与运行时 consumeThinking 未消费一致）
+    const found = session.sessions.find(x => x.session_id === sid)
+    session.currentTitle = found?.title || found?.name || (sid.slice(0, 12) + '...')
+    // 工具轨迹从事件日志回放（与运行时同一套 addToolCall/addToolResult）
+    await replayToolEvents(sid, 500, userAnchors)
+    // 派生状态从投影读回（todos/上下文占用/token 用量）；实时帧到达后按 seq 覆盖
+    await loadProjections(sid)
+    ws.reset()
+    streamingIdx.value = -1
+    // 多会话并行：始终连接目标会话（处理中的其他会话连接保留，互不干扰）
+    _connectedSids.value.add(sid)
+    try {
+      await Promise.race([ws.wsClient.connect(sid), new Promise(r => setTimeout(r, 8000))])
+    } catch {}
+  }
+
+  // 把「持久化消息行」重建为界面消息（首屏与上滑分页共用同一套分类规则）。
+  // 返回用户消息锚点（工具轨迹回放定位用）。
+  // preserveLive=true：加载更早历史时保留尚未落库/不在本次行集里的实时消息与过程流，
+  // 不能因为「重建历史」把正在进行的回复吞掉。
+  function _applyHistoryRows(rows, preserveLive = false) {
+    const knownIds = new Set((rows || []).map(r => r.id).filter(Boolean))
+    const liveMsgs = preserveLive
+      ? messages.value.filter(m => !m.id || !knownIds.has(m.id))
+      : []
+    const liveFlow = preserveLive ? [...processFlow.value] : []
+    const liveThinking = preserveLive ? pendingThinking.value : ''
+
+    messages.value = []
+    processFlow.value = []
     pendingThinking.value = ''
+    _thinkingSeen.clear()
+
     // 若会话中已有 role=process 聚合记录（新格式），则跳过逐条 thought 折叠（避免重复）
-    const hasProcessAgg = msgs.some(m => m.role === 'process')
+    const hasProcessAgg = (rows || []).some(m => m.role === 'process')
     // 用户消息 = 回放定位锚点（老会话没有 user_message 事件时按时间回退）
     const userAnchors = []  // [{ key, ts }]
     let pendingLargeThinking = ''
-    for (const d of msgs) {
+    // 老数据 assistant 消息没有 identity_name：用同轮大模型思考的身份回填，
+    // 避免切人设后历史发言者统一回退成「总指挥」
+    let lastLargeIdentity = ''
+    for (const d of (rows || [])) {
       const tier = d.tier || ''
       // 心理活动 → 独立心理活动框（与运行时 mental 事件一致）
       if (d.role === 'mental') {
@@ -255,6 +320,8 @@ export const useChatStore = defineStore('chat', () => {
           continue
         }
         if (c.kind === 'thinking') {
+          // 大模型的思考身份 = 本轮回复者；记录供无 identity_name 的老 assistant 消息回填
+          if (ident && (tier === 'large' || !tier)) lastLargeIdentity = ident
           if (c.tier === 'supervisor' || c.tier === 'expert') {
             // 主管/专家推理 = 过程内容 → 过程流（运行时 addThinkingStep 同款，不挂气泡思考区）
             if (!hasProcessAgg) addProcessStep(c.text)
@@ -279,7 +346,7 @@ export const useChatStore = defineStore('chat', () => {
         role,
         content: d.content || d.text || '',
         id: d.id || '',
-        identity_name: d.metadata?.identity_name || '',
+        identity_name: d.metadata?.identity_name || (role === 'user' ? '' : lastLargeIdentity),
       }
       if (role === 'user') userAnchors.push({ key: msg.id || msg._id, ts: _tsSec(d.created_at) })
       // 大模型回复：把累积的思考挂到该回复的思考区（与运行时 addMessage thinking 一致）
@@ -290,19 +357,54 @@ export const useChatStore = defineStore('chat', () => {
       messages.value.push(msg)
     }
     // 末尾仍未挂出的思考 → 丢弃（与运行时 consumeThinking 未消费一致）
-    const found = session.sessions.find(x => x.session_id === sid)
-    session.currentTitle = found?.title || found?.name || (sid.slice(0, 12) + '...')
-    // 工具轨迹从事件日志回放（与运行时同一套 addToolCall/addToolResult）
-    await replayToolEvents(sid, 500, userAnchors)
-    // 派生状态从投影读回（todos/上下文占用/token 用量）；实时帧到达后按 seq 覆盖
-    await loadProjections(sid)
-    ws.reset()
-    streamingIdx.value = -1
-    // 多会话并行：始终连接目标会话（处理中的其他会话连接保留，互不干扰）
-    _connectedSids.value.add(sid)
+
+    if (preserveLive) {
+      // 历史步骤已按时间顺序重建；本轮实时步骤追加到末尾（按文本去重）
+      for (const line of liveFlow) {
+        if (!line || _thinkingSeen.has(line)) continue
+        _thinkingSeen.add(line)
+        processFlow.value.push(line)
+      }
+      if (liveThinking) pendingThinking.value = liveThinking
+      if (liveMsgs.length) messages.value.push(...liveMsgs)
+    }
+    return userAnchors
+  }
+
+  // 上滑加载更早一页：用最旧一行的 id 作为游标（比 offset 稳定，实时新增消息不会造成重复/漏条）。
+  // 返回本次新渲染出的界面消息条数，供页面把分批渲染窗口一起扩大。
+  async function loadOlderHistory() {
+    const sid = session.sessionId
+    if (!sid || historyLoading.value || historyExhausted.value) return 0
+    historyLoading.value = true
     try {
-      await Promise.race([ws.wsClient.connect(sid), new Promise(r => setTimeout(r, 8000))])
-    } catch {}
+      const r = await endpoints.sessionMessages(sid, HISTORY_PAGE_SIZE, _historyCursor || undefined)
+      if (session.sessionId !== sid) return 0
+      const older = (r.data && Array.isArray(r.data)) ? r.data : (r.data?.messages || [])
+      if (!older.length) {
+        historyExhausted.value = true
+        return 0
+      }
+      if (older.length < HISTORY_PAGE_SIZE) historyExhausted.value = true
+      // 游标是严格小于，理论上不会重叠；仍按 id 兜底去重，避免边界删除/插入导致重复气泡
+      const known = new Set(_historyRows.map(m => m.id).filter(Boolean))
+      const fresh = older.filter(m => !m.id || !known.has(m.id))
+      if (!fresh.length) {
+        historyExhausted.value = true
+        return 0
+      }
+      _historyRows = [...fresh, ..._historyRows]
+      _historyCursor = older[0]?.id || _historyCursor
+      const beforeCount = messages.value.length
+      const anchors = _applyHistoryRows(_historyRows, true)
+      // 更早页里的用户消息会成为新锚点 → 重放工具事件，把老工具卡片挂回原位
+      await replayToolEvents(sid, 500, anchors)
+      return Math.max(0, messages.value.length - beforeCount)
+    } catch {
+      return 0
+    } finally {
+      if (session.sessionId === sid) historyLoading.value = false
+    }
   }
 
   // 测试/内部辅助：标记指定会话为处理中（并行会话集合操作）
@@ -729,6 +831,9 @@ export const useChatStore = defineStore('chat', () => {
         if (p.args && Object.keys(p.args).length && !Object.keys(existing.args || {}).length) {
           existing.args = p.args
         }
+        // 历史回放给的是权威锚点：加载更早消息后允许把工具卡片改挂到更早的对话位置。
+        // 空锚点不清除已有值（实时锚点可能比不完整的回放更准）。
+        if (p.afterKey) existing.afterKey = p.afterKey
         return existing
       }
     }
@@ -1017,7 +1122,8 @@ export const useChatStore = defineStore('chat', () => {
     projections, todos, tokenUsage, contextTokens, contextWindowSize,
     applyProjection, applyRunnerSnapshot, loadProjections, resetProjections,
     pendingRequests, hasPendingRequest, applyPendingRequests, resetPending,
-    init, switchToSession, addMessage, addThinkingStep, addProcessStep,
+    init, switchToSession, loadOlderHistory, hasMoreHistory, historyLoading, historyExhausted,
+    addMessage, addThinkingStep, addProcessStep,
     addExpertMessage, addToolCall, addToolResult, replayToolEvents, consumeThinking, dispatchThinking, classifyThinking,
     addSkillStep, addMentalStep, markTurnDone,
     appendStreamChunk, clearStream, commitStreamAsMessage, pendingThinking,

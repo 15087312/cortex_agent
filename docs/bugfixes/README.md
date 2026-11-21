@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§113。
+> 后续新增 §108–§119。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -161,3 +161,9 @@
 | §111 | 发布/打包 | Release 上传被拒 `size must be less than 2147483648` —— `.app` 软链接被 zip 展开成 5.4GB（发布） | [08-testing-ci](./08-testing-ci.md) |
 | §112 | 发布/编码 | Windows PyInstaller 秒退 —— spec 里 print 中文撞上 cp1252 控制台（发布） | [08-testing-ci](./08-testing-ci.md) |
 | §113 | 测试/CI | coverage job 被全局 60s timeout 误杀 —— 真实仓库扫描 + coverage tracer（测试/CI） | [08-testing-ci](./08-testing-ci.md) |
+| §114 | 聊天/气泡 | 切人设后历史气泡统一变新人设 —— 身份名在统一推送出口漏落库（前端 + 后端） | [04-frontend-chat](./04-frontend-chat.md) |
+| §115 | 测试 | 身份名 bug 测试全绿的复盘 —— 单测只断言"被调用"、前端 mock 替到结论层（方法论） | [08-testing-ci](./08-testing-ci.md) |
+| §116 | 进程/可观测 | 子进程 stderr 管道无人读 → 写满后"存活但无响应"（后端） | [09-process-docs](./09-process-docs.md) |
+| §117 | 记忆/因果 | 记忆提炼重构：每轮两条链 → 按 owner 消息数阈值 + 检索隔离 + 情绪记忆（后端 + 前端） | [02-backend-memory](./02-backend-memory.md) |
+| §118 | 桌宠 | 桌宠记忆提炼改为按对话轮次阈值（30 轮一次）+ 过期注释清理 | [07-desktop-pet](./07-desktop-pet.md) |
+| §119 | 记忆/因果 | 因果图置信度日上限从未生效 + 良知反馈无上限膨胀 —— 删死代码改公共增量方法 | [02-backend-memory](./02-backend-memory.md) |

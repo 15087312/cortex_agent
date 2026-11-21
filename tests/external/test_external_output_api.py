@@ -20,7 +20,7 @@ def _has_tts() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _has_tts(), reason="gTTS 未安装")
+@pytest.mark.usefixtures("require_tts")
 async def test_speech_output_real_tts():
     """真实 TTS 合成（无音频文件生成时返回 None）"""
     out = await api_mod.speech_output(text="你好")

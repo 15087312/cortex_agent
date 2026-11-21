@@ -1,5 +1,5 @@
 """
-EventReducer — 会话结束 → LLM 总结 → 生成 MemoryEvent
+EventReducer — 接收一段对话文本 → LLM 总结 → 生成 MemoryEvent（调用时机由上层决定：主对话按 owner 消息数阈值触发，桌宠按对话轮次阈值触发）
 
 职责：
 1. 接收完整对话文本
@@ -97,6 +97,12 @@ _IMPORTANCE_MAP = {
 # 每日最多增强 0.2 个置信度单位，超限后不再增强（静默回退）
 MAX_DAILY_BOOST: float = 0.2
 
+# 经验反馈：确认/反驳对已有因果节点置信度的调整幅度（原良知反馈逻辑，现并入记忆总结）
+FEEDBACK_CONFIRMED_BOOST: float = 0.05
+FEEDBACK_NEIGHBOR_BOOST: float = 0.02
+FEEDBACK_CONTRADICTED_DELTA: float = -0.1
+MAX_EXISTING_NODES: int = 12  # 单次总结最多带上多少条已有经验供模型判断
+
 
 def _parse_importance(value) -> float:
     """解析 importance 字段：兼容离散等级和旧浮点数"""
@@ -107,6 +113,20 @@ def _parse_importance(value) -> float:
     return 0.40
 
 
+def _empty_feedback() -> dict:
+    return {"confirmed_nodes": [], "contradicted_nodes": []}
+
+
+def _format_existing_nodes(nodes: List[dict]) -> str:
+    """把已有经验节点格式化进 prompt（只带 id/label，控制 token）。"""
+    lines = []
+    for n in nodes or []:
+        if not isinstance(n, dict) or not n.get("id"):
+            continue
+        lines.append(f"- {n['id']}: {n.get('label', '')}")
+    return "\n".join(lines) if lines else "（暂无已有经验）"
+
+
 # 记忆收纳专用 system prompt：取代各模型客户端默认的 agent 人设（orchestrator / code_writer / code_supervisor）。
 # 默认 system prompt 带完整人格/风格/工具表/安全规则/能力表/价值观，与"只做结构化提炼"的任务冲突且浪费 token。
 MEMORY_REDUCE_SYSTEM_PROMPT = """你是记忆分析与收纳专家，负责把对话内容提炼为结构化记忆事件和因果关系。
@@ -115,7 +135,7 @@ MEMORY_REDUCE_SYSTEM_PROMPT = """你是记忆分析与收纳专家，负责把�
 1. 只做分析归纳，不执行任何工具，不回复用户、不发起对话。
 2. 严格按用户消息中给出的 JSON 结构输出。
 3. 只输出一个 JSON 对象，不要 markdown 代码块、不要解释、不要多余文字。
-4. 保持客观：fact 用陈述句客观描述；thought 写你的分析判断；lesson 写可复用的经验教训。
+4. fact 用陈述句客观描述；thought 写你的分析判断；lesson 写可复用的经验教训。情绪识别：当对话中出现明确、持续的情绪表达（高兴、沮丧、愤怒、焦虑、感动等）时，额外产出一条 type=emotion 的事件——fact 写明情绪内容与对象，thought 写触发原因；不要把偶尔的礼貌用语当成情绪，没有明确情绪就不产出 emotion。
 5. 对话中没有明确因果关系时，causal_nodes / causal_edges 返回空数组。
 6. keywords 用简短关键词，便于后续检索匹配。"""
 
@@ -143,10 +163,19 @@ REDUCE_PROMPT_TEMPLATE = """你是一个记忆分析专家。请分析以下对�
    - to_label: 目标节点 label（结果方）
    - relation: 关系类型（causes / prevents / requires）
 
+4. feedback: 对【已有经验】的确认/反驳（合并在此次总结中判断，无需额外调用）
+   - confirmed_nodes: 数组，填入对话中明确确认/支持/引用的已有节点 id
+   - contradicted_nodes: 数组，填入对话中明确否定/反驳/质疑的已有节点 id
+
 规则：
 - 如果对话中没有明确的因果关系，causal_nodes 和 causal_edges 可以为空数组
 - 节点 label 要简洁，边要体现"因为 A 所以 B"的关系
+- confirmed_nodes / contradicted_nodes 只能使用下面【已有经验】中给出的 id，不要编造；没有则空数组
+- 同一节点若既被确认又被反驳，只放入 contradicted_nodes
 - 只返回 JSON 对象，不要多余文字
+
+【已有经验】（id: 标签）
+{existing_nodes_text}
 
 对话：
 {conversation_text}
@@ -181,13 +210,15 @@ class EventReducer:
     # 核心方法
     # ------------------------------------------------------------------
 
-    async def reduce(self, session_id: str, conversation_text: str, owner_id: str = None) -> List[MemoryEvent]:
-        """分析对话并生成记忆事件 + 因果图
+    async def reduce(self, session_id: str, conversation_text: str, owner_id: str = None,
+                     existing_nodes: Optional[List[dict]] = None) -> List[MemoryEvent]:
+        """分析对话并生成记忆事件 + 因果图，同时判断已有经验是否被确认/反驳。
 
         Args:
             session_id: 会话 ID
             conversation_text: 对话文本
             owner_id: 记忆所属模型 ID（如 "large::large_primary"），默认 "large::large_primary"
+            existing_nodes: 可选已有经验节点（id/label/keywords）；不传则自动从因果图筛选
         """
         owner_id = owner_id or "large::large_primary"
         logger.info(f"[EventReducer] 分析会话 {session_id} ({len(conversation_text)} 字)")
@@ -197,20 +228,29 @@ class EventReducer:
             logger.debug("[EventReducer] 对话太短，跳过")
             return []
 
-        # 调用 LLM（返回事件 + 因果关系）
-        result = await self._call_llm(conversation_text)
+        # 已有经验随同一次 LLM 调用交给模型判断，不再单独调用反馈模型
+        existing_nodes = existing_nodes if existing_nodes is not None else self._select_existing_nodes(conversation_text)
+        allowed_ids = [
+            str(n.get("id")) for n in existing_nodes
+            if isinstance(n, dict) and n.get("id")
+        ]
+
+        result = await self._call_llm(conversation_text, existing_nodes)
         events = result.get("events", [])
         causal_nodes = result.get("causal_nodes", [])
         causal_edges = result.get("causal_edges", [])
+        feedback = self._sanitize_feedback(result.get("feedback"), allowed_ids)
+        has_feedback = bool(feedback["confirmed_nodes"] or feedback["contradicted_nodes"])
 
-        if not events and not causal_nodes:
+        if not events and not causal_nodes and not has_feedback:
             logger.debug("[EventReducer] LLM 未生成任何内容")
             return []
 
-        # 保存因果图（返回 label → node_id，用于事件↔节点绑定）
+        # 保存因果图（返回 label → node_id，用于事件↔节点绑定）并应用经验反馈
         label_to_id: Dict[str, Any] = {}
-        if causal_nodes or causal_edges:
-            label_to_id = self._save_causal_graph(causal_nodes, causal_edges) or {}
+        label_to_id = self._save_causal_graph(
+            causal_nodes, causal_edges, feedback=feedback, allowed_ids=allowed_ids
+        ) or {}
 
         if not events:
             return []
@@ -309,13 +349,68 @@ class EventReducer:
     # 内部方法
     # ------------------------------------------------------------------
 
-    async def _call_llm(self, conversation_text: str) -> dict:
-        """调用 LLM 生成事件 + 因果关系"""
+    @staticmethod
+    def _empty_result() -> dict:
+        return {
+            "events": [], "causal_nodes": [], "causal_edges": [],
+            "feedback": _empty_feedback(),
+        }
+
+    @staticmethod
+    def _sanitize_feedback(feedback, allowed_ids: List[str]) -> dict:
+        """只保留本次提供给模型的节点 id，并去掉同时出现在两组的 id。"""
+        result = _empty_feedback()
+        if not isinstance(feedback, dict):
+            return result
+        allowed = set(allowed_ids)
+        for key in ("confirmed_nodes", "contradicted_nodes"):
+            value = feedback.get(key) or []
+            if isinstance(value, str):
+                value = [value]
+            for item in value:
+                nid = str(item)
+                if nid in allowed and nid not in result[key]:
+                    result[key].append(nid)
+        contradicted = set(result["contradicted_nodes"])
+        result["confirmed_nodes"] = [
+            nid for nid in result["confirmed_nodes"] if nid not in contradicted
+        ]
+        return result
+
+    def _select_existing_nodes(self, conversation_text: str) -> List[dict]:
+        """从因果图挑出与本次对话最相关的已有经验（原心理活动节点快照的替代）。"""
+        try:
+            nodes = self._get_graph().list_nodes(limit=200)
+        except Exception as e:
+            logger.warning(f"[EventReducer] 已有经验查询失败，跳过反馈: {e}")
+            return []
+        text = (conversation_text or "").lower()
+        scored = []
+        for node in nodes or []:
+            nid = getattr(node, "id", None)
+            if not nid:
+                continue
+            terms = [getattr(node, "label", "")] + list(getattr(node, "keywords", []) or [])
+            overlap = sum(
+                1 for term in terms if term and str(term).strip() and str(term).lower() in text
+            )
+            scored.append((overlap * 10 + float(getattr(node, "importance", 0) or 0), node))
+        scored.sort(key=lambda item: -item[0])
+        return [
+            {"id": node.id, "label": node.label, "keywords": list(node.keywords or [])}
+            for _, node in scored[:MAX_EXISTING_NODES]
+        ]
+
+    async def _call_llm(self, conversation_text: str, existing_nodes: Optional[List[dict]] = None) -> dict:
+        """调用 LLM 生成事件、因果关系，以及对已有经验的确认/反驳。"""
         if not self._model_client:
             logger.warning("[EventReducer] 无模型客户端，跳过记忆提取")
-            return {"events": [], "causal_nodes": [], "causal_edges": []}
+            return self._empty_result()
 
-        prompt = REDUCE_PROMPT_TEMPLATE.format(conversation_text=conversation_text)
+        prompt = REDUCE_PROMPT_TEMPLATE.format(
+            conversation_text=conversation_text,
+            existing_nodes_text=_format_existing_nodes(existing_nodes or []),
+        )
 
         has_thinking_attr = hasattr(self._model_client, "enable_thinking")
         orig_thinking = getattr(self._model_client, "enable_thinking", None) if has_thinking_attr else None
@@ -331,8 +426,8 @@ class EventReducer:
             )
             return self._parse_response(response)
         except Exception as e:
-            logger.warning(f"[EventReducer] LLM 调用失败: {e}")
-            return {"events": [], "causal_nodes": [], "causal_edges": []}
+            logger.warning(f"[EventReducer] LLM 调用失败: {e}", exc_info=True)
+            return self._empty_result()
         finally:
             if has_thinking_attr and orig_thinking is not None:
                 self._model_client.enable_thinking = orig_thinking
@@ -359,20 +454,36 @@ class EventReducer:
                     data = json.loads(text[start:end+1])
                 except json.JSONDecodeError:
                     logger.warning("[EventReducer] JSON 解析失败")
-                    return {"events": [], "causal_nodes": [], "causal_edges": []}
+                    return self._empty_result()
             else:
-                return {"events": [], "causal_nodes": [], "causal_edges": []}
+                return self._empty_result()
 
         # 兼容旧格式（纯数组）
         if isinstance(data, list):
-            return {"events": self._parse_events_list(data),
-                    "causal_nodes": [], "causal_edges": []}
+            result = self._empty_result()
+            result["events"] = self._parse_events_list(data)
+            return result
 
         events = self._parse_events_list(data.get("events", []))
         causal_nodes = data.get("causal_nodes", [])
         causal_edges = data.get("causal_edges", [])
 
-        return {"events": events, "causal_nodes": causal_nodes, "causal_edges": causal_edges}
+        # 新格式：feedback 对象；兼容旧反馈字段名直接放顶层
+        feedback = data.get("feedback") if isinstance(data.get("feedback"), dict) else {}
+        if not feedback:
+            feedback = {
+                "confirmed_nodes": data.get("confirmed", []),
+                "contradicted_nodes": data.get("contradicted", []),
+            }
+
+        result = self._empty_result()
+        result.update({
+            "events": events,
+            "causal_nodes": causal_nodes,
+            "causal_edges": causal_edges,
+            "feedback": feedback,
+        })
+        return result
 
     def _parse_events_list(self, items: list) -> List[MemoryEvent]:
         """解析事件列表"""
@@ -394,14 +505,74 @@ class EventReducer:
             events.append(ev)
         return events
 
-    def _save_causal_graph(self, nodes_data: list, edges_data: list):
-        """保存因果节点和边到 CausalGraph"""
-        if not nodes_data and not edges_data:
-            return
+    def _apply_experience_feedback(self, graph, feedback: dict,
+                                   allowed_ids: Optional[List[str]]) -> set:
+        """对已有经验节点应用确认/反驳调整，返回已调整的节点 id 集合。
+
+        确认 +0.05、邻居 +0.02（都走每日上限），反驳 -0.1（下限 0.1），
+        与原来独立的良知反馈规则一致，只是改成在记忆总结的同一次调用里完成。
+        """
+        adjusted = set()
+        allowed = set(allowed_ids or [])
+
+        def _valid(ids):
+            out = []
+            for raw in ids or []:
+                nid = str(raw)
+                if allowed and nid not in allowed:
+                    continue
+                if not graph.get_node(nid):
+                    continue
+                if nid not in out:
+                    out.append(nid)
+            return out
+
+        confirmed = _valid(feedback.get("confirmed_nodes"))
+        contradicted = _valid(feedback.get("contradicted_nodes"))
+
+        for nid in confirmed:
+            graph.boost_confidence(nid, FEEDBACK_CONFIRMED_BOOST)
+            adjusted.add(nid)
+
+        for nid in confirmed:
+            try:
+                neighbors = list(graph.get_predecessors(nid)) + list(graph.get_successors(nid))
+            except Exception as e:
+                logger.warning(f"[EventReducer] 邻居置信度调整失败: {e}")
+                continue
+            for neighbor in neighbors:
+                if neighbor.id and neighbor.id not in adjusted:
+                    graph.boost_confidence(neighbor.id, FEEDBACK_NEIGHBOR_BOOST)
+                    adjusted.add(neighbor.id)
+
+        for nid in contradicted:
+            node = graph.get_node(nid)
+            node.confidence = max(0.1, node.confidence + FEEDBACK_CONTRADICTED_DELTA)
+            graph.save_node(node)
+            adjusted.add(nid)
+
+        if adjusted:
+            logger.info(
+                f"[EventReducer] 经验反馈: {len(adjusted)} 个节点置信度已调整 "
+                f"(+{len(confirmed)}, -{len(contradicted)})"
+            )
+        return adjusted
+
+    def _save_causal_graph(self, nodes_data: list, edges_data: list,
+                           feedback: Optional[dict] = None,
+                           allowed_ids: Optional[List[str]] = None):
+        """保存因果节点/边，并应用对已有经验的确认/反驳。"""
+        feedback = feedback or _empty_feedback()
+        has_feedback = bool(feedback.get("confirmed_nodes") or feedback.get("contradicted_nodes"))
+        if not nodes_data and not edges_data and not has_feedback:
+            return None
 
         try:
             from modules.memory.causal_graph import CausalNode, CausalEdge
             graph = self._get_graph()
+
+            # 应用经验反馈（原良知反馈逻辑，现与总结共用一次 LLM 调用）
+            adjusted_ids = self._apply_experience_feedback(graph, feedback, allowed_ids)
 
             # 保存节点（按 label 去重，已存在的更新 confidence）
             label_to_id = {}
@@ -426,7 +597,7 @@ class EventReducer:
                     if node.confidence_last_reset != today:
                         node.confidence_daily_count = 0
                         node.confidence_last_reset = today
-                    if node.confidence_daily_count < MAX_DAILY_BOOST:
+                    if node.confidence_daily_count < MAX_DAILY_BOOST and node.id not in adjusted_ids:
                         node.confidence = min(0.99, node.confidence + 0.02)
                         node.confidence_daily_count += 1
                     # --- 置信度每日上限检查结束 ---

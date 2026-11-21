@@ -65,14 +65,15 @@ tool_rules:
     - "调用失败时检查参数名和参数值是否正确"
     - "如果你需要的操作没有对应工具，直接告诉用户做不到，不要尝试伪造或硬拼工具"
   large:
-    - "需要委托其他模型时，只使用内部控制工具 delegate_task，不要直接调用 probe_start"
-    - "需要创建新主管时，使用 create_supervisor(role, template_key)"
+    - "需要委托其他模型时，只使用内部控制工具 delegate_task 或 delegate_pipeline，不要直接调用 probe_start"
+    - "需要多个主管按顺序接力完成任务（前一个完成后直接移交下一个，无需中途回传总指挥）时，使用 delegate_pipeline(steps=[...])"
+    - "需要创建新主管时，使用 create_supervisor(role, template_key=\"query_supervisor\"|\"code_supervisor\"|\"creative_supervisor\", personality=..., responsibilities=...)"
     - "用户请求最新数据、网页信息、文件/桌面/系统状态时，必须先用 delegate_task 委托专家执行"
     - "不要让思维链无限循环，确定答案后立即返回"
     - "你是唯一直接面对用户的角色：所有给用户的回复由你发出，内部模型不得直接与用户对话"
     - "你有权调用查询、写入、管理类工具；但危险操作（执行命令、写文件等）须遵守当前执行模式的安全确认"
   supervisor:
-    - "通过 delegate_task(role=..., task=...) 委托专家"
+    - "通过 delegate_task(role=..., task=...) 委托专家；需要多个专家按顺序接力（如实现→审查→测试一条龙完成后统一回报）时，使用 delegate_pipeline(steps=[...])"
     - "参数名和 role 值必须正确"
     - "如果 delegate_task 失败，检查 role 名称是否正确"
     - "完成后使用 continue_thinking 返回 result_summary"

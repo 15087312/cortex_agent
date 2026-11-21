@@ -1,4 +1,4 @@
-"""conscience 扩展测试：补齐 _get_causal_knowledge 全分支 / analyze_feedback 各路径 / think 分支"""
+"""conscience 扩展测试：补齐 _get_causal_knowledge 全分支  / think 分支"""
 import asyncio
 import os
 from types import SimpleNamespace
@@ -73,7 +73,6 @@ def test_get_causal_knowledge_loop_full(monkeypatch):
     assert "原因A" in out
     assert "后果B → 后果C" in out
     assert "事实1" in out
-    assert c._last_analyzed_node_ids == ["n1", "n3"]
 
 
 def test_get_causal_knowledge_fallback_full(monkeypatch):
@@ -96,7 +95,6 @@ def test_get_causal_knowledge_fallback_full(monkeypatch):
     assert "延期" in out
     assert "工期紧" in out
     assert "加班" in out
-    assert c._last_analyzed_node_ids == ["a1", "a2"]
 
 
 def test_get_node_ids_events_empty(monkeypatch):
@@ -125,151 +123,6 @@ def test_extract_keywords_short_chinese(monkeypatch):
 def test_extract_keywords_bigram_duplicate(monkeypatch):
     kws = set(Conscience._extract_keywords("问题问题"))
     assert {"问题问题", "问题", "题问"} <= kws  # 201->199 重复 bigram 跳过
-
-
-# ── analyze_feedback：各路径 ─────────────────────────────────────────────────
-
-def _mk_graph(tmp_path, nodes):
-    g = CausalGraph(db_path=str(tmp_path / "cg.db"))
-    for label, conf in nodes:
-        g.save_node(CausalNode(label=label, confidence=conf))
-    return g
-
-
-async def test_analyze_feedback_confirmed_with_neighbors(monkeypatch, tmp_path):
-    g = _mk_graph(tmp_path, [("A", 0.5), ("B", 0.5), ("C", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    g.save_edge(CausalEdge(from_id=ids["B"].id, to_id=ids["A"].id))
-    g.save_edge(CausalEdge(from_id=ids["A"].id, to_id=ids["C"].id))
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-
-    reducer = EventReducer(model_client=_client(
-        '{"confirmed": ["%s"], "contradicted": []}' % ids["A"].id))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["A"].id]
-    await c.analyze_feedback("q", "r")
-    assert g.get_node(ids["A"].id).confidence == pytest.approx(0.55)
-    assert g.get_node(ids["B"].id).confidence == pytest.approx(0.52)
-    assert g.get_node(ids["C"].id).confidence == pytest.approx(0.52)
-    assert c._last_analyzed_node_ids == []
-
-
-async def test_analyze_feedback_unknown_node_skipped(monkeypatch, tmp_path):
-    """graph.get_node 返回 None 的节点跳过（226->224），且 known 集非空"""
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    reducer = EventReducer(model_client=_client('{"confirmed": [], "contradicted": []}'))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["A"].id, "missing"]
-    await c.analyze_feedback("q", "r")
-
-
-async def test_analyze_feedback_no_known_nodes(monkeypatch, tmp_path):
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    reducer = EventReducer(model_client=_client("x"))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = ["missing"]
-    await c.analyze_feedback("q", "r")  # 229 return
-
-
-async def test_analyze_feedback_generate_error(monkeypatch, tmp_path):
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    client = MagicMock()
-    client.generate = AsyncMock(side_effect=RuntimeError("llm down"))
-    reducer = EventReducer(model_client=client)
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["A"].id]
-    await c.analyze_feedback("q", "r")  # 252-253 return
-
-
-async def test_analyze_feedback_code_fence(monkeypatch, tmp_path):
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    text = '```json\n{"confirmed": ["%s"], "contradicted": []}\n```' % ids["A"].id
-    reducer = EventReducer(model_client=_client(text))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["A"].id]
-    await c.analyze_feedback("q", "r")  # 258-261 解析代码围栏
-    assert g.get_node(ids["A"].id).confidence > 0.5
-
-
-async def test_analyze_feedback_code_fence_single(monkeypatch, tmp_path):
-    """代码围栏无收尾 ``` → 260->262（rsplit 不再执行）"""
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    text = 'prefix```json{"confirmed": ["%s"], "contradicted": []}' % ids["A"].id
-    reducer = EventReducer(model_client=_client(text))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["A"].id]
-    await c.analyze_feedback("q", "r")
-    assert g.get_node(ids["A"].id).confidence > 0.5
-
-
-async def test_analyze_feedback_bad_json(monkeypatch, tmp_path):
-    """有花括号但 JSON 无效 → JSONDecodeError 分支（269-270）"""
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    reducer = EventReducer(model_client=_client('{confirmed}'))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["A"].id]
-    await c.analyze_feedback("q", "r")
-    assert c._last_analyzed_node_ids == []
-
-
-async def test_analyze_feedback_confirmed_not_tracked(monkeypatch, tmp_path):
-    """confirmed 节点存在于图但不在本轮分析集 → 不调整（278->276, 296->302）"""
-    g = _mk_graph(tmp_path, [("A", 0.5), ("X", 0.6)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    reducer = EventReducer(model_client=_client(
-        '{"confirmed": ["%s"], "contradicted": []}' % ids["A"].id))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["X"].id]  # A 不在本轮 → 不调整
-    await c.analyze_feedback("q", "r")
-    assert g.get_node(ids["A"].id).confidence == pytest.approx(0.5)
-
-
-async def test_analyze_feedback_contradicted_not_tracked(monkeypatch, tmp_path):
-    """contradicted 节点存在于图但不在本轮分析集 → 不调整（291->289）"""
-    g = _mk_graph(tmp_path, [("A", 0.8), ("X", 0.6)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    reducer = EventReducer(model_client=_client(
-        '{"confirmed": [], "contradicted": ["%s"]}' % ids["A"].id))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = [ids["X"].id]
-    await c.analyze_feedback("q", "r")
-    assert g.get_node(ids["A"].id).confidence == pytest.approx(0.8)
-
-
-async def test_analyze_feedback_outer_error(monkeypatch, tmp_path):
-    """内部抛异常 → 外层 except + finally 清理（299-302）"""
-    g = _mk_graph(tmp_path, [("A", 0.5)])
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    reducer = EventReducer(model_client=_client("x"))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = Conscience()
-    c._last_analyzed_node_ids = ["n1"]
-    monkeypatch.setattr(g, "get_node", MagicMock(side_effect=RuntimeError("boom")))
-    await c.analyze_feedback("q", "r")
-    assert c._last_analyzed_node_ids == []
 
 
 # ── think：values.txt 各分支 ─────────────────────────────────────────────────
@@ -398,26 +251,6 @@ def test_think_uses_role_persona(monkeypatch):
     assert "工具" not in prompt_arg.split("【你过去的经验】")[0]
 
 
-async def test_analyze_feedback_uses_session_snapshot(monkeypatch, tmp_path):
-    """反馈池按 session 隔离：analyze_feedback 只用对应会话快照，不串其它会话（§49）"""
-    g = _mk_graph(tmp_path, [("A", 0.5), ("B", 0.5)])
-    ids = {n.label: n for n in g.list_nodes()}
-    monkeypatch.setattr(CausalGraph, "get_instance", staticmethod(lambda: g))
-    text = '{"confirmed": ["%s"], "contradicted": []}' % ids["A"].id
-    reducer = EventReducer(model_client=_client(text))
-    monkeypatch.setattr(er_mod, "_reducer_instance", reducer)
-    c = cons_mod.Conscience()
-    # 生产路径：think 后按 session 快照，_last_analyzed_node_ids 已清空
-    c._last_analyzed_node_ids = []
-    c._pending_feedback_by_session["sess_a"] = [ids["A"].id]
-    c._pending_feedback_by_session["sess_b"] = [ids["B"].id]
-    await c.analyze_feedback("q", "r", owner_id="sess_a")
-    assert g.get_node(ids["A"].id).confidence > 0.5   # 会话 A 的节点被确认
-    assert g.get_node(ids["B"].id).confidence == 0.5  # 会话 B 的节点不受影响（隔离）
-    assert "sess_a" not in c._pending_feedback_by_session  # 用完清理
-    assert c._last_analyzed_node_ids == []  # 快照消费后清空
-
-
 # ── 内心独白提示词：无历史经验时不编造（§76） ─────────────────────────────
 
 async def test_think_no_knowledge_uses_guess_not_fabricate(monkeypatch):
@@ -462,3 +295,45 @@ async def test_think_with_knowledge_uses_recall(monkeypatch):
     gen_args = c._model_client.generate.call_args.args[0]
     assert "回忆过去的经验" in gen_args
     assert "我记得" in gen_args
+
+
+# ── 心理活动专用模型配置 ────────────────────────────────────────────────
+
+def test_mental_model_client_uses_dedicated_config(monkeypatch):
+    from config.settings import settings
+    monkeypatch.setattr(settings, "MENTAL_MODEL_API_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setattr(settings, "MENTAL_MODEL_NAME", "dots/mental-test")
+    monkeypatch.setattr(settings, "MENTAL_MODEL_API_KEY", "sk-mental")
+    monkeypatch.setattr(settings, "MENTAL_MODEL_PROVIDER", "openrouter")
+    monkeypatch.setattr(settings, "MENTAL_MODEL_API_FORMAT", "openai")
+    monkeypatch.setattr(settings, "MENTAL_MODEL_MAX_TOKENS", 777)
+    monkeypatch.setattr(settings, "MENTAL_MODEL_TEMPERATURE", 0.4)
+    monkeypatch.setattr(cons_mod, "_mental_client", None)
+    monkeypatch.setattr(cons_mod, "_mental_client_key", None)
+
+    c = cons_mod.get_mental_model_client()
+
+    assert c is not None
+    assert c.model_name == "dots/mental-test"
+    assert c.max_tokens == 777
+    assert c.temperature == 0.4
+    assert c._api_format == "openai"
+
+
+def test_mental_model_client_falls_back_to_small(monkeypatch):
+    from config.settings import settings
+    for key in (
+        "MENTAL_MODEL_API_URL", "MENTAL_MODEL_NAME", "MENTAL_MODEL_API_KEY",
+    ):
+        monkeypatch.setattr(settings, key, "")
+    monkeypatch.setattr(settings, "SMALL_MODEL_API_URL", "http://small.local/v1")
+    monkeypatch.setattr(settings, "SMALL_MODEL_NAME", "small-test")
+    monkeypatch.setattr(settings, "SMALL_MODEL_API_KEY", "sk-small")
+    monkeypatch.setattr(settings, "SMALL_MODEL_PROVIDER", "")
+    monkeypatch.setattr(cons_mod, "_mental_client", None)
+    monkeypatch.setattr(cons_mod, "_mental_client_key", None)
+
+    c = cons_mod.get_mental_model_client()
+
+    assert c is not None
+    assert c.model_name == "small-test"

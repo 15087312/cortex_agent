@@ -87,7 +87,7 @@ class ReActLoopState:
     control_calls: List[Any] = field(default_factory=list)
     delegate_calls: List[Any] = field(default_factory=list)
     query_calls: List[Any] = field(default_factory=list)
-    supervisor_calls: List[Any] = field(default_factory=list)
+    role_calls: List[Any] = field(default_factory=list)
 
 
 def _safe_emit_bg(ctx: NodeContext, event_type: EventType, payload: Dict[str, Any]) -> None:
@@ -324,16 +324,16 @@ class ReActToolDispatchNode(StreamingNode):
         control_calls = []
         delegate_calls = []
         query_calls = []
-        supervisor_calls = []
+        role_calls = []
 
         for tc in tool_calls:
             name = getattr(tc, "name", "")
             if name in _CONTROL_CALL_NAMES:
                 control_calls.append(tc)
-            elif name == "delegate_task":
+            elif name in ("delegate_task", "delegate_pipeline"):
                 delegate_calls.append(tc)
-            elif name == "create_supervisor":
-                supervisor_calls.append(tc)
+            elif name in ("create_agent", "update_persona"):
+                role_calls.append(tc)
             elif name == "query_tool_details":
                 query_calls.append(tc)
             else:
@@ -341,7 +341,7 @@ class ReActToolDispatchNode(StreamingNode):
 
         # 3. 将会产生回包的调用写入 assistant 消息（对齐 OpenAI 契约）
         result_control_calls = [tc for tc in control_calls if getattr(tc, "name", "") in _CONTROL_RESULT_TOOLS]
-        all_result_calls = normal_calls + query_calls + result_control_calls
+        all_result_calls = normal_calls + query_calls + result_control_calls + role_calls
 
         if all_result_calls:
             messages.append(ChatMessage(
@@ -357,7 +357,7 @@ class ReActToolDispatchNode(StreamingNode):
             "control_calls": control_calls,
             "delegate_calls": delegate_calls,
             "query_calls": query_calls,
-            "supervisor_calls": supervisor_calls,
+            "role_calls": role_calls,
             "needs_retry": False,
             "is_finished": False,
         }
@@ -377,7 +377,7 @@ class ReActToolExecutionNode(StreamingNode):
         delegate_calls = state.get("delegate_calls") or []
         control_calls = state.get("control_calls") or []
         query_calls = state.get("query_calls") or []
-        supervisor_calls = state.get("supervisor_calls") or []
+        role_calls = state.get("role_calls") or []
         expert_errors = list(state.get("expert_errors") or [])
         turn = max(0, state.get("turn", 1) - 1)
         content = state.get("current_content") or ""
@@ -405,7 +405,7 @@ class ReActToolExecutionNode(StreamingNode):
                 query_calls=query_calls,
                 control_calls=control_calls,
                 delegate_calls=delegate_calls,
-                supervisor_calls=supervisor_calls,
+                role_calls=role_calls,
                 normal_calls=normal_calls,
                 expert_errors=expert_errors,
             )
@@ -431,11 +431,21 @@ class ReActToolExecutionNode(StreamingNode):
                 "control_calls": [],
                 "delegate_calls": [],
                 "query_calls": [],
-                "supervisor_calls": [],
+                "role_calls": [],
             }
 
         # 2. 独立测试兜底路径（无完整 ModelRunner 实例时）
         from infra.tool_manager.tool_registry import ToolRegistry
+
+        if role_calls:
+            # 角色/人设管理依赖 ModelRunner 的 tier 权限上下文；缺 runner 时不能静默吞掉
+            for tc in role_calls:
+                messages.append(ChatMessage(
+                    role="tool",
+                    content=f"【{tc.name} 不可用】当前上下文缺少 ModelRunner，无法执行角色管理",
+                    tool_call_id=getattr(tc, "id", None) or tc.name,
+                ))
+            return {"messages": messages, "role_calls": []}
 
         if delegate_calls:
             for tc in delegate_calls:
@@ -532,7 +542,7 @@ class ReActSubflow:
                 or state.get("delegate_calls")
                 or state.get("control_calls")
                 or state.get("query_calls")
-                or state.get("supervisor_calls")
+                or state.get("role_calls")
             ):
                 return "execution"
             return None

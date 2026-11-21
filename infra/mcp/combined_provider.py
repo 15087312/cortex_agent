@@ -206,6 +206,18 @@ class CombinedToolExecutor(ToolExecutorPort):
 
         # 优先本地工具（更快、更可靠）
         from infra.tool_manager.tool_registry import ToolRegistry
+        from infra.workspace import check_workspace_boundary
+
+        ws_ok, ws_reason = check_workspace_boundary(request.tool_name, request.params)
+        if not ws_ok:
+            return ToolCallResult(
+                success=False,
+                error=ws_reason,
+                tool_name=request.tool_name,
+                source=request.source,
+                latency_ms=(time.time() - start) * 1000,
+            )
+
         if ToolRegistry.get_func(request.tool_name):
             return self._execute_local(request, start)
 
@@ -238,18 +250,21 @@ class CombinedToolExecutor(ToolExecutorPort):
                 latency_ms=(time.time() - start) * 1000,
             )
 
+        from infra.workspace import apply_workspace_defaults
+        effective_params = apply_workspace_defaults(request.tool_name, request.params, func=func)
+
         try:
             if _asyncio.iscoroutinefunction(func):
                 # async 工具函数不能在已有事件循环中直接 asyncio.run()
                 # 在共享线程池中调用 _run_async_in_thread，确保新事件循环
                 # 且带 timeout 安全清理
                 pool = _get_async_pool()
-                future = pool.submit(_run_async_in_thread, func, request.params)
+                future = pool.submit(_run_async_in_thread, func, effective_params)
                 timeout = 600
                 result = future.result(timeout=timeout)
             else:
                 pool = _get_async_pool()
-                future = pool.submit(func, **request.params)
+                future = pool.submit(func, **effective_params)
                 timeout = 120
                 result = future.result(timeout=timeout)
             latency = (time.time() - start) * 1000
@@ -295,8 +310,11 @@ class CombinedToolExecutor(ToolExecutorPort):
     # @link:block CombinedToolExecutor_execute_mcp_Emit = Emit · Retrieve
     def _execute_mcp(self, mcp_tool, request: ToolCallRequest, start: float) -> ToolCallResult:
         """执行 MCP 远程工具"""
+        from infra.workspace import apply_workspace_defaults
+        effective_params = apply_workspace_defaults(request.tool_name, request.params)
+
         async def _call():
-            return await self._server_manager.call_tool(request.tool_name, request.params)
+            return await self._server_manager.call_tool(request.tool_name, effective_params)
 
         try:
             pool = _get_async_pool()

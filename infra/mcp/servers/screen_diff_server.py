@@ -30,8 +30,10 @@ logger = setup_logger(__name__)
 _available = True
 _cv2 = None
 
-# 分析图像最大宽度：回退本地截图可能拿到全分辨率 Retina 图，处理前需缩放防卡死
+# 分析图像最大宽度（daemon 已按此缩放；保留供兼容参考）
 _MAX_ANALYZE_WIDTH = 1280
+# 截图链路单段耗时超过此值打 warn，用于定位周期性取帧慢（如 ~36min 一次）卡在哪一段
+_SLOW_STAGE_THRESHOLD = 2.0
 
 
 def _log_warn(msg: str):
@@ -60,18 +62,25 @@ _frame_count: int = 0
 def _capture_screen() -> np.ndarray | None:
     """截图并返回 numpy array (BGR)
 
-    用 screencapture 命令（~3s，快）。mss 在本机 CGDisplayStream 会挂起
-    ~30s 导致 MCP 超时，已移除。SCREENSHOT_ENABLED 由 CGPreflight 检测
-    （不弹窗），未授权时直接返回 None。
+    只从常驻截图 daemon 取帧，**不再本地 screencapture**：
+    - daemon 是唯一持有屏幕录制授权的进程，本地回退会重新触发权限弹窗；
+    - diff / monitor 两个子进程同时回退会争抢截图资源，形成"越慢越回退"的正反馈；
+    - 取帧失败直接返回 None，由父进程下一轮轮询重试即可（daemon 恢复后自然拿到新帧）。
+
+    耗时埋点：对 daemon 取帧 / ping 分段计时，超过 _SLOW_STAGE_THRESHOLD 打 warn，
+    用于定位周期性（~36min）超时到底卡在哪一段。
     """
     from utils.screen_capture import SCREENSHOT_ENABLED
     if not SCREENSHOT_ENABLED:
         return None
 
-    # 优先从常驻截图 daemon 取帧（避免本子进程再次调用 screencapture 触发权限确认）
     try:
         from utils.screen_capture_daemon_client import get_frame_bytes, ping as daemon_ping
+        t_frame = time.time()
         daemon_png = get_frame_bytes(max_width=1280)
+        elapsed_frame = time.time() - t_frame
+        if elapsed_frame >= _SLOW_STAGE_THRESHOLD:
+            _log_warn(f"daemon 取帧慢: {elapsed_frame:.1f}s")
         if daemon_png:
             img_data = np.frombuffer(daemon_png, dtype=np.uint8)
             if _cv2:
@@ -79,49 +88,22 @@ def _capture_screen() -> np.ndarray | None:
             from PIL import Image
             pil_img = Image.open(io.BytesIO(daemon_png))
             return np.array(pil_img)[:, :, ::-1]
-        # daemon 在线但本次取帧失败/超时：不再本地 screencapture。
-        # 本地回退会再花最多 10s、争抢屏幕录制资源，并可能触发权限弹窗；
-        # 由下一轮轮询重试即可（daemon 恢复后自然拿到新帧）。
+
+        # 取帧失败：ping 探活，区分 daemon 不在线 / 在线但慢
+        t_ping = time.time()
         try:
-            if daemon_ping(timeout=1.0):
-                _log_warn("daemon 在线但取帧失败/超时，跳过本地截图回退")
-                return None
+            online = bool(daemon_ping(timeout=1.0))
         except Exception:
-            pass
-        _log_warn("daemon 截图失败，回退本地 screencapture")
-    except Exception:
-        _log_warn("daemon 取帧异常，回退本地 screencapture")
-
-    try:
-        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-        tmp_path = tmp.name
-        tmp.close()
-
-        result = subprocess.run(
-            ["screencapture", "-x", "-C", "-t", "png", tmp_path],
-            capture_output=True, timeout=10,
-        )
-        if result.returncode == 0 and os.path.exists(tmp_path):
-            img_data = np.frombuffer(open(tmp_path, "rb").read(), dtype=np.uint8)
-            os.unlink(tmp_path)
-            img = None
-            if _cv2:
-                img = _cv2.imdecode(img_data, _cv2.IMREAD_COLOR)
-            else:
-                # numpy-only: 用 PIL 兜底
-                from PIL import Image
-                pil_img = Image.open(io.BytesIO(img_data.tobytes()))
-                img = np.array(pil_img)[:, :, ::-1]  # RGB → BGR
-            # 回退路径必须缩放：全分辨率 Retina 图进入帧差/轮廓处理会极慢（曾导致卡死超时）
-            if img is not None and _cv2:
-                h, w = img.shape[:2]
-                if w > _MAX_ANALYZE_WIDTH:
-                    ratio = _MAX_ANALYZE_WIDTH / w
-                    img = _cv2.resize(img, (_MAX_ANALYZE_WIDTH, max(1, int(h * ratio))), interpolation=_cv2.INTER_AREA)
-            return img
-        _log_warn("本地 screencapture 失败（可能屏幕录制权限未授权）")
-    except Exception:
-        _log_warn("本地 screencapture 异常")
+            online = False
+        elapsed_ping = time.time() - t_ping
+        if elapsed_ping >= _SLOW_STAGE_THRESHOLD:
+            _log_warn(f"daemon ping 慢: {elapsed_ping:.1f}s")
+        if online:
+            _log_warn("daemon 在线但取帧失败，本轮跳过截图（下一轮重试）")
+        else:
+            _log_warn("daemon 不在线，本轮跳过截图（等待自动拉起）")
+    except Exception as e:
+        _log_warn(f"daemon 取帧异常: {e}，本轮跳过截图")
     return None
 
 

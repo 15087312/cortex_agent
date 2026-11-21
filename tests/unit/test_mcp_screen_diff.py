@@ -2,7 +2,7 @@
 
 mock 截图边界，绝不真实截图（PIL 内存假图），真实 cv2/numpy 计算帧差：
 - _send / _handle_initialize / _handle_list_tools
-- _capture_screen: 禁用 / daemon 成功(cv2 + PIL) / daemon 失败回退本地 / 本地失败 / 本地异常 / 宽图缩放
+- _capture_screen: 禁用 / daemon 成功(cv2 + PIL) / daemon 失败返回 None（不回退本地截图）
 - _compute_frame_diff: 形状不同 / cv2 3D 变化与无变化 / cv2 2D / numpy 降级 3D 与 2D
 - check_screen_changes: 截图失败 / 首帧 / 第二帧帧差
 - capture_screenshot: 截图失败 / cv2 编码 / PIL 编码
@@ -99,102 +99,32 @@ class TestCaptureScreen:
         assert img is not None
         assert img.shape[1] == 16 and img.shape[0] == 12
 
-    def test_daemon_none_falls_back_local(self, monkeypatch):
-        calls = {"run": 0}
-
-        def fake_run(cmd, **kw):
-            calls["run"] += 1
-            with open(cmd[-1], "wb") as f:
-                f.write(_png_bytes(size=(20, 10)))
-            return SimpleNamespace(returncode=0)
-
+    def test_daemon_none_returns_none_without_local_capture(self, monkeypatch):
+        """daemon 取帧失败：直接返回 None，绝不回退本地 screencapture（避免权限弹窗/资源争抢）"""
         monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", lambda max_width=1280: None)
-        # daemon 离线（ping False）才允许本地 screencapture 回退；不 mock 会读到本机真实 daemon
-        monkeypatch.setattr("utils.screen_capture_daemon_client.ping", lambda timeout=1.0: False)
-        monkeypatch.setattr("infra.mcp.servers.screen_diff_server.subprocess.run", fake_run)
-        img = dss._capture_screen()
-        assert calls["run"] == 1
-        assert img is not None
-        assert img.shape[1] == 20
+        monkeypatch.setattr(
+            "utils.screen_capture_daemon_client.get_frame_bytes",
+            lambda max_width=1280: None,
+        )
+        monkeypatch.setattr("utils.screen_capture_daemon_client.ping", lambda timeout=1.0: True)
+        assert dss._capture_screen() is None
 
-    def test_daemon_exception_falls_back_local(self, monkeypatch):
+    def test_daemon_exception_returns_none(self, monkeypatch):
         def bad_frame(max_width=1280):
             raise OSError("daemon socket boom")
 
-        def fake_run(cmd, **kw):
-            with open(cmd[-1], "wb") as f:
-                f.write(_png_bytes(size=(20, 10)))
-            return SimpleNamespace(returncode=0)
-
         monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
         monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", bad_frame)
-        monkeypatch.setattr("infra.mcp.servers.screen_diff_server.subprocess.run", fake_run)
-        img = dss._capture_screen()
-        assert img is not None
-
-    def test_local_pil_fallback(self, monkeypatch):
-        monkeypatch.setattr(dss, "_cv2", None)
-
-        def fake_run(cmd, **kw):
-            with open(cmd[-1], "wb") as f:
-                f.write(_png_bytes(size=(20, 10)))
-            return SimpleNamespace(returncode=0)
-
-        monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", lambda max_width=1280: None)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.ping", lambda timeout=1.0: False)
-        monkeypatch.setattr("infra.mcp.servers.screen_diff_server.subprocess.run", fake_run)
-        img = dss._capture_screen()
-        assert img is not None
-        assert img.shape[1] == 20
-
-    def test_daemon_online_but_frame_timeout_skips_local(self, monkeypatch):
-        """daemon 在线但取帧超时：直接返回 None，不再本地截图回退"""
-        calls = {"run": 0}
-
-        def fake_run(cmd, **kw):
-            calls["run"] += 1
-            return SimpleNamespace(returncode=0)
-
-        monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", lambda max_width=1280: None)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.ping", lambda timeout=1.0: True)
-        monkeypatch.setattr("infra.mcp.servers.screen_diff_server.subprocess.run", fake_run)
         assert dss._capture_screen() is None
-        assert calls["run"] == 0
 
-    def test_local_wide_image_resized(self, monkeypatch):
-        def fake_run(cmd, **kw):
-            with open(cmd[-1], "wb") as f:
-                f.write(_png_bytes(size=(2000, 50)))
-            return SimpleNamespace(returncode=0)
-
+    def test_daemon_offline_returns_none(self, monkeypatch):
+        """daemon 不在线：同样不回退本地，等下一轮自动拉起后重试"""
         monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", lambda max_width=1280: None)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.ping", lambda timeout=1.0: False)
-        monkeypatch.setattr("infra.mcp.servers.screen_diff_server.subprocess.run", fake_run)
-        img = dss._capture_screen()
-        assert img is not None
-        assert img.shape[1] == dss._MAX_ANALYZE_WIDTH
-
-    def test_local_capture_failure(self, monkeypatch):
-        monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", lambda max_width=1280: None)
         monkeypatch.setattr(
-            "infra.mcp.servers.screen_diff_server.subprocess.run",
-            lambda cmd, **kw: SimpleNamespace(returncode=1),
+            "utils.screen_capture_daemon_client.get_frame_bytes",
+            lambda max_width=1280: None,
         )
-        assert dss._capture_screen() is None
-
-    def test_local_exception_returns_none(self, monkeypatch):
-        monkeypatch.setattr("utils.screen_capture.SCREENSHOT_ENABLED", True)
-        monkeypatch.setattr("utils.screen_capture_daemon_client.get_frame_bytes", lambda max_width=1280: None)
-
-        def boom(cmd, **kw):
-            raise RuntimeError("screencapture timeout")
-
-        monkeypatch.setattr("infra.mcp.servers.screen_diff_server.subprocess.run", boom)
+        monkeypatch.setattr("utils.screen_capture_daemon_client.ping", lambda timeout=1.0: False)
         assert dss._capture_screen() is None
 
 

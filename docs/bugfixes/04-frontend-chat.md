@@ -332,3 +332,40 @@ settings 两件套）223 例通过。
 
 **测试：** `chat.spec.js` 重放用例改为断言气泡无 `_tools`、工具文本进 `processFlow`；
 `ChatMessage.spec.js` 改为断言专家气泡不渲染思考/工具（防回归）。前端 583 例全过。
+
+---
+
+## 114. 切人设后历史气泡统一变成新角色 —— 身份名在统一推送出口漏落库（前端 + 后端）
+
+**现象：** 用户改了前端"模型角色名显示机制"（`chat.js::_applyHistoryRows` 增加
+`lastLargeIdentity` 用同轮大模型思考身份回填老数据），但切换人设后，**之前的历史消息
+气泡仍统一显示成新人设名**，而不是各条发言当时的人设。
+
+**根因（落库路径漏了一条）：** assistant 消息的 `identity_name` 必须随消息落库，
+否则切人设后历史发言者会整体回退。身份名落库共有三条路径：
+
+1. agent 主对话：`api_stream._append_message(..., identity_name=...)` —— 用户已改对；
+2. chatonly 对话：`chat_gateway._chatonly_sse/_consume_turn` 调 `save_message(..., metadata=...)` —— 用户已改（当前 `CORTEX_MODE=agent` 下不生效）；
+3. **统一推送出口 `frontend_channel.push_content/generate_and_push` → `_persist_message`** —— **漏了**。
+
+第 3 条承载定时任务、主动搭话、部分最终回复等消息；它调 `system._append_message` /
+`save_message` 时都没传 `identity_name`，这些历史消息在 DB 里 metadata 为空，前端只能靠
+`lastLargeIdentity` 兜底回填，而该变量是贯穿整个历史循环的共享状态、只由 large thought
+更新 —— 切人设后新角色 thought 把它改写，旧消息在重建时被错标成新人设。
+
+**注意：** 当前运行模式是 `CORTEX_MODE=agent`，所以用户改的 §2（chatonly）在本机不生效；
+真正缺的是 §3 这条与模式无关的公共出口。
+
+**修复：** `frontend_channel.py` 新增 `_resolve_persist_identity(role, explicit)`：
+非 user/system 消息落库时，优先用调用方显式传入的身份名，否则取当前激活人设名
+（`_api_stream._resolve_active_identity_name()`，此刻即发言者）。`_persist_message` 将其透传给
+`_append_message(identity_name=...)` 与 `save_message(metadata=...)`；`push_content` /
+`generate_and_push` 增加 `identity_name` 参数逐层传递。仅当身份名非空才传 kwarg，兼容旧桩。
+
+**测试：**
+- `tests/unit/test_frontend_channel_deep.py` 新增 2 例：激活人设自动带入、显式值优先；
+- 全链路 `tests/unit/test_identity_full_chain.py`：真实临时 SQLite 跑
+  "人设A发言 → 切人设B发言 → get_messages 读回"，断言两条 assistant 各自保留当时身份名、
+  user 消息不带身份名；临时回退修复后该用例 `KeyError: 'identity_name'` 失败（证明能抓 bug）。
+
+**方法论教训另见 §115**（归入 `08-testing-ci.md`）——本条聚焦 bug 本身，§115 聚焦"为何测试全绿"。

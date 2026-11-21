@@ -162,3 +162,39 @@ def test_runner_manager_factory_registry(monkeypatch):
         m1 = get_runner_manager("sid-abc")
         m2 = get_runner_manager("sid-abc")
         assert m1 is m2
+
+
+def test_start_runner_wires_real_identity_and_runner(monkeypatch):
+    """manager→identity→runner 装配链路用真实类，只 mock 外部 LLM 边界与 start。"""
+    from types import SimpleNamespace
+    from modules.thinking.identity import ModelIdentity, get_identities
+
+    identities = get_identities()
+    assert "code_writer" in identities
+    base_model_id = identities["code_writer"].get("model_id", "code_writer").rsplit("_", 1)[0]
+
+    import modules.thinking.communication.interface as iface_mod
+    monkeypatch.setattr(iface_mod, "get_message_bus_port", lambda: _FakeBus())
+
+    async def fake_start(self, *a, **k):
+        self._running = True
+
+    monkeypatch.setattr(mr_mod.ModelRunner, "start", fake_start)
+
+    factory = MagicMock()
+    factory.create_expert = lambda identity: SimpleNamespace(identity=identity)
+    import modules.thinking.model_factory as mf_mod
+    monkeypatch.setattr(mf_mod, "get_model_factory", lambda: factory)
+
+    import modules.thinking.skills as sk_mod
+    skill_mgr = MagicMock()
+    skill_mgr.get_skill.return_value = None
+    monkeypatch.setattr(sk_mod, "skill_manager", skill_mgr)
+
+    m = ModelRunnerManager(session_id="s1")
+    model_id = asyncio.run(m.start_runner("code_writer", "任务", probe_id="p-real"))
+    assert model_id and model_id.startswith(base_model_id)
+    runner = m._runners[model_id]
+    assert isinstance(runner, mr_mod.ModelRunner)
+    assert runner.identity.tier == "expert"
+    assert runner._delegation_id == "p-real"

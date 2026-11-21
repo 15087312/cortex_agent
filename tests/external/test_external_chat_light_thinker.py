@@ -21,7 +21,7 @@ def _has_api_key() -> bool:
     )
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="无大模型 API key")
+@pytest.mark.usefixtures("require_api_key")
 async def test_think_real_llm():
     """真实单模型思考循环：对话产生回复 token"""
     t = ContinuousThinker()

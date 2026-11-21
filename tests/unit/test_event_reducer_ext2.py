@@ -110,7 +110,7 @@ def test_parse_response_open_fence_only():
 def test_parse_response_invalid_json_with_braces():
     r = EventReducer.__new__(EventReducer)
     data = r._parse_response("前缀 {not valid json} 后缀")
-    assert data == {"events": [], "causal_nodes": [], "causal_edges": []}
+    assert data == {"events": [], "causal_nodes": [], "causal_edges": [], "feedback": {"confirmed_nodes": [], "contradicted_nodes": []}}
 
 
 # ── _save_causal_graph 防御分支 ───────────────────────────────────────

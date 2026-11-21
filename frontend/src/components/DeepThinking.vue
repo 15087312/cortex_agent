@@ -8,7 +8,7 @@ const props = defineProps({
   defaultOpen: { type: Boolean, default: true },
 })
 
-const open = ref(props.defaultOpen)
+const open = ref(props.live || props.defaultOpen)
 watch(
   () => props.live,
   (isLive) => { if (isLive) open.value = true },

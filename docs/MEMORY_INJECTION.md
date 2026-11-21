@@ -203,7 +203,7 @@ model_runner._generate(prompt)
 | 存储 | Blackboard observations（`context_type=conversation_history`）+ SQLite session_repo | `EventStore`（SQLite + FAISS），`MemoryEvent` |
 | 注入位置 | system prompt **最顶部**（`【对话历史】`，`_build_system_prompt_for_mode`（见 core/model_runner.py）） | user 消息（`【历史记忆】`，`continuous_thinker._build_prompt` 记忆块） |
 | 作用域 | 仅当前会话 | 全局，按 `session_id` 区分会话记忆 |
-| 写入 | 每轮对话直接追加 | 任务结束后 `EventReducer` 提取 |
+| 写入 | 每轮对话直接追加 | 阈值触发（owner 消息数 / 桌宠对话轮次）时 `EventReducer` 提取 |
 
 两者互不依赖、独立存储。
 

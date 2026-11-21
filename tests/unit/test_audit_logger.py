@@ -1,7 +1,7 @@
 """audit_logger.py — 安全审计日志（JSONL 写入/读取/异常降级）"""
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from modules.security_system.audit_logger import SecurityAuditLogger
 
@@ -44,11 +44,15 @@ def test_log_truncates_long_content(tmp_path):
     assert len(entry["content_preview"]) == 100
 
 
-def test_log_unencodable_content(tmp_path):
+def test_log_content_preview_is_written(tmp_path):
+    """审计条目必须真实落盘，内容预览/级别/结果都要断言。"""
     logger = _logger(tmp_path)
-    with patch.object(logger, "_save_local"):
-        logger.log("t", "L1", "正常", True)
-    # 无异常即通过（content_preview 编码路径已执行）
+    logger.log("t", "L1", "正常", True)
+    entry = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").strip())
+    assert entry["content_preview"] == "正常"
+    assert entry["event_type"] == "t"
+    assert entry["security_level"] == "L1"
+    assert entry["result"] == "通过"
 
 
 def test_log_metadata_default_empty(tmp_path):
@@ -64,10 +68,13 @@ def test_log_without_dir_creation(tmp_path):
     assert (tmp_path / "a" / "b" / "c.jsonl").exists()
 
 
-def test_save_local_write_failure(tmp_path):
+def test_save_local_write_failure(tmp_path, monkeypatch):
     logger = _logger(tmp_path)
+    err = MagicMock()
+    monkeypatch.setattr("modules.security_system.audit_logger.logger.error", err)
     with patch("builtins.open", side_effect=OSError("disk full")):
         logger.log("t", "L1", "x", True)  # 不抛异常，记录到日志
+    assert err.called and "disk full" in str(err.call_args)
 
 
 def test_get_recent_logs_empty_when_missing(tmp_path):
@@ -128,4 +135,6 @@ def test_log_info_exception_falls_back_to_debug(tmp_path):
     logger = _logger(tmp_path)
     with patch.object(logger, "_save_local"):
         with patch("modules.security_system.audit_logger.logger.info", side_effect=RuntimeError("boom")):
-            logger.log("t", "L1", "x", True)  # 51-52 logger.info 失败 → debug 兜底，不抛异常
+            with patch("modules.security_system.audit_logger.logger.debug") as dbg:
+                logger.log("t", "L1", "x", True)  # logger.info 失败 → debug 兜底，不抛异常
+    assert dbg.called and "审计日志输出失败" in str(dbg.call_args)

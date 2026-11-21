@@ -142,7 +142,7 @@
 
 ### 6. EventReducer 记忆提炼 (`modules/memory/event_reducer.py`)
 
-**功能描述**: 会话结束 → LLM 总结 → 生成 MemoryEvent + 因果图
+**功能描述**: 阈值触发（消息数/对话轮次）→ LLM 总结 → 生成 MemoryEvent + 因果图
 
 **评估结果**: ✅ 有效
 

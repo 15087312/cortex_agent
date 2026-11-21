@@ -97,3 +97,33 @@ def test_keyboard_type(monkeypatch):
     mk._controller.type_text.return_value = True
     r = mk.keyboard_type("hello")
     assert "键盘输入" in r
+
+
+def test_call_external_api_uses_real_method(monkeypatch):
+    import requests as req_mod
+
+    class Resp:
+        url = "https://example.com/x"
+        status_code = 200
+        text = "ok"
+        headers = {"content-type": "text/plain"}
+        ok = True
+
+    captured = {}
+
+    def fake_request(method, **kwargs):
+        captured["method"] = method
+        return Resp()
+
+    monkeypatch.setattr(ea, "_is_private_ip", lambda u: False)
+    monkeypatch.setattr(req_mod, "request", fake_request)
+    r = ea.call_external_api("https://example.com/x", method="PUT", data="{}")
+    assert captured["method"] == "PUT"
+    assert r["method"] == "PUT"
+    assert r["success"] is True
+
+
+def test_call_external_api_rejects_bad_method(monkeypatch):
+    monkeypatch.setattr(ea, "_is_private_ip", lambda u: False)
+    r = ea.call_external_api("https://example.com/x", method="TRACE")
+    assert "不支持" in r["error"]

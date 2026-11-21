@@ -78,3 +78,39 @@
 **Fix:** Aligned with the `event_store.__del__` guard pattern: `is_finalizing()` early return + try/except swallowing exceptions. Verified 171 passed.
 
 **Takeaway:** Turning known bugs' root causes into a "searchable pattern" checklist (`sys.modules` pollution / unprotected `__del__` / missing imports / hardcoded versions) lets each audit batch-grep against the checklist and efficiently surface similar problems.
+
+---
+
+## 116. Unread child stderr pipe fills up → "alive but unresponsive" (backend / observability)
+
+**Symptom:** `mcp_screen_source` periodically reports `[check_screen_changes] no response (timeout 20s)`,
+with logs explicitly saying "process still alive, not restarting yet", then force-restarts after
+several consecutive failures. Moreover, the child-process timing instrumentation added to diagnose
+this (`_log_warn`) produced **no visible log lines at all**.
+
+**Root cause:** Both sources launch screen_diff_server / screen_monitor_server with
+`subprocess.Popen(..., stderr=subprocess.PIPE)` but spawn **only a stdout reader thread — nothing
+reads stderr**. The child's `_log_warn` keeps writing to stderr; once the pipe buffer (macOS 64KB)
+fills, the child blocks in `sys.stderr.write()` and can no longer process MCP requests — appearing
+as "poll() alive but persistently unresponsive". `lsof` confirmed: child fd 2 is a 64KB PIPE whose
+read end is held by the backend but never read.
+
+**Fix:**
+1. Added `modules/perception/difference/sources/_stderr_drain.py::StderrDrain` — a daemon thread
+   that continuously drains stderr via `stderr.readline()` and logs each line at WARNING
+   (dedup + 5s throttle to avoid spam). Both sources start it in `_ensure_process` and stop it in
+   `_close_process` (using `getattr` to stay compatible with `__new__`-constructed test stubs).
+2. Corrected the liveness-strategy regression: previously, to avoid killing a merely-slow process,
+   the consecutive-timeout threshold was raised to 4 × 20s = 64–80s before restart — too slow.
+   Since stderr draining eliminates the "pipe-full fake hang", it's back to restarting after 2
+   consecutive timeouts; the `poll()` alive status is logged for diagnosis only, no longer delays restart.
+
+**Validation:** `tests/unit/test_stderr_drain.py` (drain reading + log visibility + dedup);
+187 related source tests pass; reverting the fix fills stderr again and reproduces the unresponsive state.
+
+**Lesson:** ① Any subprocess started with `stderr=PIPE`/`stdout=PIPE` must have a drain thread,
+otherwise "pipe fills → child blocks" is a time bomb (especially with high log volume);
+② if instrumentation logs never appear, suspect the log channel itself (pipe unread / wrong level)
+before assuming the instrumentation didn't fire; ③ "process alive" and "process healthy" differ —
+poll() can't replace a real health check, but fear of false kills shouldn't stretch recovery to
+minutes; draining the root cause + a short restart threshold is the right combination.

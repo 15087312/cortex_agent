@@ -1,9 +1,21 @@
 """model_runner 纯方法测试（此前 18% 覆盖）"""
 import asyncio
+
+import pytest
+from config.settings import settings
 from unittest.mock import AsyncMock, MagicMock
 
 import modules.thinking.core.model_runner as mr_mod
 from modules.thinking.core.model_runner import ModelRunner
+
+
+@pytest.fixture(autouse=True)
+def _isolate_context_window(monkeypatch):
+    """§27：不读用户真实 CONTEXT_* 配置，默认窗口固定为 128000。"""
+    monkeypatch.setattr(settings, "CONTEXT_WINDOW_SIZE", 128000)
+    for key in ("LARGE_MODEL_CONTEXT_LENGTH", "MEDIUM_MODEL_CONTEXT_LENGTH", "SMALL_MODEL_CONTEXT_LENGTH"):
+        if hasattr(settings, key):
+            monkeypatch.setattr(settings, key, 128000)
 
 
 def test_get_tool_security_gate(monkeypatch):
@@ -166,6 +178,38 @@ def test_emit_streaming_no_loop(monkeypatch):
     bus.broadcast = MagicMock(side_effect=RuntimeError)
     monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
     r._emit_streaming_content("x", 1)  # 无 running loop 时安全
+
+
+async def test_emit_streaming_throttles_and_aggregates(monkeypatch):
+    """窗口内多次增量合并成一条广播（防 1 秒刷 25 条），尾部内容不丢。"""
+    r = _runner()
+    import modules.thinking.communication.message_bus as mb
+    sent = []
+
+    async def fake_broadcast(msg):
+        sent.append(msg)
+
+    bus = MagicMock()
+    bus.broadcast = fake_broadcast
+    monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
+
+    # 惰性初始化节流状态（_runner 用 __new__ 构造，未走 __init__）
+    r._stream_bc_turn = -1
+    r._stream_bc_parts = []
+    r._stream_bc_timer = None
+    # 把窗口调大到 10s，确保连续 5 次增量都落在同一窗口内
+    r._stream_bc_interval = 10.0
+    r._stream_bc_last_ts = __import__("time").time()  # 从"刚广播过"开始计时
+    for piece in ("a", "b", "c", "d", "e"):
+        r._emit_streaming_content(piece, 1)
+    await asyncio.sleep(0)
+    # 窗口内不应立即广播多次
+    assert len(sent) == 0, "窗口内的增量应先聚合"
+    # 手动 flush（模拟定时器/结束补发）→ 合并成一条，内容完整
+    r._flush_streaming_broadcast()
+    await asyncio.sleep(0)
+    assert len(sent) == 1, "聚合后只广播一条"
+    assert sent[0].content["content"] == "abcde"
 
 
 def test_save_partial_result_no_thinker():

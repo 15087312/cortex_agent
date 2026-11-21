@@ -29,6 +29,16 @@ from utils.logger import setup_logger
 
 logger = setup_logger("chat_gateway")
 
+
+def _large_identity_name() -> str:
+    """当前激活的大模型显示名（与 agent 路线共用解析逻辑）。"""
+    try:
+        from modules.thinking.api_stream import _resolve_active_identity_name
+        return _resolve_active_identity_name()
+    except Exception:
+        return ""
+
+
 # chatonly 运行中任务注册表（session_id → active_task），供 REST /stream/stop 跨连接取消
 _CHATONLY_TASKS: Dict[str, asyncio.Task] = {}
 
@@ -423,11 +433,24 @@ async def _consume_turn(
 
     if done and full_text:
         text = "".join(full_text)
-        # DB 为唯一真源：assistant 入库即可，读取时直连 DB，无需同步内存黑板
-        assistant_msg_id = repo.save_message(session_id, "assistant", text)
+        # 身份名随消息落库：切人设后历史发言者保持原样
+        identity_name = _large_identity_name()
+        assistant_msg_id = repo.save_message(
+            session_id, "assistant", text,
+            metadata={"identity_name": identity_name} if identity_name else None,
+        )
+        # 记忆提炼计数（chatonly 路径）：与 agent 路径共用阈值机制
+        if assistant_msg_id and identity_name:
+            try:
+                import asyncio as _asyncio
+                from modules.memory.threshold_extract import record_message, check_and_extract
+                if record_message(repo, identity_name, assistant_msg_id):
+                    _asyncio.create_task(check_and_extract(session_id))
+            except Exception as e:
+                logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
         if not await _safe_ws_send(websocket, _envelope(
             session_id, "message", "assistant_message", text, "main",
-            data={"message_id": assistant_msg_id},
+            data={"message_id": assistant_msg_id, "identity_name": identity_name},
         )): pass
     # 失败/取消路径：只发过 error，不再发「处理完成」，避免语义矛盾
     if not errored:
@@ -721,12 +744,25 @@ async def _chatonly_sse(session_id: str, question: str):
 
         text = "".join(full_text)
         if text:
-            assistant_msg_id = repo.save_message(session_id, "assistant", text)
+            identity_name = _large_identity_name()
+            assistant_msg_id = repo.save_message(
+                session_id, "assistant", text,
+                metadata={"identity_name": identity_name} if identity_name else None,
+            )
+            if assistant_msg_id and identity_name:
+                try:
+                    import asyncio as _asyncio
+                    from modules.memory.threshold_extract import record_message, check_and_extract
+                    if record_message(repo, identity_name, assistant_msg_id):
+                        _asyncio.create_task(check_and_extract(session_id))
+                except Exception as e:
+                    logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
             yield {
                 "event": "assistant_message",
                 "data": json.dumps(
                     _envelope(session_id, "message", "assistant_message", text, "main",
-                              data={"message_id": assistant_msg_id}),
+                              data={"message_id": assistant_msg_id,
+                                    "identity_name": identity_name}),
                     ensure_ascii=False,
                 ),
             }
@@ -1004,13 +1040,16 @@ async def get_sessions():
 
 
 @router.get("/sessions/{session_id}/messages")
-async def get_session_messages(session_id: str, limit: int = 100):
+async def get_session_messages(session_id: str, limit: int = 100, before_id: str = ""):
+    """会话消息：默认最近 limit 条；before_id 用于上滑分页加载更早一页。"""
     if _resolve_mode() == "chatonly":
         ensure_shared_schema()
-        messages = _get_chat_session_repo().get_messages(session_id, limit=limit)
+        messages = _get_chat_session_repo().get_messages(
+            session_id, limit=limit, before_id=before_id or None
+        )
         return {"success": True, "data": messages}
     from modules.thinking import api_stream
-    return await api_stream.get_session_messages(session_id, limit)
+    return await api_stream.get_session_messages(session_id, limit, before_id or None)
 
 
 @router.get("/sessions/{session_id}/events")

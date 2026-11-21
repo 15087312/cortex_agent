@@ -126,9 +126,50 @@ const execMode = segCfg('EXECUTION_MODE', 'edit')
 const userName = txtCfg('USER_NAME', '用户')
 const searchEnginePriority = txtCfg('SEARCH_ENGINE_PRIORITY', '')
 const searxngUrl = txtCfg('SEARXNG_URL', '')
+
+/* ── 工作区目录（可选择文件夹或清空不限制） ── */
+const workspaceDirInput = ref('')
+const workspacePicking = ref(false)
+const workspaceDirValue = computed(() => _str(configStore.config.WORKSPACE_DIR, '').trim())
+watch(() => configStore.config.WORKSPACE_DIR, (v) => {
+  workspaceDirInput.value = _str(v, '')
+}, { immediate: true })
+
+async function saveWorkspaceDir(rawPath) {
+  const val = String(rawPath ?? '').trim()
+  try {
+    await configStore.updateConfig('WORKSPACE_DIR', val)
+    workspaceDirInput.value = _str(configStore.config.WORKSPACE_DIR, val)
+    toast.show('WORKSPACE_DIR ' + t('settings.updated'), 'success')
+  } catch (e) {
+    workspaceDirInput.value = workspaceDirValue.value
+    toast.show(t('settings.saveFailed') + ': ' + (e.body?.error?.message || e.status || ''), 'error')
+  }
+}
+
+async function pickWorkspaceFolder() {
+  if (workspacePicking.value) return
+  workspacePicking.value = true
+  try {
+    const r = await endpoints.pickFolder(workspaceDirInput.value, t('settings.chat.workspaceTitle'))
+    if (r?.data?.cancelled) return
+    const selected = String(r?.data?.path || '').trim()
+    if (!selected) return
+    await saveWorkspaceDir(selected)
+  } catch (e) {
+    toast.show(t('settings.chat.workspacePickFailed') + ': ' + (e.body?.error?.message || e.message || e.status || ''), 'error')
+  } finally {
+    workspacePicking.value = false
+  }
+}
+
+async function clearWorkspaceDir() {
+  await saveWorkspaceDir('')
+}
 const ttsEnabled = boolCfg('OUTPUT_TTS_ENABLED', false)
 const mentalEnabled = boolCfg('MENTAL_ACTIVITY_ENABLED', true)
 const memorySummaryEnabled = boolCfg('MEMORY_SUMMARY_ENABLED', true)
+const memoryExtractThreshold = numCfg('MEMORY_EXTRACT_THRESHOLD', 30)
 // DESKTOP_PET_ENABLED 开关已统一移至桌宠页面（Pet.vue）
 
 onMounted(() => {
@@ -158,6 +199,19 @@ async function showLicensesModal() {
     licensesContent.value = t('settings.general.licensesMissing')
   }
   showLicenses.value = true
+}
+
+/* ── 法律声明与免责条款（本地工具定位，不提供任何 AI 服务）── */
+const showLegal = ref(false)
+const legalContent = ref('')
+async function showLegalModal() {
+  try {
+    const r = await endpoints.legal()
+    legalContent.value = r?.data?.content || t('settings.general.legalFallback')
+  } catch (e) {
+    legalContent.value = t('settings.general.legalFallback')
+  }
+  showLegal.value = true
 }
 const doctorFailed = computed(() => (doctor.value?.checks || []).filter(c => !c.ok && c.severity === 'required' && c.name).map(c => c.name))
 const doctorItemKeys = {
@@ -401,6 +455,71 @@ async function saveMemoryModelForm() {
   finally { memoryModelSaving.value = false }
 }
 
+/* ── 心理活动专用模型 API（留空则回退小模型/expert 档）── */
+const mentalModelForm = ref({
+  PROVIDER: '',
+  API_URL: '',
+  API_KEY: '',
+  NAME: '',
+  API_FORMAT: '',
+  SUPPLIER: '',
+  MAX_TOKENS: '1500',
+  TEMPERATURE: '0.7',
+})
+const mentalModelSaving = ref(false)
+const mentalModelIsOpenRouter = computed(() => {
+  const url = (mentalModelForm.value.API_URL || '').toLowerCase()
+  const prov = (mentalModelForm.value.PROVIDER || '').toLowerCase()
+  return url.includes('openrouter') || prov.includes('openrouter')
+})
+
+function loadMentalModelForm() {
+  const c = configStore.config
+  mentalModelForm.value.PROVIDER = _str(c.MENTAL_MODEL_PROVIDER, '')
+  mentalModelForm.value.API_URL = _str(c.MENTAL_MODEL_API_URL, '')
+  mentalModelForm.value.API_KEY = _str(c.MENTAL_MODEL_API_KEY, '')
+  mentalModelForm.value.NAME = _str(c.MENTAL_MODEL_NAME, '')
+  mentalModelForm.value.API_FORMAT = _str(c.MENTAL_MODEL_API_FORMAT, '')
+  mentalModelForm.value.SUPPLIER = _str(c.MENTAL_MODEL_OPENROUTER_SUPPLIER, '')
+  mentalModelForm.value.MAX_TOKENS = _str(c.MENTAL_MODEL_MAX_TOKENS, '1500')
+  mentalModelForm.value.TEMPERATURE = _str(c.MENTAL_MODEL_TEMPERATURE, '0.7')
+}
+
+async function saveMentalModelForm() {
+  const c = configStore.config
+  mentalModelSaving.value = true
+  try {
+    const fields = [
+      ['PROVIDER', 'MENTAL_MODEL_PROVIDER'],
+      ['API_URL', 'MENTAL_MODEL_API_URL'],
+      ['API_KEY', 'MENTAL_MODEL_API_KEY'],
+      ['NAME', 'MENTAL_MODEL_NAME'],
+      ['API_FORMAT', 'MENTAL_MODEL_API_FORMAT'],
+      ['SUPPLIER', 'MENTAL_MODEL_OPENROUTER_SUPPLIER'],
+      ['MAX_TOKENS', 'MENTAL_MODEL_MAX_TOKENS'],
+      ['TEMPERATURE', 'MENTAL_MODEL_TEMPERATURE'],
+    ]
+    const updates = []
+    for (const [field, cfgKey] of fields) {
+      const raw = mentalModelForm.value[field]
+      let val = raw == null ? '' : String(raw).trim()
+      let old = _str(c[cfgKey], '')
+      if (field === 'MAX_TOKENS' || field === 'TEMPERATURE') {
+        val = val === '' ? (field === 'MAX_TOKENS' ? 1500 : 0.7) : Number(val)
+        old = c[cfgKey] ?? ''
+      }
+      if (String(val) !== String(old)) updates.push([cfgKey, val])
+    }
+    if (updates.length === 0) { toast.show(t('settings.model.noChange'), 'info'); return }
+    for (const [k, v] of updates) {
+      await configStore.updateConfig(k, v)
+    }
+    toast.show(t('settings.perception.mentalModelSaved'), 'success')
+    loadMentalModelForm()
+  } catch (e) { toast.show(t('settings.saveFailed') + ': ' + (e.body?.error?.message || e.status), 'error') }
+  finally { mentalModelSaving.value = false }
+}
+
 /* ── 视觉模型 ── */
 const visionBackend = segCfg('VISION_BACKEND', 'local')
 const visionApiUrl = txtCfg('VISION_API_URL', '')
@@ -518,6 +637,7 @@ onMounted(async () => {
   await configStore.loadModelStatus()
   loadModelForm()
   loadMemoryModelForm()
+  loadMentalModelForm()
   const cfgPath = _str(configStore.config[CK.storagePath], '')
   if (cfgPath) { storagePath.value = cfgPath; return }
   try { const info = await endpoints.systemInfo(); storagePath.value = info?.data?.storage_path || info?.storage_path || '' } catch {}
@@ -583,6 +703,28 @@ onMounted(async () => {
                 <button :class="{ on: execMode === 'control' }" @click="execMode = 'control'" :title="$t('settings.chat.controlTitle')">{{ $t('settings.chat.control') }}</button>
                 <button :class="{ on: execMode === 'nocheck' }" @click="execMode = 'nocheck'" :title="$t('settings.chat.nocheckTitle')">{{ $t('settings.chat.nocheck') }}</button>
               </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-divider"></div>
+        <div class="settings-group">
+          <div class="settings-group-title">{{ $t('settings.chat.workspaceTitle') }}</div>
+          <p class="settings-hint">{{ $t('settings.chat.workspaceHint') }}</p>
+          <div class="setting-row">
+            <div class="lbl">
+              <div class="t">{{ $t('settings.chat.workspaceLabel') }}</div>
+              <div class="d">{{ $t('settings.chat.workspaceDesc') }}</div>
+            </div>
+            <div class="setting-ctl" style="flex-wrap: wrap;">
+              <input
+                class="input w-320"
+                v-model="workspaceDirInput"
+                :placeholder="$t('settings.chat.workspacePlaceholder')"
+                @keydown.enter="saveWorkspaceDir(workspaceDirInput)"
+              />
+              <button class="btn btn-sm" @click="saveWorkspaceDir(workspaceDirInput)">{{ $t('settings.chat.workspaceSave') }}</button>
+              <button class="btn btn-sm" :disabled="workspacePicking" @click="pickWorkspaceFolder">{{ $t('settings.chat.workspacePick') }}</button>
+              <button class="btn btn-sm" :class="{ 'btn-primary': !workspaceDirValue }" @click="clearWorkspaceDir">{{ $t('settings.chat.workspaceUnlimited') }}</button>
             </div>
           </div>
         </div>
@@ -720,9 +862,54 @@ onMounted(async () => {
             <div class="lbl"><div class="t">{{ $t('settings.perception.mental') }}</div><div class="d">{{ $t('settings.perception.mentalDesc') }}</div></div>
             <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="mentalEnabled" @change="mentalEnabled = !mentalEnabled" /><span class="toggle-slider"></span></label></div>
           </div>
+          <template v-if="mentalEnabled">
+            <div class="settings-hint">{{ $t('settings.perception.mentalModelHint') }}</div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.perception.mentalModelProvider') }}</div><div class="d">{{ $t('settings.perception.mentalModelProviderDesc') }}</div></div>
+              <div class="setting-ctl"><input class="input w-200" v-model="mentalModelForm.PROVIDER" placeholder="openrouter" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div></div>
+              <div class="setting-ctl"><input class="input w-360" v-model="mentalModelForm.API_URL" placeholder="https://openrouter.ai/api/v1/chat/completions" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
+              <div class="setting-ctl"><input class="input w-280" type="password" v-model="mentalModelForm.API_KEY" placeholder="sk-..." autocomplete="off" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div></div>
+              <div class="setting-ctl"><input class="input w-240" v-model="mentalModelForm.NAME" placeholder="deepseek/deepseek-v4.1-flash" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.apiFormat') }}</div><div class="d">{{ $t('settings.model.apiFormatDesc') }}</div></div>
+              <div class="setting-ctl"><input class="input w-200" v-model="mentalModelForm.API_FORMAT" placeholder="openai" /></div>
+            </div>
+            <div v-if="mentalModelIsOpenRouter" class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.openRouterSupplier') }}</div><div class="d">{{ $t('settings.model.openRouterSupplierDesc') }}</div></div>
+              <div class="setting-ctl"><input class="input w-280" v-model="mentalModelForm.SUPPLIER" placeholder="DeepInfra, Together, Groq" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.maxTokens') }}</div></div>
+              <div class="setting-ctl"><input class="input w-160" type="number" min="1" v-model="mentalModelForm.MAX_TOKENS" placeholder="1500" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.temperature') }}</div></div>
+              <div class="setting-ctl"><input class="input w-160" type="number" step="0.1" min="0" max="2" v-model="mentalModelForm.TEMPERATURE" placeholder="0.7" /></div>
+            </div>
+            <div class="setting-row">
+              <div class="lbl"></div>
+              <div class="setting-ctl">
+                <button class="btn btn-sm btn-primary" :disabled="mentalModelSaving" @click="saveMentalModelForm">{{ mentalModelSaving ? $t('settings.model.saving') : $t('settings.perception.saveMentalModel') }}</button>
+              </div>
+            </div>
+          </template>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.perception.memorySummary') }}</div><div class="d">{{ $t('settings.perception.memorySummaryDesc') }}</div></div>
             <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="memorySummaryEnabled" @change="memorySummaryEnabled = !memorySummaryEnabled" /><span class="toggle-slider"></span></label></div>
+          </div>
+          <div v-if="memorySummaryEnabled" class="setting-row">
+            <div class="lbl"><div class="t">{{ $t('settings.perception.memoryExtractThreshold') }}</div><div class="d">{{ $t('settings.perception.memoryExtractThresholdDesc') }}</div></div>
+            <div class="setting-ctl"><input class="input" type="number" min="5" max="500" v-model.number="memoryExtractThreshold" /></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.perception.skills') }}</div><div class="d">{{ $t('settings.perception.skillsDesc') }}</div></div>
@@ -989,6 +1176,10 @@ onMounted(async () => {
           </div>
           <template v-if="memorySummaryEnabled">
             <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.perception.memoryExtractThreshold') }}</div><div class="d">{{ $t('settings.perception.memoryExtractThresholdDesc') }}</div></div>
+              <div class="setting-ctl"><input class="input" type="number" min="5" max="500" v-model.number="memoryExtractThreshold" /></div>
+            </div>
+            <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.perception.memoryModelProvider') }}</div><div class="d">{{ $t('settings.perception.memoryModelProviderDesc') }}</div></div>
               <div class="setting-ctl"><input class="input w-200" v-model="memoryModelForm.PROVIDER" placeholder="openrouter" /></div>
             </div>
@@ -1188,9 +1379,10 @@ onMounted(async () => {
             <a class="settings-link" href="#" @click.prevent="openLink('https://cortexagent.com/terms')">{{ $t('settings.general.terms') }} <span class="link-arrow">↗</span></a>
             <a class="settings-link" href="#" @click.prevent="openLink('https://cortexagent.com/privacy')">{{ $t('settings.general.privacy') }} <span class="link-arrow">↗</span></a>
             <a class="settings-link" href="#" @click.prevent="openLink('https://cortexagent.com')">{{ $t('settings.general.website') }} <span class="link-arrow">↗</span></a>
+            <a class="settings-link" href="#" @click.prevent="showLegalModal">{{ $t('settings.general.legal') }} <span class="link-arrow">↗</span></a>
           </div>
         </div>
-        <div class="settings-copyright">Copyright 1998 – 2026 Tencent. All Rights Reserved</div>
+        <div class="settings-copyright">{{ $t('settings.about.legalSummary') }}</div>
       </div>
 
       <!-- ═══════════════ 授权设置 ═══════════════ -->
@@ -1218,6 +1410,7 @@ onMounted(async () => {
           <div class="settings-about-title">cortex</div>
           <div class="settings-about-version">v{{ appVersion }}</div>
           <p class="settings-about-desc">{{ $t('settings.about.desc') }}</p>
+          <div class="legal-notice-box">{{ $t('settings.about.legalSummary') }}</div>
         </div>
         <div class="settings-divider"></div>
         <div class="settings-group">
@@ -1225,12 +1418,25 @@ onMounted(async () => {
             <a class="settings-link" href="#" @click.prevent="openLink('https://cortexagent.com/terms')">{{ $t('settings.general.terms') }} <span class="link-arrow">↗</span></a>
             <a class="settings-link" href="#" @click.prevent="openLink('https://cortexagent.com/privacy')">{{ $t('settings.general.privacy') }} <span class="link-arrow">↗</span></a>
             <a class="settings-link" href="#" @click.prevent="openLink('https://cortexagent.com')">{{ $t('settings.general.website') }} <span class="link-arrow">↗</span></a>
+            <a class="settings-link" href="#" @click.prevent="showLegalModal">{{ $t('settings.general.legal') }} <span class="link-arrow">↗</span></a>
             <a class="settings-link" href="#" @click.prevent="showLicensesModal">{{ $t('settings.general.licenses') }} <span class="link-arrow">↗</span></a>
           </div>
         </div>
-        <div class="settings-copyright">Copyright 1998 – 2026 Tencent. All Rights Reserved</div>
       </div>
 
+    </div>
+  </div>
+
+  <!-- Legal Notice Modal -->
+  <div v-if="showLegal" class="modal-overlay" @click.self="showLegal = false">
+    <div class="modal diag-modal">
+      <div class="modal-header">
+        <span>{{ $t('settings.general.legal') }}</span>
+        <button class="btn btn-sm" @click="showLegal = false">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre class="licenses-pre">{{ legalContent }}</pre>
+      </div>
     </div>
   </div>
 
@@ -1289,6 +1495,7 @@ onMounted(async () => {
 .flex-1-muted { flex: 1; min-width: 0; font-size: 12px; color: var(--text-muted); }
 .key-input { flex: 1; min-width: 0; }
 .licenses-pre { white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--text-primary); margin: 0; }
+.legal-notice-box { margin-top: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-secondary, rgba(128,128,128,0.06)); font-size: 12px; line-height: 1.65; color: var(--text-secondary); text-align: left; max-width: 620px; }
 .key-status { margin-top: 8px; font-size: 12px; }
 .key-unconfigured { color: var(--text-muted); }
 

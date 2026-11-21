@@ -166,9 +166,9 @@ class EventRetrieval:
             scored = [(ev, s) for ev, s in scored
                       if self._in_time_range(ev.time, start_time, end_time)]
 
-        # owner_id 过滤：各模型只看自己的记忆
-        # large 系列（large_primary / large::large_primary）作为总指挥可以看到所有记忆
-        if owner_id and not owner_id.startswith("large"):
+        # owner_id 过滤：被动检索严格隔离——每个 owner（含 large 总指挥）只整合自己的记忆。
+        # 总指挥如需查其他 owner 的记忆，须显式调用 event_query 工具（工具传 owner_id=None 走全局）。
+        if owner_id:
             scored = [(ev, s) for ev, s in scored if ev.owner_id == owner_id]
 
         # @link:block Mem_Rank = Retrieve

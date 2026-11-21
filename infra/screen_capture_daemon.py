@@ -32,8 +32,10 @@ SOCKET_PATH = os.environ.get(
 # 截图约 1s/次；缓存 3s 可覆盖大多数并发请求，避免每个请求都重新截屏
 CACHE_TTL_SECONDS = float(os.environ.get("CORTEX_SCREEN_CAPTURE_TTL", "3.0"))
 # 并发请求排队上限：另一个连接正在截图时，最多等这么久；超时直接返回上一帧。
-# 客户端超时 8s，必须远小于它，否则一次慢截图会让所有消费者一起超时并各自回退本地截图。
+# 客户端超时 4s，必须远小于它，否则一次慢截图会让所有消费者一起超时。
 STALE_WAIT_SECONDS = float(os.environ.get("CORTEX_SCREEN_CAPTURE_WAIT", "2.0"))
+# 单次 screencapture 耗时超过此值打 warn，用于定位周期性取帧慢的根因。
+SLOW_CAPTURE_WARN_SECONDS = 2.0
 LOG_PREFIX = "[screen_capture_daemon]"
 
 
@@ -53,10 +55,14 @@ def _screencapture_image():
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
             tmp_path = f.name
         try:
+            t0 = time.time()
             result = subprocess.run(
                 ["screencapture", "-x", "-C", "-t", "png", tmp_path],
                 capture_output=True, timeout=10,
             )
+            elapsed = time.time() - t0
+            if elapsed >= SLOW_CAPTURE_WARN_SECONDS:
+                _log(f"screencapture 单次耗时 {elapsed:.1f}s（>{SLOW_CAPTURE_WARN_SECONDS}s），可能是周期性卡慢的来源")
             if result.returncode != 0 or not os.path.exists(tmp_path):
                 return None
             with open(tmp_path, "rb") as fh:

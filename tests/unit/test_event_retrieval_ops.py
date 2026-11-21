@@ -99,9 +99,10 @@ async def test_retrieve_owner_filter(store):
     r._causal_search = MagicMock(return_value=[])
     results = await r.retrieve("q", owner_id="expert_1")
     assert all(e.owner_id == "expert_1" for e in results)
-    # large 系列可看全部
+    # 新方案：被动检索严格隔离，large 总指挥也只能看到自己的（不再绕过过滤）。
+    # 需要查全部时应显式调用 event_query 工具（owner_id=None）。
     results = await r.retrieve("q", owner_id="large::large_primary")
-    assert len(results) == 2
+    assert len(results) == 0
 
 
 # ── retrieve_mixed ─────────────────────────────────────────────────────

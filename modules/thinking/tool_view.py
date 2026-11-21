@@ -51,7 +51,9 @@ MAX_META_CHARS = 9000
 
 # 工具名 → 卡片类型。MCP/技能引入的同名工具一并覆盖，未列出的走 generic。
 TERMINAL_TOOLS = frozenset({"exec_command", "run_command", "run_script"})
-READ_TOOLS = frozenset({"read_text_file", "read_file", "read_multiple_files"})
+READ_TOOLS = frozenset({
+    "read_text_file", "read_image_file", "read_file", "read_multiple_files",
+})
 WRITE_TOOLS = frozenset({
     "write_text_file", "write_file", "edit_file", "str_replace_editor", "apply_patch",
 })
@@ -165,6 +167,7 @@ def _read_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
         "path": path,
         "total_lines": len(all_lines),
         "lines": lines,
+        "offset": _to_int((parsed or {}).get("offset")) or 1,
         "truncated": truncated,
     }
 
@@ -363,6 +366,7 @@ def _read_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         "path": path,
         "lines": meta.get("lines") or [],
         "total_lines": _to_int(meta.get("total_lines")) or 0,
+        "offset": _to_int(meta.get("offset")) or 1,
         "truncated": bool(meta.get("truncated")),
     }
 
@@ -415,6 +419,7 @@ def _search_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     )
     return {
         "card": CARD_SEARCH,
+        "shape": "matches",
         "title": _short(query, MAX_TITLE) or "search",
         "matches": meta.get("matches") or [],
         "total": _to_int(meta.get("total")) or 0,

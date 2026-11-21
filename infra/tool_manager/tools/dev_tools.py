@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+from datetime import datetime
 
 from infra.tool_manager.tool_registry import ToolRegistry
 from utils.logger import setup_logger
@@ -16,6 +17,11 @@ logger = setup_logger("dev_tools")
 
 DEV_TIMEOUT = 60
 MAX_OUTPUT = 30000
+# 图片读取：支持常见位图；过大文件直接拒绝，避免 base64/视觉模型把内存和额度打爆
+IMAGE_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff",
+})
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 # directory_tree 默认排除的噪音目录 —— 构建产物/依赖/运行时数据/各类缓存，
 # 避免一棵树把 dist/node_modules/data 等卷进几十万字符撑爆上下文。
@@ -26,6 +32,11 @@ _DEFAULT_TREE_EXCLUDE = {
     ".mimocode", ".omc", ".hermes", ".claude", ".qwen",
     "data", "logs",
 }
+
+# 代码解析/搜索支持的文件类型：Python 走 AST，其余走轻量正则（前端 JS/TS/Vue）
+PY_SUFFIXES = frozenset({".py"})
+JS_SUFFIXES = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue"})
+CODE_SUFFIXES = PY_SUFFIXES | JS_SUFFIXES
 
 
 def _py_run(args: list, timeout: int = DEV_TIMEOUT, cwd: Optional[str] = None) -> Dict:
@@ -42,7 +53,79 @@ def _py_run(args: list, timeout: int = DEV_TIMEOUT, cwd: Optional[str] = None) -
 
 # ── 代码解析 ──
 
-@ToolRegistry.register("parse_ast", description="解析 Python 代码的抽象语法树，提取函数、类、变量信息。", params={"path": "Python 文件路径", "include_body": "可选，是否包含函数体（默认 False）"}, risk_level="LOW", category="query")
+_JS_DEF_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+    r"(function|class|const|let|var)\s+([A-Za-z_$][\w$]*)"
+)
+
+
+def _js_definitions(source: str, name: Optional[str] = None) -> List[Dict[str, Any]]:
+    """从 JS/TS/Vue 源码提取顶层定义（轻量正则，不依赖 node 模块）。"""
+    out: List[Dict[str, Any]] = []
+    kind_map = {"const": "variable", "let": "variable", "var": "variable"}
+    for lineno, line in enumerate(source.splitlines(), 1):
+        m = _JS_DEF_RE.match(line)
+        if not m:
+            continue
+        keyword, symbol = m.group(1), m.group(2)
+        if name and symbol != name:
+            continue
+        out.append({
+            "name": symbol,
+            "line": lineno,
+            "type": kind_map.get(keyword, keyword),
+            "text": line.strip()[:200],
+        })
+    return out
+
+
+def _iter_code_files(search_root: Path, suffixes):
+    """遍历代码文件（跳过噪音目录），按 (created? no) 固定顺序返回。"""
+    skip = {".git", "__pycache__", "node_modules", "dist", "build", ".venv", "venv"}
+    for f in search_root.rglob("*"):
+        if not f.is_file() or f.suffix.lower() not in suffixes:
+            continue
+        if any(part in skip for part in f.parts):
+            continue
+        yield f
+
+
+def _normalize_suffixes(extensions: Optional[List[str]]) -> set:
+    if not extensions:
+        return set(CODE_SUFFIXES)
+    return {s if str(s).startswith(".") else "." + str(s) for s in extensions}
+
+
+def _js_imports(source: str) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for lineno, line in enumerate(source.splitlines(), 1):
+        m = re.search(r"""(?:import\s+.*?\s+from\s+|require\s*\()\s*['"]([^'"]+)['"]""", line)
+        if m:
+            out.append({"module": m.group(1), "line": lineno})
+    return out
+
+
+def _js_signature(source: str, name: str) -> Optional[Dict[str, Any]]:
+    for lineno, line in enumerate(source.splitlines(), 1):
+        if not re.search(rf"\b{re.escape(name)}\s*[\(=]", line):
+            continue
+        # 取 name 后第一组括号内的参数
+        m = re.search(rf"{re.escape(name)}\s*(?:=\s*)?\(([^)]*)\)", line)
+        args = []
+        if m:
+            for part in m.group(1).split(","):
+                part = part.strip()
+                if part:
+                    args.append({"name": part.split(":")[0].split("=")[0].strip()})
+        return {
+            "success": True, "function": name, "args": args,
+            "returns": None, "docstring": None, "lineno": lineno,
+            "language": "js/ts",
+        }
+    return None
+
+
+@ToolRegistry.register("parse_ast", description="解析 Python 代码的抽象语法树；JS/TS/Vue 文件退化为轻量正则解析（函数/类/变量/import）。", params={"path": "代码文件路径（Python / JS / TS / Vue）", "include_body": "可选，是否包含函数体（默认 False）"}, risk_level="LOW", category="query")
 def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_absolute():
@@ -51,6 +134,17 @@ def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
+        if p.suffix.lower() in JS_SUFFIXES:
+            definitions = _js_definitions(source)
+            return {
+                "success": True, "path": str(p), "language": "js/ts",
+                "functions": [d for d in definitions if d["type"] == "function"],
+                "classes": [d for d in definitions if d["type"] == "class"],
+                "variables": [d for d in definitions if d["type"] == "variable"],
+                "imports": _js_imports(source),
+                "definitions": definitions,
+                "total_lines": len(source.split("\n")),
+            }
         tree = ast.parse(source)
         result: Dict[str, Any] = {"path": str(p), "functions": [], "classes": [], "imports": [], "total_lines": len(source.split("\n"))}
         for node in ast.walk(tree):
@@ -72,46 +166,80 @@ def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     except SyntaxError as e: return {"error": f"语法错误: {e}"}
     except Exception as e: return {"error": str(e)}
 
-@ToolRegistry.register("find_definition", description="查找 Python 中函数或类的定义位置。", params={"name": "函数/类名", "path": "可选，限定搜索的目录"}, risk_level="LOW", category="query")
-def find_definition(name: str, path: Optional[str] = None) -> Dict[str, Any]:
-    if not name: return {"error": "名称不能为空"}
+@ToolRegistry.register("find_definition", description="查找函数/类/变量的定义位置。支持 Python（AST）与 JS/TS/Vue（正则）。", params={
+    "name": "符号名", "path": "可选，限定搜索目录",
+    "extensions": "可选，文件后缀列表（默认 py/js/jsx/ts/tsx/mjs/cjs/vue）",
+}, risk_level="LOW", category="query")
+def find_definition(name: str, path: Optional[str] = None,
+                    extensions: Optional[List[str]] = None) -> Dict[str, Any]:
+    if not name:
+        return {"error": "名称不能为空"}
     search_root = Path(path).expanduser() if path else Path(__file__).resolve().parents[3]
-    results = []
-    for py_file in search_root.rglob("*.py"):
-        if ".git" in py_file.parts or "__pycache__" in py_file.parts: continue
+    suffixes = _normalize_suffixes(extensions)
+    results: List[Dict[str, Any]] = []
+    for code_file in _iter_code_files(search_root, suffixes):
         try:
-            with open(py_file, encoding="utf-8") as f: source = f.read()
-            tree = ast.parse(source)
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)) and node.name == name:
-                    results.append({"file": str(py_file), "line": node.lineno, "type": "class" if isinstance(node, ast.ClassDef) else "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"})
-        except Exception: continue
-    return {"success": True, "count": len(results), "results": results[:20]}
-
-@ToolRegistry.register("find_references", description="查找指定函数/类被引用的所有位置。", params={"name": "函数/类名", "path": "可选，限定搜索目录"}, risk_level="LOW", category="query")
-def find_references(name: str, path: Optional[str] = None) -> Dict[str, Any]:
-    if not name: return {"error": "名称不能为空"}
-    search_root = Path(path).expanduser() if path else Path(__file__).resolve().parents[3]
-    pattern = re.compile(rf'\b{re.escape(name)}\b')
-    results = []
-    try:
-        for py_file in search_root.rglob("*.py"):
-            if ".git" in py_file.parts or "__pycache__" in py_file.parts:
-                continue
+            source = code_file.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        if code_file.suffix.lower() in PY_SUFFIXES:
             try:
-                with open(py_file, encoding="utf-8", errors="replace") as f:
-                    for lineno, line in enumerate(f, 1):
-                        if pattern.search(line):
-                            results.append({"file": str(py_file), "line": lineno, "content": line.strip()[:200]})
-                            if len(results) >= 30:
-                                return {"success": True, "count": len(results), "results": results}
+                tree = ast.parse(source)
             except Exception:
                 continue
-        return {"success": True, "count": len(results), "results": results}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)) and node.name == name:
+                    results.append({
+                        "file": str(code_file), "line": node.lineno,
+                        "type": "class" if isinstance(node, ast.ClassDef)
+                        else "async_function" if isinstance(node, ast.AsyncFunctionDef)
+                        else "function",
+                    })
+        else:
+            for d in _js_definitions(source, name):
+                results.append({"file": str(code_file), "line": d["line"], "type": d["type"]})
+    return {"success": True, "count": len(results), "results": results[:20], "truncated": len(results) > 20}
+
+@ToolRegistry.register("find_references", description="查找指定符号被引用的位置。支持 Python / JS / TS / Vue；可指定 limit 与 extensions。", params={
+    "name": "符号名", "path": "可选，限定搜索目录",
+    "limit": "可选，最多返回条数（默认 30，0=不限）",
+    "extensions": "可选，文件后缀列表",
+}, risk_level="LOW", category="query")
+def find_references(name: str, path: Optional[str] = None,
+                    limit: int = 30, extensions: Optional[List[str]] = None) -> Dict[str, Any]:
+    if not name:
+        return {"error": "名称不能为空"}
+    search_root = Path(path).expanduser() if path else Path(__file__).resolve().parents[3]
+    suffixes = _normalize_suffixes(extensions)
+    try:
+        limit = max(0, int(limit or 0))
+    except (TypeError, ValueError):
+        limit = 30
+    pattern = re.compile(rf"\b{re.escape(name)}\b")
+    results: List[Dict[str, Any]] = []
+    total = 0
+    try:
+        for code_file in _iter_code_files(search_root, suffixes):
+            try:
+                source = code_file.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            for lineno, line in enumerate(source.splitlines(), 1):
+                if not pattern.search(line):
+                    continue
+                total += 1
+                if limit and len(results) >= limit:
+                    continue
+                results.append({"file": str(code_file), "line": lineno, "content": line.strip()[:200]})
     except Exception as e:
         return {"error": str(e)}
+    truncated = bool(limit and total > limit)
+    return {
+        "success": True, "count": len(results), "total": total,
+        "results": results, "truncated": truncated, "limit": limit,
+    }
 
-@ToolRegistry.register("get_function_signature", description="获取 Python 函数的参数列表和返回值类型。", params={"path": "文件路径", "function_name": "函数名"}, risk_level="LOW", category="query")
+@ToolRegistry.register("get_function_signature", description="获取函数参数/返回值/文档。支持 Python（AST）与 JS/TS（正则）。", params={"path": "文件路径", "function_name": "函数名"}, risk_level="LOW", category="query")
 def get_function_signature(path: str, function_name: str) -> Dict[str, Any]:
     if not function_name: return {"error": "函数名不能为空"}
     p = Path(path).expanduser()
@@ -121,6 +249,11 @@ def get_function_signature(path: str, function_name: str) -> Dict[str, Any]:
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
+        if p.suffix.lower() in JS_SUFFIXES:
+            js_sig = _js_signature(source, function_name)
+            if js_sig:
+                return js_sig
+            return {"error": f"未找到函数 '{function_name}'"}
         tree = ast.parse(source)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name:
@@ -164,8 +297,78 @@ def install_dependency(package: str, upgrade: bool = False) -> Dict[str, Any]:
     except subprocess.TimeoutExpired: return {"error": "安装超时（120秒）"}
     except Exception as e: return {"error": str(e)}
 
-@ToolRegistry.register("list_dependencies", description="列出项目所有 Python 依赖及其版本。", params={"path": "可选，指向 requirements.txt 或 pyproject.toml 所在目录"}, risk_level="LOW", category="query")
+@ToolRegistry.register("list_dependencies", description=(
+    "列出依赖及版本。path 指向 requirements.txt / pyproject.toml 或其所在目录时，"
+    "解析项目声明的依赖；path 为空时列出当前环境已安装的包。"
+), params={"path": "可选，指向 requirements.txt 或 pyproject.toml（或其所在目录）"}, risk_level="LOW", category="query")
 def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
+    if path:
+        p = Path(path).expanduser()
+        if not p.exists():
+            return {"error": f"路径不存在: {p}"}
+        req = p if p.is_file() and p.name == "requirements.txt" else None
+        pyproject = p if p.is_file() and p.name == "pyproject.toml" else None
+        if p.is_dir():
+            req = p / "requirements.txt"
+            pyproject = p / "pyproject.toml"
+        deps: List[Dict[str, Any]] = []
+        seen: set = set()
+
+        def _add(name: str, spec: str, source: str) -> None:
+            name = name.strip()
+            if not name or name.lower() in seen:
+                return
+            seen.add(name.lower())
+            deps.append({"name": name, "spec": spec.strip(), "source": source})
+
+        if req and req.exists():
+            try:
+                for line in req.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.split("#", 1)[0].split(";", 1)[0].strip()
+                    if not line or line.startswith("-"):
+                        continue
+                    m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", line)
+                    if m:
+                        _add(m.group(1), line, "requirements.txt")
+            except Exception as e:
+                return {"error": f"读取 requirements.txt 失败: {e}"}
+
+        if pyproject and pyproject.exists():
+            try:
+                import tomllib
+                with open(pyproject, "rb") as f:
+                    doc = tomllib.load(f)
+                project = doc.get("project", {}) or {}
+                for item in project.get("dependencies", []) or []:
+                    m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", str(item))
+                    if m:
+                        _add(m.group(1), str(item), "pyproject.toml")
+                for group in (project.get("optional-dependencies", {}) or {}).values():
+                    for item in group or []:
+                        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", str(item))
+                        if m:
+                            _add(m.group(1), str(item), "pyproject.toml(optional)")
+                poetry = ((doc.get("tool", {}) or {}).get("poetry", {}) or {})
+                for name, spec in (poetry.get("dependencies", {}) or {}).items():
+                    if name == "python":
+                        continue
+                    _add(str(name), str(spec), "pyproject.toml(poetry)")
+            except Exception:
+                # 无 tomllib / TOML 语法不兼容 → 退化为逐行正则，至少拿 PEP 621 依赖
+                try:
+                    for line in pyproject.read_text(encoding="utf-8", errors="replace").splitlines():
+                        line = line.strip().strip('",')
+                        m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*[<>=!~]", line)
+                        if m:
+                            _add(m.group(1), line, "pyproject.toml")
+                except Exception as e:
+                    return {"error": f"读取 pyproject.toml 失败: {e}"}
+
+        if not deps:
+            return {"error": f"未在 {p} 找到依赖声明（requirements.txt / pyproject.toml）"}
+        deps.sort(key=lambda x: x["name"].lower())
+        return {"success": True, "count": len(deps), "dependencies": deps, "source_path": str(p)}
+
     import importlib.metadata as md
     try:
         dists = md.distributions()
@@ -186,9 +389,25 @@ def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         stdout = (r.stdout or "")[:MAX_OUTPUT]
         stderr = (r.stderr or "")[:MAX_OUTPUT]
-        passed = stdout.count("PASSED") if r.returncode == 0 else 0
-        failed = stdout.count("FAILED")
-        return {"success": r.returncode == 0, "stdout": stdout, "stderr": stderr, "passed": passed, "failed": failed, "exit_code": r.returncode}
+        # pytest -q 输出没有 PASSED/FAILED 逐行标记，优先解析 summary 行：
+        # "5 passed, 2 failed in 1.2s" / "3 passed" / "1 error"
+        def _count(label: str) -> Optional[int]:
+            m = re.search(rf"(\d+)\s+{label}\b", stdout)
+            return int(m.group(1)) if m else None
+
+        passed = _count("passed")
+        failed = _count("failed")
+        errors = _count("error") or 0
+        if passed is None:
+            passed = stdout.count("PASSED") if r.returncode == 0 else 0
+        if failed is None:
+            failed = stdout.count("FAILED")
+        return {
+            "success": r.returncode == 0,
+            "stdout": stdout, "stderr": stderr,
+            "passed": passed, "failed": failed, "errors": errors,
+            "exit_code": r.returncode,
+        }
     except subprocess.TimeoutExpired: return {"error": "测试超时（300秒）"}
     except FileNotFoundError: return {"error": "pytest 未安装"}
     except Exception as e: return {"error": str(e)}
@@ -343,18 +562,21 @@ def generate_documentation(path: str, function_name: Optional[str] = None) -> Di
         "path": "可选，起始目录（默认项目根目录）",
         "max_depth": "可选，最大递归深度（默认 1，最大 6）",
         "include_hidden": "可选，是否包含隐藏文件/目录（默认 False）",
-        "exclude_patterns": "可选，排除的目录/文件名称列表，如 ['node_modules', '.git', '__pycache__']",
+        "exclude_patterns": "可选，额外排除的目录/文件名称列表",
+        "use_default_excludes": "可选，是否套用默认排除集 node_modules/dist/data 等（默认 True；设为 False 可看全部）",
     },
     risk_level="LOW",
     category="query",
     core=True,
 )
 def directory_tree(path: Optional[str] = None, max_depth: int = 1, include_hidden: bool = False,
-                   exclude_patterns: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
+                   exclude_patterns: Optional[List[str]] = None,
+                   use_default_excludes: bool = True, **kwargs) -> Dict[str, Any]:
     """递归列出目录的树形结构。未知参数自动忽略（兼容模型生成的灵活调用）。"""
     max_depth = max(1, min(6, int(max_depth or 1)))
     exclude = set(exclude_patterns or [])
-    exclude.update(_DEFAULT_TREE_EXCLUDE)
+    if use_default_excludes:
+        exclude.update(_DEFAULT_TREE_EXCLUDE)
     if not include_hidden:
         exclude.add("__pycache__")
 
@@ -430,34 +652,332 @@ def list_directory(path: str, **kwargs) -> Dict[str, Any]:
         return {"error": f"权限拒绝: {target}"}
     files = [e.name for e in entries if e.is_file()]
     dirs = [e.name + "/" for e in entries if e.is_dir()]
-    return {"success": True, "path": str(target), "directories": dirs, "files": files, "total": len(entries)}
+    entry_meta = []
+    for e in entries:
+        try:
+            stat = e.stat()
+            entry_meta.append({
+                "name": e.name,
+                "type": "directory" if e.is_dir() else "file",
+                "size": stat.st_size,
+                "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+            })
+        except Exception:
+            entry_meta.append({"name": e.name, "type": "directory" if e.is_dir() else "file"})
+    return {
+        "success": True, "path": str(target),
+        "directories": dirs, "files": files, "entries": entry_meta,
+        "total": len(entries),
+    }
 
 
 @ToolRegistry.register(
     "read_text_file",
-    description="读取文本文件的内容。替代 MCP filesystem 的同名工具，更快更稳定。",
+    description=(
+        "读取文本文件的内容。支持按行号范围读取并带行号输出，适合读源码。"
+        "图片文件请使用 read_image_file（本工具只按 UTF-8 文本读取）。"
+    ),
     params={
         "path": "文件路径（必填）",
         "max_length": "可选，最大读取字符数（默认 50000）",
+        "start_line": "可选，起始行号（1-based，默认从第 1 行）",
+        "end_line": "可选，结束行号（含；0 或省略表示到末尾）",
+        "with_line_numbers": "可选，是否给每行加行号（默认 False）",
     },
     risk_level="LOW",
     category="query",
     core=True,
 )
-def read_text_file(path: str, max_length: int = 50000, **kwargs) -> Dict[str, Any]:
-    """读取文本文件内容"""
+def read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
+                   end_line: int = 0, with_line_numbers: bool = False,
+                   **kwargs) -> Dict[str, Any]:
+    """读取文本文件内容（可按行切片、带行号）"""
     target = Path(path).expanduser()
     if not target.exists():
         return {"error": f"文件不存在: {target}"}
     if not target.is_file():
         return {"error": f"不是文件: {target}"}
+    if target.suffix.lower() in IMAGE_SUFFIXES:
+        return {
+            "error": "这是图片文件，不能按文本读取；请使用 read_image_file",
+            "path": str(target),
+            "hint": "read_image_file",
+        }
     try:
         content = target.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
         return {"error": f"读取失败: {e}"}
-    truncated = len(content) > max_length
-    text = content[:max_length] + ("\n... [截断]" if truncated else "")
-    return {"success": True, "path": str(target), "content": text, "truncated": truncated, "size": len(content)}
+    # 二进制文件（非图片）用 UTF-8 解码会返回大量 \ufffd / NUL，直接报错比返回乱码有用
+    if "\x00" in content:
+        return {
+            "error": "这是二进制文件，不能按文本读取；请用对应工具（图片用 read_image_file）",
+            "path": str(target),
+        }
+    lines = content.splitlines()
+    total_lines = len(lines)
+    try:
+        start = max(1, int(start_line or 1))
+        end = int(end_line or 0)
+    except (TypeError, ValueError):
+        start, end = 1, 0
+    if end > 0 and end < start:
+        return {"error": f"end_line({end}) 不能小于 start_line({start})"}
+    selected = lines[start - 1:end] if end > 0 else lines[start - 1:]
+    if with_line_numbers:
+        selected = [
+            f"{i:>6}  {line}"
+            for i, line in enumerate(selected, start=start)
+        ]
+    text = "\n".join(selected)
+    truncated = len(text) > max_length
+    if truncated:
+        text = text[:max_length] + "\n... [截断]"
+    return {
+        "success": True, "path": str(target), "content": text,
+        "truncated": truncated, "size": len(content),
+        "total_lines": total_lines, "start_line": start,
+        "end_line": end or total_lines, "with_line_numbers": bool(with_line_numbers),
+    }
+
+
+@ToolRegistry.register(
+    "read_image_file",
+    description=(
+        "读取图片文件并调用视觉模型理解内容，返回文字描述/OCR。"
+        "支持 PNG/JPG/JPEG/WEBP/GIF/BMP/TIFF。"
+        "工具结果是文字（不是图片二进制），因此任何文本模型都能继续推理。"
+        "给模型看图片请优先用本工具，而不是 read_text_file。"
+    ),
+    params={
+        "path": "图片文件路径（必填）",
+        "prompt": "可选，视觉分析提示词（默认描述画面并转写图中文字）",
+        "max_length": "可选，返回描述的最大字符数（默认 4000）",
+    },
+    risk_level="LOW",
+    category="query",
+    core=True,
+    tags=["file_rw", "vision"],
+)
+async def read_image_file(path: str, prompt: str = "",
+                          max_length: int = 4000, **kwargs) -> Dict[str, Any]:
+    """读取图片 → 视觉模型 → 文字描述（异步，避免阻塞事件循环）"""
+    target = Path(path).expanduser()
+    if not target.exists():
+        return {"error": f"文件不存在: {target}"}
+    if not target.is_file():
+        return {"error": f"不是文件: {target}"}
+    suffix = target.suffix.lower()
+    if suffix not in IMAGE_SUFFIXES:
+        return {
+            "error": f"不是支持的图片格式: {suffix or '无扩展名'}；支持 {', '.join(sorted(IMAGE_SUFFIXES))}",
+            "path": str(target),
+        }
+    try:
+        size = target.stat().st_size
+    except Exception as e:
+        return {"error": f"读取图片信息失败: {e}"}
+    if size <= 0:
+        return {"error": f"图片文件为空: {target}"}
+    if size > MAX_IMAGE_BYTES:
+        return {
+            "error": f"图片过大: {size} bytes（上限 {MAX_IMAGE_BYTES} bytes）",
+            "path": str(target),
+        }
+
+    try:
+        import asyncio
+        data = await asyncio.to_thread(target.read_bytes)
+    except Exception as e:
+        return {"error": f"读取图片失败: {e}"}
+
+    # 先用 Pillow 校验并拿尺寸；解析失败说明不是有效图片，避免把坏文件塞给视觉模型
+    try:
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            width, height = im.size
+            image_format = (im.format or suffix.lstrip(".")).lower()
+    except Exception as e:
+        return {"error": f"不是有效图片: {e}", "path": str(target)}
+
+    try:
+        max_length = max(100, min(int(max_length), 20000))
+    except (TypeError, ValueError):
+        max_length = 4000
+    analysis_prompt = (
+        prompt.strip()[:2000]
+        if prompt and prompt.strip()
+        else "请客观描述这张图片的内容；如果图片中有文字，请完整、准确地转写文字。"
+    )
+
+    try:
+        from infra.data_process.core.image_analyzer import get_default_analyzer
+        analyzer = await get_default_analyzer()
+        result = await analyzer.analyze(data, prompt=analysis_prompt)
+    except Exception as e:
+        return {"error": f"图片理解失败: {e}", "path": str(target)}
+
+    if isinstance(result, dict) and result.get("error"):
+        return {
+            "success": False,
+            "path": str(target),
+            "kind": "image",
+            "error": str(result.get("error")),
+        }
+
+    description = ""
+    if isinstance(result, dict):
+        description = str(
+            result.get("description") or result.get("text") or result.get("content") or ""
+        ).strip()
+    if not description:
+        return {
+            "success": False,
+            "path": str(target),
+            "kind": "image",
+            "error": "视觉模型没有返回可用描述（检查 VISION_BACKEND / VISION_API_* 配置）",
+        }
+
+    truncated = len(description) > max_length
+    content = description[:max_length] + ("\n... [截断]" if truncated else "")
+    return {
+        "success": True,
+        "path": str(target),
+        "kind": "image",
+        "format": image_format,
+        "width": width,
+        "height": height,
+        "size": size,
+        "content": content,
+        "description": content,
+        "truncated": truncated,
+        "method": str((result or {}).get("format") or (result or {}).get("method") or ""),
+    }
+
+
+@ToolRegistry.register(
+    "read_multiple_files",
+    description="批量读取多个文本文件（逗号分隔路径或 JSON 数组）。单文件失败不影响其它文件。",
+    params={
+        "paths": "文件路径列表：逗号分隔字符串，或 JSON 数组字符串",
+        "max_length": "可选，每个文件的最大返回字符数（默认 8000）",
+    },
+    risk_level="LOW",
+    category="query",
+    core=True,
+)
+def read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[str, Any]:
+    """批量读取文本文件；逐文件调用 read_text_file，错误按文件返回。"""
+    if isinstance(paths, str):
+        try:
+            import json
+            parsed = json.loads(paths)
+            if isinstance(parsed, list):
+                items = parsed
+            else:
+                items = [paths]
+        except Exception:
+            items = [p.strip() for p in paths.split(",") if p.strip()]
+    elif isinstance(paths, (list, tuple)):
+        items = list(paths)
+    else:
+        return {"error": "paths 必须是路径列表或逗号分隔字符串"}
+    items = [str(p) for p in items if str(p).strip()][:20]
+    if not items:
+        return {"error": "paths 为空"}
+    try:
+        max_length = max(100, min(int(max_length or 8000), 50000))
+    except (TypeError, ValueError):
+        max_length = 8000
+    results = []
+    for p in items:
+        r = read_text_file(p, max_length=max_length)
+        results.append({"path": p, **r})
+    return {
+        "success": True, "count": len(results),
+        "read": sum(1 for r in results if r.get("success")),
+        "results": results,
+    }
+
+
+def _project_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def _resolve_cwd(cwd: Optional[str]) -> Path:
+    if not cwd:
+        return _project_root()
+    p = Path(cwd).expanduser()
+    if p.is_absolute():
+        return p
+    return _project_root() / p
+
+
+@ToolRegistry.register(
+    "npm_run",
+    description="在前端目录执行 npm run <script>（如 build/test/lint）。cwd 为空则默认项目根目录。",
+    params={
+        "script": "npm scripts 名称，如 build / test / lint（必填）",
+        "cwd": "可选，前端目录（默认项目根目录）",
+        "args": "可选，追加参数字符串",
+    },
+    risk_level="MEDIUM",
+    category="admin",
+    tags=["mutation", "frontend"],
+)
+def npm_run(script: str, cwd: Optional[str] = None, args: str = "") -> Dict[str, Any]:
+    if not script or not re.match(r"^[A-Za-z0-9_:.-]+$", script):
+        return {"error": "script 名称不合法"}
+    cmd = ["npm", "run", script]
+    if args:
+        cmd += ["--", *args.split()]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(_resolve_cwd(cwd)))
+        stdout = (r.stdout or "")[:MAX_OUTPUT]
+        stderr = (r.stderr or "")[:MAX_OUTPUT]
+        return {"success": r.returncode == 0, "stdout": stdout, "stderr": stderr, "exit_code": r.returncode, "command": " ".join(cmd)}
+    except subprocess.TimeoutExpired:
+        return {"error": "npm run 超时（600秒）"}
+    except FileNotFoundError:
+        return {"error": "npm 未安装或不在 PATH 中"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@ToolRegistry.register(
+    "npm_install",
+    description="在前端目录安装 npm 依赖（npm install <package>）。cwd 为空则默认项目根目录。",
+    params={
+        "package": "包名（可含 @scope/name 与版本，如 vite@5 或 @vue/test-utils）",
+        "cwd": "可选，前端目录（默认项目根目录）",
+        "dev": "可选，是否保存为 devDependencies（默认 False）",
+    },
+    risk_level="MEDIUM",
+    category="admin",
+    tags=["mutation", "frontend"],
+)
+def npm_install(package: str, cwd: Optional[str] = None, dev: bool = False) -> Dict[str, Any]:
+    if not package or not re.match(r"^(@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9.^~<>= -]+)?$", package):
+        return {"error": f"包名不合法: {package}"}
+    cmd = ["npm", "install"]
+    if dev:
+        cmd.append("--save-dev")
+    cmd.append(package)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(_resolve_cwd(cwd)))
+        return {
+            "success": r.returncode == 0,
+            "stdout": (r.stdout or "")[:MAX_OUTPUT],
+            "stderr": (r.stderr or "")[:MAX_OUTPUT],
+            "exit_code": r.returncode,
+            "package": package,
+        }
+    except subprocess.TimeoutExpired:
+        return {"error": "npm install 超时（600秒）"}
+    except FileNotFoundError:
+        return {"error": "npm 未安装或不在 PATH 中"}
+    except Exception as e:
+        return {"error": str(e)}
 
 
 # diff 展示上限：工具自述展示（docs/VISUALIZATION_DESIGN.md §4.4），
@@ -494,21 +1014,40 @@ def _file_diff(path: Path, before: str, after: str) -> List[str]:
 
 @ToolRegistry.register(
     "write_text_file",
-    description="写入/创建文本文件（覆盖已有内容）。用于创建源码、配置、文档等。父目录不存在会自动创建。",
+    description=(
+        "写入/创建文本文件。原子写（临时文件 + replace），可选备份与大小上限。"
+        "父目录不存在会自动创建。"
+    ),
     params={
         "path": "文件路径（必填）",
         "content": "文件内容（必填，纯文本）",
         "overwrite": "可选，是否覆盖已存在文件（默认 True）",
+        "max_bytes": "可选，内容字节数上限（默认 5000000）",
+        "backup": "可选，覆盖前是否备份为 .bak（默认 False）",
     },
     risk_level="MEDIUM",
     category="mutation",
     tags=["mutation"],
     core=True,
 )
-def write_text_file(path: str, content: str = "", overwrite: bool = True, **kwargs) -> Dict[str, Any]:
-    """写入文本文件 — 安全文件写入（无需 shell 命令）"""
+def write_text_file(path: str, content: str = "", overwrite: bool = True,
+                    max_bytes: int = 5000000, backup: bool = False,
+                    **kwargs) -> Dict[str, Any]:
+    """写入文本文件 — 原子写 + 可选备份 + 大小上限"""
     if not path or not path.strip():
         return {"error": "path 不能为空"}
+    content = content or ""
+    try:
+        data_size = len(content.encode("utf-8"))
+    except Exception as e:
+        return {"error": f"内容编码失败: {e}"}
+    try:
+        max_bytes = max(1, int(max_bytes or 5000000))
+    except (TypeError, ValueError):
+        max_bytes = 5000000
+    if data_size > max_bytes:
+        return {"error": f"内容过大: {data_size} bytes（上限 {max_bytes} bytes）"}
+
     target = Path(path).expanduser()
     if target.exists() and not overwrite:
         return {"error": f"文件已存在且 overwrite=False: {target}"}
@@ -519,18 +1058,39 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True, **kwar
             before = target.read_text(encoding="utf-8", errors="replace")
         except Exception:
             before = ""  # 读不到旧内容时只影响 diff 展示，不阻塞写入
+
+    backup_path = ""
+    if existed and backup:
+        try:
+            import shutil
+            backup_target = target.with_name(target.name + ".bak")
+            shutil.copy2(target, backup_target)
+            backup_path = str(backup_target)
+        except Exception as e:
+            return {"error": f"备份失败: {e}"}
+
+    tmp_path = target.parent / f".{target.name}.tmp.{os.getpid()}"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content or "", encoding="utf-8")
+        # 仍用 Path.write_text，兼容上层对 write_text 的 monkeypatch/审计
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(tmp_path, target)  # 原子替换：要么全成功，要么原文件不动
     except Exception as e:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
         return {"error": f"写入失败: {e}"}
     result: Dict[str, Any] = {
         "success": True,
         "path": str(target),
-        "size": len(content or ""),
+        "size": len(content),
         "action": "updated" if existed else "created",
+        "atomic": True,
+        "backup_path": backup_path,
     }
-    diff = _file_diff(target, before, content or "")
+    diff = _file_diff(target, before, content)
     if diff:
         result["diff"] = diff
     return result

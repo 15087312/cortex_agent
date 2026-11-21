@@ -17,12 +17,13 @@ logger = setup_logger("event_query")
         "types": "可选，逗号分隔的类型过滤: fact,thought,strategy,emotion",
         "start_time": "可选，只返回该时间之后的事件，格式 YYYY-MM-DD 或完整 ISO（如 2026-07-01 或 2026-07-01T10:00:00）",
         "end_time": "可选，只返回该时间之前的事件，同上（纯日期含当天）",
+        "owner_id": "可选，只检索指定身份的记忆（如 expert::xxx）；留空=检索全部身份（总指挥专用）",
     },
     source="builtin",
     core=True,
 )
 async def event_query(query: str, top_k: str = "10", min_importance: str = "0.0", types: str = "",
-                      start_time: str = "", end_time: str = "") -> str:
+                      start_time: str = "", end_time: str = "", owner_id: str = "") -> str:
     """主动查询事件记忆系统
 
     大模型可以在需要时主动调用此工具查找历史记忆。
@@ -48,6 +49,7 @@ async def event_query(query: str, top_k: str = "10", min_importance: str = "0.0"
             types=type_list,
             start_time=start_time.strip(),
             end_time=end_time.strip(),
+            owner_id=owner_id.strip() or None,  # 留空=全局（工具检索全部身份）
         )
 
         formatted = []

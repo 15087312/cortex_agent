@@ -2,7 +2,7 @@
 
 未覆盖段（coverage 定位）：_wait_for_wakeup_event / _collect_expert_progress /
 _build_runner_prompt / 系统提示词构建 / 时间上下文 / guard prompt / 参数验证异常 /
-_generate_with_tools 的流式、模式变更、控制工具、委托、create_supervisor、安全门控、
+_generate_with_tools 的流式、模式变更、控制工具、委托、角色/人设管理(create_agent/update_persona)、安全门控、
 工具摘要、web 包裹、最大轮次、重试；Manager 启动细节（禁用/容量/技能注入/异常路径）、
 _listen_loop、drain JSON 解析等。
 
@@ -824,6 +824,10 @@ def test_load_structured_history_drops_current_user(monkeypatch):
     r.session_id = "s1"
     r._current_question = "当前问题"
     import modules.thinking.context.dialog_memory as dm
+    import modules.database.session_repo as sr_mod
+    fake_repo = MagicMock()
+    fake_repo.get_context_summary.return_value = None
+    monkeypatch.setattr(sr_mod, "get_session_repo", lambda: fake_repo)
     rows = [
         {"role": "user", "content": "旧问题"},
         {"role": "large", "content": "旧回答"},
@@ -836,6 +840,54 @@ def test_load_structured_history_drops_current_user(monkeypatch):
         ("user", "旧问题"),
         ("assistant", "旧回答"),
     ]
+
+
+def test_load_structured_history_assistant_name_from_identity(monkeypatch):
+    """多 agent 历史：assistant 消息的 name=发言当时的人设名，让模型区分谁说的。"""
+    r = _runner(tier="large")
+    r.session_id = "s1"
+    import modules.thinking.context.dialog_memory as dm
+    import modules.database.session_repo as sr_mod
+    fake_repo = MagicMock()
+    fake_repo.get_context_summary.return_value = None
+    monkeypatch.setattr(sr_mod, "get_session_repo", lambda: fake_repo)
+    rows = [
+        {"role": "user", "content": "问题"},
+        {"role": "expert", "content": "专家答", "identity_name": "实现专家"},
+        {"role": "supervisor", "content": "主管答", "identity_name": "代码主管"},
+        {"role": "assistant", "content": "裸答", "identity_name": ""},
+    ]
+    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid: list(rows))
+    monkeypatch.setattr(dm, "budget_trim", lambda items: list(items))
+    history = r._load_structured_history()
+    assert [(m.role, m.name) for m in history] == [
+        ("user", None),
+        ("assistant", "实现专家"),
+        ("assistant", "代码主管"),
+        ("assistant", None),  # 无身份名 → 不带 name，保持裸 assistant
+    ]
+
+
+def test_load_structured_history_name_disabled_by_config(monkeypatch):
+    """配置 LLM_ASSISTANT_NAME_ENABLED=False → 回退到裸 assistant（兼容不接受 name 的端点）。"""
+    from config.settings import settings as cfg
+    r = _runner(tier="large")
+    r.session_id = "s1"
+    import modules.thinking.context.dialog_memory as dm
+    import modules.database.session_repo as sr_mod
+    fake_repo = MagicMock()
+    fake_repo.get_context_summary.return_value = None
+    monkeypatch.setattr(sr_mod, "get_session_repo", lambda: fake_repo)
+    monkeypatch.setattr(cfg, "LLM_ASSISTANT_NAME_ENABLED", False)
+    rows = [
+        {"role": "user", "content": "问题"},
+        {"role": "expert", "content": "专家答", "identity_name": "实现专家"},
+    ]
+    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid: list(rows))
+    monkeypatch.setattr(dm, "budget_trim", lambda items: list(items))
+    history = r._load_structured_history()
+    assert history[1].role == "assistant"
+    assert history[1].name is None, "配置关闭时不应带 name"
 
 
 async def test_generate_with_tools_summarizes_large_initial_history(monkeypatch):
@@ -1299,7 +1351,7 @@ async def test_generate_with_tools_control_exception(monkeypatch):
     assert "可用技能" in out
 
 
-# ── delegate_task / create_supervisor ─────────────────────────────────────
+# ── delegate_task / 角色管理 ─────────────────────────────────────────────
 
 def _stub_delegation(monkeypatch, result=None, raise_delegate=False):
     import modules.thinking.core.delegation_port as dp
@@ -1401,52 +1453,126 @@ async def test_generate_with_tools_delegate_identity_error(monkeypatch):
     assert "无法获取角色列表" in out
 
 
-async def test_generate_with_tools_create_supervisor_success(monkeypatch):
-    import modules.thinking.model_factory as mf_mod
+# ── create_agent / update_persona（角色与人设管理） ──────────────────────
+
+def _stub_role_settings(monkeypatch):
+    """隔离 personas.yaml 写入与身份表，返回 (saved_agents, registered_identities)。"""
+    from config.settings import settings
     import modules.thinking.identity as id_mod
-    factory = MagicMock()
-    instance = MagicMock()
-    instance.model_id = "supervisor_code_001"
-    factory.create_supervisor.return_value = instance
-    monkeypatch.setattr(mf_mod, "get_model_factory", lambda: factory)
-    ident_cls = type("I", (), {"from_template": staticmethod(lambda k: MagicMock())})
-    monkeypatch.setattr(id_mod, "ModelIdentity", ident_cls)
-    monkeypatch.setattr(id_mod, "get_identities", lambda: {})
+
+    saved = {}
+    registered = {}
+    cls = type(settings)
+    monkeypatch.setattr(cls, "set_custom_agent",
+                        lambda self, role, data: (saved.__setitem__(role, dict(data)) or data))
+    monkeypatch.setattr(cls, "deactivate_and_set_active", lambda self, *a, **k: None)
+    monkeypatch.setattr(cls, "set_persona_and_override",
+                        lambda self, role, prompt, so=None: {"persona": prompt, "system_override": so or ""})
+    monkeypatch.setattr(cls, "get_custom_agents", lambda self: list(saved.values()))
+    monkeypatch.setattr(id_mod, "register_dynamic_identity",
+                        lambda role, data: registered.__setitem__(role, dict(data)))
+    monkeypatch.setattr(id_mod, "get_identities", lambda: {
+        "orchestrator": {"tier": "large", "role": "orchestrator"},
+        "code_writer": {"tier": "expert", "role": "code_writer"},
+    })
+    return saved, registered
+
+
+def test_create_agent_permission_matrix(monkeypatch):
+    saved, registered = _stub_role_settings(monkeypatch)
+
+    large = _runner(tier="large")
+    assert "创建角色成功" in large._handle_create_agent({"role": "新总指挥", "tier": "large"})
+    assert "创建角色成功" in large._handle_create_agent({"role": "新主管", "tier": "supervisor"})
+    assert "创建角色成功" in large._handle_create_agent({"role": "新专家", "tier": "expert"})
+    assert set(saved) == {"新总指挥", "新主管", "新专家"}
+
+    sup = _runner(tier="supervisor")
+    assert "创建角色成功" in sup._handle_create_agent({"role": "专家甲", "tier": "expert"})
+    assert "主管只能创建专家" in sup._handle_create_agent({"role": "主管甲", "tier": "supervisor"})
+    assert "主管只能创建专家" in sup._handle_create_agent({"role": "总甲", "tier": "large"})
+
+    expert = _runner(tier="expert")
+    assert "专家不可调用" in expert._handle_create_agent({"role": "x", "tier": "expert"})
+
+    assert "新专家" in registered  # 运行期身份已注册，可直接 delegate_task
+
+
+def test_create_agent_validates_args_and_conflicts(monkeypatch):
+    saved, _ = _stub_role_settings(monkeypatch)
+    r = _runner(tier="large")
+    assert "缺少必填参数 role" in r._handle_create_agent({"tier": "expert"})
+    assert "tier 必须是" in r._handle_create_agent({"role": "x", "tier": "boss"})
+    assert "内置角色冲突" in r._handle_create_agent({"role": "orchestrator", "tier": "large"})
+
+
+def test_update_persona_permission_matrix(monkeypatch):
+    _stub_role_settings(monkeypatch)
+
+    large = _runner(tier="large")
+    assert "人设已更新" in large._handle_update_persona({"role": "orchestrator", "persona": "任意角色"})
+    assert "人设已更新" in large._handle_update_persona({"role": "code_writer", "persona": "专家人设"})
+
+    sup = _runner(tier="supervisor")
+    assert "人设已更新" in sup._handle_update_persona({"role": "code_writer", "persona": "专家人设2"})
+    assert "主管只能修改专家" in sup._handle_update_persona({"role": "orchestrator", "persona": "越权"})
+
+    expert = _runner(tier="expert")
+    expert.identity.role = "code_writer"
+    assert "人设已更新" in expert._handle_update_persona({"role": "code_writer", "persona": "自己的新设定"})
+    assert "专家只能修改自己" in expert._handle_update_persona({"role": "orchestrator", "persona": "越权"})
+
+
+async def test_generate_with_tools_create_agent_end_to_end(monkeypatch):
+    saved, registered = _stub_role_settings(monkeypatch)
+    _stub_composer(monkeypatch)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("create_supervisor", '{"role": "data_supervisor", "template_key": "supervisor_code", "task": "分析数据"}')],
-    ))
+    seen_tool_msgs = []
+    client = _chat_client(
+        _resp(content=None, calls=[_tc(
+            "create_agent",
+            '{"role": "数据分析专家", "tier": "expert", "personality": "严谨的数据分析师"}',
+        )]),
+        _resp(content="角色已就绪"),
+    )
+    orig_chat = client.chat
+    async def _spy_chat(messages, **kw):
+        for m in messages:
+            if getattr(m, "role", "") == "tool" and getattr(m, "tool_call_id", "") == "tc1":
+                seen_tool_msgs.append(m.content)
+        return await orig_chat(messages, **kw)
+    client.chat = _spy_chat
+
     out = await r._generate_with_tools("system", "user", client)
-    assert "创建主管成功" in out
+    assert out == "角色已就绪"
+    assert "创建角色成功" in seen_tool_msgs[0]
+    assert saved["数据分析专家"]["tier"] == "expert"
+    assert registered["数据分析专家"]["personality"] == "严谨的数据分析师"
 
 
-async def test_generate_with_tools_create_supervisor_missing_args(monkeypatch):
+async def test_generate_with_tools_update_persona_end_to_end(monkeypatch):
+    _stub_role_settings(monkeypatch)
+    _stub_composer(monkeypatch)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("create_supervisor", '{"role": "x"}')],
-    ))
-    out = await r._generate_with_tools("system", "user", client)
-    assert "缺少必填参数" in out
+    seen_tool_msgs = []
+    client = _chat_client(
+        _resp(content=None, calls=[_tc(
+            "update_persona",
+            '{"role": "code_writer", "persona": "更严谨的代码专家"}',
+        )]),
+        _resp(content="人设已改"),
+    )
+    orig_chat = client.chat
+    async def _spy_chat(messages, **kw):
+        for m in messages:
+            if getattr(m, "role", "") == "tool" and getattr(m, "tool_call_id", "") == "tc1":
+                seen_tool_msgs.append(m.content)
+        return await orig_chat(messages, **kw)
+    client.chat = _spy_chat
 
-
-async def test_generate_with_tools_create_supervisor_exception(monkeypatch):
-    import modules.thinking.model_factory as mf_mod
-    import modules.thinking.identity as id_mod
-    factory = MagicMock()
-    factory.create_supervisor.side_effect = RuntimeError("factory down")
-    monkeypatch.setattr(mf_mod, "get_model_factory", lambda: factory)
-    ident_cls = type("I", (), {"from_template": staticmethod(lambda k: MagicMock())})
-    monkeypatch.setattr(id_mod, "ModelIdentity", ident_cls)
-    monkeypatch.setattr(id_mod, "get_identities", lambda: {})
-    r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("create_supervisor", '{"role": "x", "template_key": "supervisor_code"}')],
-    ))
     out = await r._generate_with_tools("system", "user", client)
-    assert "创建主管异常" in out
+    assert out == "人设已改"
+    assert "人设已更新" in seen_tool_msgs[0]
 
 
 # ── 普通工具执行：安全门控 / 摘要 / web 包裹 / 最大轮次 / 重试 ──────────────
@@ -3132,3 +3258,152 @@ async def test_inspect_delegation_shows_process(monkeypatch):
     assert "执行过程" in out
     assert "专家思考" in out
     assert "专家最终回复" in out
+
+
+# ── 滚动摘要跨轮复用（水位线） ────────────────────────────────────────────
+
+async def test_maybe_summarize_merges_previous_summary(monkeypatch):
+    """已有摘要 + 新历史 → 只总结新增部分，并保留摘要消息。"""
+    r, _ = _tool_runner(monkeypatch, tier="large")
+    from modules.thinking.identity import ModelIdentity
+    r.instance.identity = ModelIdentity(model_id="large_primary", tier="large", context_length=100)
+    import modules.database.session_repo as sr_mod
+    fake_repo = MagicMock()
+    fake_repo.save_context_summary.return_value = True
+    monkeypatch.setattr(sr_mod, "get_session_repo", lambda: fake_repo)
+    r._summarize = AsyncMock(return_value="合并后的摘要")
+    summary = ChatMessage(
+        role="system", content="【更早对话摘要】\n旧摘要", is_context_summary=True,
+    )
+    u1 = ChatMessage(role="user", content="旧问题")
+    u1.db_id, u1.db_created_at = "m1", "2026-01-01T00:00:00"
+    a1 = ChatMessage(role="assistant", content="旧回答")
+    a1.db_id, a1.db_created_at = "m2", "2026-01-01T00:00:01"
+    u2 = ChatMessage(role="user", content="新问题")
+    messages = [ChatMessage(role="system", content="系统"), summary, u1, a1, u2]
+
+    ok = await r._maybe_summarize_context(messages, "新问题")
+
+    assert ok is True
+    assert messages[0].role == "system"
+    assert messages[1].is_context_summary is True
+    assert "合并后的摘要" in messages[1].content
+    # 最近一轮（新问题）原样保留；旧问题+旧回答被合并进摘要
+    assert [m.content for m in messages[2:]] == ["新问题"]
+    assert r._summarize.await_args.kwargs["previous_summary"] == "旧摘要"
+
+
+async def test_maybe_summarize_persists_watermark(monkeypatch):
+    """总结后把水位线推进到最后一条被总结的 DB 消息。"""
+    r, _ = _tool_runner(monkeypatch, tier="large")
+    from modules.thinking.identity import ModelIdentity
+    from config.settings import settings
+    import modules.database.session_repo as sr_mod
+    r.instance.identity = ModelIdentity(model_id="large_primary", tier="large", context_length=100)
+    monkeypatch.setattr(settings, "CONTEXT_LIMIT_MODE", "ratio")
+    monkeypatch.setattr(settings, "CONTEXT_COMPRESS_RATIO", 0.8)
+    fake_repo = MagicMock()
+    fake_repo.save_context_summary.return_value = True
+    monkeypatch.setattr(sr_mod, "get_session_repo", lambda: fake_repo)
+    r._summarize = AsyncMock(return_value="滚动摘要")
+
+    u1 = ChatMessage(role="user", content="u1")
+    u1.db_id, u1.db_created_at = "m1", "2026-01-01T00:00:00"
+    a1 = ChatMessage(role="assistant", content="a1")
+    a1.db_id, a1.db_created_at = "m2", "2026-01-01T00:00:01"
+    u2 = ChatMessage(role="user", content="u2")
+    u2.db_id, u2.db_created_at = "m3", "2026-01-01T00:00:02"
+    messages = [ChatMessage(role="system", content="系统"), u1, a1, u2]
+
+    ok = await r._maybe_summarize_context(messages, "u2")
+
+    assert ok is True
+    kwargs = fake_repo.save_context_summary.call_args.kwargs
+    assert kwargs["session_id"] == "s1"
+    assert kwargs["summary"] == "滚动摘要"
+    assert kwargs["summarized_until_id"] == "m2"
+    assert kwargs["summarized_until_created_at"] == "2026-01-01T00:00:01"
+    assert kwargs["mode"] == "ratio"
+
+
+def test_load_structured_history_uses_summary_watermark(monkeypatch):
+    """已有滚动摘要时只读取水位线之后的消息，并把摘要挂到 _loaded_context_summary。"""
+    r = _runner(tier="large")
+    r.session_id = "s1"
+    r._current_question = ""
+    from config.settings import settings
+    import modules.database.session_repo as sr_mod
+    import modules.thinking.context.dialog_memory as dm
+    monkeypatch.setattr(settings, "CONTEXT_LIMIT_MODE", "ratio")
+    fake_repo = MagicMock()
+    fake_repo.get_context_summary.return_value = {
+        "summary": "旧摘要",
+        "summarized_until_id": "m9",
+        "summarized_until_created_at": "2026-01-01T00:00:00",
+    }
+    monkeypatch.setattr(sr_mod, "get_session_repo", lambda: fake_repo)
+    captured = {}
+
+    def fake_load(session_id, after_created_at=None, after_id="", limit=None):
+        captured["session_id"] = session_id
+        captured["after_created_at"] = after_created_at
+        captured["after_id"] = after_id
+        return [
+            {"id": "m10", "role": "user", "content": "新问题",
+             "created_at": "2026-01-01T00:00:01"},
+            {"id": "m11", "role": "assistant", "content": "新回答",
+             "created_at": "2026-01-01T00:00:02"},
+        ]
+
+    monkeypatch.setattr(dm, "load_dialog_from_db", fake_load)
+    rows = r._load_structured_history()
+
+    assert r._loaded_context_summary == "旧摘要"
+    assert r._loaded_context_summary_until_id == "m9"
+    assert captured["after_id"] == "m9"
+    assert captured["after_created_at"] == "2026-01-01T00:00:00"
+    assert [m.content for m in rows] == ["新问题", "新回答"]
+    assert rows[0].db_id == "m10"
+
+
+async def test_generate_with_tools_create_agent_workflow_mode(monkeypatch):
+    """workflow 模式（默认）下 create_agent 也必须真正创建并回包。"""
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "THINKING_ENGINE_MODE", "workflow")
+    _stub_composer(monkeypatch)
+    saved, registered = _stub_role_settings(monkeypatch)
+
+    r, mcp = _tool_runner(monkeypatch, tier="large")
+    r._current_question = "创建专家"
+    client = _chat_client(
+        _resp(content=None, calls=[_tc(
+            "create_agent",
+            '{"role": "数据分析专家", "tier": "expert", "personality": "严谨的数据分析师"}',
+        )]),
+        _resp(content="专家已就绪"),
+    )
+    out = await r._generate_with_tools("system", "创建专家", client)
+    assert out == "专家已就绪"
+    assert saved["数据分析专家"]["tier"] == "expert"
+    assert registered["数据分析专家"]["personality"] == "严谨的数据分析师"
+
+
+def test_create_agent_large_deactivates_other_large_agents(monkeypatch):
+    from config.settings import settings
+    saved, _ = _stub_role_settings(monkeypatch)
+    calls = []
+    monkeypatch.setattr(type(settings), "deactivate_and_set_active",
+                        lambda self, *a, **k: calls.append((a, k)))
+    r = _runner(tier="large")
+    assert "创建角色成功" in r._handle_create_agent({"role": "新总指挥", "tier": "large"})
+    assert calls and calls[0][0][0] == "新总指挥" and calls[0][0][1] == "large"
+
+
+def test_update_persona_expert_can_use_own_model_id(monkeypatch):
+    _stub_role_settings(monkeypatch)
+    r = _runner(tier="expert", model_id="code_writer_001")
+    r.identity.role = "code_writer"
+    assert "人设已更新" in r._handle_update_persona({
+        "role": "code_writer_001", "persona": "自己的新设定",
+    })

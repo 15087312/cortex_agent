@@ -72,6 +72,52 @@ DELEGATE_TASK_TOOL = {
     }
 }
 
+DELEGATE_PIPELINE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "delegate_pipeline",
+        "description": (
+            "预约多角色串行接力工作流：前一步角色完成后不回传上级，由工作流引擎自动将前一步产出"
+            "交棒给下一步角色继续工作，全部步骤完成后一次性向你汇报最终结果。"
+            "总指挥可用于预约多个主管接力（如 query_supervisor -> code_supervisor），"
+            "主管可用于预约多个专家接力（如 code_writer -> code_reviewer -> tester）。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "description": "按执行顺序排列的接力步骤列表（建议 2~10 步），每步依次执行并自动继承上一步的产出结果。",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "role": {
+                                "type": "string",
+                                "description": "该步骤负责的主管/专家角色名（必须从当前可委托列表选择）",
+                            },
+                            "task": {
+                                "type": "string",
+                                "description": "该步骤的具体任务要求（执行时会自动附上前面步骤的产出内容）",
+                            },
+                            "wait_seconds": {
+                                "type": "integer",
+                                "description": "该步骤的下级思考超时（秒），范围 1-600，默认 120",
+                            },
+                        },
+                        "required": ["role", "task"],
+                    },
+                },
+                "on_error": {
+                    "type": "string",
+                    "description": "中间某步失败或超时时的策略：abort_and_report（默认，立即中止后续步骤并携带已完成结果与报错回传上级）或 continue（附带失败信息继续下一步）",
+                    "enum": ["abort_and_report", "continue"],
+                },
+            },
+            "required": ["steps"],
+        },
+    },
+}
+
 STOP_TASK_TOOL = {
     "type": "function",
     "function": {
@@ -100,37 +146,89 @@ STOP_TASK_TOOL = {
 # 控制工具通过 tool_calls 流转到 ModelRunner，由其路由给 thinker
 
 
-CREATE_SUPERVISOR_TOOL = {
+CREATE_AGENT_TOOL = {
     "type": "function",
     "function": {
-        "name": "create_supervisor",
-        "description": "创建新的主管模型。通常不需要，请优先使用 delegate_task 委托已有角色。只有在需要非标准角色时才使用此功能。",
+        "name": "create_agent",
+        "description": (
+            "创建新的自定义角色（总指挥/主管/专家），写入 personas.yaml 持久化，重启后仍在。"
+            "权限：总指挥可创建三类；主管只能创建专家；专家不可调用。"
+            "创建后可直接 delegate_task(role=角色名, task=..., wait_seconds=120) 委托。"
+        ),
         "parameters": {
             "type": "object",
             "properties": {
                 "role": {
                     "type": "string",
-                    "description": "新主管的角色名称（中文），例如「社会议题分析主管」",
+                    "description": "新角色唯一标识（建议中文如「数据分析专家」或英文如 data_supervisor）",
                 },
-                "template_key": {
+                "tier": {
                     "type": "string",
-                    "description": "身份模板键。不传则使用通用分析主管模板(supervisor_default)。可选：supervisor_code(代码), supervisor_query(查询), supervisor_creative(创意), supervisor_default(通用分析)",
-                    "enum": ["supervisor_code", "supervisor_query", "supervisor_creative", "supervisor_default"],
+                    "description": "角色层级：large(总指挥)/supervisor(主管)/expert(专家)。总指挥可传任意值；主管只能传 expert",
+                    "enum": ["large", "supervisor", "expert"],
+                },
+                "name": {
+                    "type": "string",
+                    "description": "可选，显示名称；不传则用 role",
                 },
                 "personality": {
                     "type": "string",
-                    "description": "可选。自定义人格描述，例如「你是社会议题分析专家，关注性别平等、历史演进、跨文化比较」。如果不传则使用模板默认人格。",
+                    "description": "可选，人设/人格描述",
+                },
+                "speaking_style": {
+                    "type": "string",
+                    "description": "可选，说话风格",
+                },
+                "expertise": {
+                    "description": "可选，擅长领域（字符串或字符串数组）",
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ],
+                },
+                "model_id": {
+                    "type": "string",
+                    "description": "可选，指定模型标识；不传则用该层默认模型",
+                },
+                "template_key": {
+                    "type": "string",
+                    "description": "可选，从内置模板继承默认值：code_supervisor/query_supervisor/creative_supervisor/code_writer/tester/ui_designer/orchestrator",
                 },
                 "responsibilities": {
                     "type": "string",
-                    "description": "可选。职责描述，会附加到系统提示中，例如「负责全面分析社会议题的历史背景、主要流派、核心主张、当前影响和文化差异」",
-                },
-                "task": {
-                    "type": "string",
-                    "description": "创建后立即委托给该主管的初始任务",
+                    "description": "可选，职责描述，会附加到人设中",
                 },
             },
-            "required": ["role"],
+            "required": ["role", "tier"],
+        },
+    },
+}
+
+UPDATE_PERSONA_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "update_persona",
+        "description": (
+            "修改指定角色的人设，写入 personas.yaml，下一轮对话即生效。"
+            "权限：总指挥可改任意角色；主管只能改专家；专家只能改自己的角色。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "role": {
+                    "type": "string",
+                    "description": "目标角色名（如 orchestrator / 无道德逆向主管 / code_writer）",
+                },
+                "persona": {
+                    "type": "string",
+                    "description": "新的人设文本；传空字符串表示恢复该角色默认人设",
+                },
+                "system_override": {
+                    "type": "string",
+                    "description": "可选，完整 system prompt 覆盖；不传表示不动覆盖项",
+                },
+            },
+            "required": ["role", "persona"],
         },
     },
 }
@@ -528,8 +626,10 @@ _CONTROL_TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "continue_thinking": CONTINUE_THINKING_TOOL,
     "query_tool_details": QUERY_TOOL_DETAILS_TOOL,
     "delegate_task": DELEGATE_TASK_TOOL,
+    "delegate_pipeline": DELEGATE_PIPELINE_TOOL,
     "stop_task": STOP_TASK_TOOL,
-    "create_supervisor": CREATE_SUPERVISOR_TOOL,
+    "create_agent": CREATE_AGENT_TOOL,
+    "update_persona": UPDATE_PERSONA_TOOL,
     "respond_to_user": RESPOND_TO_USER_TOOL,
     "request_skill": REQUEST_SKILL_TOOL,
     "list_skills": LIST_SKILLS_TOOL,

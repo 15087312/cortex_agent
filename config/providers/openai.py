@@ -4,7 +4,7 @@ OpenAI 兼容 API 适配器 (DeepSeek / Groq / OpenRouter 等)
 """
 from typing import Dict, Any, List, Optional
 import json
-from config.providers.base import ProviderBase
+from config.providers.base import ProviderBase, extract_reasoning_text
 
 
 class OpenAIProvider(ProviderBase):
@@ -55,27 +55,36 @@ class OpenAIProvider(ProviderBase):
             payload["tools"] = tools
         if tool_choice:
             payload["tool_choice"] = tool_choice
-        if reasoning_effort and "deepseek" in self.model_name.lower():
-            payload["reasoning_effort"] = reasoning_effort
+        model_lower = (self.model_name or "").lower()
+        is_deepseek = "deepseek" in model_lower
+        is_openrouter = "openrouter" in (self.base_url or "").lower()
+
         # OpenRouter 聚合网关：用户可在设置页指定上游供应商（供应商提供模型算力/托管
         # 的 party，如 DeepInfra / Together / Groq）。以 provider.order 路由偏好发送，
         # 网关按优先级依次尝试；allow_fallbacks 保持默认 true，供应商不可用时回退。
-        if (
-            "openrouter" in (self.base_url or "").lower()
-            and self.openrouter_supplier
-        ):
+        if is_openrouter and self.openrouter_supplier:
             order = [s.strip() for s in self.openrouter_supplier.split(",") if s.strip()]
             if order:
                 payload["provider"] = {"order": order, "allow_fallbacks": True}
-        # DeepSeek thinking 模式：模型名含 deepseek/DeepSeek 且未显式关闭时启用推理。
-        # DeepSeek API 自 V4(0731) 起，thinking 需为 ThinkingOptions 结构体
-        #   {"type": "enabled"/"disabled"}
-        # 而非旧版裸布尔值 boolean true（否则 400: expected struct ThinkingOptions）。
-        # 桌宠/短对话场景 enable_thinking=False 关闭，避免本地模型思考导致的数秒级首 token 延迟。
-        if "deepseek" in self.model_name.lower() and enable_thinking:
-            payload["thinking"] = {"type": "enabled"}
-        elif "deepseek" in self.model_name.lower():
-            payload["thinking"] = {"type": "disabled"}
+
+        # 推理开关 / 强度：
+        # - DeepSeek 原生 API 用 thinking={type: enabled/disabled}（V4 起是结构体）；
+        # - OpenRouter 统一用 reasoning 对象（enabled / effort），且响应字段是
+        #   reasoning / reasoning_details，而不是 DeepSeek 原生的 reasoning_content。
+        # 之前只发 thinking、只读 reasoning_content，导致 OpenRouter 上思考过程
+        # 明明返回了却在前端看不到。
+        if is_openrouter:
+            if not enable_thinking:
+                # 关闭思考要对所有 OpenRouter 推理模型生效，不只 DeepSeek
+                payload["reasoning"] = {"enabled": False}
+            elif reasoning_effort:
+                payload["reasoning"] = {"effort": reasoning_effort}
+            elif is_deepseek:
+                payload["reasoning"] = {"enabled": True}
+        elif is_deepseek:
+            if reasoning_effort:
+                payload["reasoning_effort"] = reasoning_effort
+            payload["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
         return payload
 
     # @link:block OpenAI_ParseResponse = Emit
@@ -90,7 +99,8 @@ class OpenAIProvider(ProviderBase):
         finish_reason = choice.get("finish_reason", "stop")
         tool_calls_raw = message.get("tool_calls")
         # thinking 模式推理内容（客户端展示思考区需要，与 infra/model 行为一致）
-        reasoning_content = message.get("reasoning_content")
+        # OpenRouter 返回 reasoning / reasoning_details；DeepSeek 原生返回 reasoning_content。
+        reasoning_content = extract_reasoning_text(message) or None
 
         tool_calls = None
         if tool_calls_raw:

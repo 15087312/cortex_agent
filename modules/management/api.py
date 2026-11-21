@@ -423,6 +423,76 @@ async def open_folder(body: dict = None):
         return {"success": False, "error": {"code": "OPEN_FAILED", "message": str(e)}}
 
 
+def _pick_folder_native(initial_dir: str = "", prompt: str = "选择工作区文件夹") -> tuple[str, bool]:
+    """跨平台呼出系统原生文件夹选择器；返回 (path, cancelled)。"""
+    import subprocess
+    import sys as _sys
+    from pathlib import Path
+
+    init_path = ""
+    if initial_dir:
+        try:
+            p = Path(initial_dir).expanduser().resolve()
+            if p.is_dir():
+                init_path = str(p)
+        except Exception:
+            init_path = ""
+
+    if _sys.platform == "darwin":
+        safe_prompt = prompt.replace('"', '\\"')
+        if init_path:
+            safe_init = init_path.replace('"', '\\"')
+            script = f'POSIX path of (choose folder with prompt "{safe_prompt}" default location (POSIX file "{safe_init}"))'
+        else:
+            script = f'POSIX path of (choose folder with prompt "{safe_prompt}")'
+        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=180)
+        if res.returncode != 0:
+            return "", True
+        picked = (res.stdout or "").strip().rstrip("/") or "/"
+        return picked, False
+
+    if _sys.platform.startswith("win"):
+        ps = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            f"$d.Description = '{prompt}'; "
+            + (f"$d.SelectedPath = '{init_path}'; " if init_path else "")
+            + "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
+        )
+        res = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=180)
+        picked = (res.stdout or "").strip()
+        if not picked:
+            return "", True
+        return picked, False
+
+    # Linux: 优先 zenity，其次 kdialog
+    for cmd in (
+        ["zenity", "--file-selection", "--directory", f"--title={prompt}"],
+        ["kdialog", "--getexistingdirectory", init_path or str(Path.home())],
+    ):
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if res.returncode == 0 and (res.stdout or "").strip():
+                return res.stdout.strip().rstrip("/") or "/", False
+            return "", True
+        except FileNotFoundError:
+            continue
+    raise RuntimeError("当前系统未检测到可用的文件夹选择对话框工具（osascript/powershell/zenity/kdialog）")
+
+
+@router.post("/pick-folder")
+async def pick_folder(body: dict = None):
+    """呼出系统原生文件夹选择器，供前端选择工作区目录。"""
+    import asyncio as _asyncio
+    initial = str((body or {}).get("initial_dir") or "").strip() if isinstance(body, dict) else ""
+    prompt = str((body or {}).get("prompt") or "选择工作区文件夹").strip() if isinstance(body, dict) else "选择工作区文件夹"
+    try:
+        picked, cancelled = await _asyncio.to_thread(_pick_folder_native, initial, prompt)
+        return {"success": True, "data": {"path": picked, "cancelled": cancelled}}
+    except Exception as e:
+        return {"success": False, "error": {"code": "PICK_FOLDER_FAILED", "message": str(e)}}
+
+
 @router.get("/vision-models")
 async def list_vision_models():
     """扫描本地视觉模型文件夹，返回可用模型列表"""

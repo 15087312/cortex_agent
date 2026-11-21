@@ -15,6 +15,9 @@ from utils.logger import setup_logger
 
 logger = setup_logger("todo")
 
+# 任务列表上限：防止反复 create 把单会话 JSON 列表撑成无界增长
+MAX_TODOS = 50
+
 def _todos_path(session_id: str = "") -> str:
     """每个会话独立的任务文件（对齐主流 AI 的 per-task todo）"""
     sid = (session_id or "default").strip().replace("/", "_")
@@ -94,6 +97,8 @@ def todo(action: str = "list", items: Optional[str] = None, session_id: str = ""
             }
             todos.append(task)
             created.append(task)
+        if len(todos) > MAX_TODOS:
+            todos = todos[-MAX_TODOS:]
         _save_todos(todos, session_id)
 
         return {

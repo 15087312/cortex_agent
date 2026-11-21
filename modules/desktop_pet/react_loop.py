@@ -146,7 +146,32 @@ class CustomLoop(PetReactLoop):
         "list_windows", "get_mouse_position",
         # 记忆回忆
         "event_query",
+        # 桌宠自主节奏控制：在用户基础思考间隔之上额外增加休眠秒数
+        "sleep",
     }
+
+    # 桌宠循环内置工具（由 CustomLoop 直接处理，不经 ToolManager）
+    PET_BUILTIN_TOOLS: Dict[str, Dict[str, Any]] = {
+        "sleep": {
+            "description": (
+                "在用户设定的基础思考间隔之上，额外增加本次休眠秒数（0~3600 秒）。"
+                "当用户正在专注工作、暂无事可做或想安静待一会儿时调用，减少打扰与 API 调用频率。"
+            ),
+            "params": {
+                "seconds": {
+                    "type": "number",
+                    "description": "额外增加的休眠秒数（0~3600），将叠加在基础思考间隔之上。",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "可选，说明额外休眠的原因。",
+                },
+            },
+        },
+    }
+
+    # 单次额外休眠上限（秒），避免模型输出异常大值导致桌宠长期无响应
+    MAX_EXTRA_SLEEP_SECONDS = 3600.0
 
     _TOOL_JSON_RE = re.compile(r"\{\s*\"tool\"\s*:\s*\"([^\"}]+)\"", re.S)
     _TOOL_BRACKET_RE = re.compile(r"\[tool\s*:\s*([A-Za-z0-9_\-]+)\s*\]", re.I)
@@ -156,6 +181,8 @@ class CustomLoop(PetReactLoop):
         # 用户连续无回复计数：用户说了话、本轮却没产出任何回复 → +1；
         # 一旦回复用户 → 复位 0。退避倍率按这个计数增长（空拍不再计入）。
         self._no_reply_streak = 0
+        # 桌宠自主决定的额外休眠秒数（叠加在用户设置的 min_think_interval 之上，每轮消费一次）
+        self._extra_sleep = 0.0
 
     # ── 主入口 ──
 
@@ -265,6 +292,9 @@ class CustomLoop(PetReactLoop):
         # 空轮（无产出）不终止，触发空拍退避后继续。
         parts: list = []
         is_user_turn = bool((text or "").strip())
+        # 用户主动发消息时清除上轮残留的自主额外休眠，保证及时响应
+        if is_user_turn:
+            self._extra_sleep = 0.0
         cycle = 0
         backoff = self._idle_backoff_mult(self._no_reply_streak, backoff_cap)
         while True:
@@ -275,19 +305,26 @@ class CustomLoop(PetReactLoop):
             if self._context_overflow(messages, extra_chars=len(json.dumps(native_tools, ensure_ascii=False)) if native_tools else 0):
                 logger.info("[Pet] 上下文接近 8k 上限，停止思考循环")
                 break
-            # 轮间计时：从上轮「结束」起算 min_think_interval × 退避倍率。
+            # 轮间计时：从上轮「结束」起算 min_think_interval × 退避倍率 + 桌宠自主额外休眠秒数。
             # 退避倍率按「用户连续无回复次数」增长（2^n，封顶 idle_backoff_max）：
             # 用户连着几次说话都没得到回应时，桌宠的下一轮思考间隔逐次拉长；
             # 一旦给出回复就复位。空拍（模型自己没话说）不再影响倍率。
             # 从结束时刻起算才能保证每轮之间真的有静默间隔；若从开始时刻起算，
             # 单轮耗时超过间隔时（本地思考模型常见）等待恒为 0 → 看起来在「一直思考」，
             # 间隔设置形同失效。interval=0 且退避 >1 时用 1s 地板，避免空转热循环
+            extra_sleep = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
+            self._extra_sleep = 0.0
             backoff = self._idle_backoff_mult(self._no_reply_streak, backoff_cap)
-            if interval > 0 or backoff > 1:
-                base = interval if interval > 0 else 1.0
-                wait = self._last_think_end + base * backoff - time.time()
+            if interval > 0 or backoff > 1 or extra_sleep > 0:
+                base = interval if interval > 0 else (1.0 if backoff > 1 else 0.0)
+                if self._last_think_end > 0:
+                    wait = self._last_think_end + base * backoff + extra_sleep - time.time()
+                else:
+                    wait = extra_sleep
                 if wait > 0:
                     label = f"用户连续无回复×{backoff:g}" if backoff > 1 else "正常"
+                    if extra_sleep > 0:
+                        label = f"{label} + 桌宠自主休眠 {extra_sleep:g}s"
                     logger.info(f"[Pet] 轮间等待（{label}），{wait:.1f}s 后开始第{cycle}轮")
                     await asyncio.sleep(wait)
             # 一轮完整 ReAct（内含 think→tool→observe 微循环，无等待）
@@ -449,6 +486,8 @@ class CustomLoop(PetReactLoop):
     # ── 工具执行（独立管控：白名单 + 模板按需查询） ──
 
     async def _run_tool(self, engine: "PetEngine", tool_name: str, params: Optional[Dict]) -> str:
+        if tool_name == "sleep":
+            return self._handle_sleep_tool(params)
         try:
             from infra.tool_manager.tool_manager import ToolManager
             tm = ToolManager()
@@ -474,6 +513,34 @@ class CustomLoop(PetReactLoop):
         except Exception as e:
             logger.error(f"[Pet] 工具 {tool_name} 执行失败: {e}")
             return f"工具 {tool_name} 执行失败：{e}"
+
+    def _handle_sleep_tool(self, params: Optional[Dict]) -> str:
+        """处理桌宠自主休眠工具：在用户基础思考间隔之上额外增加休眠秒数。"""
+        params = params or {}
+        if "seconds" not in params or params["seconds"] is None:
+            return (
+                "工具 sleep 需要参数：seconds。"
+                "参数说明：{\"seconds\": \"额外增加的休眠秒数（0~3600），叠加在基础思考间隔之上\"}。"
+                "请把 seconds 补进 params 再调用。"
+            )
+        try:
+            sec = float(params["seconds"])
+        except (TypeError, ValueError):
+            return f"[sleep 结果] 失败：seconds 必须是数字（收到 {params['seconds']!r}）"
+        if sec < 0:
+            sec = 0.0
+        sec = min(sec, self.MAX_EXTRA_SLEEP_SECONDS)
+        current = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
+        self._extra_sleep = min(current + sec, self.MAX_EXTRA_SLEEP_SECONDS)
+        reason = str(params.get("reason") or "").strip()
+        reason_part = f"（原因：{reason}）" if reason else ""
+        logger.info(
+            f"[Pet] 桌宠决定额外休眠 +{sec:g}s（本轮累计 {self._extra_sleep:g}s）{reason_part}"
+        )
+        return (
+            f"[sleep 结果] 已设置本轮结束后额外休眠 {sec:g} 秒"
+            f"（累计额外休眠 {self._extra_sleep:g} 秒，将在用户设定的基础思考间隔之上叠加）{reason_part}。"
+        )
 
     @staticmethod
     def _fmt_result(tool_name: str, result: Dict) -> str:
@@ -502,9 +569,13 @@ class CustomLoop(PetReactLoop):
         except Exception as e:
             logger.debug(f"[Pet] 工具列表不可用: {e}")
             return ""
+        if not available or not any(k in cls.PET_TOOL_WHITELIST for k in available):
+            return ""
+        merged = dict(available)
+        merged.update(cls.PET_BUILTIN_TOOLS)
         lines = []
         for name in sorted(cls.PET_TOOL_WHITELIST):
-            spec = available.get(name)
+            spec = merged.get(name)
             if not spec:
                 continue
             desc = spec.get("description", "") if isinstance(spec, dict) else ""
@@ -532,9 +603,13 @@ class CustomLoop(PetReactLoop):
         except Exception as e:
             logger.debug(f"[Pet] 原生工具列表不可用: {e}")
             return []
+        if not available or not any(k in cls.PET_TOOL_WHITELIST for k in available):
+            return []
+        merged = dict(available)
+        merged.update(cls.PET_BUILTIN_TOOLS)
         tools = []
         for name in sorted(cls.PET_TOOL_WHITELIST):
-            spec = available.get(name)
+            spec = merged.get(name)
             if not spec:
                 continue
             desc = spec.get("description", "") if isinstance(spec, dict) else ""

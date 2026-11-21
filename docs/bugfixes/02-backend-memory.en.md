@@ -322,3 +322,56 @@ Measured: for psychological-activity requests, in the normal case `content` is a
 **Verification:** `test_delegation_chain_full_flow` asserts `state["final_response"] == blackboard.final_response`; 503+ related pass.
 
 **Lesson:** Blackboard persistence must cover "terminal-state" fields (final_response etc.), not merely process states; methods writing terminal state should themselves trigger persistence.
+
+---
+
+## 117. Memory extraction refactor: from "two chains per turn" to "per-owner message-count threshold" + retrieval isolation + emotion memory
+
+**Motivation:**
+1. Memory analysis ran twice per session (N+1 times with N sub-runners) — two independent trigger chains produced different text so hash dedup failed (cf. §114 investigation).
+2. Both chains wrote to the same EventStore/events table, differing only in owner_id; meanwhile retrieval let `large` bypass owner filtering, so duplicate memories had unclear ownership.
+3. Emotion memory (type=emotion) was never produced — the prompt demanded objectivity, so the LLM never emitted emotion events (实测 36 memories, emotion=0).
+
+**New design (user decisions):**
+- Remove both old trigger chains (model_runner sub-runner end + api_stream turn-done + chatonly `_extract_memory`).
+- Instead: every message with `identity_name` increments that owner's count at persist time (new table `memory_extract_state`, globally cumulative, restart-safe). When an owner's count reaches `MEMORY_EXTRACT_THRESHOLD` (default 30, front-end configurable 5~500), summarize only that owner's new messages since the watermark once, with owner_id fixed to it; then zero the count and advance the watermark.
+- Ownership source: `chat_messages.metadata.identity_name` (written at persist time).
+- Retrieval isolation: `EventRetrieval.retrieve` drops the large global bypass — every owner (including commander) only integrates its own memory; if the commander needs others', it must explicitly call the `event_query` tool (new owner_id param, empty = global).
+
+**Implementation:**
+- `modules/memory/threshold_extract.py` (new): `record_message()` (count + dedup), `check_and_extract()` (summarize every owner over threshold), `_list_owners()`, `_summarize()`.
+- `memory_extract_state` table: owner_id PK, pending_count, last_message_id (summarized watermark), last_counted_id (count dedup), last_extract_time.
+- Watermark advances by locating the anchor row via (created_at, id) position, **not by id lexicographic order** (msg_ + random hex is unreliable — once caused the 2nd message to be skipped).
+- Three persist hooks feed the counter: agent `_append_message`, chatonly `chat_gateway` (two sites), unified outlet `frontend_channel._persist_message`.
+- Compat shims `_post_task_extraction` / `_post_task_extraction_helper` kept (explicit calls/old tests) but no longer auto-triggered; old hash dedup removed (now threshold + watermark dedup).
+- `event_reducer` prompt drops "stay objective", now asks to emit type=emotion events when clear, sustained emotions appear.
+- Front-end Settings.vue adds the threshold number input (two panels) + zh/en i18n; `config/settings.py` adds `MEMORY_EXTRACT_THRESHOLD` to the hot-reload whitelist.
+
+**Validation:**
+- `tests/unit/test_memory_threshold_extract.py` (new 4 cases: per-owner count / same-id dedup / summarize only that owner / switch off);
+- related regression 678 (Python) + 673 (frontend) all pass;
+- all changed Python files py_compile clean.
+
+**Not changed this round (P2):** causal graph has no owner distinction (global), deep recall has no owner isolation, `increment_mention` has no callers, `retrieve_mixed` lacks large-exemption consistency, dead code `event_memory_source`/`result_fusion`.
+
+**Lesson:** ① Multiple write paths for the same field should converge on one shared module to avoid duplicate triggers (here three persist hooks converge on threshold_extract); ② watermarks must not use random id lexicographic order — use ordered row position; ③ "per-identity memory isolation" must run through write (owner_id persist), retrieval (passive filtering) and active query (tool explicit owner_id) — missing any layer leaks memories.
+
+---
+
+## 119. Causal-graph confidence daily cap never persisted + conscience feedback unbounded — remove dead code, add a shared increment method
+
+**Two stacked bugs:**
+1. `CausalGraph.save_node`'s `INSERT OR REPLACE` never wrote `confidence_daily_count` / `confidence_last_reset` / `updated_at` / `version` (the table has them; `save_edge` didn't miss them). So `event_reducer`'s careful `MAX_DAILY_BOOST` cap **never persisted** — every read-back of `confidence_daily_count` was 0, making the cap a no-op.
+2. Conscience feedback `analyze_feedback` did `node.confidence + 0.05` directly (confirmed), bypassing the daily cap entirely — repeated confirmations pushed nodes to 0.99.
+
+**Fix:**
+- `save_node` now persists all 4 columns (incidentally fixing the long-broken event_reducer cap).
+- New shared method `CausalGraph.boost_confidence(node_id, delta, daily_cap=0.2)`: positive boosts accumulate up to the daily cap (1e-9 tolerance for float error), negative (suppression) unbounded; clamped to [0.01, 0.99].
+- Conscience confirmed (+0.05) and predecessor/successor (+0.02) now use `boost_confidence`; contradicted (-0.1) stays direct (suppression needs no cap).
+- `CausalNode.confidence_daily_count` type hint int → float (it stores accumulated boost like 0.05).
+
+**Dead code removed:** `set_node_confidence`/`set_edge_confidence` (early "AI sets absolute value" design, replaced by boost + feedback), `merge_similar_nodes` + `_转移边`/`_转移事件关联` (granularity maintenance, no scheduler, and `_转移事件关联` hardcodes the global EventStore → corrupts the pet's physical per-persona DB) — no production callers, removed with their tests.
+
+**Validation:** `tests/unit/test_causal_graph_ops.py` adds daily-cap cases (cap / cross-day reset / negative unbounded) + conscience feedback, event_reducer, causal-system related 148 tests pass.
+
+**Lesson:** ① persistence methods (save_*) must stay in sync with dataclass fields — missing columns silently invalidate all upstream defenses (the value stays in the in-memory object, just not persisted); unit tests miss this, need "write → re-read" assertions; ② when multiple sites mutate the same field, converge on one constrained shared method (boost_confidence) so constraints aren't bypassed; ③ before deleting dead code check for hidden cross-instance assumptions (merge hardcoding the global store was a latent hazard for sharded DBs — deleting was safer than wiring it in).

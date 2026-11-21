@@ -1,0 +1,158 @@
+"""按 owner_id 消息数阈值触发记忆总结（取代旧的"每轮两条链"）。
+
+设计：
+- 消息归属从 DB chat_messages.metadata.identity_name 读（落库时已写入）。
+- 每个 owner 独立计数（memory_extract_state 表，全局累计、重启不丢）。
+- 每条带身份的消息落库后调用 record_message() 累加；某 owner 达到阈值
+  （MEMORY_EXTRACT_THRESHOLD，前端可配）时由调用方安排异步 check_and_extract()。
+- check_and_extract() 只取该 owner 水位线之后的新增消息做一次总结，owner_id 固定为它，
+  总结后清零计数并推进水位线，避免重复。
+"""
+import asyncio
+import logging
+from typing import Any, List
+
+logger = logging.getLogger(__name__)
+
+
+def get_threshold() -> int:
+    try:
+        from config.settings import settings as cfg
+        return max(5, int(getattr(cfg, "MEMORY_EXTRACT_THRESHOLD", 30) or 30))
+    except Exception:
+        return 30
+
+
+def record_message(repo: Any, identity_name: str, msg_id: str) -> bool:
+    """一条带身份的消息落库后累加计数；返回是否达到阈值（达到则调用方应触发总结）。
+
+    仅当 msg_id 比水位线更新才计数（防重复）。返回 True 表示本次累加后已达阈值。
+    """
+    if not repo or not identity_name or not msg_id:
+        return False
+    try:
+        state = repo.get_memory_extract_state(identity_name)
+        # 同一消息 id 重复触发不重复计数（去重在计数前拦截）
+        if msg_id == (state.get("last_counted_id") or ""):
+            return False
+        # 累加计数，但不推进 last_message_id 水位线——水位线是"已总结到哪条"，
+        # 只在总结完成后由 reset_memory_extract_count 推进。
+        count = repo.bump_memory_extract_count(identity_name, 1, counted_message_id=msg_id)
+        return count >= get_threshold()
+    except Exception as e:
+        logger.debug(f"[threshold_extract] 计数失败 (非致命): {e}")
+        return False
+
+
+async def check_and_extract(session_id: str) -> int:
+    """检查所有达阈值的 owner 并逐个总结，返回本次总结的 owner 数量。
+
+    由调用方在阈值达到后以 asyncio.create_task 方式安排（不在消息落库路径同步等待 LLM）。
+    """
+    try:
+        from config.settings import settings as cfg
+        if not getattr(cfg, "MEMORY_SUMMARY_ENABLED", True):
+            return 0
+    except Exception:
+        pass
+
+    from modules.database.session_repo import get_session_repo
+    repo = get_session_repo()
+    if not repo:
+        return 0
+
+    threshold = get_threshold()
+    done = 0
+    try:
+        for owner_id in _list_owners(repo):
+            state = repo.get_memory_extract_state(owner_id)
+            if state.get("pending_count", 0) < threshold:
+                continue
+            msgs = repo.get_mem_messages_for_owner(
+                owner_id, after_message_id=state.get("last_message_id", ""), limit=threshold * 2
+            )
+            if not msgs:
+                continue
+            parts = []
+            for m in msgs:
+                role = m.get("role", "")
+                content = str(m.get("content", "") or "")
+                if content.strip():
+                    parts.append(f"{role}: {content}")
+            text = "\n".join(parts)
+            if len(text.strip()) < 50:
+                repo.reset_memory_extract_count(owner_id)
+                continue
+            ok = await _summarize(session_id, text, owner_id)
+            if ok:
+                last_id = msgs[-1].get("id", "") if msgs else ""
+                repo.reset_memory_extract_count(owner_id, last_message_id=last_id)
+                done += 1
+                logger.info(
+                    f"[事件记忆] owner={owner_id} 达阈值({threshold})，总结 {len(msgs)} 条消息完成"
+                )
+    except Exception as e:
+        logger.debug(f"[threshold_extract] 检查失败: {e}")
+    return done
+
+
+def _list_owners(repo: Any) -> List[str]:
+    """列出所有 metadata.identity_name 非空的 owner（去重）。"""
+    import json as _json
+    from modules.database.chat_models import ChatMessage
+    owners = set()
+    try:
+        with repo._session() as s:
+            rows = s.query(ChatMessage).all()
+            # 必须在 session 内读取字段（session 关闭后 ORM 对象 detached）
+            for r in rows:
+                try:
+                    meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
+                except Exception:
+                    meta = {}
+                ident = str(meta.get("identity_name") or "")
+                if ident:
+                    owners.add(ident)
+    except Exception as e:
+        logger.debug(f"[threshold_extract] owner 扫描失败: {e}")
+    return sorted(owners)
+
+
+async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> bool:
+    """调用 EventReducer 总结并落库（只总结传入文本，owner_id 固定）。"""
+    try:
+        from modules.memory.event_reducer import EventReducer, get_memory_model_client
+        from modules.memory.event_store import EventStore
+        from modules.memory.embedding import get_embedding_engine
+        from config.settings import settings
+
+        model_client = get_memory_model_client()
+        if model_client is None:
+            try:
+                from infra.model.small_model_client import SmallModelClient
+                model_client = SmallModelClient(
+                    api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
+                    api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
+                    enable_thinking=False,
+                )
+            except Exception as e:
+                logger.debug(f"[threshold_extract] 模型客户端创建失败: {e}")
+
+        reducer = EventReducer(
+            model_client=model_client,
+            store=EventStore.get_instance(),
+            embedder=get_embedding_engine(),
+            max_tokens=settings.MEMORY_MODEL_MAX_TOKENS,
+        )
+        if model_client:
+            try:
+                from modules.memory.event_reducer import get_reducer
+                get_reducer()._model_client = model_client
+            except Exception:
+                pass
+
+        events = await reducer.reduce(session_id, conversation_text, owner_id=owner_id)
+        return bool(events)
+    except Exception as e:
+        logger.warning(f"[threshold_extract] 总结失败: {e}", exc_info=True)
+        return False

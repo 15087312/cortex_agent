@@ -33,7 +33,7 @@ def _frontend_connected() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _has_api_key(), reason="无大模型 API key")
+@pytest.mark.usefixtures("require_api_key")
 async def test_handle_chat_real_llm(tmp_path, monkeypatch):
     """真实 LLM：定时任务生成并推送（需前端在线；无连接时握手失败则跳过 LLM 不崩）"""
     import modules.database.connection as conn

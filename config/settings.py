@@ -40,6 +40,7 @@ class Settings(BaseSettings):
         "CAUSAL_MIN_COOCCUR", "CAUSAL_HOT_CACHE_TTL",
         "CAUSAL_CONFIDENCE_BOOST_DELTA", "CAUSAL_CONFIDENCE_MAX",
         "EXECUTION_MODE",
+        "WORKSPACE_DIR", # 工作区目录（空字符串 = 不限制；非空 = 限制文件/命令操作在该目录内）
         "CORTEX_MODE",   # 对话模式: agent(智能体) / chatonly(纯对话)
         "THINKING_ENGINE_MODE", # 思考内核引擎: continuous(传统循环) / workflow(工作流状态图)
         "USER_NAME",     # 用户称呼（大模型如何称呼用户）
@@ -74,7 +75,12 @@ class Settings(BaseSettings):
         "PERCEPTION_INTERNAL_ENABLED", "SCREEN_DIFF_ENABLED",
         "SPATIAL_ENHANCEMENT_ENABLED",
         "MENTAL_ACTIVITY_ENABLED",   # 心理活动开关（良知内心独白）
-        "MEMORY_SUMMARY_ENABLED",    # 记忆总结开关（EventReducer 自动提炼事件记忆）
+        "MENTAL_MODEL_API_KEY", "MENTAL_MODEL_API_URL", "MENTAL_MODEL_NAME",
+        "MENTAL_MODEL_API_FORMAT", "MENTAL_MODEL_PROVIDER",
+        "MENTAL_MODEL_OPENROUTER_SUPPLIER", "MENTAL_MODEL_MAX_TOKENS",
+        "MENTAL_MODEL_TEMPERATURE", "MENTAL_MODEL_TIMEOUT",
+        "MEMORY_SUMMARY_ENABLED",    # 记忆提炼总开关（达 MEMORY_EXTRACT_THRESHOLD 后由 EventReducer 提炼）
+        "MEMORY_EXTRACT_THRESHOLD",  # 记忆提炼：每 owner 累计多少条消息才总结一次（前端可配置）
         "MEMORY_MODEL_API_KEY", "MEMORY_MODEL_API_URL", "MEMORY_MODEL_NAME",
         "MEMORY_MODEL_API_FORMAT", "MEMORY_MODEL_PROVIDER",
         "MEMORY_MODEL_OPENROUTER_SUPPLIER", "MEMORY_MODEL_MAX_TOKENS", "MEMORY_MODEL_TIMEOUT",
@@ -268,6 +274,7 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "paraphrase-multilingual-MiniLM-L12-v2"
     EMBEDDING_CACHE_FOLDER: str = "data/memory/embeddings/models"
     EMBEDDING_LOCAL_FILES_ONLY: bool = False
+    EMBEDDING_PRELOAD_BLOCKING: bool = False  # False=后台异步预热（大幅提速冷启动）；True=阻塞等待加载完成
     HF_MIRROR: str = ""
 
     # SQLite 数据库配置（默认，可直接打包）
@@ -387,6 +394,28 @@ class Settings(BaseSettings):
     allow_geolocation: bool = False
     shortcut_keys: str = "⌥ + T"
     storage_path: str = ""
+    WORKSPACE_DIR: str = ""                      # 工作区目录（空字符串 = 不限制；非空 = 限定目录绝对路径）
+
+    @field_validator("WORKSPACE_DIR")
+    @classmethod
+    def validate_workspace_dir(cls, v: str) -> str:
+        raw = (v or "").strip()
+        if not raw:
+            return ""
+        p = Path(raw).expanduser().resolve()
+        if not p.exists():
+            raise ValueError(f"工作区目录不存在: {p}")
+        if not p.is_dir():
+            raise ValueError(f"工作区路径必须是文件夹，不能是文件: {p}")
+        return str(p)
+
+    @property
+    def effective_workspace_dir(self) -> str:
+        """生效的工作区目录绝对路径；空字符串表示不限制工作区。"""
+        raw = (self.WORKSPACE_DIR or "").strip()
+        if not raw:
+            return ""
+        return str(Path(raw).expanduser().resolve(strict=False))
 
     @property
     def effective_execution_mode(self) -> str:
@@ -1027,7 +1056,24 @@ class Settings(BaseSettings):
 
     # ── 思考辅助（可自由开关）────────────────────────────────
     MENTAL_ACTIVITY_ENABLED: bool = False                # 心理活动：良知系统内心独白（生成+推送）
-    MEMORY_SUMMARY_ENABLED: bool = True                  # 记忆总结：会话结束后自动提炼为事件记忆（EventReducer）
+
+    # ── 心理活动专用模型（留空时回退小模型/expert 档）──
+    MENTAL_MODEL_API_KEY: str = ""
+    MENTAL_MODEL_API_URL: str = ""
+    MENTAL_MODEL_NAME: str = ""
+    MENTAL_MODEL_API_FORMAT: str = ""
+    MENTAL_MODEL_PROVIDER: str = ""
+    MENTAL_MODEL_OPENROUTER_SUPPLIER: str = ""
+    MENTAL_MODEL_MAX_TOKENS: int = 1500
+    MENTAL_MODEL_TEMPERATURE: float = 0.7
+    MENTAL_MODEL_TIMEOUT: int = 60
+
+    MEMORY_SUMMARY_ENABLED: bool = True                  # 记忆提炼总开关：按 owner 累计消息数达阈值后由 EventReducer 提炼事件记忆
+    # 结构化历史里给 assistant 消息带 name=发言者身份名（OpenAI 兼容），让模型区分多 agent 谁说的是什么。
+    # 仅对 openai 格式生效；若某个兼容端点不接受 assistant.name，可关掉回退到纯文本 [sender] 前缀。
+    LLM_ASSISTANT_NAME_ENABLED: bool = True
+    # 记忆提炼：某 owner 累计多少条新消息才触发一次总结（按 identity_name 分组，只总结该 owner）。
+    MEMORY_EXTRACT_THRESHOLD: int = 30   # 前端可配置，范围 5~500
 
     # ── 记忆提取模型（独立于主聊天模型，避免主模型额度/供应商波动影响记忆写入）──
     # 留空时由 EventReducer 回退到调用方传入的主模型。

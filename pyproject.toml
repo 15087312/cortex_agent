@@ -67,7 +67,8 @@ exclude = ["tests*", "docs*", "Open-ClaudeCode*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+testpaths = ["tests", "logiclink/tests"]
+pythonpath = [".", "logiclink/src"]
 [tool.mypy]
 python_version = "3.11"
 # 存量兼容：隐式 Optional（def f(x: str = None)）允许——消除 implicit-optional 大量报错

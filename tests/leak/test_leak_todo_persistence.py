@@ -48,13 +48,16 @@ def test_todo_list_update_does_not_accumulate(iso):
 
 
 def test_todo_append_bounded(iso):
-    """append 超过上限时截断，不无界增长"""
-    todos = []
+    """真实 todo.create 反复追加时必须按 MAX_TODOS 截断，不无界增长。"""
     for i in range(100):
-        todos.append({"id": f"t{i}", "content": f"任务{i}", "status": "pending"})
-    # 模拟 todo 工具 create 累积
-    todos = todos[-50:]
-    assert len(todos) == 50
+        todo_mod.todo(
+            "create",
+            items=json.dumps([{"content": f"任务{i}"}]),
+            session_id="sess_bound",
+        )
+    todos = todo_mod._load_todos("sess_bound")
+    assert len(todos) == todo_mod.MAX_TODOS == 50
+    assert todos[-1]["content"] == "任务99"
 
 
 def test_todo_json_file_bounded(iso):

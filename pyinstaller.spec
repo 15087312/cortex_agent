@@ -153,6 +153,7 @@ datas += [
     (os.path.join(ROOT, "VERSION"), "."),
     # 第三方许可声明（含 GPL ffmpeg 源码获取告知）——随包分发，GPL 分发义务
     (os.path.join(ROOT, "THIRD_PARTY_LICENSES.md"), "."),
+    (os.path.join(ROOT, "LEGAL_NOTICE.md"), "."),
 ]
 
 # ── Embedding 模型（打入 exe，避免冷启动联网下载；见 main.py _setup_runtime_data）──

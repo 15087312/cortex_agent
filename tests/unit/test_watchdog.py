@@ -96,13 +96,20 @@ def test_bind_backend_pid_file(monkeypatch):
 
 
 def test_bind_backend_env_overrides_file(monkeypatch):
-    """环境变量优先于 PID 文件"""
+    """环境变量优先于 PID 文件：线程必须拿到 env 里的 PID，而不是 pidfile 的。"""
     _reset_backend_binding(monkeypatch, env="99999", pidfile=88888)
-    seen = []
-    orig = wd._bind_watch
-    monkeypatch.setattr(wd.threading, "Thread",
-                        lambda *a, **k: type("T", (), {"start": staticmethod(lambda: seen.append(k)), "daemon": True}))
-    wd.bind_backend(fail_after=0)
+    calls = []
+
+    class FakeThread:
+        def __init__(self, *a, **k):
+            calls.append((a, k))
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(wd.threading, "Thread", FakeThread)
+    assert wd.bind_backend(fail_after=0) is True
+    assert calls and calls[0][1]["args"][0] == 99999
     wd._bound = False
 
 

@@ -169,8 +169,6 @@ async def test_process_perception_error(monkeypatch):
     })
     orch._output_reviewer = MagicMock()
     orch._output_reviewer.review = AsyncMock(return_value="r")
-    orch._conscience_feedback = AsyncMock()
-    orch._maybe_evolve_values = AsyncMock()
     monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: (_ for _ in ()).throw(RuntimeError("no")))
     import sys as _sys
     cfg = _sys.modules["config.settings"]
@@ -190,18 +188,3 @@ async def test_review_output_security_error(monkeypatch):
     assert out == "clean"
 
 
-async def test_maybe_evolve_values_risk_keywords(monkeypatch):
-    orch = _orch()
-    cons = MagicMock()
-    cons.review_and_evolve = AsyncMock()
-    client = MagicMock()
-    monkeypatch.setattr("modules.thinking.conscience.get_conscience", lambda: cons)
-    monkeypatch.setattr("infra.model.small_model_client.SmallModelClient", lambda **k: client)
-    import sys as _sys
-    cfg = _sys.modules["config.settings"]
-    monkeypatch.setattr(cfg, "settings", types.SimpleNamespace(
-        SMALL_MODEL_API_KEY="k", LARGE_MODEL_API_KEY="lk",
-        SMALL_MODEL_API_URL="u", LARGE_MODEL_API_URL="lu",
-    ))
-    await orch._maybe_evolve_values("删除生产库", "这是超过二十个字符的响应内容内容内容内容内容内容")
-    cons.review_and_evolve.assert_awaited_once()

@@ -1,8 +1,11 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, getCurrentInstance } from 'vue'
+import { getActivePinia } from 'pinia'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from 'vue-i18n'
 import { endpoints } from '@/api.js'
+import { useConfigStore } from '@/stores/config.js'
+import { usePrompt } from '@/composables/useDialog.js'
 import { pickAudioMimeType } from '@/utils/audio.js'
 
 const props = defineProps({
@@ -14,6 +17,20 @@ const props = defineProps({
 
 const emit = defineEmits(['send', 'toast'])
 const { t } = useI18n()
+const promptDialog = usePrompt()
+
+function _resolveConfigStore() {
+  const provides = getCurrentInstance()?.appContext?.provides
+  if (provides && Object.getOwnPropertySymbols(provides).some(s => String(s) === 'Symbol(pinia)')) {
+    return useConfigStore()
+  }
+  const active = getActivePinia()
+  return active ? useConfigStore(active) : null
+}
+
+const configStore = _resolveConfigStore()
+const fallbackConfig = ref({ WORKSPACE_DIR: '', EXECUTION_MODE: 'edit' })
+
 const input = ref('')
 const attachments = ref([])
 const dragging = ref(false)
@@ -30,6 +47,147 @@ const skillLabel = computed(() => {
   return s ? s.name : skillId.value
 })
 
+// ── 工作区设置 & 对话框权限模式（共享全局配置，实时生效） ──
+const workspaceOpen = ref(false)
+const workspacePicking = ref(false)
+const permOpen = ref(false)
+
+const PERM_MODES = [
+  { value: 'plan', labelKey: 'chatInput.permPlan', descKey: 'chatInput.permPlanDesc', tone: 'safe' },
+  { value: 'edit', labelKey: 'chatInput.permEdit', descKey: 'chatInput.permEditDesc', tone: 'normal' },
+  { value: 'control', labelKey: 'chatInput.permControl', descKey: 'chatInput.permControlDesc', tone: 'strict' },
+  { value: 'yolo', labelKey: 'chatInput.permYolo', descKey: 'chatInput.permYoloDesc', tone: 'warn' },
+  { value: 'nocheck', labelKey: 'chatInput.permNocheck', descKey: 'chatInput.permNocheckDesc', tone: 'danger' },
+]
+
+const workspaceDir = computed(() => {
+  const raw = configStore ? configStore.config?.WORKSPACE_DIR : fallbackConfig.value.WORKSPACE_DIR
+  return raw ? String(raw).trim() : ''
+})
+
+const workspaceLabel = computed(() => {
+  const p = workspaceDir.value
+  if (!p) return t('chatInput.workspaceUnlimitedShort')
+  const cleaned = p.replace(/[\\/]+$/, '')
+  const parts = cleaned.split(/[\\/]/).filter(Boolean)
+  return parts.length > 0 ? parts[parts.length - 1] : cleaned
+})
+
+const workspaceTitle = computed(() => {
+  if (workspaceDir.value) return `${t('chatInput.workspaceCurrent')}: ${workspaceDir.value}`
+  return t('chatInput.workspaceTitle')
+})
+
+const executionMode = computed(() => {
+  const raw = configStore ? configStore.config?.EXECUTION_MODE : fallbackConfig.value.EXECUTION_MODE
+  return raw ? String(raw) : 'edit'
+})
+
+const currentPerm = computed(() => PERM_MODES.find(m => m.value === executionMode.value) || PERM_MODES[1])
+
+async function loadRuntimeConfig() {
+  if (configStore) {
+    if (!configStore.config || Object.keys(configStore.config).length === 0) {
+      await configStore.loadConfig().catch(() => {})
+    }
+    return
+  }
+  try {
+    const r = await endpoints.config()
+    const d = r?.data || r || {}
+    if (d && typeof d === 'object') {
+      fallbackConfig.value = { ...fallbackConfig.value, ...d }
+    }
+  } catch {}
+}
+
+async function persistConfig(key, value) {
+  if (configStore) {
+    await configStore.updateConfig(key, value)
+  } else {
+    await endpoints.updateConfig(key, value)
+    fallbackConfig.value = { ...fallbackConfig.value, [key]: value }
+  }
+}
+
+function toggleSkillMenu() {
+  skillOpen.value = !skillOpen.value
+  if (skillOpen.value) { workspaceOpen.value = false; permOpen.value = false }
+}
+
+function toggleWorkspaceMenu() {
+  workspaceOpen.value = !workspaceOpen.value
+  if (workspaceOpen.value) { permOpen.value = false; skillOpen.value = false }
+}
+
+function togglePermMenu() {
+  permOpen.value = !permOpen.value
+  if (permOpen.value) { workspaceOpen.value = false; skillOpen.value = false }
+}
+
+async function pickWorkspaceFolder() {
+  workspaceOpen.value = false
+  if (workspacePicking.value) return
+  workspacePicking.value = true
+  try {
+    const r = await endpoints.pickFolder(workspaceDir.value, t('chatInput.workspaceTitle'))
+    if (r?.data?.cancelled) return
+    const selected = (r?.data?.path || '').trim()
+    if (!selected) return
+    await persistConfig('WORKSPACE_DIR', selected)
+    emit('toast', { message: t('chatInput.workspaceUpdated', { path: selected }), type: 'success' })
+  } catch (e) {
+    const detail = e?.body?.error?.message || e?.message || ''
+    emit('toast', { message: detail ? `${t('chatInput.workspacePickFailed')}: ${detail}` : t('chatInput.workspacePickFailed'), type: 'error' })
+  } finally {
+    workspacePicking.value = false
+  }
+}
+
+async function inputWorkspacePath() {
+  workspaceOpen.value = false
+  const nv = await promptDialog(t('chatInput.workspacePrompt'), workspaceDir.value)
+  if (nv === null) return
+  const trimmed = String(nv).trim()
+  try {
+    await persistConfig('WORKSPACE_DIR', trimmed)
+    emit('toast', {
+      message: trimmed ? t('chatInput.workspaceUpdated', { path: trimmed }) : t('chatInput.workspaceUnlimitedMsg'),
+      type: 'success',
+    })
+  } catch (e) {
+    const detail = e?.body?.error?.message || e?.message || ''
+    emit('toast', { message: detail ? `${t('chatInput.workspacePickFailed')}: ${detail}` : t('chatInput.workspacePickFailed'), type: 'error' })
+  }
+}
+
+async function clearWorkspace() {
+  workspaceOpen.value = false
+  try {
+    await persistConfig('WORKSPACE_DIR', '')
+    emit('toast', { message: t('chatInput.workspaceUnlimitedMsg'), type: 'success' })
+  } catch (e) {
+    const detail = e?.body?.error?.message || e?.message || ''
+    emit('toast', { message: detail ? `${t('chatInput.workspacePickFailed')}: ${detail}` : t('chatInput.workspacePickFailed'), type: 'error' })
+  }
+}
+
+async function selectPermMode(mode) {
+  permOpen.value = false
+  if (mode === executionMode.value) return
+  const item = PERM_MODES.find(m => m.value === mode)
+  try {
+    await persistConfig('EXECUTION_MODE', mode)
+    emit('toast', {
+      message: t('chatInput.permUpdated', { mode: item ? t(item.labelKey) : mode }),
+      type: 'success',
+    })
+  } catch (e) {
+    const detail = e?.body?.error?.message || e?.message || ''
+    emit('toast', { message: detail ? `${t('chatInput.permUpdateFailed')}: ${detail}` : t('chatInput.permUpdateFailed'), type: 'error' })
+  }
+}
+
 async function loadSkills() {
   try {
     const r = await fetch('/api/management/skills', { headers: { Accept: 'application/json' } })
@@ -45,6 +203,8 @@ function pickSkill(id) {
 
 function _onDocClick(e) {
   if (skillOpen.value && !e.target.closest?.('.chat-skill-picker')) skillOpen.value = false
+  if (workspaceOpen.value && !e.target.closest?.('.chat-workspace-picker')) workspaceOpen.value = false
+  if (permOpen.value && !e.target.closest?.('.chat-perm-picker')) permOpen.value = false
 }
 
 // ── 语音录制 ──
@@ -126,6 +286,7 @@ onMounted(() => {
   window.addEventListener('cortex-focus-input', _onFocusRequest)
   document.addEventListener('click', _onDocClick)
   loadSkills()
+  loadRuntimeConfig()
   autoResize()
 })
 onUnmounted(() => {
@@ -228,7 +389,7 @@ function removeAttachment(i) {
         <button class="chat-btn-icon" :class="{ 'chat-btn-recording': recording }" @click="toggleRecording" :title="recording ? $t('chatInput.stopRecording') : $t('chatInput.startRecording')"><Icon name="mic" :size="16" /></button>
         <button class="chat-btn-icon" :class="{ 'chat-btn-active': webSearch }" @click="webSearch = !webSearch" :title="$t('chatInput.webSearch')"><Icon name="globe" :size="16" /></button>
         <div class="chat-skill-picker">
-          <button class="chat-btn-icon" :class="{ 'chat-btn-active': !!skillId }" @click.stop="skillOpen = !skillOpen" :title="$t('chatInput.skillPick')"><Icon name="sparkles" :size="16" /></button>
+          <button class="chat-btn-icon" :class="{ 'chat-btn-active': !!skillId }" @click.stop="toggleSkillMenu" :title="$t('chatInput.skillPick')"><Icon name="sparkles" :size="16" /></button>
           <div v-if="skillOpen" class="chat-skill-menu">
             <button class="chat-skill-item" :class="{ 'is-active': !skillId }" @click="pickSkill('')">{{ $t('chatInput.skillNone') }}</button>
             <button
@@ -259,6 +420,67 @@ function removeAttachment(i) {
         <span v-if="hint" class="chat-input-hint">{{ hint }}</span>
         <slot name="actions" />
         <button class="chat-send-btn" :disabled="processing || blocked" @click="handleSend"><Icon name="send" :size="16" /></button>
+      </div>
+    </div>
+    <div class="chat-context-bar">
+      <!-- 工作区目录快捷选择 -->
+      <div class="chat-workspace-picker">
+        <button
+          type="button"
+          class="chat-context-chip"
+          :class="{ 'is-bound': !!workspaceDir }"
+          :disabled="workspacePicking"
+          :title="workspaceTitle"
+          @click.stop="toggleWorkspaceMenu"
+        >
+          <Icon name="folder" :size="13" />
+          <span class="chat-context-chip-label">{{ workspaceLabel }}</span>
+        </button>
+        <div v-if="workspaceOpen" class="chat-popover-menu chat-workspace-menu">
+          <div v-if="workspaceDir" class="chat-popover-path" :title="workspaceDir">{{ workspaceDir }}</div>
+          <button type="button" class="chat-popover-item" @click="pickWorkspaceFolder">
+            <span class="chat-popover-item-title">{{ $t('chatInput.workspacePickFolder') }}</span>
+          </button>
+          <button type="button" class="chat-popover-item" @click="inputWorkspacePath">
+            <span class="chat-popover-item-title">{{ $t('chatInput.workspaceManualInput') }}</span>
+          </button>
+          <button
+            type="button"
+            class="chat-popover-item"
+            :class="{ 'is-active': !workspaceDir }"
+            @click="clearWorkspace"
+          >
+            <span class="chat-popover-item-title">{{ $t('chatInput.workspaceClear') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 对话框工具权限模式快捷切换 -->
+      <div class="chat-perm-picker">
+        <button
+          type="button"
+          class="chat-context-chip"
+          :class="'tone-' + currentPerm.tone"
+          :title="$t('chatInput.permTitle') + ' · ' + $t(currentPerm.descKey)"
+          @click.stop="togglePermMenu"
+        >
+          <Icon name="shield" :size="13" />
+          <span class="chat-context-chip-label">{{ $t(currentPerm.labelKey) }}</span>
+        </button>
+        <div v-if="permOpen" class="chat-popover-menu chat-perm-menu">
+          <div class="chat-popover-header">{{ $t('chatInput.permTitle') }}</div>
+          <button
+            v-for="m in PERM_MODES"
+            :key="m.value"
+            type="button"
+            class="chat-popover-item"
+            :class="[{ 'is-active': executionMode === m.value }, 'tone-' + m.tone]"
+            @click="selectPermMode(m.value)"
+          >
+            <span class="chat-popover-item-title">{{ $t(m.labelKey) }}</span>
+            <span class="chat-popover-item-desc">{{ $t(m.descKey) }}</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>

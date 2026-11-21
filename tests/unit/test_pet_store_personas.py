@@ -114,3 +114,34 @@ def test_delete_persona_removes_manual_memory(store):
     store.add_memory("fact", "只有猫娘")
     store.delete_persona(p2["id"])
     assert store.list_memory(persona_id=p2["id"]) == []
+
+
+def test_memory_extract_counter_per_persona(store):
+    """记忆提炼按人设累计对话轮次，达阈值后重置并推进水位线。"""
+    # 人设 1 累计三轮
+    for hid in (10, 11, 12):
+        assert store.bump_memory_extract_count(1, hid) == (hid - 9)
+    assert store.get_memory_extract_state(1)["pending_count"] == 3
+    assert store.get_memory_extract_state(1)["last_history_id"] == 12
+    # 重复/更旧的 id 不重复计数
+    assert store.bump_memory_extract_count(1, 12) == 3
+    assert store.bump_memory_extract_count(1, 9) == 3
+    # 人设 2 独立计数
+    assert store.bump_memory_extract_count(2, 20) == 1
+    assert store.get_memory_extract_state(2)["pending_count"] == 1
+    # 重置后清零并推进水位线
+    store.reset_memory_extract_count(1, last_history_id=12)
+    st = store.get_memory_extract_state(1)
+    assert st["pending_count"] == 0
+    assert st["last_history_id"] == 12
+    assert st["last_extract_time"] is not None
+
+
+def test_get_history_after_id(store):
+    """按水位线取未提炼对话（id 严格大于 after_id）。"""
+    store.add_history("user", "问1", persona_id=1)   # id 1
+    a2 = store.add_history("assistant", "答1", persona_id=1)  # id 2
+    a3 = store.add_history("user", "问2", persona_id=1)  # id 3
+    rows = store.get_history_after_id(1, after_id=a2)
+    assert [r["id"] for r in rows] == [a3]
+    assert rows[0]["content"] == "问2"

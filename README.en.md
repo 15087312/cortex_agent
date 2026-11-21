@@ -20,7 +20,7 @@ Cortex Agent is an orchestratable multi-model Agent toolkit rather than a simple
 | **Multi-client interaction** | Web / Qt desktop / desktop pet / TUI | Vue 3 Web UI, PyQt6 desktop client, Live2D desktop pet, Textual terminal |
 | **Fail-closed security** | Tiered approval + full-chain audit | Tool calls pass tiered gating (LOW/HIGH/CRITICAL); permission/interception anomalies are always rejected (never silently allowed) |
 | **Tool system** | 85 built-in + MCP + runtime self-built | File/search/perception/code execution/UI inspection; extension via MCP servers; the model can build tools at runtime |
-| **Engineering assurance** | **6700+ tests · 99% coverage · mypy 0 errors** | Memory-leak detection enabled by default + watchdog; independent MCP hot-plugging + auto-reconnect; dependency-injection ports; five CI gates |
+| **Engineering assurance** | **6700+ tests · coverage from CI job (historical ~93%) · mypy 0 errors** | Memory-leak detection enabled by default + watchdog; independent MCP hot-plugging + auto-reconnect; dependency-injection ports; five CI gates |
 
 ---
 
@@ -260,7 +260,7 @@ ai_backend/
 
 ## Testing & Engineering Quality
 
-**All 6700+ tests pass with 99% code coverage** (unit / integration layers; 20+ core files at 100%).
+**All 6700+ tests pass; coverage is reported by the CI coverage job** (unit / integration layers; historical measured ~93%, see docs/bugfixes/08-testing-ci.md §113).
 
 ```bash
 # Full backend suite (recommended)
@@ -284,7 +284,7 @@ cd frontend && npm test
 | Gate | Details |
 |---|---|
 | **Unit tests** | `pytest tests/unit` (6700+ cases; random hangs eradicated) |
-| **Coverage gate** | `--cov-fail-under=70` (actual: 99%) |
+| **Coverage gate** | `--cov-fail-under=70` (historical measured ~93%, pending full rerun for this change) |
 | **Type check** | `mypy` 0 errors (configured in `pyproject.toml [tool.mypy]`) |
 | **Leak detection** | Enabled by default: muppy byte-sampling trend detection + pympler type diff (including raw bytes/numpy memory) |
 | **Memory watchdog** | Auto-terminates when exceeding `CORTEX_TEST_MEM_LIMIT_MB` (active only when explicitly set), protecting local machines/CI |
@@ -293,7 +293,7 @@ cd frontend && npm test
 
 | Layer | Covered | Notes |
 |---|---|---|
-| Backend | `modules/infra/utils/config/api/cortex` | 99% coverage, mypy, leak detection, module coverage manifest |
+| Backend | `modules/infra/utils/config/api` | coverage from CI coverage job (cortex launcher excluded), mypy, leak detection, module coverage manifest |
 | **Frontend proxy layer** | `frontend/server.py` / `pet_widget.py` | Included in the module coverage manifest + tests (`test_frontend_server.py`) |
 | Frontend JS | `frontend/src` (vitest) | Component/API tests |
 | Qt GUI launchers | `frontend/main.py` / `pet_launch.py` | Exempt (no display environment in CI) |

@@ -145,3 +145,26 @@
 **教训：** 语音这类「必须看见/听见才算成功」的功能，验证对象必须是**产物**（WAV 的
 时长与波形、真实麦克风的噪声底），不是函数返回值和日志；跨端调用必须有路由契约测试，
 否则前端 mock 会把 404 变成 `{}`。
+
+---
+
+## 118. 桌宠记忆提炼改为按对话轮次阈值 + 过期注释清理
+
+**背景：** §117 把主对话记忆提炼改为"按 owner 消息数阈值触发"，桌宠仍是"每次用户主动对话的首个最终答案就提炼一次"（`pet_engine.py` 的 `memory_scheduled` 去抖），过于频繁。现统一为**每 30 轮用户对话提炼一次**（复用 `MEMORY_EXTRACT_THRESHOLD` 配置，默认 30）。
+
+**实现：**
+- `PetStore.pet_memory_extract` 新表（persona_id 主键、pending_count、last_history_id 水位线、last_extract_time），旧库由 `_init_schema` 自动建表。
+- `PetStore.add_history` 改为返回新记录 id（供计数去重，向后兼容原调用方忽略返回值）。
+- `bump_memory_extract_count(pid, history_id)`（同 history_id 不重复计数）、`reset_memory_extract_count`、`get_history_after_id`（按水位线取未提炼对话）。
+- `PetMemoryBank.should_extract(pid)`（达阈值）、`schedule_batch_extract` / `_batch_extract`（取水位线后全部未提炼对话一次 reduce，成功后推进水位线、清零计数；复用 `_pending` 互斥）。
+- `pet_engine.on_message`：用户对话落库时累加轮次；assistant 产出时若 `should_extract` 则调度批量提炼（工具观察/主动思考不触发，一次 send 内只调度一次）。
+- 旧的 `schedule_extract` 保留为兼容方法（测试仍用），生产不再调用。
+
+**过期注释清理：** `config/settings.py`（`MEMORY_SUMMARY_ENABLED` 两处）、`chat_light/continuous_thinker.py`（顶部流程 + `_extract_memory` docstring）、`memory/event_reducer.py`、`memory/__init__.py`、`README.md`、`docs/ARCHITECTURE.md`、`docs/EVALUATION_REPORT.md`、`docs/MEMORY_INJECTION.md`、`docs/KNOWLEDGE_BASE_DESIGN.md` 中"会话结束后提炼/每轮提炼"改为"阈值触发"。
+
+**概念澄清（本次问答）：**
+- **良知反馈**（`Conscience.analyze_feedback`，agent 每轮）：LLM 判定回复确认/否定了哪些本轮用过的因果概念，confirmed 节点 +0.05、邻边 +0.02，contradicted 节点 -0.1，形成"经验校准闭环"。
+- **良知因果树**（`Conscience._get_causal_knowledge`）：`EventRetrieval` 事件→节点→`CausalTree.expand_node`（证据+原因链+后果链）→填进独白 prompt；与深度回忆的 `trace_up/down` 不同（后者带置信度/时间窗过滤且会增量更新图）。
+- **死代码处理**：`set_node_confidence`/`set_edge_confidence`（早期"AI 显式校准"设计）、`merge_similar_nodes`（图粒度归一化维护，无调度器接入，且 `_转移事件关联` 写死全局 EventStore、对桌宠分库会串库）——全仓无生产调用方，**本次删除**（连同两个私有 helper 与相关测试）。替代方案：`CausalGraph.boost_confidence(node_id, delta, daily_cap=0.2)`——带每日累计上限的增量调整。
+
+**验证：** 桌宠/记忆相关 136 例通过；新表在旧库迁移实测通过；全部改动文件 py_compile 通过。

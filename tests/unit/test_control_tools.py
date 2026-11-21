@@ -7,7 +7,8 @@ def test_control_tool_definitions():
     """每个控制工具都有 name 与 description"""
     tools = [
         ct.CONTINUE_THINKING_TOOL, ct.DELEGATE_TASK_TOOL, ct.STOP_TASK_TOOL,
-        ct.CREATE_SUPERVISOR_TOOL, ct.RESPOND_TO_USER_TOOL, ct.REQUEST_SKILL_TOOL,
+        ct.CREATE_AGENT_TOOL, ct.UPDATE_PERSONA_TOOL,
+        ct.RESPOND_TO_USER_TOOL, ct.REQUEST_SKILL_TOOL,
         ct.STOP_SKILL_TOOL, ct.LIST_SKILLS_TOOL, ct.QUERY_TOOL_DETAILS_TOOL,
         ct.REQUEST_MODE_CHANGE_TOOL, ct.SET_MEMORY_FOCUS_TOOL, ct.ASK_USER_INTENT_TOOL,
     ]
@@ -27,6 +28,8 @@ def test_get_control_tools_large():
     assert ct.REQUEST_MODE_CHANGE_TOOL["function"]["name"] in names
     assert ct.QUERY_DELEGATION_TOOL["function"]["name"] in names
     assert ct.RESUME_DELEGATION_TOOL["function"]["name"] in names
+    assert ct.CREATE_AGENT_TOOL["function"]["name"] in names
+    assert ct.UPDATE_PERSONA_TOOL["function"]["name"] in names
 
 
 def test_get_control_tools_supervisor_has_delegation_tools():
@@ -63,6 +66,8 @@ def test_get_control_tools_expert():
     # 专家无委托，只有基础
     names = [t["function"]["name"] for t in tools]
     assert ct.DELEGATE_TASK_TOOL["function"]["name"] not in names
+    assert ct.CREATE_AGENT_TOOL["function"]["name"] not in names
+    assert ct.UPDATE_PERSONA_TOOL["function"]["name"] not in names
 
 
 def test_delegate_task_requires_wait_seconds():

@@ -124,6 +124,7 @@ export const endpoints = {
   latestVersion: (signal) => request('GET', '/system/latest-version', undefined, signal),
   doctor: (signal) => request('GET', '/system/doctor', undefined, signal),
   licenses: (signal) => request('GET', '/system/licenses', undefined, signal),
+  legal: (signal) => request('GET', '/system/legal', undefined, signal),
   dashboard: (signal) => request('GET', '/management/dashboard', undefined, signal),
   modules: (signal) => request('GET', '/management/modules', undefined, signal),
   refreshModule: (n, signal) => request('POST', '/management/modules/' + encodeURIComponent(n) + '/refresh', undefined, signal),
@@ -150,6 +151,7 @@ export const endpoints = {
   installComponent: (component) => request('POST', '/management/install-component', { component }),
   installAllComponents: () => request('POST', '/management/install-all-components'),
   visionModels: (signal) => request('GET', '/management/vision-models', undefined, signal),
+  pickFolder: (initialDir = '', prompt = '', signal) => request('POST', '/management/pick-folder', { initial_dir: initialDir, prompt }, signal),
   clearMemory: (signal) => request('POST', '/management/memory/clear', undefined, signal),
 
   causalGraph: (t, signal) => request('GET', '/management/causal-graph' + (t ? '?time_window=' + encodeURIComponent(t) : ''), undefined, signal),
@@ -186,7 +188,7 @@ export const endpoints = {
   updateSessionTitle: (id, title, signal) => request('PUT', '/stream/session/' + encodeURIComponent(id) + '/title', { title }, signal),
   deleteMessage: (sid, mid, signal) => request('DELETE', '/stream/sessions/' + encodeURIComponent(sid) + '/messages/' + encodeURIComponent(mid), undefined, signal),
   updateMessage: (sid, mid, content, signal) => request('PUT', '/stream/sessions/' + encodeURIComponent(sid) + '/messages/' + encodeURIComponent(mid), { content }, signal),
-  sessionMessages: (id, limit, signal) => request('GET', '/stream/sessions/' + encodeURIComponent(id) + '/messages?limit=' + (limit || 100), undefined, signal),
+  sessionMessages: (id, limit, beforeId, signal) => request('GET', '/stream/sessions/' + encodeURIComponent(id) + '/messages?limit=' + (limit || 100) + (beforeId ? '&before_id=' + encodeURIComponent(beforeId) : ''), undefined, signal),
   // 会话事件日志（Phase 1）：与 WS 帧同构，用于刷新/重开会话时重建过程视图
   sessionEvents: (id, afterSeq, limit, signal) => request('GET', '/stream/sessions/' + encodeURIComponent(id) + '/events?after_seq=' + (afterSeq || 0) + '&limit=' + (limit || 500), undefined, signal),
   // 会话投影（Phase 4）：{key, value, seq} 整值快照，刷新/切换会话时一次读回

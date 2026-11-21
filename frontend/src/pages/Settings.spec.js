@@ -42,6 +42,7 @@ function mockApi(cfg = {}) {
     { match: '/api/management/vision-models', data: cfg.visionModels || { success: true, data: { models: ['mlx'], dir: '/tmp/models' } } },
     { match: '/api/management/install-voice-deps', data: { success: true, data: { message: '已安装' } } },
     { match: '/api/management/open-folder', data: (u, init) => { writes.push({ url: String(u), method: init?.method, body: JSON.parse(init.body) }); return { success: true } } },
+    { match: '/api/management/pick-folder', data: cfg.pickFolder || { success: true, data: { path: '/tmp/picked_ws', cancelled: false } } },
     // ── 第三方许可（默认走 /api/ 冗余 → content 为空 → licensesMissing 兑底）──
     { match: '/api/system/licenses', data: (u, init) => (cfg.licenses !== undefined ? cfg.licenses : { success: true, data: {} }) },
     { match: '/api/health', data: { success: true, data: { version: __APP_VERSION__ } } },
@@ -719,12 +720,13 @@ describe('Settings.vue', () => {
     await w.findAll('button').find((b) => b.text().trim() === 'API').trigger('click')
     expect(w.vm.visionBackend).toBe('api')
     // 填视觉 API 字段（txtCfg setter → PUT）
-    await w.find('input[placeholder="https://api.openai.com/v1/chat/completions"]').setValue('https://vision')
+    const visionGroup = w.findAll('.settings-group').find((g) => g.text().includes('视觉模型'))
+    await visionGroup.find('input[placeholder="https://api.openai.com/v1/chat/completions"]').setValue('https://vision')
     expect(w.vm.visionApiUrl).toBe('https://vision')
     expect(writes.some((x) => x.url.includes('VISION_API_URL'))).toBe(true)
-    await w.find('input[placeholder="sk-..."]').setValue('sk-v')
+    await visionGroup.find('input[placeholder="sk-..."]').setValue('sk-v')
     expect(w.vm.visionApiKey).toBe('sk-v')
-    await w.find('input[placeholder="openai"]').setValue('openai')
+    await visionGroup.find('input[placeholder="openai"]').setValue('openai')
     expect(w.vm.visionApiFormat).toBe('openai')
     // 切回本地（视觉后端，title 定位避免与语音本地按钮重名）→ 加载本地模型列表
     await w.findAll('button').find((b) => b.attributes('title') === '本地模型（自动检测）').trigger('click')
@@ -832,4 +834,52 @@ describe('Settings.vue', () => {
     expect(w.find('.settings-row-label').text()).toContain('Interface Language')
     w.unmount()
   })
+
+  it('对话页 → 工作区设置：支持选择文件夹与设为不限制', async () => {
+    mockApi({ pickFolder: { success: true, data: { path: '/tmp/ws_demo', cancelled: false } } })
+    const w = await mountSettings()
+    const pickBtn = w.findAll('button').find((b) => b.text().trim() === '选择文件夹')
+    expect(pickBtn).toBeTruthy()
+    await pickBtn.trigger('click')
+    await new Promise((r) => setTimeout(r, 30))
+    const wsPut = writes.find((x) => x.url.includes('/config/WORKSPACE_DIR'))
+    expect(wsPut).toBeTruthy()
+    expect(wsPut.body).toEqual({ value: '/tmp/ws_demo' })
+
+    const clearBtn = w.findAll('button').find((b) => b.text().trim() === '不限制')
+    await clearBtn.trigger('click')
+    await new Promise((r) => setTimeout(r, 30))
+    const wsClear = writes.filter((x) => x.url.includes('/config/WORKSPACE_DIR')).pop()
+    expect(wsClear.body).toEqual({ value: '' })
+    w.unmount()
+  })
+})
+
+
+it('感知 tab：心理活动专用模型配置独立保存', async () => {
+  mockApi({
+    config: {
+      MENTAL_ACTIVITY_ENABLED: true,
+      MENTAL_MODEL_API_URL: 'https://old/v1',
+      MENTAL_MODEL_NAME: 'old-model',
+      MENTAL_MODEL_MAX_TOKENS: 1500,
+      MENTAL_MODEL_TEMPERATURE: 0.7,
+    },
+  })
+  const w = await mountSettings()
+  await w.findAll('.settings-tab').find((t) => t.text() === '感知').trigger('click')
+  await new Promise((r) => setTimeout(r, 30))
+
+  w.vm.mentalModelForm.API_URL = 'https://openrouter.ai/api/v1'
+  w.vm.mentalModelForm.NAME = 'dots/mental-test'
+  w.vm.mentalModelForm.MAX_TOKENS = '2048'
+  await w.vm.saveMentalModelForm()
+  await new Promise((r) => setTimeout(r, 30))
+
+  const keyWrites = writes.filter((x) => x.method === 'PUT' && x.url.includes('/api/config/MENTAL_MODEL_'))
+  expect(keyWrites.map((x) => decodeURIComponent(x.url.split('/api/config/')[1]))).toEqual(
+    expect.arrayContaining(['MENTAL_MODEL_API_URL', 'MENTAL_MODEL_NAME', 'MENTAL_MODEL_MAX_TOKENS'])
+  )
+  expect(w.vm.mentalModelForm.NAME).toBe('dots/mental-test')
+  vi.restoreAllMocks()
 })

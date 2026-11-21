@@ -20,7 +20,7 @@ Cortex Agent 是一套可编排的多模型 Agent 工具，而不是一个简单
 | **多端交互** | Web / Qt 桌面 / 桌宠 / TUI | Vue 3 Web UI、PyQt6 桌面客户端、Live2D 桌宠、Textual 终端 |
 | **安全 fail-closed** | 分级审批 + 全链路审计 | 工具调用分级门控（LOW/HIGH/CRITICAL），权限/拦截异常一律拒绝（不静默放行） |
 | **工具系统** | 85 内置 + MCP + 运行时自建 | 文件/搜索/感知/代码执行/UI 检测；MCP 服务器扩展；模型运行时自建工具 |
-| **工程保障** | **6700+ 测试 · 99% 覆盖率 · mypy 0 errors** | 内存泄漏检测默认开启 + 看门狗；MCP 独立热插拔 + 自动重连；依赖注入端口；CI 五道门禁 |
+| **工程保障** | **6700+ 测试 · CI 覆盖率（历史约 93%）· mypy 0 errors** | 内存泄漏检测默认开启 + 看门狗；MCP 独立热插拔 + 自动重连；依赖注入端口；CI 五道门禁 |
 
 ---
 
@@ -164,11 +164,11 @@ Textual 交互终端，`cortex` 启动，支持多模态文件与流式回复。
 
 ### 记忆系统
 
-会话结束时 LLM 将对话提炼为结构化事件，存入 SQLite+FAISS 供向量检索，并构建因果图谱支持多跳推理。
+按阈值触发（主对话按 owner 累计消息数、桌宠按对话轮次）时 LLM 将对话提炼为结构化事件，存入 SQLite+FAISS 供向量检索，并构建因果图谱支持多跳推理。
 
 | 组件 | 作用 |
 |------|------|
-| **EventReducer** | 会话提炼为 MemoryEvent（fact/thought/lesson/keywords） |
+| **EventReducer** | 对话片段提炼为 MemoryEvent（fact/thought/lesson/keywords，阈值触发） |
 | **EventStore** | SQLite + FAISS 存储与向量检索 |
 | **EventRetrieval** | 混合检索（语义×0.35 + 重要性 + 时效 + 使用/提及频率） |
 | **CausalGraph / CausalTree** | 事件因果图 + 因果树深度回忆 |
@@ -260,7 +260,7 @@ ai_backend/
 
 ## 测试与工程质量
 
-**全量 6700+ 项测试通过，代码覆盖率 99%**（unit / integration 分层，20+ 核心文件 100%）。
+**全量 6700+ 项测试通过，覆盖率以 CI coverage job 为准**（unit / integration 分层；历史实测约 93%，见 `docs/bugfixes/08-testing-ci.md` §113）。
 
 ```bash
 # 后端全量（推荐）
@@ -284,7 +284,7 @@ cd frontend && npm test
 | 门禁 | 内容 |
 |---|---|
 | **单元测试** | `pytest tests/unit`（6700+ 用例，随机挂起已根治） |
-| **覆盖率门禁** | `--cov-fail-under=70`（实际 99%） |
+| **覆盖率门禁** | `--cov-fail-under=70`（历史实测约 93%，待本轮改动全量重跑确认） |
 | **类型检查** | `mypy` 0 errors（配置见 `pyproject.toml [tool.mypy]`） |
 | **泄漏检测** | 默认开启：muppy 字节采样趋势判定 + pympler 类型 diff（含 bytes/numpy 原始内存） |
 | **内存看门狗** | 超 `CORTEX_TEST_MEM_LIMIT_MB`（显式设置才启用）自动终止，防拖垮本机/CI |
@@ -293,7 +293,7 @@ cd frontend && npm test
 
 | 层 | 纳入覆盖 | 说明 |
 |---|---|---|
-| 后端 | `modules/infra/utils/config/api/cortex` | 覆盖率 99%、mypy、泄漏检测、模块覆盖清单 |
+| 后端 | `modules/infra/utils/config/api` | 覆盖率以 CI coverage job 为准（cortex 启动器未纳入 coverage source）、mypy、泄漏检测、模块覆盖清单 |
 | **前端代理层** | `frontend/server.py` / `pet_widget.py` | 已纳入模块覆盖清单 + 测试（`test_frontend_server.py`） |
 | 前端 JS | `frontend/src`（vitest） | 组件/API 测试 |
 | Qt GUI 启动器 | `frontend/main.py` / `pet_launch.py` | 豁免（CI 无显示环境） |
@@ -383,7 +383,9 @@ PyInstaller 产出**单个启动文件**（`pyinstaller pyinstaller.spec --clean
 
 ---
 
-## 协议
+## 法律声明与协议
+
+**重要声明**：本软件（Cortex / CortexAgent）仅为运行于用户本地设备上的客户端辅助工具，**不提供任何人工智能模型推理、云端算力或生成式 AI 内容服务**。所有模型调用均由用户自行配置第三方 API 密钥或接入本地部署模型完成，相关内容及合规责任由用户及所接入的模型服务提供方自行承担。完整条款见 [LEGAL_NOTICE.md](LEGAL_NOTICE.md)（应用内入口：设置 → 关于 → 法律声明与免责条款）。
 
 [Apache License 2.0](LICENSE)
 

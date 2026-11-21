@@ -45,6 +45,7 @@ Cortex 提供四种交互方式与两条对话引擎：
 | 跨端契约 | `tests/unit/test_frontend_api_contract.py` | 前端源码里的请求路径必须能在 `api.main.app.routes` 找到（方法+路径，含 `/api` 代理前缀），防止 `fetch` mock 把 404 变成 `{}`；抽不出路径的调用必须**失败**，不能静默跳过 |
 | 真机集成 | `tests/integration/` + `@pytest.mark.external` | 依赖真麦克风/系统语音/显示/本机模型的能力，用 `external` 标记（默认不跑，手动 `-m external`），需要真 torch 时放子进程（conftest 会话级 `torch=None`）；一旦选中，缺后端/缺模型必须**失败**，不用 skip |
 | UI 状态不变量 | `frontend/src/**/*.spec.js` | 断言「当前编辑对象/脏标记/删除目标」等状态，而不只是「点了按钮调了哪个 API」 |
+| 逻辑链静态门禁 | `logiclink/tests/` | 裸 `pytest` 经 `pythonpath=logiclink/src` 自动收集；CI 另有独立 `mypy logiclink/src` 与 `logiclink . --strict` 门禁 |
 
 ---
 
@@ -431,7 +432,7 @@ ModelPermissions:
 | Supervisor | 管理工具 | delegate_task、continue_thinking 等 |
 | Expert | 角色限定 | 由身份模板定义，HIGH/CRITICAL 风险工具自动屏蔽 |
 
-控制工具（continue_thinking、delegate_task、create_supervisor、respond_to_user）不在 ToolRegistry 中注册，由 ModelRunner 在 `_generate_with_tools()` 中动态注入。
+控制工具（continue_thinking、delegate_task、create_agent、update_persona、respond_to_user）不在 ToolRegistry 中注册，由 ModelRunner 在 `_generate_with_tools()` 中动态注入。create_agent 与 update_persona 会写入 personas.yaml 持久化，并按 tier 做权限校验：总指挥可管理三类角色，主管只创建/修改专家，专家不可调用。
 
 ---
 
@@ -524,7 +525,7 @@ EventRetrieval              CausalGraph (因果图)
 
 | 阶段 | 实现位置 | 说明 |
 |------|---------|------|
-| 写入 | `api_stream.py` `_post_task_extraction` → `EventReducer.reduce()` | 会话结束后 30s |
+| 写入 | `threshold_extract.py` `check_and_extract` → `EventReducer.reduce()` | 按 owner 消息数达阈值（主对话）/ 对话轮次达阈值（桌宠） |
 | 浅层读取 | `ContinuousThinker._build_prompt()` → `EventRetrieval.retrieve()` | 每轮思考 |
 | 深度读取 | `ContinuousThinker._build_prompt()` → `DepthRecallScheduler.deep_recall()` | 触发式 |
 | 工具调用 | `deep_recall` probe tool | 模型主动调用 |

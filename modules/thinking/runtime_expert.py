@@ -199,6 +199,8 @@ class RuntimeExpert(ABC):
                 metadata={
                     "blackboard_section": "expert_findings",
                     "visibility": "agents_only",
+                    # 真实人设名随最终回复广播，切人设后历史气泡仍保持发言当时的身份
+                    "identity_name": getattr(self.identity, "name", "") or getattr(self.identity, "role", ""),
                 },
             )
             return entry.entry_id if entry else None

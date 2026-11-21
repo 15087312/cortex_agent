@@ -1388,6 +1388,10 @@ class WorkflowThinker:
                     model_id=self._model_id,
                     tier=self._tier,
                     content=content,
+                    metadata={
+                        "identity_name": getattr(getattr(self, "identity", None), "name", "")
+                        or getattr(getattr(self, "identity", None), "role", ""),
+                    },
                 )
             except Exception as e:
                 self.logger.debug(f"[Blackboard] 最终回复写入失败 (非致命): {e}")

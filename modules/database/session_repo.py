@@ -13,7 +13,9 @@ from sqlalchemy import desc, and_, or_
 import threading
 
 from modules.database.connection import get_db_manager
-from modules.database.chat_models import ChatSession, ChatMessage
+from modules.database.chat_models import (
+    ChatSession, ChatMessage, SessionContextSummary, MemoryExtractState,
+)
 from utils.logger import setup_logger
 
 logger = setup_logger("session_repo")
@@ -38,6 +40,126 @@ class SessionRepository:
 
     def _session(self):
         return self._db.get_session()
+
+    @staticmethod
+    def _message_dict(r: ChatMessage) -> Dict[str, Any]:
+        """消息行 → 前端/上下文通用字典（统一分页与增量读取的字段口径）"""
+        import json as _json
+        return {
+            "id": r.id,
+            "role": r.role,
+            "content": r.content,
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+            "round_num": r.round_num,
+            "tier": r.tier,
+            "metadata": _json.loads(r.metadata_json or "{}") if r.metadata_json else {},
+        }
+
+    # ── 记忆提炼计数（按 owner_id 累计消息数，达阈值才总结） ──
+
+    def get_messages_after_id(self, session_id: str, after_id: str,
+                              limit: int = 0) -> List[Dict[str, Any]]:
+        """读取某会话中 id 严格晚于 after_id 的消息（正序），用于按水位线取新增消息。
+
+        created_at 为 naive UTC、同微秒可能多行，故用 (created_at, id) 二级键比较。
+        """
+        with self._session() as s:
+            q = s.query(ChatMessage).filter_by(session_id=session_id)
+            if after_id:
+                anchor = s.query(ChatMessage).filter_by(id=after_id).first()
+                if anchor:
+                    q = q.filter(or_(
+                        ChatMessage.created_at > anchor.created_at,
+                        and_(
+                            ChatMessage.created_at == anchor.created_at,
+                            ChatMessage.id > anchor.id,
+                        ),
+                    ))
+            rows = q.order_by(ChatMessage.created_at, ChatMessage.id).all()
+            if limit > 0:
+                rows = rows[-limit:]
+            return [self._message_dict(r) for r in rows]
+
+    def get_mem_messages_for_owner(self, owner_id: str, after_message_id: str = "",
+                                   limit: int = 1000) -> List[Dict[str, Any]]:
+        """跨会话读取某 owner 的新增消息（按 metadata.identity_name 归属）。
+
+        用于"按 owner 累计到阈值"的全局计数与总结。identity_name 存在
+        chat_messages.metadata_json 里（落库时写入），故需要逐行解析 metadata。
+        水位线用 (created_at, id) 定位锚点行，再取其后的行——不用 id 字典序（随机 hex 不可靠）。
+        """
+        import json as _json
+        with self._session() as s:
+            rows = s.query(ChatMessage).order_by(
+                ChatMessage.created_at, ChatMessage.id
+            ).all()
+            # 定位水位线锚点在有序列表中的位置（用 rowid 顺序，避免随机 hex id 字典序比较）
+            start = 0
+            if after_message_id:
+                for i, r in enumerate(rows):
+                    if r.id == after_message_id:
+                        start = i + 1
+                        break
+            out = []
+            for r in rows[start:]:
+                try:
+                    meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
+                except Exception:
+                    meta = {}
+                ident = str(meta.get("identity_name") or "")
+                if ident != owner_id:
+                    continue
+                out.append(self._message_dict(r))  # 在 session 内读取所有字段，避免 detached
+            return out[-limit:] if limit > 0 else out
+
+    def get_memory_extract_state(self, owner_id: str) -> Dict[str, Any]:
+        """读取 owner 的提炼计数状态（不存在返回默认）。"""
+        with self._session() as s:
+            row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
+            if not row:
+                return {"owner_id": owner_id, "pending_count": 0,
+                        "last_message_id": "", "last_counted_id": "", "last_extract_time": None}
+            return {
+                "owner_id": row.owner_id,
+                "pending_count": int(row.pending_count or 0),
+                "last_message_id": row.last_message_id or "",
+                "last_counted_id": row.last_counted_id or "",
+                "last_extract_time": row.last_extract_time,
+            }
+
+    def bump_memory_extract_count(self, owner_id: str, count: int,
+                                  counted_message_id: str = "") -> int:
+        """增加 owner 的待总结消息数。
+
+        counted_message_id 用于去重（同一消息重复触发不重复计数）；总结水位线
+        last_message_id 由 reset_memory_extract_count 在总结后推进。
+        """
+        with self._session() as s:
+            row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
+            if not row:
+                row = MemoryExtractState(owner_id=owner_id, pending_count=0)
+                s.add(row)
+            # 同一消息 id 重复调用不重复计数
+            if counted_message_id and counted_message_id == (row.last_counted_id or ""):
+                return int(row.pending_count or 0)
+            row.pending_count = int(row.pending_count or 0) + count
+            if counted_message_id:
+                row.last_counted_id = counted_message_id
+            row.updated_at = _utcnow()
+            s.flush()
+            return int(row.pending_count or 0)
+
+    def reset_memory_extract_count(self, owner_id: str, last_message_id: str = "") -> None:
+        """总结完成后清零计数（可同时推进水位线）。"""
+        with self._session() as s:
+            row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
+            if not row:
+                return
+            row.pending_count = 0
+            if last_message_id:
+                row.last_message_id = last_message_id
+            row.last_extract_time = _utcnow()
+            row.updated_at = _utcnow()
 
     # ── 会话 ──
 
@@ -249,6 +371,9 @@ class SessionRepository:
                     synchronize_session=False
                 )
             s.delete(msg)
+            # 对话内容被删除 → 滚动摘要失效（thought/process/mental 不影响模型上下文）
+            if (msg.role or "").lower() not in ("thought", "process", "mental"):
+                self._clear_context_summary_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
                 session_row.message_count = max(
@@ -261,6 +386,7 @@ class SessionRepository:
         """清空会话全部消息（保留会话本身），返回删除条数"""
         with self._session() as s:
             count = s.query(ChatMessage).filter_by(session_id=session_id).delete()
+            self._clear_context_summary_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
                 session_row.message_count = 0
@@ -278,32 +404,198 @@ class SessionRepository:
             if not msg:
                 return False
             msg.content = content[:50000]
+            # 对话内容被编辑 → 已有摘要可能包含旧文本，必须失效重建
+            if (msg.role or "").lower() not in ("thought", "process", "mental"):
+                self._clear_context_summary_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
                 session_row.last_active = _utcnow()
             return True
 
-    def get_messages(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
-        """获取会话【最近】N 条消息（按时间正序返回）
+    def get_messages(self, session_id: str, limit: int = 100,
+                     before_id: str = None) -> List[Dict[str, Any]]:
+        """获取会话消息（按时间正序返回）
 
-        注意：必须先按时间倒序取最近 limit 条再反转，否则拿到的是最旧的 N 条，
-        会话超过 limit 条后前端将看不到最新对话。
+        无 before_id：返回【最近】limit 条（首屏，必须倒序取再反转，
+        否则拿到最旧的 N 条，长会话会看不到最新对话）。
+        带 before_id：返回严格早于该条消息的一页（前端上滑分页加载更早历史）。
+
+        排序用 (created_at, id) 二级键，保证同一微秒内写入的多行也有确定顺序，
+        分页边界不会因排序不稳定而重复/漏条。
         """
-        import json as _json
+        try:
+            # 不能按前端分页的 500 上限截断：上下文历史读取需要 MAX_HISTORY_SCAN(2000)
+            limit = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            limit = 100
         with self._session() as s:
-            rows = s.query(ChatMessage).filter_by(
-                session_id=session_id
-            ).order_by(desc(ChatMessage.created_at)).limit(limit).all()
+            q = s.query(ChatMessage).filter_by(session_id=session_id)
+            if before_id:
+                anchor = s.query(ChatMessage).filter_by(
+                    session_id=session_id, id=before_id
+                ).first()
+                if not anchor:
+                    # 锚点被删（或非法）→ 当作没有更早消息，避免前端无限重试
+                    return []
+                q = q.filter(or_(
+                    ChatMessage.created_at < anchor.created_at,
+                    and_(
+                        ChatMessage.created_at == anchor.created_at,
+                        ChatMessage.id < anchor.id,
+                    ),
+                ))
+            rows = q.order_by(
+                desc(ChatMessage.created_at), desc(ChatMessage.id)
+            ).limit(limit).all()
             rows.reverse()  # 正序
-            return [{
-                "id": r.id,
-                "role": r.role,
-                "content": r.content,
-                "created_at": r.created_at.isoformat() if r.created_at else "",
-                "round_num": r.round_num,
-                "tier": r.tier,
-                "metadata": _json.loads(r.metadata_json or "{}") if r.metadata_json else {},
-            } for r in rows]
+            return [self._message_dict(r) for r in rows]
+
+    def get_messages_after(self, session_id: str,
+                           after_created_at=None,
+                           after_id: str = "",
+                           limit: int = 0) -> List[Dict[str, Any]]:
+        """读取严格晚于水位线的消息（按时间正序）。
+
+        用于滚动摘要复用：已浓缩进 summary 的历史不再重复读取，只取水位线之后
+        的新消息。水位线用 (created_at, id) 二级键，和前端分页排序口径一致。
+
+        limit=0 表示不截断：摘要水位线之后必须整段读入，否则“只取最新一页”
+        会在水位线与最新页之间留下未总结的空洞，随后推进水位线会永久丢历史。
+        """
+        try:
+            limit = max(0, min(int(limit), 100000))
+        except (TypeError, ValueError):
+            limit = 0
+        if not session_id:
+            return []
+        with self._session() as s:
+            q = s.query(ChatMessage).filter_by(session_id=session_id)
+            if after_created_at:
+                anchor_dt = after_created_at
+                if isinstance(anchor_dt, str):
+                    try:
+                        anchor_dt = datetime.fromisoformat(anchor_dt)
+                    except (TypeError, ValueError):
+                        anchor_dt = None
+                if anchor_dt is not None:
+                    cond = ChatMessage.created_at > anchor_dt
+                    if after_id:
+                        cond = or_(
+                            cond,
+                            and_(
+                                ChatMessage.created_at == anchor_dt,
+                                ChatMessage.id > after_id,
+                            ),
+                        )
+                    q = q.filter(cond)
+            elif after_id:
+                anchor = s.query(ChatMessage).filter_by(
+                    session_id=session_id, id=after_id
+                ).first()
+                if not anchor:
+                    return []
+                q = q.filter(or_(
+                    ChatMessage.created_at > anchor.created_at,
+                    and_(
+                        ChatMessage.created_at == anchor.created_at,
+                        ChatMessage.id > after_id,
+                    ),
+                ))
+            q = q.order_by(
+                ChatMessage.created_at.asc(), ChatMessage.id.asc()
+            )
+            if limit > 0:
+                q = q.limit(limit)
+            rows = q.all()
+            return [self._message_dict(r) for r in rows]
+
+    # ── 上下文滚动摘要（跨轮复用） ──
+
+    def get_context_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """读取会话的上下文滚动摘要与水位线；不存在返回 None。"""
+        if not session_id:
+            return None
+        try:
+            with self._session() as s:
+                row = s.query(SessionContextSummary).filter_by(
+                    session_id=session_id
+                ).first()
+                if not row:
+                    return None
+                return {
+                    "session_id": row.session_id,
+                    "summary": row.summary or "",
+                    "summarized_until_id": row.summarized_until_id or "",
+                    "summarized_until_created_at": (
+                        row.summarized_until_created_at.isoformat()
+                        if row.summarized_until_created_at else ""
+                    ),
+                    "mode": row.mode or "",
+                    "context_window": row.context_window or 0,
+                    "compress_ratio": row.compress_ratio or "",
+                    "model_id": row.model_id or "",
+                    "updated_at": row.updated_at.isoformat() if row.updated_at else "",
+                }
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 读取上下文摘要失败 (非致命): {e}")
+            return None
+
+    def save_context_summary(self, session_id: str, summary: str,
+                             summarized_until_id: str = "",
+                             summarized_until_created_at=None,
+                             mode: str = "", context_window: int = 0,
+                             compress_ratio: str = "", model_id: str = "") -> bool:
+        """保存/更新会话滚动摘要（按 session_id 唯一，upsert）。"""
+        if not session_id or not (summary or "").strip():
+            return False
+        try:
+            anchor_dt = summarized_until_created_at
+            if isinstance(anchor_dt, str):
+                try:
+                    anchor_dt = datetime.fromisoformat(anchor_dt) if anchor_dt else None
+                except (TypeError, ValueError):
+                    anchor_dt = None
+            with self._session() as s:
+                row = s.query(SessionContextSummary).filter_by(
+                    session_id=session_id
+                ).first()
+                if row is None:
+                    row = SessionContextSummary(session_id=session_id)
+                    s.add(row)
+                row.summary = summary.strip()
+                row.summarized_until_id = summarized_until_id or ""
+                row.summarized_until_created_at = anchor_dt
+                row.mode = mode or ""
+                row.context_window = int(context_window or 0)
+                row.compress_ratio = str(compress_ratio or "")
+                row.model_id = model_id or ""
+                row.updated_at = _utcnow()
+                return True
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 保存上下文摘要失败 (非致命): {e}")
+            return False
+
+    def clear_context_summary(self, session_id: str) -> int:
+        """清除会话滚动摘要（消息被编辑/删除/清空时失效）。"""
+        if not session_id:
+            return 0
+        try:
+            with self._session() as s:
+                return s.query(SessionContextSummary).filter_by(
+                    session_id=session_id
+                ).delete(synchronize_session=False)
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 清除上下文摘要失败 (非致命): {e}")
+            return 0
+
+    def _clear_context_summary_in_session(self, s, session_id: str) -> None:
+        """在已打开的事务里清除摘要（供 update/delete 复用）。"""
+        try:
+            s.query(SessionContextSummary).filter_by(
+                session_id=session_id
+            ).delete(synchronize_session=False)
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 清除上下文摘要失败 (非致命): {e}")
 
     def get_recent_messages(self, session_id: str, limit: int = 20) -> List[Dict[str, Any]]:
         """获取最近 N 条消息（用于重连时恢复上下文）"""
@@ -343,6 +635,7 @@ class SessionRepository:
         """删除会话及其所有消息"""
         with self._session() as s:
             msg_count = s.query(ChatMessage).filter_by(session_id=session_id).delete()
+            self._clear_context_summary_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
                 s.delete(session_row)
@@ -374,6 +667,7 @@ class SessionRepository:
                 is_voice = row.session_id.startswith("voice_")
                 if not is_voice and row.last_active and row.last_active > cutoff:
                     continue  # 最近还在活跃，可能正被使用
+                self._clear_context_summary_in_session(s, row.session_id)
                 s.delete(row)
                 deleted += 1
             if deleted:
@@ -396,6 +690,8 @@ class SessionRepository:
                     round_num=msg.round_num,
                     tier=msg.tier,
                 ))
+            # 目标会话的旧摘要不适用于新复制的历史
+            self._clear_context_summary_in_session(s, target_id)
             # 更新目标会话的消息计数
             target_session = s.query(ChatSession).filter_by(session_id=target_id).first()
             if target_session:

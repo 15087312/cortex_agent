@@ -127,8 +127,6 @@ async def test_process_none_lists(monkeypatch):
     })
     orch._output_reviewer = MagicMock()
     orch._output_reviewer.review = AsyncMock(return_value="r")
-    orch._conscience_feedback = AsyncMock()
-    orch._maybe_evolve_values = AsyncMock()
     result = await orch.process("hi", context=None, short_term_memory=None)
     assert result["response"] == "r"
 
@@ -147,8 +145,6 @@ async def test_process_with_lists(monkeypatch):
     })
     orch._output_reviewer = MagicMock()
     orch._output_reviewer.review = AsyncMock(return_value="r")
-    orch._conscience_feedback = AsyncMock()
-    orch._maybe_evolve_values = AsyncMock()
     result = await orch.process("hi", context=[{"role": "user", "content": "c"}], short_term_memory=["m"])
     assert result["response"] == "r"
     orch._execute_multi_model_thinking.assert_awaited_once()
@@ -407,14 +403,6 @@ async def test_review_output_security_block_none():
     bb.get_security_block = MagicMock(return_value=None)
     assert await orch._review_output("raw", "user", None, bb) == "clean"
 
-
-# ── _maybe_evolve_values 异常 ───────────────────────────────────────────
-
-async def test_maybe_evolve_values_exception(monkeypatch):
-    orch = _orch()
-    monkeypatch.setattr("modules.thinking.conscience.get_conscience",
-                        lambda: (_ for _ in ()).throw(RuntimeError("no conscience")))
-    await orch._maybe_evolve_values("删除生产库", "这是一段超过二十个字符的响应内容内容内容")  # 不抛异常
 
 
 async def test_execute_blackboard_inject_failure(monkeypatch):
@@ -727,24 +715,3 @@ async def test_execute_recover_final_response_after_loop(monkeypatch):
     assert out["response"] == "迟到的黑板回复"
 
 
-async def test_maybe_evolve_values_no_risk_long_response():
-    orch = _orch()
-    await orch._maybe_evolve_values("普通", "这是一段超过二十个字符的正常响应内容内容内容内容内容")  # 860 return
-
-
-async def test_maybe_evolve_values_full_path(monkeypatch):
-    """风险关键词命中 + 完整演化路径（855-871）"""
-    orch = _orch()
-    cons = MagicMock()
-    cons.review_and_evolve = AsyncMock()
-    monkeypatch.setattr("modules.thinking.conscience.get_conscience", lambda: cons)
-    client = MagicMock()
-    monkeypatch.setattr("infra.model.small_model_client.SmallModelClient", lambda **k: client)
-    cfg = sys.modules["config.settings"]
-    monkeypatch.setattr(cfg, "settings", types.SimpleNamespace(
-        SMALL_MODEL_API_KEY="k", LARGE_MODEL_API_KEY="lk",
-        SMALL_MODEL_API_URL="u", LARGE_MODEL_API_URL="lu",
-    ))
-    await orch._maybe_evolve_values("删除生产库", "这是一段超过二十个字符的响应内容内容内容")
-    cons.review_and_evolve.assert_awaited_once()
-    assert cons._model_client is client

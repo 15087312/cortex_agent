@@ -50,6 +50,28 @@ def _default_identities() -> Dict[str, dict]:
     return _load_from_yaml()
 
 
+_TEMPLATE_KEY_ALIASES: Dict[str, str] = {
+    "supervisor_code": "code_supervisor",
+    "supervisor_query": "query_supervisor",
+    "supervisor_creative": "creative_supervisor",
+    "supervisor_default": "query_supervisor",
+}
+
+
+def resolve_template_key(template_key: str) -> str:
+    """将别名模板键归一化为 roles.yaml 中的真实模板键。"""
+    key = (template_key or "").strip()
+    return _TEMPLATE_KEY_ALIASES.get(key, key or "query_supervisor")
+
+
+def register_dynamic_identity(identity_key: str, data: dict) -> None:
+    """将运行期动态创建的主管/角色写入身份表，使 delegate_task 可直接按角色名检索。"""
+    global _merged_identities
+    if _merged_identities is None:
+        _merged_identities = _load_from_yaml()
+    _merged_identities[identity_key] = dict(data)
+
+
 def _load_from_yaml() -> Dict[str, dict]:
     """从 config/prompts/roles.yaml 加载角色模板，并合并 personas.yaml 的自定义 agent"""
     try:
@@ -302,7 +324,9 @@ class ModelIdentity:
     @classmethod
     def from_template(cls, template_key: str, **overrides) -> "ModelIdentity":
         """从 YAML 模板创建身份，支持字段覆盖"""
-        template = get_identities().get(template_key)
+        resolved_key = resolve_template_key(template_key)
+        identities = get_identities()
+        template = identities.get(template_key) or identities.get(resolved_key)
         if not template:
             raise ValueError(f"未知身份模板: {template_key}")
 

@@ -3,6 +3,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from config.settings import settings
 
 import modules.thinking.core.model_runner as mr_mod
 from modules.thinking.core.model_runner import (
@@ -14,6 +15,15 @@ from modules.thinking.core.model_runner import (
     _runner_managers,
     _runner_managers_lock,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_context_window(monkeypatch):
+    """§27：不读用户真实 CONTEXT_* 配置，默认窗口固定为 128000。"""
+    monkeypatch.setattr(settings, "CONTEXT_WINDOW_SIZE", 128000)
+    for key in ("LARGE_MODEL_CONTEXT_LENGTH", "MEDIUM_MODEL_CONTEXT_LENGTH", "SMALL_MODEL_CONTEXT_LENGTH"):
+        if hasattr(settings, key):
+            monkeypatch.setattr(settings, key, 128000)
 
 
 def _runner(**kw):

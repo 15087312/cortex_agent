@@ -76,6 +76,7 @@ describe('Chat 页面', () => {
     expect(chat.traces[0]).toMatchObject({ status: 'ok', durationMs: 42, preview: 'print(1)' })
     await w.vm.$nextTick()
     await w.find('.chat-traces-header').trigger('click')
+    await w.find('.trace-toggle').trigger('click')
     expect(w.text()).toContain('read_file')
     expect(w.text()).toContain('42ms')
     expect(w.text()).toContain('print(1)')
@@ -101,6 +102,7 @@ describe('Chat 页面', () => {
     expect(chat.traces[0].view.card).toBe('terminal')
     await w.vm.$nextTick()
     await w.find('.chat-traces-header').trigger('click')
+    await w.find('.trace-toggle').trigger('click')
     expect(w.find('.tool-card-terminal').exists()).toBe(true)
     expect(w.text()).toContain('exit 0')
     expect(w.find('.tool-card-output').text()).toContain('3 passed')
@@ -204,6 +206,7 @@ describe('Chat 页面', () => {
     expect(chat.traces[0].afterKey).toBeTruthy()
     const inline = w.find('.chat-traces-inline')
     expect(inline.exists()).toBe(true)
+    await inline.find('.trace-toggle').trigger('click')
     expect(inline.find('.tool-card-terminal').exists()).toBe(true)
     // 已定位的不再重复进折叠面板
     expect(w.find('.chat-traces').exists()).toBe(false)
@@ -415,6 +418,40 @@ describe('Chat 页面', () => {
     const renderedAfter = w.findAll('.chat-messages > *').length
     expect(chat.messages.length).toBe(120)
     expect(renderedAfter).toBeGreaterThan(renderedBefore - 1 + 49) // 至少 +50 条进入渲染
+  })
+
+  it('本地已全部渲染时，继续上滑从服务端加载更早历史（不再止步于 100 条）', async () => {
+    const w = await mountChat()
+    const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    session.sessions = []
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      role: 'user', content: 'm' + i, id: 'id' + i, created_at: '2026-11-01T00:00:00Z',
+    }))
+    const older = Array.from({ length: 10 }, (_, i) => ({
+      role: 'user', content: 'old' + i, id: 'old' + i, created_at: '2026-10-01T00:00:00Z',
+    }))
+    vi.spyOn(endpoints, 'sessionMessages')
+      .mockResolvedValueOnce({ data: page })
+      .mockResolvedValueOnce({ data: older })
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    await chat.switchToSession('s1')
+    expect(chat.messages).toHaveLength(100)
+    expect(w.vm.canLoadOlder).toBe(true)
+
+    // 第一次：把本地已加载的 100 条渲染完（50 → 100）
+    await w.vm.loadMoreMessages()
+    expect(w.vm.hasMoreMessages).toBe(false)
+    expect(w.vm.canLoadOlder).toBe(true)   // 服务端还有更早页
+
+    // 第二次：本地到底 → 请求服务端更早一页并扩大渲染窗口
+    await w.vm.loadMoreMessages()
+    await flushPromises()
+    expect(chat.messages).toHaveLength(110)
+    expect(chat.messages[0].content).toBe('old0')
+    expect(w.vm.visibleMessages).toHaveLength(110)
+    expect(w.vm.canLoadOlder).toBe(false)  // 不足一页 → 到头
   })
 
   // ── 渲染测试：删除联动 / 分批渲染可见性 / 加载入口 ──

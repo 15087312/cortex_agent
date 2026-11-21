@@ -449,8 +449,10 @@ class ToolPermissionController:
         CONTINUE_THINKING_TOOL = _ct["continue_thinking"]
         QUERY_TOOL_DETAILS_TOOL = _ct["query_tool_details"]
         DELEGATE_TASK_TOOL = _ct["delegate_task"]
+        DELEGATE_PIPELINE_TOOL = _ct.get("delegate_pipeline")
         STOP_TASK_TOOL = _ct["stop_task"]
-        CREATE_SUPERVISOR_TOOL = _ct["create_supervisor"]
+        CREATE_AGENT_TOOL = _ct["create_agent"]
+        UPDATE_PERSONA_TOOL = _ct["update_persona"]
         RESPOND_TO_USER_TOOL = _ct["respond_to_user"]
         REQUEST_SKILL_TOOL = _ct["request_skill"]
         LIST_SKILLS_TOOL = _ct["list_skills"]
@@ -469,6 +471,8 @@ class ToolPermissionController:
 
         if delegation_available and tier in ("large", "supervisor"):
             tools.append(DELEGATE_TASK_TOOL)
+            if DELEGATE_PIPELINE_TOOL is not None:
+                tools.append(DELEGATE_PIPELINE_TOOL)
             tools.append(STOP_TASK_TOOL)
             tools.append(QUERY_DELEGATION_TOOL)
             tools.append(RESUME_DELEGATION_TOOL)
@@ -476,8 +480,11 @@ class ToolPermissionController:
             tools.append(INSPECT_DELEGATION_TOOL)
             # 读取黑板记忆/委托上下文（large/supervisor 有记忆与委托链，expert 不直接读）
             tools.append(READ_CONTEXT_TOOL)
-        if delegation_available and tier == "large":
-            tools.append(CREATE_SUPERVISOR_TOOL)
+        if delegation_available and tier in ("large", "supervisor"):
+            # 可见性只按 tier 粗粒度控制；create_agent 的 tier 限制与
+            # update_persona 的目标限制由 ModelRunner 在执行层二次校验（fail-closed）
+            tools.append(CREATE_AGENT_TOOL)
+            tools.append(UPDATE_PERSONA_TOOL)
         if tier == "large":
             tools.extend([
                 RESPOND_TO_USER_TOOL, REQUEST_SKILL_TOOL,

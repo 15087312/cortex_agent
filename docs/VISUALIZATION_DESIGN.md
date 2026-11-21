@@ -233,11 +233,18 @@ function apply(ev) {
 
 节点到组件的映射：
 
+> **Phase 1 有意的偏离**：本项目当前的 Think 渲染是 `DeepThinking.vue`（不是 DSH 的 `ThinkRow.vue`），
+> 且**默认展开**（`defaultOpen: true`），流式 `live=true` 时强制展开并显示呼吸点。
+> DSH 的“默认折叠”语义留待后续统一客户端架构时对齐；回归由 `DeepThinking.spec.js` 锁定当前行为。
+
 | kind | 组件 |
 |------|------|
 | assistant | `ChatMessage.vue`（正文 + 打字机 + meta 展开） |
 | think | `ThinkRow.vue`（默认折叠，流式显示最新一行） |
 | tool | `ToolCard.vue` → `TerminalCard / DiffCard / ReadCard / SearchCard / WebCard / GenericCard` |
+
+`read_image_file` 的结果本身是视觉模型给出的**文字描述**，因此复用 `ReadCard` 展示 description，
+不渲染图片缩略图；如以后需要缩略图，需先让工具结果携带安全的图片 URL/dataURL。
 | delegation | `DelegationRow.vue`（负责人 + 任务 + 状态，可展开子节点） |
 | approval / intent | `ApprovalCard.vue` / `IntentCard.vue`（接管输入区） |
 | error | `ErrorRow.vue` |

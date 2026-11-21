@@ -69,22 +69,17 @@ class _Ctx:
 
 # ── __init__ 记忆 session_id 异常 ───────────────────────────────────────
 
-def test_init_memory_set_session_exception(monkeypatch):
+def test_init_notebook_failure_keeps_real_construction(monkeypatch):
+    """TaskNotebook 构造失败不能打断真实 __init__；旧测试只调 mock 自己，空跑。"""
+    def boom(sid):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("modules.memory.utils.task_notebook.TaskNotebook", boom)
     memory = MagicMock()
-    memory.set_session_id = MagicMock(side_effect=RuntimeError("boom"))
-    fake_notebook = MagicMock()
-    monkeypatch.setattr("modules.memory.utils.task_notebook.TaskNotebook", lambda sid: fake_notebook)
-    # 用 __new__ 无法走 __init__，直接构造真实对象并注入 identity
-    t = ContinuousThinker.__new__(ContinuousThinker)
-    t.__dict__.update({
-        "memory": memory, "notebook": fake_notebook, "session_id": None,
-    })
-    # 手动跑 __init__ 中 memory 分支
-    t._session_id = "s1"
-    try:
-        memory.set_session_id(t._session_id)
-    except Exception:
-        pass
+    t = ContinuousThinker(session_id="s1", memory_manager=memory)
+    assert t._session_id == "s1"
+    assert t.memory is memory
+    assert t.notebook is None
 
 
 # ── record_delegation 对象带 success ────────────────────────────────────

@@ -98,6 +98,8 @@ def load_dialog_from_db(
     session_id: str,
     limit: Optional[int] = None,
     repo: Any = None,
+    after_created_at: Optional[str] = None,
+    after_id: str = "",
 ) -> List[Dict[str, Any]]:
     """从 DB 读取真实对话（唯一真源）
 
@@ -106,6 +108,9 @@ def load_dialog_from_db(
 
     repo 可注入（测试/隔离场景）；省略时取模块级 get_session_repo()。
     limit 省略时按设置页的上下文口径决定（见 history_read_limit）。
+
+    after_created_at / after_id：滚动摘要水位线。提供时只读取该消息之后的
+    新消息，已浓缩进摘要的历史不再重复读入（见 SessionContextSummary）。
     """
     if not session_id:
         return []
@@ -117,7 +122,16 @@ def load_dialog_from_db(
             repo = get_session_repo()
         if repo is None:
             return []
-        rows = repo.get_messages(session_id, limit=limit)
+        if after_created_at or after_id:
+            rows = repo.get_messages_after(
+                session_id,
+                after_created_at=after_created_at,
+                after_id=after_id,
+                # 0 = 不截断：水位线之后必须整段读入，避免摘要推进时跳过空洞
+                limit=0,
+            )
+        else:
+            rows = repo.get_messages(session_id, limit=limit)
     except Exception as e:
         logger.debug(f"[dialog_memory] 读取对话失败: {e}")
         return []
@@ -138,11 +152,20 @@ def load_dialog_from_db(
                 ts = _dt.fromisoformat(created).timestamp()
             except Exception:
                 ts = 0.0
+        # identity_name 随消息落库在 metadata 里（含多 agent 场景：总指挥/主管/专家各自的名字）。
+        # 带出来供构造 ChatMessage.name，让模型在结构化 messages 里就能区分发言者，
+        # 而不只靠 user prompt 里的 [sender] 文本前缀。
+        identity = ""
+        meta = m.get("metadata") or {}
+        if isinstance(meta, dict):
+            identity = str(meta.get("identity_name") or "")
         dialog.append({
             "role": role,
             "content": content,
             "timestamp": ts,
             "id": m.get("id", ""),
+            "created_at": created,
+            "identity_name": identity,
         })
     return dialog
 

@@ -38,6 +38,29 @@ def _main_event_loop():
     return _api_stream._main_event_loop
 
 
+def _resolve_persist_identity(role: str, explicit: str = "") -> str:
+    """消息落库时确定「发言当时」的身份名。
+
+    背景：身份名必须随消息落库，否则切人设后历史发言者会统一回退成默认名。
+    api_stream / chat_gateway 的主对话路径已显式传 identity_name；但经本模块
+    push_content / generate_and_push 落库的消息（定时任务、主动搭话等）此前
+    没带身份名，导致这类历史消息显示错人设。
+
+    - user / system 消息不带身份名（前端分别显示「我」/ 系统标签）
+    - 非 user 消息：优先用调用方显式传入的；否则取当前激活的人设名。
+      push_content 紧跟在 LLM 生成之后调用，此刻的激活人设即发言者。
+    """
+    if role in ("user", "system"):
+        return ""
+    if explicit:
+        return explicit
+    try:
+        return _api_stream._resolve_active_identity_name() or ""
+    except Exception as e:
+        logger.debug(f"[前端通道] 解析身份名失败: {e}")
+        return ""
+
+
 def _stream_sessions(cm=None) -> list:
     """SSE 订阅中的会话——与 WebSocket 并列的第二个前端出口。
 
@@ -129,12 +152,17 @@ def _run_async(coro):
     return asyncio.run(_run_task_wrapped())
 
 
-async def _persist_message(session_id: Optional[str], role: str, content: str) -> str:
+async def _persist_message(session_id: Optional[str], role: str, content: str,
+                           identity_name: str = "") -> str:
     """连续持久化：无条件写入会话历史（agent 内存会话或 chatonly DB），返回消息 id。
 
     消息始终落库/落会话——前端任意时刻断线，重连后都能从历史恢复看到。
+    identity_name 随消息落库：切人设后历史发言者保持发言当时的人设。
     """
     msg_id = ""
+    ident = _resolve_persist_identity(role, identity_name)
+    # 仅当身份名非空才传 kwarg：兼容旧的 _append_message 实现/测试桩，避免空串写进 metadata
+    append_kw = {"identity_name": ident} if ident else {}
     try:
         system = _get_thinking_system()
         if session_id in system.sessions:
@@ -147,17 +175,27 @@ async def _persist_message(session_id: Optional[str], role: str, content: str) -
             except RuntimeError:
                 current = None
             if current is not None and loop is not None and loop is current:
-                msg_id = await system._append_message(session_id, role, content)
+                msg_id = await system._append_message(session_id, role, content, **append_kw)
             elif loop and not loop.is_closed():
                 fut = asyncio.run_coroutine_threadsafe(
-                    system._append_message(session_id, role, content), loop)
+                    system._append_message(session_id, role, content, **append_kw), loop)
                 msg_id = fut.result(timeout=10)
             else:
-                msg_id = _run_async(system._append_message(session_id, role, content))
+                msg_id = _run_async(system._append_message(session_id, role, content, **append_kw))
         else:
             # chatonly 等非 agent 内存会话：直接落 DB（会话记忆由 DB 恢复，前端可追溯）
             from modules.database.session_repo import get_session_repo
-            msg_id = get_session_repo().save_message(session_id, role, content)  # type: ignore[arg-type]  # 广播(None)场景由外层 except 兜底
+            save_kw = {"metadata": {"identity_name": ident}} if ident else {}
+            repo = get_session_repo()
+            msg_id = repo.save_message(session_id, role, content, **save_kw)  # type: ignore[arg-type]  # 广播(None)场景由外层 except 兜底
+            # 记忆提炼计数：与 agent 路径共用阈值机制
+            if msg_id and ident and role not in ("system", "tool"):
+                try:
+                    from modules.memory.threshold_extract import record_message, check_and_extract
+                    if record_message(repo, ident, msg_id):
+                        asyncio.create_task(check_and_extract(session_id))
+                except Exception as e:
+                    logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
     except Exception as e:
         logger.error(f"消息持久化失败: {e}")
     return msg_id
@@ -174,15 +212,17 @@ async def push_content(
     data: Optional[Dict[str, Any]] = None,
     persist: bool = True,
     require_ack: bool = False,
+    identity_name: str = "",
 ) -> bool:
     """统一推送出口：连续持久化 + WS 推送 + 版本号 + 可选 ACK。
 
     始终先持久化（防中途退出丢消息），再实时推送到活跃 WS 连接。
     返回是否实时送达（False 表示前端当前离线但消息已持久化，重连后可恢复）。
+    identity_name：发言者身份名，随消息落库；留空则按当前激活人设解析。
     """
     msg_id = ""
     if persist:
-        msg_id = await _persist_message(session_id, role, content)
+        msg_id = await _persist_message(session_id, role, content, identity_name=identity_name)
 
     event_obj = _build_event(
         session_id=session_id,
@@ -224,6 +264,7 @@ async def generate_and_push(
     data: Optional[Dict[str, Any]] = None,
     persist: bool = True,
     handshake_session_id: Optional[str] = None,
+    identity_name: str = "",
 ) -> Optional[str]:
     """统一流程：握手确认 → LLM 生成 → 持久化 → 推送。
 
@@ -253,6 +294,7 @@ async def generate_and_push(
         role=role,
         data=data,
         persist=persist,
+        identity_name=identity_name,
     )
     return text
 

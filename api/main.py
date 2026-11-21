@@ -211,40 +211,74 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.debug(f"应用当前记忆库失败: {e}")
 
-        # 预加载 Embedding 模型（阻塞启动，加载失败则启动失败）
+        # 预加载 Embedding 模型与知识库增量摄取
+        # 默认后台异步预热（EMBEDDING_PRELOAD_BLOCKING=False），将冷启动从 ~15s 缩短至 ~2-3s；
+        # EmbeddingEngine._load_model() 内置双检锁，业务提前调用 embed() 时会安全串行等待。
         # @link:block App_Retrieve = Retrieve
         from modules.memory.embedding import get_embedding_engine
         eng = get_embedding_engine()
-        print("[DEBUG] 开始加载 Embedding 模型...", flush=True)
-        if not eng._load_model():
-            raise RuntimeError("Embedding 模型加载失败，无法启动（请检查网络或代理，模型自动下载需要访问 huggingface.co）")
-        print(f"[DEBUG] Embedding 模型加载完成，dim={eng.dim}", flush=True)
-        logger.info(f"✓ Embedding 模型已预加载 (dim={eng.dim})")
-        print("[DEBUG] 继续后续初始化...", flush=True)
 
-        # 知识库启动预热：Embedding 就绪后后台按哈希增量摄取 KNOWLEDGE_ROOTS，
-        # 保证模型第一次调用 knowledge_search 就有内容可引用；不阻塞启动。
-        # 无收尾：daemon 线程跑完 ingest_once 自己结束，不会挡住进程退出。
-        try:
-            from modules.knowledge.warmup import start_background_ingest
-            if start_background_ingest() is not None:
-                logger.info("✓ 知识库后台增量摄取已启动")
-        except Exception as e:
-            logger.warning(f"知识库后台增量摄取启动失败 (非致命): {e}")
-
-        # 预加载视觉模型（同步加载，先加载再启动，避免运行中首次调用才加载）
-        # auto/mlx/transformers/api 均为真实视觉后端；mock 为模拟，无需加载
-        # 上限 60s：模型加载过慢（或首次下载）时降级为按需加载，不拖垮整体启动
-        if settings.VISION_BACKEND and settings.VISION_BACKEND.lower() != "mock":
+        def _start_knowledge_warmup() -> None:
             try:
-                from infra.data_process.core.image_analyzer import ImageAnalyzer
-                analyzer = ImageAnalyzer(model_type="auto")
-                await asyncio.wait_for(analyzer.initialize(), timeout=60)
-                logger.info(f"✓ 视觉模型预加载完成 (type={analyzer.model_type})")
-            except asyncio.TimeoutError:
-                logger.warning("视觉模型预加载超时(60s)，降级为运行中按需加载")
+                from modules.knowledge.warmup import start_background_ingest
+                if start_background_ingest() is not None:
+                    logger.info("✓ 知识库后台增量摄取已启动")
             except Exception as e:
-                logger.warning(f"视觉模型预加载失败 (降级，运行中按需加载): {e}")
+                logger.warning(f"知识库后台增量摄取启动失败 (非致命): {e}")
+
+        if getattr(settings, "EMBEDDING_PRELOAD_BLOCKING", False):
+            print("[DEBUG] 开始加载 Embedding 模型...", flush=True)
+            if not eng._load_model():
+                raise RuntimeError("Embedding 模型加载失败，无法启动（请检查网络或代理，模型自动下载需要访问 huggingface.co）")
+            print(f"[DEBUG] Embedding 模型加载完成，dim={eng.dim}", flush=True)
+            logger.info(f"✓ Embedding 模型已预加载 (dim={eng.dim})")
+            _start_knowledge_warmup()
+        else:
+            import threading as _emb_threading
+
+            def _bg_preload_embedding() -> None:
+                try:
+                    if eng._load_model():
+                        logger.info(f"✓ Embedding 模型后台预加载完成 (dim={eng.dim})")
+                        _start_knowledge_warmup()
+                    else:
+                        logger.warning("Embedding 模型后台预加载失败，将在首次检索时重试或降级为关键词检索")
+                except Exception as _emb_err:
+                    logger.warning(f"Embedding 模型后台预加载异常 (非致命): {_emb_err}")
+
+            _emb_thread = _emb_threading.Thread(
+                target=_bg_preload_embedding, name="embedding-preload", daemon=True
+            )
+            _emb_thread.start()
+            logger.info("✓ Embedding 模型与知识库后台预热已启动（非阻塞）")
+
+        # 预加载视觉模型（后台异步预热，不阻塞端口监听与前端就绪）
+        # auto/mlx/transformers/api 均为真实视觉后端；mock 为模拟，无需加载
+        if settings.VISION_BACKEND and settings.VISION_BACKEND.lower() != "mock":
+            async def _bg_preload_vision() -> None:
+                try:
+                    from infra.data_process.core.image_analyzer import ImageAnalyzer
+                    analyzer = ImageAnalyzer(model_type="auto")
+                    await asyncio.wait_for(analyzer.initialize(), timeout=60)
+                    logger.info(f"✓ 视觉模型预加载完成 (type={analyzer.model_type})")
+                except asyncio.TimeoutError:
+                    logger.warning("视觉模型预加载超时(60s)，降级为运行中按需加载")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.warning(f"视觉模型预加载失败 (降级，运行中按需加载): {e}")
+
+            _vision_task = asyncio.create_task(_bg_preload_vision())
+
+            async def _cancel_vision_task() -> None:
+                if not _vision_task.done():
+                    _vision_task.cancel()
+                    try:
+                        await _vision_task
+                    except asyncio.CancelledError:
+                        pass
+
+            _push_async(stack, _cancel_vision_task)
 
         # 运行期自制插件（模型自己提交源码挂上的那一批）：按创建顺序挂回来。
         #
@@ -491,6 +525,14 @@ _MEMORY_MODEL_CONFIG_KEYS = {
     "MEMORY_MODEL_OPENROUTER_SUPPLIER", "MEMORY_MODEL_MAX_TOKENS", "MEMORY_MODEL_TIMEOUT",
 }
 
+# 心理活动专用模型配置键（客户端按配置指纹懒重建，不需要全局 reload）
+_MENTAL_MODEL_CONFIG_KEYS = {
+    "MENTAL_MODEL_API_KEY", "MENTAL_MODEL_API_URL", "MENTAL_MODEL_NAME",
+    "MENTAL_MODEL_API_FORMAT", "MENTAL_MODEL_PROVIDER",
+    "MENTAL_MODEL_OPENROUTER_SUPPLIER", "MENTAL_MODEL_MAX_TOKENS",
+    "MENTAL_MODEL_TEMPERATURE", "MENTAL_MODEL_TIMEOUT",
+}
+
 # 主模型配置键：变更后需重建模型实例（客户端在构造时读取配置）
 _MODEL_CONFIG_KEYS = {
     "LARGE_MODEL_API_KEY", "LARGE_MODEL_API_URL", "LARGE_MODEL_NAME", "LARGE_MODEL_API_FORMAT",
@@ -582,6 +624,7 @@ _AUTH_WHITELIST = {
     "/attention/status",
     "/tools", "/tools/", "/tools/events",
     "/security/status", "/security/audit",
+    "/system/licenses", "/system/legal",
 }
 _AUTH_WHITELIST_PREFIXES = ("/management/causal-graph", "/management/memory",
                              "/stream/session/", "/stream/sessions/",
@@ -589,6 +632,7 @@ _AUTH_WHITELIST_PREFIXES = ("/management/causal-graph", "/management/memory",
                                "/management/sessions/", "/config/",
                                "/management/api-requests",
                                "/management/open-folder",
+                               "/management/pick-folder",
                                "/management/vision-models",
                                "/management/orchestration",
                                "/management/persona-presets",
@@ -606,7 +650,8 @@ async def api_key_middleware(request: Request, call_next):
     _sensitive_config_write = (
         request.method == "PUT"
         and request.url.path.startswith("/config/")
-        and (request.url.path[len("/config/"):] or "").split("/")[0].upper() in _MODEL_CONFIG_KEYS
+        and (request.url.path[len("/config/"):] or "").split("/")[0].upper()
+        in (_MODEL_CONFIG_KEYS | _MENTAL_MODEL_CONFIG_KEYS)
     )
     # 白名单路径跳过
     if not _sensitive_config_write and (request.url.path in _AUTH_WHITELIST or request.url.path.startswith("/docs") or request.url.path.startswith("/redoc") or any(request.url.path.startswith(p) for p in _AUTH_WHITELIST_PREFIXES)):
@@ -1046,6 +1091,23 @@ async def system_licenses():
     return JSONResponse(status_code=404, content={
         "success": False,
         "error": {"code": "LICENSES_NOT_FOUND", "message": "未找到许可声明文件"},
+    })
+
+
+@app.get("/system/legal")
+async def system_legal():
+    """法律声明与免责条款（纯本地工具声明，不提供任何 AI 服务）"""
+    candidates = []
+    base = getattr(sys, "_MEIPASS", "")
+    if base:
+        candidates.append(Path(base) / "LEGAL_NOTICE.md")
+    candidates.append(Path(__file__).resolve().parents[1] / "LEGAL_NOTICE.md")
+    for p in candidates:
+        if p.is_file():
+            return {"success": True, "data": {"content": p.read_text(encoding="utf-8")}}
+    return JSONResponse(status_code=404, content={
+        "success": False,
+        "error": {"code": "LEGAL_NOTICE_NOT_FOUND", "message": "未找到法律声明文件"},
     })
 
 
@@ -1565,10 +1627,22 @@ async def update_config(key: str, body: PutConfigRequest):
             content=error_response(ErrorCode.NOT_FOUND, f"配置项 '{key_upper}' 不存在").model_dump()
         )
 
-    # 通过 Pydantic 校验新值（触发 field_validator）
+    # 通过 Pydantic 校验新值（含类型转换与字段级 @field_validator）
+    actual = key_upper if key_upper in type(settings).model_fields else key
     try:
+        import inspect
         from pydantic import TypeAdapter
         validated = TypeAdapter(field_info.annotation).validate_python(body.value)
+        settings_cls = type(settings)
+        for _dec in settings_cls.__pydantic_decorators__.field_validators.values():
+            if actual in _dec.info.fields or "*" in _dec.info.fields:
+                _fn = _dec.func
+                if isinstance(_fn, classmethod):
+                    validated = _fn.__func__(settings_cls, validated)
+                elif inspect.ismethod(_fn):
+                    validated = _fn(validated)
+                else:
+                    validated = _fn(settings_cls, validated)
     except Exception as e:
         return JSONResponse(
             status_code=422,
@@ -1576,7 +1650,6 @@ async def update_config(key: str, body: PutConfigRequest):
         )
 
     try:
-        actual = key_upper if key_upper in type(settings).model_fields else key
         old_value = getattr(settings, actual, None)
         # 先落盘、再应用：写失败时内存/环境变量保持原值，避免出现
         # “接口报 500 但配置已生效、重启又回滚”的不一致（§102）
