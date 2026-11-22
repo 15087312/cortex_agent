@@ -31,7 +31,7 @@ def _get_async_pool() -> concurrent.futures.ThreadPoolExecutor:
 
 
 # 单工具返回结果上限（字符）：防止工具返回超大文本（如 directory_tree 全目录树、
-# read_text_file 大文件、exec_command 长输出）把模型上下文撑爆。
+# read 大文件、exec_command 长输出）把模型上下文撑爆。
 # 字段级截断：字符串直接截断；dict/list 递归截断其中的长文本，保留 exit_code 等短字段。
 MAX_TOOL_RESULT_CHARS = 4000
 

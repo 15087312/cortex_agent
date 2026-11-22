@@ -38,7 +38,7 @@ class TestExpertToolVisibility:
         assert "event_query" in tools
         assert "directory_tree" in tools
         assert "list_directory" in tools
-        assert "read_text_file" in tools
+        assert "read" in tools
 
     def test_code_writer_no_high_risk_tools(self):
         ctrl = _make_controller()

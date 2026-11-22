@@ -457,7 +457,7 @@ def test_get_control_tools_supervisor():
     tools = _names(ctrl.get_control_tools("supervisor", "edit", delegation_available=True))
     assert "delegate_task" in tools
     assert "create_agent" in tools   # 可见，但执行层只许创建专家
-    assert "update_persona" in tools  # 可见，但执行层只许改专家
+    assert "update_persona" in tools  # 可见，但执行层只许改专家和自己
     assert "create_supervisor" not in tools
     assert "request_skill" not in tools
 

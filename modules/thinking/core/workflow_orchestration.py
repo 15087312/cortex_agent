@@ -370,8 +370,10 @@ class DelegationPipelineRunner:
         delegation_adapter: Any = None,
         bus: Any = None,
         checkpoint_mgr: Optional[WorkflowCheckpointManager] = None,
+        workdir: str = "",
     ) -> None:
         self.pipeline_id = pipeline_id or f"pipeline_{uuid.uuid4().hex[:10]}"
+        self.workdir = (workdir or "").strip()
         self.mailbox_id = f"pipeline::{self.pipeline_id}"
         self.session_id = session_id
         self.caller_model_id = caller_model_id
@@ -497,12 +499,14 @@ class DelegationPipelineRunner:
             return_to_session_id=self.return_to_session_id,
             task_id=step_task_id,
             wait_seconds=step.wait_seconds,
+            workdir=getattr(self, "workdir", "") or "",
             metadata={
                 "parent_delegation_id": self.pipeline_id,
                 "origin_task_id": self.origin_task_id,
                 "pipeline_id": self.pipeline_id,
                 "pipeline_step_index": step_index,
                 "pipeline_total_steps": len(self.steps),
+                "workdir": getattr(self, "workdir", "") or "",
             },
         )
 
@@ -800,6 +804,7 @@ def start_delegation_pipeline(
     origin_task_id: str = "",
     delegation_adapter: Any = None,
     bus: Any = None,
+    workdir: str = "",
 ) -> DelegationPipelineRunner:
     """创建并异步启动一条跨模型接力工作流。"""
     runner = DelegationPipelineRunner(
@@ -814,6 +819,7 @@ def start_delegation_pipeline(
         origin_task_id=origin_task_id,
         delegation_adapter=delegation_adapter,
         bus=bus,
+        workdir=workdir,
     )
     runner.start()
     return runner

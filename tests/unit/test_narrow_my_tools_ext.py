@@ -45,7 +45,7 @@ def _stub_base(monkeypatch, runner, tools):
 def test_narrow_intersection_ignores_out_of_scope(monkeypatch):
     """只能减不能加：超出用户范围的自动忽略，只留交集"""
     r = _make_runner()
-    _stub_base(monkeypatch, r, ["calc", "todo", "read_text_file"])
+    _stub_base(monkeypatch, r, ["calc", "todo", "read"])
     out = r._handle_narrow_my_tools({"keep_only": ["calc", "exec_command"]})
     assert "已收窄" in out
     assert "exec_command" in out  # 超出部分被点名忽略
