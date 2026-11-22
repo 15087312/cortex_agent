@@ -289,6 +289,14 @@ def test_process_delegation_response_not_found():
     t._process_delegation_response("结果", "ghost")  # else 分支
 
 
+def test_process_delegation_response_failed_marks_failed():
+    """failed=True 时状态记为 failed，并写入 error 字段。"""
+    t = _thinker(pending={"dlg1": {"status": "pending"}})
+    t._process_delegation_response("runner 创建失败", "dlg1", failed=True)
+    assert t._pending_delegations["dlg1"]["status"] == "failed"
+    assert "runner 创建失败" in t._pending_delegations["dlg1"]["error"]
+
+
 def test_process_delegation_response_top_exception():
     t = _thinker(pending={"x": {"status": "pending"}})
     t._pending_delegations["x"]["reply_time"] = None

@@ -223,3 +223,18 @@ def test_context_window_falls_back_to_model_tier(monkeypatch):
 
 def test_budget_trim_empty():
     assert dialog_memory.budget_trim([]) == []
+
+
+def test_load_dialog_truncates_oversized_message(monkeypatch):
+    """超长单条消息被截断并加省略标记，防止误存日志污染上下文。"""
+    repo = MagicMock()
+    huge = "A" * 10000 + "MIDDLE" + "B" * 10000
+    repo.get_messages = MagicMock(return_value=[
+        {"role": "user", "content": huge, "id": "m1", "created_at": ""},
+    ])
+    dialog = dialog_memory.load_dialog_from_db("s1", repo=repo)
+    assert len(dialog) == 1
+    content = dialog[0]["content"]
+    assert len(content) < len(huge)
+    assert "中间省略" in content
+    assert content.startswith("A") and content.endswith("B")
