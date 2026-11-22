@@ -175,7 +175,10 @@ class CausalGraph:
 
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
-            self._conn = sqlite3.connect(self._db_path)
+            # 工具/异步任务会在共享线程池的不同线程里操作同一单例（如 memory_manage、
+            # causal_graph_edit）；EventStore 同样设为 False，这里对齐避免跨线程
+            # "SQLite objects created in a thread can only be used in that same thread"。
+            self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._init_db()
@@ -395,6 +398,42 @@ class CausalGraph:
             (limit, offset),
         ).fetchall()
         return [CausalNode.from_dict(dict(r)) for r in rows]
+
+    def add_node(self, *, label: str, node_type: str = "cause", description: str = "",
+                 keywords: Optional[List[str]] = None, importance: float = 0.5,
+                 confidence: float = 0.5) -> str:
+        """按字段新建因果节点（构建 CausalNode 后走 save_node）。供工具层调用。"""
+        return self.save_node(CausalNode(
+            label=label,
+            node_type=node_type if node_type in NODE_TYPES else "cause",
+            description=description,
+            keywords=list(keywords or []),
+            importance=importance,
+            confidence=confidence,
+        ))
+
+    def ensure_node(self, *, label: str, node_type: str = "cause",
+                    confidence: float = 0.5) -> str:
+        """按标签复用已有节点，没有则新建（精确匹配优先，避免模糊匹配串节点）。"""
+        label = (label or "").strip()
+        for node in self.find_nodes_by_label(label):
+            if node.label.strip() == label:
+                return node.id
+        return self.add_node(label=label, node_type=node_type, confidence=confidence,
+                             keywords=[label])
+
+    def add_edge(self, *, from_id: str, to_id: str, relation: str = "causes",
+                 edge_type: str = "causal", confidence: float = 0.5,
+                 label: str = "") -> Optional[str]:
+        """按字段新建因果边；形成环路时 save_edge 返回 None。供工具层调用。"""
+        return self.save_edge(CausalEdge(
+            from_id=from_id,
+            to_id=to_id,
+            relation=relation if relation in CAUSAL_RELATIONS else "causes",
+            edge_type=edge_type if edge_type in ("causal", "correlation") else "causal",
+            confidence=confidence,
+            label=label,
+        ))
 
     # ── Edge CRUD ──
 

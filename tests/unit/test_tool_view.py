@@ -29,7 +29,7 @@ def test_present_call_terminal():
 
 
 def test_present_call_read_and_search():
-    read = present_call("read_text_file", {"path": "/repo/modules/a.py"})
+    read = present_call("read", {"path": "/repo/modules/a.py"})
     assert read == {
         "card": CARD_READ, "title": "a.py", "path": "/repo/modules/a.py",
         "lines": [], "total_lines": 0, "offset": 1, "truncated": False,
@@ -89,7 +89,7 @@ def test_terminal_result_plain_text_fallback():
 def test_read_result_lines_and_total():
     content = "\n".join(f"line{i}" for i in range(100))
     result = str({"success": True, "path": "/repo/a.py", "content": content, "truncated": False})
-    view = present_result("read_text_file", {"path": "/repo/a.py"}, result=result)
+    view = present_result("read", {"path": "/repo/a.py"}, result=result)
     assert view["card"] == CARD_READ
     assert view["title"] == "a.py"
     assert view["total_lines"] == 100
@@ -164,7 +164,7 @@ def test_build_meta_unknown_tool_is_none():
 
 def test_build_meta_is_bounded_for_huge_read():
     result = str({"content": "\n".join("x" * 500 for _ in range(5000))})
-    meta = build_meta("read_text_file", {"path": "/repo/big.txt"}, result)
+    meta = build_meta("read", {"path": "/repo/big.txt"}, result)
     assert len(json.dumps(meta, ensure_ascii=False)) <= MAX_META_CHARS
 
 
@@ -179,9 +179,9 @@ def test_replay_from_meta_equals_live_view():
 
 def test_replay_read_view_from_meta_only():
     content = "\n".join(f"l{i}" for i in range(5))
-    meta = build_meta("read_text_file", {"path": "/repo/a.py"},
+    meta = build_meta("read", {"path": "/repo/a.py"},
                       str({"path": "/repo/a.py", "content": content}))
-    replay = present_result("read_text_file", {"path": "/repo/a.py"}, meta=meta)
+    replay = present_result("read", {"path": "/repo/a.py"}, meta=meta)
     assert replay["lines"][-1] == [5, "l4"]
     assert replay["total_lines"] == 5
 
@@ -200,8 +200,8 @@ def test_status_recorded_for_failure_without_output():
     assert meta["error_status"] == "timeout"
 
 
-def test_read_image_file_uses_read_card():
-    """read_image_file 返回视觉描述文本 → 复用 read 卡片，而不是 generic。"""
+def test_read_image_uses_read_card():
+    """read（图片模式）返回视觉描述文本 → 复用 read 卡片，而不是 generic。"""
     result = {
         "success": True,
         "path": "/repo/icon.png",
@@ -210,7 +210,7 @@ def test_read_image_file_uses_read_card():
         "description": "一张图标\n第二行",
         "truncated": False,
     }
-    view = present_result("read_image_file", {"path": "/repo/icon.png"}, result=result)
+    view = present_result("read", {"path": "/repo/icon.png"}, result=result)
     assert view is not None
     assert view["card"] == "read"
     assert view["title"] == "icon.png"
@@ -228,10 +228,10 @@ def test_truncation_constants_are_enforced():
     assert len(view["command"]) <= tv.MAX_COMMAND + 1 and view["command"].endswith("…")
     assert len(view["title"]) <= tv.MAX_TITLE + 1 and view["title"].endswith("…")
 
-    read_meta = tv.build_meta("read_text_file", {"path": "/a.py"}, {
+    read_meta = tv.build_meta("read", {"path": "/a.py"}, {
         "path": "/a.py", "content": "z" * (tv.MAX_LINE_CHARS + 50),
     })
-    result = tv.present_result("read_text_file", {"path": "/a.py"}, meta=read_meta)
+    result = tv.present_result("read", {"path": "/a.py"}, meta=read_meta)
     assert len(result["lines"][0][1]) <= tv.MAX_LINE_CHARS
 
     diff_meta = tv.build_meta("write_text_file", {"path": "/a.py"}, {
@@ -250,7 +250,7 @@ def test_truncation_constants_are_enforced():
 
 def test_read_offset_and_search_shape_fields():
     """设计文档 §4.4 的 offset / shape 字段必须出现在 view 中。"""
-    read = tv.present_result("read_text_file", {"path": "/a.py"}, meta={
+    read = tv.present_result("read", {"path": "/a.py"}, meta={
         "path": "/a.py", "lines": [[3, "line3"]], "total_lines": 10,
         "offset": 3, "truncated": True,
     })

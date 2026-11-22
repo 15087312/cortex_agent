@@ -710,7 +710,11 @@ class MultiModelOrchestrator:
                     logger.warning(f"[编排器] 消息回调异常: {e}")
 
             def _has_pending_delegations() -> bool:
-                """检查大模型是否有未完成委托（说明仍在工作中）"""
+                """检查大模型是否有【仍在 pending 状态】的委托（说明仍在工作中）
+
+                修复：原实现用 bool(_pending_delegations)，只要字典非空就返回 True，
+                导致委托失败/完成后残留记录让编排器无限等待。改为只统计 status=pending。
+                """
                 try:
                     with _session_registry_lock:
                         info = _session_registry.get(session_id or "")
@@ -720,13 +724,19 @@ class MultiModelOrchestrator:
                             runners = mgr.get_active_runners()
                             for r in runners.values():
                                 if r.tier == "large" and r._thinker:
-                                    return bool(getattr(r._thinker, '_pending_delegations', None))
+                                    pending = getattr(r._thinker, '_pending_delegations', None) or {}
+                                    if any(
+                                        isinstance(v, dict) and v.get("status") == "pending"
+                                        for v in pending.values()
+                                    ):
+                                        return True
                 except Exception as e:
                     logger.debug("检查 pending_delegations 失败: %s", e)
                 return False
 
             completed = False
-            MAX_WALL_TIME = 86400  # 硬上限 24 小时（实际由连接生命周期决定）
+            # 24 小时硬上限（用户要求改回）
+            MAX_WALL_TIME = 86400
 
             try:
                 await bus.subscribe(orch_channel, _on_orchestrator_msg)
@@ -754,12 +764,21 @@ class MultiModelOrchestrator:
 
                     elapsed = time.time() - t_wait_start
                     if blackboard and blackboard.final_response:
-                        final_response = blackboard.final_response
-                        completed = True
-                        logger.info(f"[编排器] 从黑板获取到 final_response (+{elapsed:.0f}s)")
-                        break
-
-                    if _has_pending_delegations():
+                        # 关键：有 pending 委托时，黑板上的 final_response 很可能是
+                        # DELEGATE_ONLY 后回退写入的占位思考（非真实结果）。此时若判定完成，
+                        # finally 会 shutdown 整个 manager，把还在干活的专家 runner 腰斩。
+                        # 必须先确认没有 pending 委托，才认这个完成信号。
+                        if _has_pending_delegations():
+                            logger.info(
+                                f"[编排器] 黑板有 final_response 但仍有 pending 委托，"
+                                f"视为占位信号，继续等待子任务 (+{elapsed:.0f}s)"
+                            )
+                        else:
+                            final_response = blackboard.final_response
+                            completed = True
+                            logger.info(f"[编排器] 从黑板获取到 final_response (+{elapsed:.0f}s)")
+                            break
+                    elif _has_pending_delegations():
                         logger.info(f"[编排器] 大模型等待委托中，延长等待 (+{elapsed:.0f}s)")
                     # else:
                     #     consecutive_idle += 1

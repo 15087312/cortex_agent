@@ -52,7 +52,7 @@ MAX_META_CHARS = 9000
 # 工具名 → 卡片类型。MCP/技能引入的同名工具一并覆盖，未列出的走 generic。
 TERMINAL_TOOLS = frozenset({"exec_command", "run_command", "run_script"})
 READ_TOOLS = frozenset({
-    "read_text_file", "read_image_file", "read_file", "read_multiple_files",
+    "read", "read_file", "read_text_file", "read_image_file", "read_multiple_files",
 })
 WRITE_TOOLS = frozenset({
     "write_text_file", "write_file", "edit_file", "str_replace_editor", "apply_patch",

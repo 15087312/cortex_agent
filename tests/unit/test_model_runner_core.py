@@ -660,6 +660,9 @@ def test_write_final_result_supervisor(monkeypatch):
         content="发现",
         status="completed",
     )
+    # 同时广播 entry_type=response，让前端生成主管气泡
+    bb.write_response.assert_called_once()
+    assert bb.write_response.call_args.kwargs["tier"] == "supervisor"
 
 
 def test_write_final_result_expert(monkeypatch):
@@ -681,6 +684,9 @@ def test_write_final_result_expert(monkeypatch):
         content="观察内容",
         metadata={"role": r.identity.name},
     )
+    # 同时广播 entry_type=response，让前端生成专家气泡
+    bb.write_response.assert_called_once()
+    assert bb.write_response.call_args.kwargs["tier"] == "expert"
 
 
 def test_notify_thinking_complete(monkeypatch):

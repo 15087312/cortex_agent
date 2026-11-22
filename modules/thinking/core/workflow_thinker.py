@@ -192,25 +192,36 @@ class WorkflowThinker:
         self,
         response_msg: str,
         delegation_id: str = "",
+        failed: bool = False,
     ) -> None:
-        """处理来自专家的委托回复，更新本地状态"""
+        """处理来自专家的委托回复，更新本地状态
+
+        failed=True 表示委托本身失败（runner 创建失败/被拒），
+        状态记为 failed 而非 completed，避免调用方误以为拿到了结果。
+        """
         if not delegation_id:
             self.logger.warning("[委托响应处理] 缺少 delegation_id，无法更新委托状态")
             return
         if delegation_id in self._pending_delegations:
-            self._pending_delegations[delegation_id]["status"] = "completed"
+            status = "failed" if failed else "completed"
+            self._pending_delegations[delegation_id]["status"] = status
             self._pending_delegations[delegation_id]["reply_time"] = time.time()
             self._pending_delegations[delegation_id]["response"] = response_msg[:500]
-            self.logger.info(f"[委托响应处理] 本地记录已更新: {delegation_id} → completed")
+            if failed:
+                self._pending_delegations[delegation_id]["error"] = response_msg[:500]
+            self.logger.info(f"[委托响应处理] 本地记录已更新: {delegation_id} → {status}")
 
-        # 同步黑板状态（如果存在且能匹配）；失败不影响本地追踪
+        # 同步黑板状态（如果存在且能匹配）——必须用与本地一致的 status，失败写 failed，
+        # 否则黑板永远显示 completed，query/inspect_delegation 无法看到失败。
         blackboard = getattr(self, "_blackboard", None)
         if blackboard is not None:
             try:
+                bb_status = "failed" if failed else "completed"
                 blackboard.update_delegation_status(
                     delegation_id=delegation_id,
-                    status="completed",
+                    status=bb_status,
                     metadata={"response": response_msg[:1000]},
+                    error=response_msg[:500] if failed else "",
                 )
             except Exception as e:
                 self.logger.debug(f"[Blackboard] 委托状态更新失败 (非致命): {e}")
@@ -799,7 +810,14 @@ class WorkflowThinker:
             return
 
         # 6. 重复思考死循环熔断（对比上一轮 results[-2] 与本轮，不与自己比较）
-        if len(state.results) >= 2:
+        # 跳过控制回执/合成占位符（如「【思考控制】继续思考」「【委托】…」），
+        # 否则模型连续调用 continue_thinking(true) 时会把控制回执误判为重复思考而误熔断。
+        _cur_thought = (state.current_thought or "").strip()
+        _is_synthetic_thought = (
+            _cur_thought.startswith("【思考控制】")
+            or _cur_thought.startswith("【委托】")
+        )
+        if len(state.results) >= 2 and not _is_synthetic_thought:
             prev_thought = str(state.results[-2].get("thought", "") or "").strip()
             if prev_thought and state.current_thought:
                 sim = self._jaccard_similarity(prev_thought, state.current_thought)

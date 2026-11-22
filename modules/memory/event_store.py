@@ -214,6 +214,27 @@ class EventStore:
         with self._write_lock:
             return self._save_event_inner(event)
 
+    def add_event(self, *, fact: str, thought: str = "", lesson: str = "",
+                  keywords: Optional[List[str]] = None, importance: float = 0.5,
+                  type: str = "fact", owner_id: str = "shared", session_id: str = "",
+                  causal_node_ids: Optional[List[str]] = None) -> str:
+        """新增一条记忆事件（构建 MemoryEvent 后走 save_event，含自动向量化）。
+
+        供工具层调用：工具不需要 import MemoryEvent，只传字段即可。
+        """
+        event = MemoryEvent(
+            fact=fact,
+            thought=thought,
+            lesson=lesson,
+            keywords=list(keywords or []),
+            importance=importance,
+            type=type,
+            owner_id=owner_id or "shared",
+            session_id=session_id or "",
+            causal_node_ids=list(causal_node_ids or []),
+        )
+        return self.save_event(event)
+
     # @link:block MemSaveInner
     def _save_event_inner(self, event: MemoryEvent) -> str:
         """内部保存逻辑（无锁，调用方需持有锁）"""

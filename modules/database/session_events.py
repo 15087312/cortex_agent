@@ -29,6 +29,7 @@ logger = setup_logger("session_events")
 # “发生在哪条消息之后”，刷新后工具卡片才能回到原来的位置。
 DURABLE_TYPES = frozenset({
     "thinking", "message", "user_message", "tool", "mental", "error", "done", "todo", "skill",
+    "runner_failed",  # 子 runner 失败（status 帧的 runner_failed 事件），刷新后仍可见
 })
 
 _MAX_CONTENT_CHARS = 8000     # 单条事件正文上限（思考文本/消息正文）

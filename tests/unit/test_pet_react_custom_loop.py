@@ -963,6 +963,26 @@ async def test_run_tool_swallows_execution_errors(monkeypatch, _pet_db):
     assert "执行失败" in out and "boom" in out
 
 
+@pytest.mark.asyncio
+async def test_run_tool_memory_manage_injects_pet_scope(monkeypatch, _pet_db):
+    """桌宠调 memory_manage：自动注入 scope=pet，可选参数补空值避免被误判为缺失"""
+    import importlib
+    tm_mod = importlib.import_module("infra.tool_manager.tool_manager")
+    fake = MagicMock()
+    fake.get_tool_info.return_value = {
+        "params": {"action": "必填", "scope": "可选", "fact": "可选", "node_label": "可选"}
+    }
+    fake.call_tool = AsyncMock(return_value={"success": True, "result": "ok"})
+    monkeypatch.setattr(tm_mod, "ToolManager", lambda: fake)
+    await CustomLoop()._run_tool(
+        _engine(monkeypatch), "memory_manage", {"action": "remember", "fact": "记住这件事"}
+    )
+    sent = fake.call_tool.await_args.args[1]
+    assert sent["action"] == "remember" and sent["fact"] == "记住这件事"
+    assert sent["scope"] == "pet"
+    assert sent["node_label"] == ""
+
+
 def test_fmt_result_handles_plain_and_failed_results():
     assert CustomLoop._fmt_result("calc", "纯文本") == "[calc 结果] 纯文本"
     assert "失败：boom" in CustomLoop._fmt_result("calc", {"success": False, "error": "boom"})

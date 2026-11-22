@@ -354,3 +354,39 @@ def test_read_dialog_by_model_limit(bb):
 def test_read_dialog_by_model_empty_or_missing(bb):
     assert bb.read_dialog_by_model("") == []
     assert bb.read_dialog_by_model("no_such_model") == []
+
+
+def test_delegation_failed_status_and_error():
+    """委托失败状态 + 失败原因可写入并读回（供 query/inspect_delegation 展示）。"""
+    bb = CognitiveBlackboard(session_id="s_fail", turn_id="turn_fail")
+    did = bb.write_delegation("expert_x", "任务", delegation_id="d_fail", probe_id="d_fail")
+    assert bb.update_delegation_status(
+        "d_fail", "failed", metadata={"response": "LLM 超时"}, error="LLM 超时"
+    ) is True
+    d = bb.get_delegation("d_fail")
+    assert d["status"] == "failed"
+    assert d["error"] == "LLM 超时"
+    ctx = bb.build_delegation_context("d_fail")
+    assert "failed" in ctx
+    assert "LLM 超时" in ctx
+
+
+async def test_broadcast_carries_session_id(monkeypatch):
+    """_broadcast 的 metadata 必须带 session_id，否则 MessageBus emitter 无法精确路由 → 多会话串台。"""
+    import modules.thinking.communication.message_bus as mb_mod
+
+    captured = {}
+
+    class FakeBus:
+        async def broadcast(self, msg):
+            captured["msg"] = msg
+            return "mid"
+
+    monkeypatch.setattr(mb_mod, "get_message_bus", lambda: FakeBus())
+    board = CognitiveBlackboard(session_id="session_ABC", turn_id="t1")
+    board.write_response("expert_1", "expert", "专家回复")
+    import asyncio
+    await asyncio.sleep(0)  # 让 create_task 的 broadcast 协程执行
+    msg = captured["msg"]
+    assert msg.metadata.get("session_id") == "session_ABC"
+    assert msg.metadata.get("dialog_id") == "session_ABC"

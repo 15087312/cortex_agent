@@ -131,6 +131,8 @@ class ModelRunner:
         # 运行状态机（供前端状态面板）：idle/thinking/tool_loop/waiting_delegation/completed/error
         self._status: str = "idle"
         self._status_detail: str = ""  # 状态附加信息（工具名 / 委托角色 / 错误信息）
+        # 委托 5 秒合并窗口：同一 (role, task) 在窗口内重复调用 → 复用首次结果，不重复启动子 runner
+        self._delegate_coalesce: Dict[str, tuple] = {}  # key → (timestamp, DelegationResult)
         # 三层循环独立状态（供前端精确判定/显示）
         #  React 工具循环（_generate_with_tools 内 chat→tool→execute 循环）
         self._react_loop: Optional[dict] = None     # {"turn","max","tool"}
@@ -290,6 +292,10 @@ class ModelRunner:
             logger.error(f"[ModelRunner] {self.model_id} 思考循环崩溃: {e}")
             self._status = "error"
             self._status_detail = str(e)[:300]
+            # 前端可见 + 落库：runner 马上会被删除，错误事件持久保留在会话历史
+            self._push_runner_error_event(str(e)[:300])
+            # 通知父级：否则父级委托一直 pending 到超时，且拿不到失败原因
+            await self._notify_failure_to_parent(str(e)[:300])
         finally:
             self._running = False
             self._thinker = None
@@ -595,6 +601,24 @@ class ModelRunner:
                 break
             if wakeup is None:
                 # 等待超时（工具设定时间到）→ 自动激活上一级查看进度/继续委托
+                # 修复：把仍处于 pending 的委托标记为 failed，避免编排器
+                # _has_pending_delegations 永远返回 True 导致无限挂机。
+                try:
+                    _pending = getattr(self._thinker, "_pending_delegations", None) or {}
+                    _failed_n = 0
+                    for _k, _v in _pending.items():
+                        if isinstance(_v, dict) and _v.get("status") == "pending":
+                            _v["status"] = "failed"
+                            _v["error"] = "等待委托结果超时"
+                            _v["reply_time"] = time.time()
+                            _failed_n += 1
+                    if _failed_n:
+                        logger.warning(
+                            f"[ModelRunner] {self.model_id} 等待超时，"
+                            f"已将 {_failed_n} 条 pending 委托标记为 failed"
+                        )
+                except Exception as _e:
+                    logger.debug(f"[ModelRunner] pending 委托清理失败 (非致命): {_e}")
                 await self._notify_timeout_to_parent()
                 break
 
@@ -860,8 +884,14 @@ class ModelRunner:
                             f"({len(control_decision.result_summary)} 字符)"
                         )
                     else:
-                        logger.warning(
-                            f"[ModelRunner] {self.model_id} 大模型无 result_summary，跳过最终回复"
+                        # 无 result_summary（如委托后挂起等待下级 / 熔断 / 超轮次终止）时
+                        # **不写 final_response**。任何回退写入（哪怕是"最终思考"占位）
+                        # 都会被编排器当成完成信号 → finally 里 shutdown 整个 manager，
+                        # 把还在工作的下级 runner 腰斩，用户就看到"没反应"。
+                        # 真实回复应由子任务结果回来后唤醒的下一轮，用 result_summary 正常产出。
+                        logger.info(
+                            f"[ModelRunner] {self.model_id} 无 result_summary，跳过 final_response 写入"
+                            "（等待委托结果或下一轮正式总结）"
                         )
                 elif self.tier == "supervisor":
                     # 主管：写入专家发现
@@ -875,6 +905,12 @@ class ModelRunner:
                         logger.info(
                             f"[ModelRunner] {self.model_id} 写入专家发现: {finding_id}"
                         )
+                        # 广播 entry_type='response' → 前端生成主管气泡（原来只有 finding，前端看不到）
+                        self.blackboard.write_response(
+                            model_id=self.model_id, tier=self.tier,
+                            content=final_thought[:8000],
+                            metadata={"role": self.identity.name, "identity_name": self.identity.name},
+                        )
                 else:
                     # Expert：写入观察
                     observation_id = self.blackboard.add_observation(
@@ -884,6 +920,12 @@ class ModelRunner:
                     )
                     logger.info(
                         f"[ModelRunner] {self.model_id} 写入观察: {observation_id}"
+                    )
+                    # 广播 entry_type='response' → 前端生成专家气泡
+                    self.blackboard.write_response(
+                        model_id=self.model_id, tier=self.tier,
+                        content=final_thought[:8000],
+                        metadata={"role": self.identity.name, "identity_name": self.identity.name},
                     )
 
             # 记忆提取已改为按 owner 消息数阈值触发（见 api_stream.maybe_extract_memory），
@@ -985,8 +1027,15 @@ class ModelRunner:
 
                             # 本地 pending 追踪用 delegation_id（probe_id，每个委托唯一）；
                             # 旧逻辑用 task_id（caller 共享），多委托并行时会重复匹配同一个 key。
-                            if self._thinker and delegation_id:
-                                self._thinker._process_delegation_response(result, delegation_id)
+                            # 超时提醒只是唤醒上级，不代表委托已完成/失败：
+                            # 子模型仍在运行，真正结果稍后还会到，保持 pending 状态。
+                            _is_timeout = bool(content.get("timeout"))
+                            _is_failed = bool(content.get("failed"))
+                            if self._thinker and delegation_id and not _is_timeout:
+                                self._thinker._process_delegation_response(
+                                    result, delegation_id,
+                                    failed=bool(content.get("failed")),
+                                )
 
                             # 回写黑板委托链：标记已完成 + 保存结果上下文
                             bb = getattr(self, "blackboard", None)
@@ -995,12 +1044,15 @@ class ModelRunner:
                                     if bb.get_delegation(delegation_id):
                                         bb.update_delegation_progress(
                                             delegation_id,
-                                            progress=f"已完成，结果来自 {source}",
-                                            status="replied",
+                                            progress=("失败" if _is_failed else f"已完成，结果来自 {source}"),
+                                            status="failed" if _is_failed else "replied",
                                             context_summary=result[:200],
                                         )
                                         bb.update_delegation_status(
-                                            delegation_id, "replied", metadata={"response": result}
+                                            delegation_id,
+                                            "failed" if _is_failed else "replied",
+                                            metadata={"response": result},
+                                            error=result[:500] if _is_failed else "",
                                         )
                                         if hasattr(bb, "persist"):
                                             bb.persist()
@@ -1081,10 +1133,41 @@ class ModelRunner:
                 and bool(self._thinker._pending_delegations)
             )
             if has_pending:
+                # 超时清理：把仍 pending 的委托标记 failed 并写黑板，避免编排器
+                # _has_pending_delegations 永远返回 True 挂到 600s 上限。
+                failed_ids = []
+                try:
+                    pending = getattr(self._thinker, "_pending_delegations", {}) or {}
+                    bb = getattr(self, "blackboard", None)
+                    for k, v in pending.items():
+                        if isinstance(v, dict) and v.get("status") == "pending":
+                            v["status"] = "failed"
+                            v["error"] = "等待委托结果超时"
+                            v["reply_time"] = time.time()
+                            failed_ids.append(k)
+                            if bb and hasattr(bb, "update_delegation_status"):
+                                try:
+                                    bb.update_delegation_status(
+                                        k, "failed", error="等待委托结果超时",
+                                        metadata={"response": "等待委托结果超时"},
+                                    )
+                                except Exception:
+                                    pass
+                    if failed_ids:
+                        logger.warning(
+                            f"[ModelRunner] {self.model_id} 等待超时，已将 {len(failed_ids)} "
+                            f"条 pending 委托标记 failed: {failed_ids}"
+                        )
+                except Exception as e:
+                    logger.debug(f"[ModelRunner] 超时清理 pending 失败 (非致命): {e}")
                 progress = await self._collect_expert_progress()
+                timeout_note = (
+                    f"⚠️ 等待超时，{len(failed_ids)} 条委托已标记失败（下级可能已停止或超时）。"
+                    if failed_ids else ""
+                )
                 if progress:
-                    return f"【等待超时-专家仍在运行】\n{progress}"
-                return "【等待超时】部分委托仍在处理中，请决定下一步行动"
+                    return f"【等待超时-专家仍在运行】\n{timeout_note}\n{progress}"
+                return f"【等待超时】部分委托超时失败，请决定下一步行动。\n{timeout_note}"
 
         return None
 
@@ -1276,6 +1359,37 @@ class ModelRunner:
             )
         except Exception as e:
             logger.debug(f"[ModelRunner] 超时激活上一级失败 (非致命): {e}")
+
+    async def _notify_failure_to_parent(self, error: str) -> None:
+        """runner 崩溃/异常时把 failed=True 的 thinking_result 发给父级，避免父级 pending 到超时。
+
+        与委托创建失败回传（_handle_probe_started 失败分支）同一机制，父级
+        _wait_for_wakeup_event 会据此把本地委托标 failed 并唤醒下一轮思考。
+        """
+        if not self._return_to_model_id:
+            return
+        try:
+            from modules.thinking.communication.interface import (
+                Message, MessageType, get_message_bus_port,
+            )
+            bus = get_message_bus_port()
+            await bus.send(Message(
+                msg_type=MessageType.SYSTEM,
+                sender=self.model_id,
+                recipient=self._return_to_model_id,
+                content={
+                    "action": "thinking_result",
+                    "result": f"【下级执行失败】{self.model_id} 运行异常：{error}",
+                    "delegation_id": getattr(self, "_delegation_id", "") or self._task_id,
+                    "task_id": self._task_id,
+                    "source_model_id": self.model_id,
+                    "source_tier": self.tier,
+                    "failed": True,
+                },
+            ))
+            logger.info(f"[ModelRunner] {self.model_id} 失败已通知上一级 {self._return_to_model_id}")
+        except Exception as e:
+            logger.debug(f"[ModelRunner] 失败通知父级失败 (非致命): {e}")
 
     async def _notify_thinking_complete(self) -> None:
         """通知 orchestrator 思考已完成"""
@@ -1752,6 +1866,35 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 工具事件推送失败 (非致命): {e}")
 
+    def _push_runner_error_event(self, error: str) -> None:
+        """runner 失败 → 推 error 事件到前端并持久化（error 在 DURABLE_TYPES 里）。
+
+        这样即使 runner 立即从 _runners 删除，前端 toast 和会话历史里仍能看到
+        哪个主管/专家失败了、失败原因是什么。
+        """
+        try:
+            from modules.thinking.api_stream import connection_manager, _build_event, _record_event
+            name = getattr(getattr(self, "identity", None), "name", "") or self.model_id
+            envelope = _build_event(
+                session_id=self.session_id,
+                # 用 runner_failed 而非 error：error 会触发前端 finalizeStream 提前结束整轮，
+                # 而子 runner 失败时父级可能仍在工作。runner_failed 在 DURABLE_TYPES 里可持久化。
+                msg_type="runner_failed",
+                event="runner_failed",
+                content=f"【{self.tier} {name} 执行失败】{error[:200]}",
+                role=self.tier,
+                data={
+                    "model_id": self.model_id,
+                    "tier": self.tier,
+                    "name": name,
+                    "error": error[:500],
+                },
+            )
+            _record_event(self.session_id, envelope)
+            connection_manager.send_json_from_thread(self.session_id, envelope)
+        except Exception as e:
+            logger.debug(f"[ModelRunner] runner 失败事件推送失败 (非致命): {e}")
+
     def _tool_identity_name(self) -> str:
         identity = getattr(self, "identity", None)
         return getattr(identity, "name", "") or getattr(identity, "role", "") or ""
@@ -2133,7 +2276,7 @@ class ModelRunner:
         caller = self._caller_tier()
         caller_role = self._caller_role()
         own_model_id = str(getattr(self, "model_id", "") or "").strip()
-        # 专家可能只知道自己的 model_id（如 code_writer_001），
+        # 主管/专家可能只知道自己的 model_id（如 supervisor_code_001 / code_writer_001），
         # 这里映射到规范 role，避免"只能改自己"因名字不匹配被误拒。
         if not target_tier and role and role == own_model_id and caller_role:
             role = caller_role
@@ -2145,8 +2288,11 @@ class ModelRunner:
             if role != caller_role:
                 return "【修改人设被拒绝】专家只能修改自己的人设。"
         elif caller == "supervisor":
-            if target_tier != "expert":
-                return "【修改人设被拒绝】主管只能修改专家的人设。"
+            # 主管可改专家的人设，也可改自己的人设；
+            # 但不可改总指挥或其他主管（目标必须解析为自身的 supervisor 角色）
+            is_self = role == caller_role and target_tier == caller
+            if target_tier != "expert" and not is_self:
+                return "【修改人设被拒绝】主管只能修改专家或自己的人设。"
         elif caller == "large":
             pass
         else:
@@ -2257,9 +2403,11 @@ class ModelRunner:
                 return_to_session_id=self._return_to_session_id,
                 task_id=getattr(self, "_origin_task_id", "") or self._task_id,
                 wait_seconds=wait_seconds,
+                workdir=str(d.get("workdir", "") or getattr(self, "workdir", "") or "").strip(),
                 metadata={
                     "parent_delegation_id": d.get("parent_delegation_id", "") or getattr(self, "_delegation_id", ""),
                     "origin_task_id": d.get("origin_task_id", "") or getattr(self, "_origin_task_id", "") or self._task_id,
+                    "workdir": str(d.get("workdir", "") or getattr(self, "workdir", "") or "").strip(),
                 },
             )
             dlg_result = await ProbeDelegationAdapter().delegate(request)
@@ -2318,8 +2466,29 @@ class ModelRunner:
 
             # 先给委托概览
             parts = [f"【委托 {did}】状态={d.get('status')} 角色={d.get('role')} target_model={target}"]
+            if d.get("status") == "failed" or d.get("error"):
+                parts.append(f"❌ 失败原因: {d.get('error') or '（未记录，可查下方执行过程）'}")
             if d.get("task"):
                 parts.append(f"任务: {d['task']}")
+
+            # 实时 runner 状态 + 失败详情（让上级看到下级是否仍在运行/已失败）
+            try:
+                mgr = getattr(self, "manager", None)
+                runners = mgr.list_runners() if mgr and hasattr(mgr, "list_runners") else []
+                live = [r for r in runners if r.get("model_id") == target or r.get("role") == d.get("role")]
+                if live:
+                    for r in live[:3]:
+                        parts.append(
+                            f"【实时状态】{r.get('model_id', target)} "
+                            f"状态={r.get('status')} 详情={r.get('status_detail', '')} "
+                            f"轮次={r.get('round', 0)}"
+                        )
+                elif d.get("status") in ("failed", "error"):
+                    parts.append(f"【实时状态】下级 runner 已结束，失败原因: {d.get('error', '未知')}")
+                else:
+                    parts.append("【实时状态】未找到正在运行的下级 runner（可能已结束或尚未启动）。")
+            except Exception as _e:
+                logger.debug(f"[inspect_delegation] 状态查询失败: {_e}")
 
             # 从黑板读取该模型的具体过程（思考/回复/对话）
             process_lines = []
@@ -2841,8 +3010,8 @@ class ModelRunner:
                 tool_count=len(self._visible_tool_whitelist()),
                 conscience_guidance=conscience_guidance,
             ))
-            # 注入当前工作区提示（未设置则不限制）
-            ws_dir = getattr(_cfg, "effective_workspace_dir", "") or ""
+            # 注入当前工作区提示（优先本 runner 的 workdir，其次全局设置；未设置则不限制）
+            ws_dir = getattr(self, "workdir", "") or getattr(_cfg, "effective_workspace_dir", "") or ""
             if ws_dir:
                 result += (
                     f"\n\n【当前工作区】{ws_dir}\n"
@@ -2966,9 +3135,10 @@ class ModelRunner:
             delegation_rules = (
                 "- 需要委托其他模型时，只使用内部控制工具 delegate_task，不要直接调用 probe_start。\n"
                 "- 需要创建新角色时，使用 create_agent(role, tier=\"large\"|\"supervisor\"|\"expert\", personality=..., responsibilities=...)。只有总指挥可创建三类，主管只能创建专家，专家不可调用。\n"
-                "- 需要修改人设时，使用 update_persona(role, persona, system_override=...)。总指挥可改任意角色，主管只能改专家，专家只能改自己。\n"
+                "- 需要修改人设时，使用 update_persona(role, persona, system_override=...)。总指挥可改任意角色，主管可改专家和自己，专家只能改自己。\n"
                 "- 需要多个主管按顺序接力（前一个完成后直接交棒给下一个，全部完成后再统一汇报）时，使用 delegate_pipeline(steps=[...])。\n"
                 "- 用户请求最新数据、网页信息、玩家数量、文件/桌面/系统状态时，必须先用 delegate_task 委托专家执行明确工具任务。\n"
+                "- 委托任务涉及某个具体项目时，必须在 delegate_task / delegate_pipeline 中传 workdir=<项目绝对路径>；不传会继承进程 cwd，可能改错目录。\n"
             )
         else:
             delegation_rules = (
@@ -3632,6 +3802,11 @@ class ModelRunner:
                             f"请修正 steps 参数与角色后重新调用 delegate_pipeline。"
                         )
 
+                    from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
+                    _pipe_wd = _resolve_wd(
+                        str(args.get("workdir", "") or ""),
+                        getattr(self, "workdir", "") or "",
+                    )
                     runner_pipe = start_delegation_pipeline(
                         session_id=self.session_id,
                         caller_model_id=self.model_id,
@@ -3642,6 +3817,7 @@ class ModelRunner:
                         task_id=self._task_id,
                         parent_delegation_id=getattr(self, "_delegation_id", ""),
                         origin_task_id=getattr(self, "_origin_task_id", "") or self._task_id,
+                        workdir=_pipe_wd,
                     )
                     role_chain = runner_pipe.role_chain
                     total_wait = sum(s.wait_seconds for s in norm_steps)
@@ -3712,6 +3888,12 @@ class ModelRunner:
                         wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else None
                     except Exception:
                         wait_seconds = None
+                    # 工作区：显式 > runner > 全局 WORKSPACE_DIR
+                    from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
+                    _wd = _resolve_wd(
+                        str(args.get("workdir", "") or ""),
+                        getattr(self, "workdir", "") or "",
+                    )
                     request = DelegationRequest(
                         role=role,
                         task=task,
@@ -3722,12 +3904,33 @@ class ModelRunner:
                         return_to_session_id=self._return_to_session_id,
                         task_id=self._task_id,
                         wait_seconds=wait_seconds,
+                        workdir=_wd,
                         metadata={
                             "parent_delegation_id": getattr(self, "_delegation_id", ""),
                             "origin_task_id": getattr(self, "_origin_task_id", "") or self._task_id,
+                            "workdir": _wd,
                         },
                     )
-                    dlg_result = await ProbeDelegationAdapter().delegate(request)
+                    # 5 秒合并窗口：同一 (role, task) 在窗口内重复调用 → 直接复用首次结果，
+                    # 防止同一时间被多次调用重复启动子 runner（不同角色/任务不受影响，仍并行）。
+                    coalesce_key = f"{role}::{task.strip()[:120]}"
+                    now_ts = time.time()
+                    if not hasattr(self, "_delegate_coalesce"):
+                        self._delegate_coalesce = {}
+                    cached = self._delegate_coalesce.get(coalesce_key)
+                    if cached and now_ts - cached[0] <= 5.0:
+                        logger.info(
+                            f"[ModelRunner] {self.model_id} 5s 内重复委托 {role}，合并复用首次结果"
+                        )
+                        dlg_result = cached[1]
+                    else:
+                        dlg_result = await ProbeDelegationAdapter().delegate(request)
+                        self._delegate_coalesce[coalesce_key] = (time.time(), dlg_result)
+                        # 清理过期窗口项（保守，避免无限增长）
+                        expired = [k for k, (ts, _) in self._delegate_coalesce.items()
+                                   if time.time() - ts > 60.0]
+                        for k in expired:
+                            self._delegate_coalesce.pop(k, None)
                     if not dlg_result.success:
                         # 委托失败 → 记录到 thinker 以便跟踪状态
                         error_msg = dlg_result.error or f"未找到匹配的角色 '{role}'"
@@ -3961,6 +4164,16 @@ class ModelRunner:
                             # todo 工具：注入当前会话，任务列表按会话隔离（对齐主流 AI 的 per-task todo）
                             if tc.name == "todo":
                                 tool_args.setdefault("session_id", self.session_id)
+                            elif tc.name == "memory_manage":
+                                # 主对话写入全局记忆库：默认归属当前调用方身份（与自动提炼的
+                                # identity_name 约定一致），模型自己写的记忆可被后续检索命中。
+                                owner = (
+                                    getattr(self.identity, "name", "")
+                                    or getattr(self.identity, "role", "")
+                                    or getattr(self, "model_id", "")
+                                )
+                                tool_args.setdefault("owner_id", str(owner or "shared"))
+                                tool_args.setdefault("scope", "global")
                             tool_request = ToolCallRequest(
                                 tool_name=tc.name,
                                 params=tool_args,
@@ -3975,6 +4188,16 @@ class ModelRunner:
                             # 工具超时只结束本次调用并把错误回传给模型，不占用整轮思考预算。
                             self.activity.pause()
                             mcp_result: Any = None
+                            # 工作区上下文：把本 runner 的 workdir 注入 contextvar，
+                            # asyncio.to_thread 会复制上下文，工具内 get_workspace_dir() 即可读到。
+                            _wd_token = None
+                            try:
+                                _runner_wd = getattr(self, "workdir", "") or ""
+                                if _runner_wd:
+                                    from infra.workspace import set_current_workdir
+                                    _wd_token = set_current_workdir(_runner_wd)
+                            except Exception as _swallowed_err:
+                                logger.debug(f"[workdir_ctx] ignored Exception: {_swallowed_err}")
                             try:
                                 mcp_result = await asyncio.wait_for(
                                     asyncio.to_thread(mcp.execute, tool_request),
@@ -4011,6 +4234,12 @@ class ModelRunner:
                                 )
                             finally:
                                 self.activity.resume()
+                                if _wd_token is not None:
+                                    try:
+                                        from infra.workspace import reset_current_workdir
+                                        reset_current_workdir(_wd_token)
+                                    except Exception as _swallowed_err:
+                                        logger.debug(f"[workdir_ctx] reset ignored: {_swallowed_err}")
                             if mcp_result.success:
                                 result = str(mcp_result.result) if mcp_result.result is not None else "(无返回值)"
                                 # todo 变更 → 推送前端（替代前端轮询），按需刷新 todo 面板
@@ -4253,6 +4482,7 @@ class ModelRunnerManager:
         origin_task_id: str = "",
         caller_model_id: str = "",
         caller_tier: str = "",
+        workdir: str = "",
     ) -> Optional[str]:
         """创建并启动一个 ModelRunner
 
@@ -4269,6 +4499,7 @@ class ModelRunnerManager:
             origin_task_id: 根任务 id（沿委托链传播）
             caller_model_id: 激活方模型 id（委托链节点的调用方）
             caller_tier: 激活方层级
+            workdir: 工作区绝对路径（委托时指定）。下级执行命令/读写文件默认锚定到此目录。
 
         Returns:
             model_id 如果成功，否则 None
@@ -4350,6 +4581,24 @@ class ModelRunnerManager:
                 blackboard=self.blackboard,
                 turn_context=self.turn_context,
             )
+
+            # 工作区：委托时显式指定则锚定到该目录；未指定则继承当前上下文
+            _wd = (workdir or "").strip()
+            if not _wd:
+                try:
+                    from infra.workspace import get_current_workdir
+                    _wd = get_current_workdir()
+                except Exception:
+                    _wd = ""
+            if not _wd:
+                try:
+                    from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
+                    _wd = _resolve_wd("", "")
+                except Exception:
+                    _wd = ""
+            runner.workdir = _wd
+            if _wd:
+                logger.info(f"[ModelRunnerManager] {model_id} 工作区锚定: {_wd}")
 
             # 委托场景：上级指定下级思考超时（无默认，强制设置）；非委托（主动搭话）用默认值
             if think_timeout:
@@ -4670,6 +4919,7 @@ class ModelRunnerManager:
         origin_task_id = content.get("origin_task_id", "")
         caller_model_id = content.get("caller_model_id", "")
         caller_tier = content.get("caller_tier", "")
+        workdir = str(content.get("workdir", "") or "").strip()
 
         # 校验 session_id 匹配（防防止误处理其他 session 的消息）
         if return_to_session_id and return_to_session_id != self.session_id:
@@ -4692,12 +4942,46 @@ class ModelRunnerManager:
             origin_task_id=origin_task_id,
             caller_model_id=caller_model_id,
             caller_tier=caller_tier,
+            workdir=workdir,
         )
         if model_id:
             logger.info(
                 f"[ModelRunnerManager] probe → runner 已激活: "
                 f"probe={probe_id} → runner={model_id}"
             )
+        else:
+            # 修复：runner 创建失败（实例上限/已禁用）必须回传失败信号，
+            # 否则调用方的 _pending_delegations 永远不清理，编排器无限等待。
+            logger.warning(
+                f"[ModelRunnerManager] probe → runner 创建失败: "
+                f"probe={probe_id} identity={identity_key}，回传失败信号"
+            )
+            try:
+                from modules.thinking.communication.interface import (
+                    Message, MessageType, get_message_bus_port,
+                )
+                bus = get_message_bus_port()
+                await bus.send(Message(
+                    msg_type=MessageType.SYSTEM,
+                    sender="model_runner_manager",
+                    recipient=return_to_model_id or "orchestrator",
+                    content={
+                        "action": "thinking_result",
+                        "result": (
+                            f"【委托失败】{identity_key} 的 runner 创建失败"
+                            f"（实例已达上限或已被禁用）。"
+                            f"请勿重复委托同一角色；如需并行请先等待现有实例完成，"
+                            f"或改用其他角色。"
+                        ),
+                        "delegation_id": probe_id,
+                        "task_id": task_id,
+                        "source_model_id": "model_runner_manager",
+                        "source_tier": "system",
+                        "failed": True,
+                    },
+                ))
+            except Exception as e:
+                logger.error(f"[ModelRunnerManager] 回传委托失败信号失败: {e}")
 
     async def _handle_probe_stopped(self, content: Dict[str, Any]) -> None:
         """处理 probe_stopped 命令 — 使用 O(1) probe_id→model_id 映射"""

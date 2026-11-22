@@ -170,3 +170,19 @@ def test_workflow_continuous_think_delegation_stops():
     assert len(results) == 1
     assert wt._last_control_decision is not None
     assert wt._last_control_decision.should_continue is False
+
+
+def test_process_delegation_response_failed_writes_blackboard_failed():
+    """失败委托同步黑板时写 failed + error，而不是无条件 completed。"""
+    from modules.thinking.core.workflow_thinker import WorkflowThinker
+    wt = WorkflowThinker.__new__(WorkflowThinker)
+    wt._pending_delegations = {"d1": {"status": "pending", "role": "expert"}}
+    wt.logger = MagicMock()
+    bb = MagicMock()
+    wt._blackboard = bb
+    wt._process_delegation_response("LLM 超时", "d1", failed=True)
+    assert wt._pending_delegations["d1"]["status"] == "failed"
+    assert wt._pending_delegations["d1"]["error"] == "LLM 超时"
+    call = bb.update_delegation_status.call_args
+    assert call.kwargs["status"] == "failed"
+    assert call.kwargs["error"] == "LLM 超时"

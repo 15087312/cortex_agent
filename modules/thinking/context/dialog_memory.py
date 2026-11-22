@@ -27,6 +27,8 @@ NON_DIALOG_ROLES = frozenset({"thought", "process", "mental"})
 
 # DB 单次读取上限：仅防御失控读取，真正注入量由 budget_trim 决定
 MAX_HISTORY_SCAN = 2000
+# 单条消息注入上限（字符）：超过则截断并加省略标记，防止误存的超长日志挤占上下文/带偏模型
+_MAX_SINGLE_MESSAGE_CHARS = 6000
 
 
 def context_config() -> Dict[str, Any]:
@@ -144,6 +146,15 @@ def load_dialog_from_db(
         content = m.get("content", "")
         if not content:
             continue
+        # 单条超长消息防护：日志粘贴/误存等会产生数千甚至上万字符的"用户消息"，
+        # 整条注入会挤占上下文并把模型带偏（见过 5k 字符日志被当任务、模型陷入
+        # 反复查代码的循环）。截断并加明确标记，让模型知道内容被省略，而不是静默塞满。
+        if len(content) > _MAX_SINGLE_MESSAGE_CHARS:
+            _head = content[:_MAX_SINGLE_MESSAGE_CHARS // 2]
+            _tail = content[-(_MAX_SINGLE_MESSAGE_CHARS // 2):]
+            content = (
+                f"{_head}\n...[中间省略 {len(content) - _MAX_SINGLE_MESSAGE_CHARS} 字符]...\n{_tail}"
+            )
         ts = 0.0
         created = m.get("created_at", "")
         if created:

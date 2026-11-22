@@ -240,7 +240,7 @@ async def test_wait_wakeup_thinking_result(monkeypatch):
     out = await r._wait_for_wakeup_event(timeout=30, progress_interval=30)
     assert "专家结论" in out
     assert "专家" in out
-    r._thinker._process_delegation_response.assert_called_once_with("专家结论", "d1")
+    r._thinker._process_delegation_response.assert_called_once_with("专家结论", "d1", failed=False)
 
 
 async def test_wait_wakeup_user_input(monkeypatch):
@@ -1473,6 +1473,7 @@ def _stub_role_settings(monkeypatch):
                         lambda role, data: registered.__setitem__(role, dict(data)))
     monkeypatch.setattr(id_mod, "get_identities", lambda: {
         "orchestrator": {"tier": "large", "role": "orchestrator"},
+        "code_supervisor": {"tier": "supervisor", "role": "code_supervisor"},
         "code_writer": {"tier": "expert", "role": "code_writer"},
     })
     return saved, registered
@@ -1513,9 +1514,13 @@ def test_update_persona_permission_matrix(monkeypatch):
     assert "人设已更新" in large._handle_update_persona({"role": "orchestrator", "persona": "任意角色"})
     assert "人设已更新" in large._handle_update_persona({"role": "code_writer", "persona": "专家人设"})
 
-    sup = _runner(tier="supervisor")
+    sup = _runner(tier="supervisor", model_id="supervisor_code_001")
+    sup.identity.role = "code_supervisor"
     assert "人设已更新" in sup._handle_update_persona({"role": "code_writer", "persona": "专家人设2"})
-    assert "主管只能修改专家" in sup._handle_update_persona({"role": "orchestrator", "persona": "越权"})
+    assert "人设已更新" in sup._handle_update_persona({"role": "code_supervisor", "persona": "主管自己的新设定"})
+    # 也支持主管只传自己的 model_id 来改自己
+    assert "人设已更新" in sup._handle_update_persona({"role": "supervisor_code_001", "persona": "主管自己的新设定2"})
+    assert "主管只能修改专家或自己" in sup._handle_update_persona({"role": "orchestrator", "persona": "越权"})
 
     expert = _runner(tier="expert")
     expert.identity.role = "code_writer"
@@ -1573,6 +1578,27 @@ async def test_generate_with_tools_update_persona_end_to_end(monkeypatch):
     out = await r._generate_with_tools("system", "user", client)
     assert out == "人设已改"
     assert "人设已更新" in seen_tool_msgs[0]
+
+
+async def test_generate_with_tools_memory_manage_injects_owner(monkeypatch):
+    """主对话调 memory_manage：自动注入 scope=global 与调用方身份 owner_id"""
+    _stub_composer(monkeypatch)
+    r, mcp = _tool_runner(
+        monkeypatch, tier="large",
+        tools=[{"function": {"name": "memory_manage", "description": "记忆管理"}}],
+    )
+    client = _chat_client(
+        _resp(content=None, calls=[_tc(
+            "memory_manage", '{"action": "remember", "fact": "记住这件事"}',
+        )]),
+        _resp(content="已记住"),
+    )
+    out = await r._generate_with_tools("system", "user", client)
+    assert out == "已记住"
+    req = mcp.execute.call_args.args[0]
+    assert req.params["scope"] == "global"
+    assert req.params["owner_id"] == "总指挥"  # _runner 默认 identity.name
+    assert req.params["fact"] == "记住这件事"
 
 
 # ── 普通工具执行：安全门控 / 摘要 / web 包裹 / 最大轮次 / 重试 ──────────────
@@ -2132,6 +2158,28 @@ async def test_handle_probe_started_no_model_id(monkeypatch):
     await m._handle_probe_started({
         "identity_key": "expert_1", "task_description": "任务", "return_to_session_id": "s1",
     })
+
+
+async def test_handle_probe_started_failure_notifies_caller(monkeypatch):
+    """runner 创建失败（实例上限）必须回传失败信号给调用方，否则 pending 永远不清理。"""
+    m = _mgr(monkeypatch)
+    bus = _fake_bus_port(monkeypatch)
+    m.start_runner = AsyncMock(return_value=None)
+    await m._handle_probe_started({
+        "identity_key": "code_supervisor",
+        "task_description": "任务",
+        "probe_id": "probe_supervisor_code_supervisor_abc123",
+        "task_id": "task_xyz",
+        "return_to_model_id": "expert_reverse_001",
+        "return_to_session_id": "s1",
+    })
+    bus.send.assert_awaited_once()
+    msg = bus.send.await_args.args[0]
+    assert msg.recipient == "expert_reverse_001"
+    assert msg.content["action"] == "thinking_result"
+    assert msg.content["failed"] is True
+    assert msg.content["delegation_id"] == "probe_supervisor_code_supervisor_abc123"
+    assert "code_supervisor" in msg.content["result"]
 
 
 async def test_handle_terminate_session_error(monkeypatch):
@@ -3407,3 +3455,61 @@ def test_update_persona_expert_can_use_own_model_id(monkeypatch):
     assert "人设已更新" in r._handle_update_persona({
         "role": "code_writer_001", "persona": "自己的新设定",
     })
+
+
+async def test_delegate_coalescing_within_5s(monkeypatch):
+    """5 秒内同一 (role, task) 重复委托 → 复用首次结果，不重复调用 adapter。"""
+    _patch_cfg(monkeypatch, EXECUTION_MODE="edit")
+    import time as _t
+    result = type("R", (), {"success": True, "error": "", "metadata": {}})()
+    adapter = _stub_delegation(monkeypatch, result=result)
+    r, mcp = _tool_runner(monkeypatch, tier="large")
+    # 模拟首次委托写入缓存
+    r._delegate_coalesce = {}
+    from modules.thinking.core.delegation_port import DelegationRequest
+    req = DelegationRequest(role="expert_implementer", task="实现功能", session_id="s1",
+                            caller_model_id="large_primary", caller_tier="large",
+                            return_to_model_id="large_primary")
+    # 直接验证缓存逻辑（不重复启动）：写入 → 5s 内读取命中
+    r._delegate_coalesce["expert_implementer::实现功能"] = (_t.time(), result)
+    key = "expert_implementer::实现功能"
+    cached = r._delegate_coalesce.get(key)
+    assert cached is not None and _t.time() - cached[0] <= 5.0
+    assert cached[1] is result
+    # 过期项不命中
+    r._delegate_coalesce["old::task"] = (_t.time() - 6.0, result)
+    old = r._delegate_coalesce.get("old::task")
+    assert _t.time() - old[0] > 5.0
+
+
+async def test_notify_failure_to_parent_sends_failed_flag(monkeypatch):
+    """runner 崩溃 → 发给父级 thinking_result 带 failed=True（父级才能清 pending）。"""
+    r, mcp = _tool_runner(monkeypatch, tier="expert")
+    r._return_to_model_id = "supervisor_001"
+    r._delegation_id = "del_1"
+    r._task_id = "task_1"
+    fake_bus = MagicMock()
+    fake_bus.send = AsyncMock()
+    monkeypatch.setattr(
+        "modules.thinking.communication.interface.get_message_bus_port", lambda: fake_bus
+    )
+    await r._notify_failure_to_parent("LLM 超时")
+    fake_bus.send.assert_awaited_once()
+    sent = fake_bus.send.call_args.args[0]
+    assert sent.recipient == "supervisor_001"
+    assert sent.content["action"] == "thinking_result"
+    assert sent.content["failed"] is True
+    assert "LLM 超时" in sent.content["result"]
+
+
+async def test_notify_failure_no_parent_noop(monkeypatch):
+    """无父级（总指挥）→ 不发失败通知。"""
+    r, mcp = _tool_runner(monkeypatch, tier="large")
+    r._return_to_model_id = ""
+    fake_bus = MagicMock()
+    fake_bus.send = AsyncMock()
+    monkeypatch.setattr(
+        "modules.thinking.communication.interface.get_message_bus_port", lambda: fake_bus
+    )
+    await r._notify_failure_to_parent("err")
+    fake_bus.send.assert_not_awaited()

@@ -32,7 +32,8 @@ class Delegation:
     delegation_id: str
     role: str  # supervisor_code / supervisor_query / ...
     task: str
-    status: str = "pending"  # pending / running / replied / stale
+    status: str = "pending"  # pending / running / replied / failed / stale
+    error: str = ""          # 失败原因（status=failed 时填充）
     created_at: float = field(default_factory=time.time)
     metadata: Dict[str, Any] = field(default_factory=dict)
     # ── 委托链字段 ──
@@ -341,13 +342,19 @@ class CognitiveBlackboard:
         delegation_id: str,
         status: str,
         metadata: Optional[Dict[str, Any]] = None,
+        error: str = "",
     ) -> bool:
-        """更新委托状态（只有对应角色的回复才能触发）"""
+        """更新委托状态（只有对应角色的回复才能触发）。
+
+        status=failed 时可用 error 记录失败原因，供 query/inspect_delegation 查看。
+        """
         with self._lock:
             delegation = self.delegations.get(delegation_id)
             if not delegation:
                 return False
             delegation.status = status
+            if status == "failed":
+                delegation.error = error or str((metadata or {}).get("error") or "")
             if metadata:
                 delegation.metadata.update(metadata)
         logger.debug(f"[CognitiveBlackboard] 委托 {delegation_id} 状态更新: {status}")
@@ -432,6 +439,8 @@ class CognitiveBlackboard:
                 return ""
             parts = []
             parts.append(f"【委托 {delegation_id}】状态={d.status}")
+            if d.status == "failed" or d.error:
+                parts.append(f"❌ 失败原因: {d.error or '（见结果字段）'}")
             parts.append(f"目标角色: {d.role}  target_model={d.target_model_id or '待激活'}")
             parts.append(f"调用方: {d.caller_model_id or '未知'} ({d.caller_tier or '?'})")
             if d.return_to_model_id:
@@ -550,7 +559,13 @@ class CognitiveBlackboard:
                     "timestamp": entry.timestamp,
                     "metadata": entry.metadata,
                 },
-                metadata={"dialog_id": self._session_id, "tier": entry.tier},
+                # 带 session_id：让 MessageBus._emit_event 精确匹配 per-session emitter，
+                # 避免多会话并行时 broadcast 走全局 emitter 串台到别的会话。
+                metadata={
+                    "dialog_id": self._session_id,
+                    "session_id": self._session_id,
+                    "tier": entry.tier,
+                },
             )
             try:
                 loop = asyncio.get_running_loop()
@@ -866,6 +881,7 @@ class CognitiveBlackboard:
                     role=raw.get("role", ""),
                     task=raw.get("task", ""),
                     status=raw.get("status", "pending"),
+                    error=raw.get("error", ""),
                     created_at=raw.get("created_at", time.time()),
                     metadata=raw.get("metadata", {}) or {},
                     caller_model_id=raw.get("caller_model_id", ""),

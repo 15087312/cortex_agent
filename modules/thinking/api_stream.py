@@ -732,6 +732,43 @@ class StreamThinkingSystem:
             "data": result_data,
         }
 
+    async def _inject_user_interjection(self, session_id: str, user_input: str) -> bool:
+        """busy 时把用户插话直接注入正在等待子任务的大模型 runner。
+
+        大模型派发后会在 _wait_for_wakeup_event 等待子结果，且已订阅自己 model_id 的
+        MessageBus channel；本方法向该 channel 发 action=user_input 消息，runner 会
+        被立即唤醒并把插话作为新输入注入下一轮思考（与子结果走同一唤醒机制）。
+
+        Returns:
+            True = 找到活跃大模型 runner 并成功注入；False = 无 runner 可注入（走原有重发）
+        """
+        try:
+            from modules.thinking.core.model_runner import get_runner_manager
+            from modules.thinking.communication.message_bus import (
+                Message, MessageType, get_message_bus,
+            )
+            mgr = get_runner_manager(session_id)
+            runners = mgr.get_active_runners()
+            large_id = ""
+            for mid, r in runners.items():
+                if getattr(r, "tier", "") == "large" and getattr(r, "_running", False):
+                    large_id = mid
+                    break
+            if not large_id:
+                return False
+            msg = Message(
+                msg_type=MessageType.SYSTEM,
+                sender="user",
+                recipient=large_id,
+                content={"action": "user_input", "content": user_input},
+            )
+            await get_message_bus().send(msg)
+            logger.info(f"[api_stream] 用户插话已注入大模型 runner {large_id}: {user_input[:40]}")
+            return True
+        except Exception as e:
+            logger.debug(f"[api_stream] 用户插话注入失败: {e}")
+            return False
+
     async def think(
             self,
             session_id: str,
@@ -749,15 +786,18 @@ class StreamThinkingSystem:
                 busy_msg_id = await self._append_message(session_id, "user", user_input)
             except Exception as _swallowed_err:
                 logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+            # 尝试把插话直接注入正在等待子任务的大模型 runner（真实时插话）。
+            # 注入成功 → 前端不必重发（interjected=True）；失败 → 走原有 2.5s 重发。
+            interjected = await self._inject_user_interjection(session_id, user_input)
             await self._emit(
                 session_id,
                 _build_event(
                     session_id=session_id,
                     msg_type="ack",
                     event="busy",
-                    content="会话正在处理中，请稍后",
+                    content="会话正在处理中" + ("，你的消息已加入本轮思考" if interjected else "，请稍后"),
                     role="system",
-                    data={"message_id": busy_msg_id},
+                    data={"message_id": busy_msg_id, "interjected": interjected},
                 ),
                 callback,
             )
@@ -822,7 +862,11 @@ class StreamThinkingSystem:
 
             try:
                 from modules.thinking.communication import get_message_bus
-                get_message_bus().set_event_emitter(scheduler_event_callback)
+                # per-session 注册：多会话并行时各会话的 broadcast 只进自己的 stage_queue，
+                # 不再共用全局 emitter（后者会被后启动的会话覆盖导致串台）。
+                get_message_bus().set_event_emitter(
+                    scheduler_event_callback, session_id=session_id
+                )
             except Exception as e:
                 logger.debug(f"[消息总线] 设置事件发射器失败 (非致命): {e}")
 
@@ -929,10 +973,13 @@ class StreamThinkingSystem:
                                     }
                                 # 主管
                                 elif tier == "supervisor" and running:
+                                    # supervisor = 委托方（总指挥）model_id —— 让前端把主管挂到总指挥下
+                                    supervisor = runner_info.get("supervisor", "")
                                     active_supervisors.append({
                                         "name": name,
                                         "role": role,
                                         "model_id": model_id,
+                                        "supervisor": supervisor,
                                         "status": runner_info.get("status", ""),
                                         "status_detail": runner_info.get("status_detail", ""),
                                         "round": runner_info.get("round", 0),
@@ -1373,7 +1420,8 @@ class StreamThinkingSystem:
         finally:
             try:
                 from modules.thinking.communication import get_message_bus
-                get_message_bus().set_event_emitter(None)
+                # 只清本会话的 emitter，别用全局 None（会清掉其它并行会话的注册）
+                get_message_bus().set_event_emitter(None, session_id=session_id)
             except Exception as e:
                 logger.debug(f"[消息总线] 清理事件发射器失败 (非致命): {e}")
             # 会话执行图谱持久化到会话 metadata（重启后可恢复）

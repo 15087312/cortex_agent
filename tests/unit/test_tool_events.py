@@ -138,7 +138,7 @@ def test_read_payload_fits_event_data_cap():
     from modules.database.session_events import _MAX_DATA_CHARS
     content = "\n".join("x" * 200 for _ in range(500))
     data = build_result_payload(
-        "c", "read_text_file", str({"path": "/a/b.py", "content": content}),
+        "c", "read", str({"path": "/a/b.py", "content": content}),
         args={"path": "/a/b.py"},
     )
     assert len(json.dumps(data, ensure_ascii=False)) < _MAX_DATA_CHARS

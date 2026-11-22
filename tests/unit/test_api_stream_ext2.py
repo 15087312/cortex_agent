@@ -517,7 +517,7 @@ async def test_think_runner_status_collection(monkeypatch):
          "active_skill": "sk", "status": "s", "status_detail": "d", "round": 1,
          "max_turns": 5, "react_loop": False, "think_loop": True, "last_thought": "t"},
         {"tier": "supervisor", "running": True, "name": "主管", "role": "sup",
-         "model_id": "pm_1", "status": "s"},
+         "model_id": "pm_1", "supervisor": "large_primary", "status": "s"},
         {"tier": "expert", "running": True, "name": "专家", "role": "exp",
          "model_id": "ex_1", "supervisor": "pm_1", "status": "s"},
         {"tier": "large", "running": False, "name": "空闲", "role": "large", "model_id": "x"},
@@ -539,6 +539,8 @@ async def test_think_runner_status_collection(monkeypatch):
     assert progress
     data = progress[0]["data"]
     assert data["active_experts"][0]["supervisor"] == "pm_1"
+    # 主管带 supervisor=总指挥 id → 前端可把主管挂到总指挥节点下（层级可见）
+    assert data["active_supervisors"][0]["supervisor"] == "large_primary"
     assert data["context_tokens"] == 10
     assert data["context_window_size"] == 1000
 

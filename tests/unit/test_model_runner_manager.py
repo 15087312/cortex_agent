@@ -198,3 +198,48 @@ def test_start_runner_wires_real_identity_and_runner(monkeypatch):
     assert isinstance(runner, mr_mod.ModelRunner)
     assert runner.identity.tier == "expert"
     assert runner._delegation_id == "p-real"
+
+
+def test_start_runner_passes_return_to_as_supervisor(monkeypatch):
+    """Q2 保证：子 runner 的 supervisor（=return_to_model_id）= 委托方 model_id。"""
+    m, factory = _make_manager(monkeypatch)
+    FakeRunner = _patch_runner(monkeypatch)
+    factory.create_expert.return_value.identity = MagicMock(
+        tier="expert", model_id="e", name="n", role="r", default_skill="")
+    starts = []
+    orig_start = FakeRunner.start
+
+    async def track(self, *a, **k):
+        starts.append(k.get("return_to_model_id"))
+        await orig_start(self, *a, **k)
+
+    FakeRunner.start = track
+    parent = "supervisor_code_001"
+    mid = _run(m.start_runner(
+        "expert_implementer", "子任务", probe_id="p_own",
+        return_to_model_id=parent, caller_model_id=parent, caller_tier="supervisor",
+    ))
+    assert mid in m._runners
+    # start() 收到 return_to_model_id = 委托方（主管）→ supervisor property 即指向它
+    assert parent in starts
+
+
+def test_each_delegation_creates_distinct_instance(monkeypatch):
+    """Q3 保证：同一角色连续两次委托 → 两个不同 runner 实例（不同 model_id）。"""
+    m, factory = _make_manager(monkeypatch)
+    instances = []
+
+    def _create(*a, **k):
+        inst = MagicMock()
+        inst.identity = MagicMock(tier="expert", model_id="e", name="n", role="r", default_skill="")
+        instances.append(inst)
+        return inst
+
+    factory.create_expert.side_effect = _create
+    _patch_runner(monkeypatch)
+    # 两次委托不同 probe_id，且第一个 runner 仍在 _runners（未结束）→ 第二个拿 _002
+    mid1 = _run(m.start_runner("expert_implementer", "任务1", probe_id="p1"))
+    mid2 = _run(m.start_runner("expert_implementer", "任务2", probe_id="p2"))
+    assert mid1 != mid2
+    assert len(instances) == 2  # 两个不同 ModelInstance → 两个不同 runner
+    assert mid1.endswith("_001") and mid2.endswith("_002")

@@ -628,3 +628,102 @@ def test_format_model_comm_uses_real_identity_from_metadata():
     out = _fmt(event)
     assert out["data"]["identity_name"] == "逆向工程专家"
     assert "逆向工程专家" in out["content"]
+    # entry_type='response' 必须透传给前端 → 前端 classifyThinking 判为 expert 气泡而非过程流
+    assert out["data"]["entry_type"] == "response"
+
+
+async def test_inject_user_interjection_no_runner(monkeypatch):
+    """无活跃大模型 runner → 返回 False（走原有重发）。"""
+    import modules.thinking.api_stream as ap
+    s = _system()
+    fake_mgr = MagicMock()
+    fake_mgr.get_active_runners.return_value = {}  # 无 runner
+    monkeypatch.setattr(
+        "modules.thinking.core.model_runner.get_runner_manager", lambda sid, **kw: fake_mgr
+    )
+    assert await s._inject_user_interjection("s1", "插话") is False
+
+
+async def test_inject_user_interjection_success(monkeypatch):
+    """有活跃大模型 runner → 发 user_input 消息并注入成功。"""
+    s = _system()
+    large_runner = MagicMock()
+    large_runner.tier = "large"
+    large_runner._running = True
+    fake_mgr = MagicMock()
+    fake_mgr.get_active_runners.return_value = {"large_primary": large_runner}
+    monkeypatch.setattr(
+        "modules.thinking.core.model_runner.get_runner_manager", lambda sid, **kw: fake_mgr
+    )
+    fake_bus = MagicMock()
+    fake_bus.send = AsyncMock(return_value="mid")
+    monkeypatch.setattr(
+        "modules.thinking.communication.message_bus.get_message_bus", lambda: fake_bus
+    )
+    assert await s._inject_user_interjection("s1", "继续做X") is True
+    sent = fake_bus.send.call_args.args[0]
+    assert sent.recipient == "large_primary"
+    assert sent.content["action"] == "user_input"
+    assert sent.content["content"] == "继续做X"
+
+
+async def test_think_busy_interjected_ack(monkeypatch):
+    """busy 且注入成功 → ack.data.interjected=True（前端不重发）。"""
+    s = _system()
+    s.sessions["s1"] = {"processing": True, "messages": []}
+    monkeypatch.setattr(s, "_is_processing", AsyncMock(return_value=True))
+    s._append_message = AsyncMock(return_value="m1")
+    monkeypatch.setattr(s, "_inject_user_interjection", AsyncMock(return_value=True))
+    s._emit = AsyncMock()
+    await s.think("s1", "插话")
+    ack = s._emit.call_args.args[1]
+    assert ack["data"]["interjected"] is True
+
+
+async def test_think_registers_per_session_emitter(monkeypatch):
+    """think() 必须按 session 注册/清理 event emitter，避免多会话 broadcast 串台。"""
+    s = _system()
+    s.sessions["s1"] = {"processing": False, "messages": [], "started_at": 0, "model_id": "large_primary"}
+    s._is_processing = AsyncMock(return_value=False)
+    s._append_message = AsyncMock(return_value="uid")
+    s._proactive_context_trim = AsyncMock()
+    s._emit = AsyncMock()
+    s._post_task_extraction = AsyncMock()
+    s.get_context = MagicMock(return_value=[{"role": "user", "content": "你好"}])
+    s._persist_thought = AsyncMock()
+    result = {"module_results": [], "decisions": {}, "response": "ok", "trace_id": "t",
+              "elapsed_ms": 1, "active_modules": [], "focus": ""}
+    s._orchestrator.process = AsyncMock(return_value=result)
+
+    calls = []
+
+    class _Bus:
+        def set_event_emitter(self, emitter, session_id=""):
+            calls.append((session_id, emitter is None))
+        def subscribe(self, *a, **k):
+            import asyncio
+            async def _noop(): pass
+            return _noop()
+        def unsubscribe(self, *a, **k):
+            import asyncio
+            async def _noop(): pass
+            return _noop()
+        def receive(self, *a, **k):
+            import asyncio
+            async def _noop(): return None
+            return _noop()
+
+    fake_bus = _Bus()
+    monkeypatch.setattr(stream, "connection_manager", MagicMock())
+    stream.connection_manager.send_json = AsyncMock()
+    monkeypatch.setattr("modules.thinking.communication.get_message_bus", lambda: fake_bus)
+    monkeypatch.setattr("modules.security_system.tool_security_gate.set_security_event_callback", lambda cb: None)
+    monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_connection", lambda sid: True)
+    monkeypatch.setattr("modules.thinking.session_graph.get_session_graph_store", lambda: MagicMock())
+    monkeypatch.setattr(s, "_get_session_repo", lambda: MagicMock())
+
+    await s.think("s1", "你好")
+    # 注册与清理都带 session_id=s1；清理传 emitter=None
+    assert any(sid == "s1" and is_none is False for sid, is_none in calls)  # 注册
+    assert any(sid == "s1" and is_none is True for sid, is_none in calls)   # 清理
+    assert all(sid != "" for sid, _ in calls)  # 不应再用全局 emitter
