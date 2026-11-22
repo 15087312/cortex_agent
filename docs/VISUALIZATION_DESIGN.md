@@ -243,7 +243,7 @@ function apply(ev) {
 | think | `ThinkRow.vue`（默认折叠，流式显示最新一行） |
 | tool | `ToolCard.vue` → `TerminalCard / DiffCard / ReadCard / SearchCard / WebCard / GenericCard` |
 
-`read_image_file` 的结果本身是视觉模型给出的**文字描述**，因此复用 `ReadCard` 展示 description，
+`read`（图片模式） 的结果本身是视觉模型给出的**文字描述**，因此复用 `ReadCard` 展示 description，
 不渲染图片缩略图；如以后需要缩略图，需先让工具结果携带安全的图片 URL/dataURL。
 | delegation | `DelegationRow.vue`（负责人 + 任务 + 状态，可展开子节点） |
 | approval / intent | `ApprovalCard.vue` / `IntentCard.vue`（接管输入区） |
@@ -299,7 +299,7 @@ function apply(ev) {
   - `present_call(name, args)`：调用瞬间的卡片骨架（命令/路径/查询），前端立刻画出“运行中”的卡片；
   - `build_meta(name, args, result, status)`：把“卡片需要、但结果预览装不下”的数据压成有界 `meta`（终端输出、带行号的文件片段、来源列表、diff 行），随 `tool/result` 落库；
   - `present_result(name, args, ..., meta)`：实时与回放**同一个函数**，只依赖 `args + meta`，因此刷新后重建的卡片与当时一致。
-- 覆盖的卡片：`terminal`（exec_command / run_command / run_script）、`read`（read_text_file / read_file）、`diff`（write_text_file / write_file / edit_file）、`search`（knowledge_search / grep / search_files）、`web`（web_search / web_fetch）；其余工具落 `generic`。
+- 覆盖的卡片：`terminal`（exec_command / run_command / run_script）、`read`（read / read_file）、`diff`（write_text_file / write_file / edit_file）、`search`（knowledge_search / grep / search_files）、`web`（web_search / web_fetch）；其余工具落 `generic`。
 - 结果解析兼容三层：`dict` → `json.loads` → `ast.literal_eval`（本项目工具结果经 `str(dict)` 传给事件层，单引号不是合法 JSON），都失败时按纯文本处理。
 - `tool_events`：`build_call_payload` 带 `view`；`build_result_payload` 新增 `args` 参数，输出 `meta` + `view`（未知工具两者都不写，避免冗余）。
 - `dev_tools.write_text_file`：写入前读取旧内容，返回有界 `diff`（80 行 / 单行 200 字符 / 合计 4000 字符），既是 `DiffCard` 的数据源，也让模型自己确认改了什么；同时修正 `action` 语义（真的新建时报 `created`）。

@@ -114,3 +114,28 @@ otherwise "pipe fills → child blocks" is a time bomb (especially with high log
 before assuming the instrumentation didn't fire; ③ "process alive" and "process healthy" differ —
 poll() can't replace a real health check, but fear of false kills shouldn't stretch recovery to
 minutes; draining the root cause + a short restart threshold is the right combination.
+
+---
+
+## 125. `cortex --qt` startup optimization: parallel frontend + OCR backgrounded (1.22s vs ~9s)
+
+**Background:** User asked to optimize `cortex --qt` from command to frontend page open; measure first, then optimize.
+
+**Measurement (new `utils/startup_timer.py` phase marks):**
+- Backend lifespan (isolated test port): base init 0.87s + model/perception 2.75s + MCP screen sources 0.08s = 3.69s; `/health` actually ready ~6.97s.
+- OCR subprocess (cv2 + RapidOCR) alone: ~1.96s (cached).
+- Qt import (PyQt6 + WebEngine): ~0.37s.
+- **Before optimization `cortex --qt`**: `cortex/main.py` blocked on `/health` (≤120s, ~7s locally) + fixed `sleep(1)` + Qt spawn ≈ **9 seconds**.
+
+**Root causes:** ① outer 120s health gate — the Qt page doesn't need the backend fully ready (Chat page has no health guard, dependent pages have 2s×60s polling, `frontend/main.py` has its own `_ensure_backend`+`bind_backend`); ② `screen_monitor_source.start()` synchronously called `_ensure_process()` (internal `_read_response(timeout=180)`) blocking lifespan; ③ fixed sleep(1)/sleep(1.5).
+
+**Optimizations:**
+1. **--qt fast path**: `cortex/main.py` extracted `_launch_qt()`; --qt mode starts the backend but does NOT wait for `/health`, directly launches proxy+Qt in parallel, relying on the frontend's existing fallback to wait for the backend; non --qt (TUI/--no-tui) keeps the health wait.
+2. **Fixed wait → polling**: `_wait_port(8765, timeout=5)` replaces `sleep(1)`, returns as soon as the port is up.
+3. **OCR backgrounded**: `screen_monitor_source.start()` no longer synchronously calls `_ensure_process()`; `_run_loop` lazily creates the process on first use (consistent with mcp_screen_source) — lifespan's "MCP screen sources" phase dropped from blocking ~2s to 0.08s.
+
+**Measured result:** `cortex --qt` from command to Qt window spawn **1.22 seconds** (~7x faster); the backend initializes in parallel after the window opens, no longer blocking it.
+
+**Validation:** 223 related tests pass; both paths retained (--qt parallel / non --qt health wait).
+
+**Instrumentation kept:** `utils/startup_timer.py` mark/report remain in cortex CLI, backend lifespan, and Qt process, printing a phase timing table to stderr on startup for future regression measurement.

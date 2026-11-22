@@ -116,3 +116,29 @@ lock, so they wait on each other. `conn.close()`, queued after `resp.close()`, n
 - **Dead code**: `set_node_confidence`/`set_edge_confidence` (early "AI explicit calibration" design, replaced by conscience feedback / auto boost), `merge_similar_nodes` (graph granularity maintenance, no scheduler) — no production callers repo-wide (only tests; no reflection/API exposure). Kept conservatively this round (public methods, external plugins may reach them via get_instance), only annotated.
 
 **Validation:** 136 pet/memory tests pass; new table migration verified on an old DB; all changed files py_compile clean.
+
+---
+
+## 120. Configurable pet tool whitelist + tool-call cards (reuse ToolCard)
+
+**Request:** Make the hardcoded pet tool whitelist user-configurable; bring the chat page's tool-call cards to the pet page.
+
+**Fact-check:** The memory "read_text_file upgraded to read that reads images" doesn't match the code — no exact `read` tool among 139 tools; `read_text_file` (plain text, explicitly rejects images), `read_image_file` (image→vision model), `read_multiple_files`, `directory_tree` remain separate. `tool_view.READ_TOOLS` only had `read`/`read_file`; this change adds the real tool names so cards render correctly.
+
+**Backend:**
+- `pet_config` new column `tools_whitelist TEXT` (JSON array, '' = use default whitelist), wired through `_init_schema`/`_migrate`/`_DEFAULT_ROW`/`_CONFIG_KEYS`/`get_config`/`update_config` (old DBs auto-migrate). Default = current `CustomLoop.PET_TOOL_WHITELIST` (17 tools).
+- `PetConfigRequest` adds `tools_whitelist: Optional[List[str]]`.
+- `CustomLoop._allowed_tools(cfg)`: config value if present (plus built-in sleep), else default; `_native_tools`/`_tool_listing` read the allowed set via class attr `_run_allowed_tools`; `_react_cycle` uses it for whitelist checks. `tools_enabled` master switch still applies.
+- **SSE tool events**: `_react_cycle` gains `on_tool(kind, info)` emitting `tool_call`/`tool_result` around tool execution (with call_id/name/args/status, view via `present_call`/`present_result`); `pet_engine.stream_chat` encodes these as `\x00TOOL\x00`+JSON sentinels in the existing token queue; `api.py` recognizes the sentinel → `event: tool` SSE frame; frontend builds/updates cards by call_id.
+- `tool_view.READ_TOOLS` adds `read_text_file`/`read_image_file`/`read_multiple_files`.
+
+**Frontend (Pet.vue):**
+- Settings page adds "Allowed tools" checkbox area: candidates from `endpoints.tools()` (all tools), with a search box; selection writes `cfg.tools_whitelist`, saved via `updatePetConfig`. Empty = default whitelist.
+- Message-area tool bubbles changed from crude `m.tool.name` text to `<ToolCard :trace="m.tool" />` (same component as chat); `pumpSse` handles `evt.tool` `tool_call` (create trace)/`tool_result` (update status/preview/view by call_id). Fixed a latent bug where the old handler referenced undefined `_uid`.
+- i18n zh/en adds 5 keys; added picker styles.
+
+**Safety note in UI copy**: enabling tools like `exec_command` grants the pet those capabilities; pet tool calls bypass ToolSecurityGate (only the global WORKSPACE_DIR constrains paths, empty = unrestricted by default).
+
+**Validation:** 181 pet backend tests + 673 frontend tests pass; new tests for config roundtrip, _allowed_tools, SSE tool frame, tool_view mapping; real SQLite verified old-DB migration + 17-item default whitelist.
+
+**Lesson:** ① A frontend handler doesn't mean the backend emits events — Pet.vue had a dead `evt.tool` handler (also referencing an undefined var) until the SSE source was added; ② sentinel-in-existing-queue avoids changing many function signatures (keeps test stubs compatible); ③ configurable whitelist keeps "empty = default" semantics for old DBs and backward compatibility.

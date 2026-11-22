@@ -432,7 +432,15 @@ ModelPermissions:
 | Supervisor | 管理工具 | delegate_task、continue_thinking 等 |
 | Expert | 角色限定 | 由身份模板定义，HIGH/CRITICAL 风险工具自动屏蔽 |
 
-控制工具（continue_thinking、delegate_task、create_agent、update_persona、respond_to_user）不在 ToolRegistry 中注册，由 ModelRunner 在 `_generate_with_tools()` 中动态注入。create_agent 与 update_persona 会写入 personas.yaml 持久化，并按 tier 做权限校验：总指挥可管理三类角色，主管只创建/修改专家，专家不可调用。
+控制工具（continue_thinking、delegate_task、create_agent、update_persona、respond_to_user）不在 ToolRegistry 中注册，由 ModelRunner 在 `_generate_with_tools()` 中动态注入。create_agent 与 update_persona 会写入 personas.yaml 持久化，并按 tier 做权限校验：总指挥可管理三类角色，主管只创建专家、可修改专家和自己的人设，专家只能修改自己的人设（不可调用 create_agent）。
+
+**自主记忆工具 `memory_manage`**（`infra/tool_manager/tools/memory_manage.py`）是普通注册工具（LOW / mutation / core），主对话与桌宠共用：
+
+| 参数 | 说明 |
+|------|------|
+| `action` | `remember`（写事件，可关联因果节点）/ `causal_node` / `causal_edge` / `boost`（校准置信度） |
+| `scope` | `global`（默认，主对话写全局事件库/因果图）；桌宠循环自动注入 `pet`，写当前人设的独立库（`owner_id=pet:<人设id>`） |
+| `owner_id` | global 作用域的归属，主对话由 ModelRunner 按调用方身份自动注入；删除错误因果边/节点仍用 `causal_graph_edit` |
 
 ---
 

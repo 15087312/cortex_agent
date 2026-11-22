@@ -168,3 +168,29 @@
 - **死代码处理**：`set_node_confidence`/`set_edge_confidence`（早期"AI 显式校准"设计）、`merge_similar_nodes`（图粒度归一化维护，无调度器接入，且 `_转移事件关联` 写死全局 EventStore、对桌宠分库会串库）——全仓无生产调用方，**本次删除**（连同两个私有 helper 与相关测试）。替代方案：`CausalGraph.boost_confidence(node_id, delta, daily_cap=0.2)`——带每日累计上限的增量调整。
 
 **验证：** 桌宠/记忆相关 136 例通过；新表在旧库迁移实测通过；全部改动文件 py_compile 通过。
+
+---
+
+## 120. 桌宠工具白名单可配置 + 工具调用卡片显示（复用 ToolCard）
+
+**需求：** 桌宠工具白名单从硬编码改为用户可勾选；并把聊天页的工具调用卡片显示抄到桌宠页。
+
+**核实：** 用户记忆"read_text_file 升级成 read 能读图片"与代码不符——全仓 139 个工具无精确 `read`；`read_text_file`（纯文本，明确拒绝图片）、`read_image_file`（图片→视觉模型）、`read_multiple_files`、`directory_tree` 仍并存独立。tool_view 的 `READ_TOOLS` 原只含 `read`/`read_file`，本次补上真实工具名使卡片正确渲染。
+
+**后端：**
+- `pet_config` 新列 `tools_whitelist TEXT`（JSON 数组，''=用默认白名单），`_init_schema`/`_migrate`/`_DEFAULT_ROW`/`_CONFIG_KEYS`/`get_config`/`update_config` 全链路支持（旧库自动补列）。默认值 = 现有 `CustomLoop.PET_TOOL_WHITELIST`（17 个）。
+- `PetConfigRequest` 加 `tools_whitelist: Optional[List[str]]`。
+- `CustomLoop._allowed_tools(cfg)`：配置有值用配置（+内置 sleep），空用默认白名单；`_native_tools`/`_tool_listing` 通过类属性 `_run_allowed_tools` 读允许的集合；`_react_cycle` 用该集合做白名单校验。`tools_enabled` 总开关仍生效。
+- **SSE 工具事件**：`_react_cycle` 新增 `on_tool(kind, info)` 回调，在工具执行前后发 `tool_call`/`tool_result`（带 call_id/name/args/status，经 `present_call`/`present_result` 生成 view）；`pet_engine.stream_chat` 把它编码成 `\x00TOOL\x00`+JSON 哨兵塞进现有 token 队列；`api.py` 识别哨兵→推 `event: tool` SSE 帧；前端按 call_id 建/更新卡片。
+- `tool_view.READ_TOOLS` 补 `read_text_file`/`read_image_file`/`read_multiple_files`。
+
+**前端（Pet.vue）：**
+- 设置页加"允许的工具"勾选区：候选来自 `endpoints.tools()` 全量工具，带搜索框；勾选写入 `cfg.tools_whitelist`，保存走 `updatePetConfig`。空选=用默认白名单。
+- 消息区工具气泡由简陋的 `m.tool.name` 文本改为 `<ToolCard :trace="m.tool" />`（与聊天页同组件）；`pumpSse` 处理 `evt.tool` 的 `tool_call`（建 trace）/ `tool_result`（按 call_id 原地更新 status/preview/view）。修复了原处理器引用未定义 `_uid` 的隐藏 bug。
+- i18n zh/en 加 5 个 key；加工具勾选区样式。
+
+**安全提示已写入 UI 文案**：开放 `exec_command` 等工具会赋予桌宠对应能力；桌宠工具调用绕过 ToolSecurityGate（只受全局 WORKSPACE_DIR 约束，默认空=不限制）。
+
+**验证：** 后端 pet 相关 181 例 + 前端 673 例全过；新增 config roundtrip、_allowed_tools、SSE tool 帧、tool_view 映射测试；真实 SQLite 验证旧库迁移 + 默认白名单 17 项。
+
+**教训：** ① 前端有 handler 不代表后端有事件源——本次发现 Pet.vue 早有 `evt.tool` 处理却是死代码（且引用未定义变量），补齐后端 SSE 后才真正生效；② 事件沿现有队列用哨兵透传，可避免改动多层函数签名（兼容测试桩）；③ 配置化白名单要保留"空=默认"语义，兼顾旧库与向后兼容。

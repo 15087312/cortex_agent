@@ -3,7 +3,7 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§119 were added later.
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§128 were added later.
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
 > High-risk behavior changes awaiting confirmation live in [`pending.en.md`](./pending.en.md).
@@ -169,4 +169,13 @@ in code comments and other docs therefore remain valid.
 | §117 | Memory/Causal | Memory extraction refactor: two chains per turn → per-owner message-count threshold + retrieval isolation + emotion memory (backend + frontend) | [02-backend-memory](./02-backend-memory.en.md) |
 | §118 | Pet | Pet memory extraction switches to a per-conversation-turn threshold (30 turns) + stale comment cleanup | [07-desktop-pet](./07-desktop-pet.en.md) |
 | §119 | Memory/Causal | Causal-graph confidence daily cap never persisted + conscience feedback unbounded — remove dead code, add a shared increment method | [02-backend-memory](./02-backend-memory.en.md) |
+| §120 | Pet | Configurable pet tool whitelist + tool-call cards (reuse ToolCard) | [07-desktop-pet](./07-desktop-pet.en.md) |
+| §121 | Thinking/Model | Multi-model dispatch: supervisor/expert bubbles + 5s delegation coalescing + inspect live status + real-time interjection | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §122 | Thinking/Model | Verified supervisor/expert visibility + ownership + new-instance-per-delegation, fixed 3-level hierarchy display | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §123 | Thinking/Model | Child runner failure propagation fix: visible to parent + frontend + queries + timeout clears pending | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §124 | Thinking/Model | Multi-session broadcast cross-talk fix: per-session emitter + session_id routing | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §125 | Process/Startup | `cortex --qt` startup optimization: parallel frontend + OCR backgrounded (1.22s vs ~9s) | [09-process-docs](./09-process-docs.en.md) |
+| §126 | Realtime | WS 403 loop after fast startup: API key detection race | [06-realtime-streaming](./06-realtime-streaming.en.md) |
+| §127 | Realtime | Session list stays blank after fast startup: first-request 502 + no retry + stale dist | [06-realtime-streaming](./06-realtime-streaming.en.md) |
+| §128 | Thinking/Model | "No response" sessions: delegation placeholder treated as completion + log pollution + model degeneration | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §108 | Pages/Styling | Session list / input widened by long text — missing units in Vue inline sizes + flex children without min-width:0 (frontend styling) | [05-frontend-ui](./05-frontend-ui.en.md) |

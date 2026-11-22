@@ -307,3 +307,46 @@ After §99 opened the SSE frame outlet, three places still equated "is there a W
 - `test_api_stream_sse_fanout.py::test_push_sessions_unions_ws_and_sse_without_duplicates` (dedup/order for WS + SSE; only WS after unsubscribing);
 - `test_api_stream_ext.py::test_route_get_sessions_excludes_sse_sessions`;
 - `test_chat_gateway_ext2.py::test_route_get_sessions_chatonly_keeps_sse_session`.
+
+---
+
+## 126. WS 403 loop after fast startup: API key detection race
+
+**Symptom:** After the §125 `cortex --qt` optimization (window opens instantly), logs showed WebSocket `/stream/ws/{sid}` repeatedly 403 Forbidden, `js: WS error`, handshakes failing.
+
+**Root cause:** The frontend relies on `autoDetectApiKey()` (fire-and-forget in main.js) to fetch the key from the backend `/config/api-key`; WS connections read the in-memory key via `getApiKey()` and append `?api_key=`. With fast startup the window opens before the backend is ready:
+1. main.js's first autoDetect runs while the backend hasn't reached lifespan yield → `/config/api-key` doesn't respond → returns empty string (failure not cached)
+2. WS connects with empty key → backend `_ws_auth_ok` (SIMPLE_API_KEY configured) rejects → 403
+3. The WS retry path didn't re-trigger key detection, and within 3 retries (1+2+4=7s) the key might never land
+
+A pre-existing race, amplified by "instant window" (previously waiting for /health guaranteed the backend was ready and autoDetect succeeded).
+
+**Fix:**
+- `api.js` adds `watchApiKey(maxAttempts=12)`: background retry of autoDetectApiKey every second until a key is obtained (covers ~12s startup window), non-blocking.
+- `main.js` calls `watchApiKey()`: ensures the key eventually lands in memory once the backend is ready.
+- `ws/client.js` `_scheduleRetry` re-triggers `autoDetectApiKey()` + `_resolveBackendPort()` non-blockingly before each reconnect: a retry after backend readiness carries the correct key and real port. The initial connect's synchronous contract is preserved (WS tests depend on it).
+
+**Validation:** verified the backend's `/config/api-key` returns the key once ready and a WS handshake with that key succeeds (403 root cause confirmed); full frontend suite 677 cases pass (incl. new watchApiKey retry test).
+
+**Lesson:** frontend "parallel startup / lazy backend readiness" amplifies every fire-and-forget init race — WS auth / port discovery values that depend on the backend must have a "retry until success" fallback, never assume the first detection succeeds.
+
+---
+
+## 127. Session list stays blank after fast startup: first-request 502 + silent empty + no retry
+
+**Symptom:** After `--qt` startup the session list takes forever to load and never recovers while staying on the chat page.
+
+**Root cause (frontend):** §125 makes the window open ~5-7s before the backend, and `/chat` has no health guard (router.js:5-17,80-88). `Chat.vue onMounted` fires the only `GET /stream/sessions` immediately:
+1. backend not listening → Qt proxy returns 502 → `api.js request()` throws → `session.js loadSessions()`'s `catch { sessions.value = [] }` silently empties it
+2. no retry/poll at all → list stays blank forever (unless a user action triggers reload)
+3. compounding: `Chat.vue:421`'s `await loadSessions()` ran before WS listener registration with no timeout, potentially delaying chat init
+4. compounding: `frontend/dist` (14:19) was far older than source (21:33), so §126's WS 403 fix wasn't in the running bundle
+
+**Fix:**
+- `session.js` adds `loadSessionsWithRetry(maxAttempts=20)`: on failure retries every second until a list arrives or the cap is hit; `_loading`/`_retryTimer` prevent onMounted+onActivated double polling; stops on success.
+- `Chat.vue onMounted`: WS listener registration moved before list loading; list uses `loadSessionsWithRetry()` (non-blocking fire-and-forget).
+- **Rebuilt `npm run build`**: new bundle (Chat-D4j_Gm0-.js) contains loadSessionsWithRetry / runner_failed / interjected, so all prior frontend fixes now take effect.
+
+**Validation:** session.spec adds "list eventually loads once backend ready" test; 86 related + full frontend suite pass; dist rebuilt (21:46).
+
+**Lesson:** same source as §126 — `--qt` fast startup amplifies every "one-shot, give-up-on-failure" frontend init. First loads that depend on the backend must retry until ready; and frontend source changes require rebuilding dist or the Qt WebEngine keeps running the stale bundle.

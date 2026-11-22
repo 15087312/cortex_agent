@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§119。
+> 后续新增 §108–§128。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -167,3 +167,12 @@
 | §117 | 记忆/因果 | 记忆提炼重构：每轮两条链 → 按 owner 消息数阈值 + 检索隔离 + 情绪记忆（后端 + 前端） | [02-backend-memory](./02-backend-memory.md) |
 | §118 | 桌宠 | 桌宠记忆提炼改为按对话轮次阈值（30 轮一次）+ 过期注释清理 | [07-desktop-pet](./07-desktop-pet.md) |
 | §119 | 记忆/因果 | 因果图置信度日上限从未生效 + 良知反馈无上限膨胀 —— 删死代码改公共增量方法 | [02-backend-memory](./02-backend-memory.md) |
+| §120 | 桌宠 | 桌宠工具白名单可配置 + 工具调用卡片显示（复用 ToolCard） | [07-desktop-pet](./07-desktop-pet.md) |
+| §121 | 思考/模型 | 多模型调度：主管/专家前端气泡 + 5s 委托合并 + inspect 实时状态 + 真实时插话 | [01-backend-thinking](./01-backend-thinking.md) |
+| §122 | 思考/模型 | 核实主管/专家可见性+归属+实例新建，修复三级层级显示 | [01-backend-thinking](./01-backend-thinking.md) |
+| §123 | 思考/模型 | 子 runner 失败传播修复：父级/前端/查询可见 + 超时清 pending | [01-backend-thinking](./01-backend-thinking.md) |
+| §124 | 思考/模型 | 多会话并行 broadcast 串台修复：per-session emitter + session_id 路由 | [01-backend-thinking](./01-backend-thinking.md) |
+| §125 | 进程/启动 | `cortex --qt` 启动优化：并行前端 + OCR 后台化（1.22s vs ~9s） | [09-process-docs](./09-process-docs.md) |
+| §126 | 实时链路 | 快速启动后 WS 反复 403：API key 检测竞态 | [06-realtime-streaming](./06-realtime-streaming.md) |
+| §127 | 实时链路 | 快速启动后会话列表长时间空白：首屏 502 + 无重试 + dist 陈旧 | [06-realtime-streaming](./06-realtime-streaming.md) |
+| §128 | 思考/模型 | 会话"没反应"真相：委托占位被当完成信号腰斩专家 + 日志污染 + 模型退化 | [01-backend-thinking](./01-backend-thinking.md) |

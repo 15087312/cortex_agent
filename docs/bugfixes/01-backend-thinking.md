@@ -533,3 +533,95 @@ if exec_mode == "plan":
 - `tests/integration/test_thinking_e2e.py` 的 2 例（`test_delegation_chain_full_flow`、`test_query_delegation_e2e`）此前在 HEAD 上即失败（并发 fixture 把 `EXECUTION_MODE` 固定为 plan 后暴露此 bug），修复后 5 例全通。
 
 **回归：** `test_model_runner_ext2.py` 178 例、`tests/integration` 432 例全部通过。
+
+---
+
+## 121. 多模型调度可见性增强：主管/专家前端气泡 + 5s 委托合并 + inspect 实时状态 + 真实时插话
+
+**背景（用户 4 项已实现）：** 调查发现"并行派发""派发后结束本轮思考""子结果下一轮注入"现状**已实现**（runner 是 asyncio.Task，多个 delegate 并行 fan-out，父派发后 break 进入 `_wait_for_wakeup_event`，子结果经 thinking_result→awakening_prompt 注入下一轮）。真正缺失的是另外几项，本次全部实现——包括"等子期间真实时插话"（用最小方案，见下第 4 点）。
+
+**实现：**
+1. **主管/专家前端气泡**：根因是 `_write_final_result`（`model_runner.py:815`）对 supervisor/expert 只写黑板 findings/observations，从不广播 `entry_type='response'`；而前端 `classifyThinking` 只有 `entry_type='response'` 才 `addExpertMessage`。修复：supervisor/expert 收尾时补 `blackboard.write_response(...)`（广播 response 事件，含 identity_name），前端即可生成气泡。验证链路：MessageBus `broadcast` → `_emit_event`（全局 emitter）→ api_stream stage_queue → `_format_scheduler_event` 产 `entry_type='response'` → 前端 `addExpertMessage`。
+2. **5s 委托合并**：`ModelRunner._delegate_coalesce` 缓存 `(role, task[:120]) → (ts, result)`；同一组合 5s 内重复调用复用首次结果，不重复 `ProbeDelegationAdapter().delegate()`；60s 清理过期项。不同角色/任务不受影响（仍并行）。用 `hasattr` 兼容 `__new__` 构造的测试桩。
+3. **inspect_delegation 实时状态**：`_handle_inspect_delegation` 增补"实时状态"段——从 `manager.list_runners()` 按 target_model_id/role 查运行中的子 runner，显示 status/status_detail/round；失败时显示失败原因。
+
+**验证：** model_runner/blackboard 相关 337 例 + 前端 chat.spec 89 例通过；新增 response 广播断言、5s 合并单测。
+
+4. **等子期间真实时插话（最小方案）**：关键发现 `_wait_for_wakeup_event` **已支持** `action='user_input'` 唤醒（model_runner.py:1081-1085）——收到就直接作为新输入注入下一轮思考。缺的只是 busy 分支没发这条消息。实现：`api_stream._inject_user_interjection(session_id, user_input)` 在 busy 时找到本 session 正在等待的 tier=large runner，经 MessageBus 发 `{"action":"user_input","content":用户输入}` 到其 model_id channel；链路 `bus.send → notify_subscribers → _on_wakeup_message(event.set) → _wait_for_wakeup_event → _check_messages → 注入下一轮` 全打通。busy ack 带 `interjected` 标志：注入成功则前端不重发（显示"已加入当前思考"），失败走原有 2.5s 重发。**不动 busy 锁/会话队列/runner 唤醒机制**——用户判断"工作流架构改动容易"正确，因为底层唤醒机制已现成。
+
+**关于"真释放 busy 锁"的取舍：** 未采用"释放 busy 锁让插话触发新 think"方案（那要重构 busy 状态机+会话队列+runner 唤醒三链路，高风险）。改用"busy 保持但插话直接注入当前 runner"——效果等价（用户消息立即进入当前思考，不等子任务全部结束），改动仅限消息发送，零架构风险。
+
+**教训：** 用户描述的现象（"没并行""没释放""不显示"）要先逐条与代码核实——本次 5 项中 3 项其实已实现，盲目"修复"反而会破坏能跑的链路；真正的问题往往在"结果出口"（写了 findings 但没广播 response）和"可观测性"（状态瞬态不落库）。
+
+---
+
+## 122. 核实：主管/专家前端可见性 + 专家归属 + 每委托新建实例（含层级显示修复）
+
+**用户三问的核实结论：**
+1. **前端能看见运行中的主管/专家吗？** 能。后端 `api_stream.py:922` 每 1s 从 `rm.list_runners()` 推 `thinking_progress`，主管/专家仅 `running=True` 时纳入（`:971,987`）；前端 `applyRunnerSnapshot`（chat.js:988）落 `runners`，面板条件 `processing && runners.length`（Chat.vue:657）。运行中状态值为 thinking/tool_loop/waiting_delegation；任务结束 runner 立即从 `_runners` 移除，面板消失。
+2. **主管下属专家只隶属该主管吗？** 是。归属 = `return_to_model_id`（=委托方 model_id），子 runner 启动时固定（`start()` :218），完成时只发给该 recipient（`_run_runtime_expert` :408）；结果匹配用唯一 `probe_id/delegation_id`（workflow_thinker.py:205）而非角色/task_id，防错归。`validate_probe_start`（probe_permission.py:116-143）做 tier 级限制（主管→专家，专家不能委托），但只校验 tier 不绑定具体主管。
+3. **每次委托新建实例吗？** 是。`start_runner` 每次 `new ModelRunner`（model_runner.py:4435-4441），model_id 按当前存活同 base 数取 `_NNN` 后缀（:4395-4399）；5s 合并窗口命中是唯一"不新建"例外。容量 tier 上限 1/3/8 + per-role max_concurrent_runners 双重控制。
+
+**发现的显示 bug + 修复：**
+- 主管在前端树里是**根节点**：`api_stream` 推 `active_supervisors` 时不带 supervisor 字段，`_flattenRunners`（chat.js:981）又把主管 supervisor 强制置 '' → 主管挂不到总指挥下，三级层级断成两级。修复：`api_stream.py:971-985` 主管快照带上 `supervisor=runner_info["supervisor"]`（=总指挥 model_id），`chat.js:981` 改用 `s.supervisor`。修复后层级链 总指挥→主管→专家 完整。
+- 已知局限（未改）：pipeline 专家的 supervisor 是 `pipeline::<id>`，前端树匹配不到 → 成根节点。
+
+**验证：** 后端新增 supervisor 字段断言 + 归属/新建实例 2 个测试（manager）；前端 chat.spec 三级层级断言 + ThinkingStatusPanel.spec 三级树渲染测试。相关 356（后端）+ 99（前端）用例通过。
+
+---
+
+## 123. 子 runner 失败传播修复：父级可见 + 前端可见 + 查询可见 + 超时清 pending
+
+**调查结论（失败传播原本严重不完整）：** 失败信息"几乎传不到上一级也看不到"。唯一正规通道是委托创建失败的 `failed=True`；runner 崩溃、LLM 失败、RuntimeExpert/pipeline 失败、等待超时都没有 failed 标志（要么转普通文本、要么丢失让父级 pending 到 600s）；黑板委托链从不写 failed（两处无条件写 completed/replied）；前端 error 渲染代码存在但 runner 一失败立即从 `_runners` 删除、心跳只推 running，实际看不到。
+
+**修复（4 项全覆盖）：**
+1. **父级能拿到失败**：
+   - `ModelRunner._notify_failure_to_parent(error)`：`_run_task` 的 `except Exception` 调用，发 `failed=True` 的 thinking_result 给 `_return_to_model_id`（与委托创建失败同机制），父级 `_wait_for_wakeup_event` 据此把本地委托标 failed 并唤醒下一轮。
+   - 修 `workflow_thinker._process_delegation_response` 黑板同步：失败写 `status="failed"` + `error`，不再无条件 completed（长期 bug）。
+   - 修 `model_runner.py:_wait_for_wakeup_event` 黑板回写：failed 时写 failed 而非 replied。
+2. **前端能看到失败**：`ModelRunner._push_runner_error_event` 推 `msg_type="runner_failed"` 事件（用 runner_failed 而非 error，避免触发前端 finalizeStream 提前结束整轮）+ `_record_event` 落库；`DURABLE_TYPES` 加 runner_failed；前端 Chat.vue 注册 `runner_failed` handler（toast 提示，不结束流）+ i18n。
+3. **inspect/query 能看到失败**：`Delegation` dataclass 加 `error` 字段（含 restore 路径）；`update_delegation_status` 支持 failed+error；`inspect_delegation`/`build_delegation_context` 显示"❌ 失败原因"（原死分支因黑板从不写 failed + Delegation 无 error 字段而不可达，现已修通）。
+4. **等待超时清 pending**：`_wait_for_wakeup_event` 超时返回分支把仍 pending 的委托标 failed + 写黑板 + 在唤醒提示词里说明"N 条委托超时失败"，避免编排器 `_has_pending_delegations` 永远 True 挂到 600s。
+
+**验证：** 新增测试：黑板 failed 状态+error 读回+context、失败通知发 failed 标志/无父级 noop、workflow_thinker failed→黑板 failed。相关 427（后端）+ 79（前端 Chat）用例通过。
+
+**教训：** ① 失败传播要在"产生点"统一发标准信号（failed=True + 事件），不能靠各调用方自觉转文本；② 用独立 msg_type（runner_failed）而非复用 error，避免副作用（提前结束流）；③ dataclass 新增字段要同步 restore 路径和 asdict 视图，否则查询工具读不到。
+
+---
+
+## 124. 多会话并行 broadcast 串台修复：per-session emitter + session_id 路由
+
+**现象/根因：** 专家/主管的最终回复经 `blackboard._broadcast` → MessageBus → api_stream stage_queue → 前端气泡。但两处缺失导致多会话并行时串台：
+1. `blackboard._broadcast` 的 message metadata 只带 `dialog_id`/`tier`，**没有 `session_id`**；
+2. `api_stream.think()` 用 `set_event_emitter(callback)` 注册**全局** emitter（`_event_emitters[""]`），后启动的会话会覆盖前一个。
+
+结果：MessageBus `_emit_event` 用空 session_id 查找 emitter → 全局 emitter（最后一个会话的）→ 所有会话的专家/主管气泡都推给最后一个会话，串台。
+
+**修复：**
+- `blackboard._broadcast`：message metadata 补 `session_id=self._session_id`（与 dialog_id 一致）。
+- `api_stream.think()`：`set_event_emitter(callback, session_id=session_id)` 按会话注册；finally 用 `set_event_emitter(None, session_id=session_id)` 只清本会话（不再用全局 None 误清其它会话）。
+- MessageBus `_emit_event` 原逻辑（per-session 优先、全局回退）无需改：带 session_id 的 broadcast 精确命中 per-session emitter。
+
+**验证：** 新增测试：blackboard broadcast metadata 带 session_id；think() 按 session 注册/清理 emitter（不用全局）。相关 272 用例通过。
+
+**教训：** 全局单例 emitter/注册点在并发会话下必然串台——广播类事件必须带 session_id 并按 session 路由；清理时也要按 session 精确清理，别用全局 reset 误伤其它会话。
+
+---
+
+## 128. 会话"没反应"真相：委托占位被当完成信号腰斩专家 + 日志污染 + 模型退化
+
+**调查（用户反复反馈"没反应"）：** 拉完整日志 + DB 消息后定位到三层问题：
+
+1. **编排器腰斩专家（真 bug，已修）**：大模型 `DELEGATE_ONLY` 后无 result_summary，`_write_final_result` 回退写入"【委托】..."占位到黑板 `final_response`；编排器 `multi_model_orchestrator.py:766-771` 一看到 final_response 非空就判定完成并 break，finally 里 `remove_runner_manager` shutdown 整个 manager，**把还在干活的专家 runner 取消**（日志实证 `23:40:02 expert_reviewer_001 思考循环被取消`）。用户等 72-75s（99.7% 在"等待大模型"）只拿到兜底"已处理：xxx"。
+2. **日志污染（脏数据，已清理 + 修注入）**：一条 5572 字符的日志被误存为 user 消息（metadata `{}`，内容是 `erver_manager - INFO...`），此后每轮都被注入 prompt 的【当前任务】/【委托状态】，把模型带偏。该会话还积累 142 条超长 thought（最大 3 万字符），模型陷入"我执行/调用 continue_thinking/好"的退化循环。
+3. **模型退化（未修，属模型自身问题）**：用户要求兜底文案先不动。
+
+**修复：**
+- `multi_model_orchestrator.py:766-`：黑板 final_response 非空时先 `_has_pending_delegations()`，有 pending 则**视为占位信号不采纳**，继续等子任务；无 pending 才认定完成。
+- `model_runner.py:_write_final_result`：无 result_summary 时**完全不写 final_response**（删掉回退写入占位的分支），让真实结果由子任务回来后唤醒的下一轮用 result_summary 正常产出。
+- `dialog_memory.py:_MAX_SINGLE_MESSAGE_CHARS=6000`：单条消息超长则截断并加"中间省略 N 字符"标记，防误存日志挤占上下文。
+- 清理脏数据：删除该会话那条 5572 字符污染 user 消息及其对应 thought。
+
+**验证：** 相关 304 用例通过（含新增超长消息截断测试）。
+
+**教训：** ① "完成信号"不能只看单个字段非空——委托/异步场景下必须结合"是否还有在途子任务"判定，否则会腰斩工作；② 回退写入"占位结果"是危险设计，宁可没有结果让上层继续等，也不要造一个假完成信号；③ 一次性大段文本注入要有单条上限，误存数据会持续污染多轮。

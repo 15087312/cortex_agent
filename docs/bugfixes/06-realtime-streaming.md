@@ -375,3 +375,46 @@ WS 与 SSE 的 `finally` 共用；SSE 额外 `task.cancel()`（SSE 没有“重�
   （WS + SSE 去重保序、注销后只剩 WS）；
 - `test_api_stream_ext.py::test_route_get_sessions_excludes_sse_sessions`；
 - `test_chat_gateway_ext2.py::test_route_get_sessions_chatonly_keeps_sse_session`。
+
+---
+
+## 126. 快速启动后 WS 反复 403：API key 检测竞态
+
+**现象：** §125 优化 `cortex --qt` 后，窗口秒开，但日志里 WebSocket `/stream/ws/{sid}` 反复 403 Forbidden，`js: WS error`，连不上。
+
+**根因：** 前端靠 `autoDetectApiKey()`（main.js fire-and-forget）从后端 `/config/api-key` 拉 key，WS 建连时 `getApiKey()` 取内存 key 拼 `?api_key=`。快速启动下窗口先于后端就绪打开：
+1. main.js 首次 autoDetect 时后端 lifespan 还没到 yield，`/config/api-key` 无响应 → 返回空串（失败不缓存）
+2. WS 用空 key 建连 → 后端 `_ws_auth_ok`（SIMPLE_API_KEY 已配置）拒绝 → 403
+3. WS 重连路径原本不会重新触发 key 检测，且 3 次重试（1+2+4=7s）内 key 可能一直没落地
+
+这是固有竞态，被"窗口秒开"放大（原来等 /health 时后端已就绪，autoDetect 必成功）。
+
+**修复：**
+- `api.js` 新增 `watchApiKey(maxAttempts=12)`：后台每秒退避重试 autoDetectApiKey，直到拿到 key（覆盖 ~12s 后端启动窗口），不阻塞渲染。
+- `main.js` 调 `watchApiKey()`：确保后端就绪后 key 最终落到内存。
+- `ws/client.js` 的 `_scheduleRetry` 每次重连前非阻塞地重新触发 `autoDetectApiKey()` + `_resolveBackendPort()`：后端就绪后的某次重试能带上正确 key 与真实端口（防火墙/端口回退也覆盖）。保持初次连接的同步契约（WS 测试依赖）。
+
+**验证：** 实测后端就绪后 `/config/api-key` 返回 key、带 key 的 WS 握手成功（403 根因确认）；前端全量 677 用例通过（含新增 watchApiKey 重试测试）。
+
+**教训：** 前端"并行启动/资源延迟就绪"会放大所有 fire-and-forget 初始化竞态——凡 WS 鉴权/端口发现这类依赖后端的异步值，必须有"重试直到成功"的兜底，不能假设首次检测即成功。
+
+---
+
+## 127. 快速启动后会话列表长时间空白：首屏请求 502 + 静默置空 + 无重试
+
+**现象：** `--qt` 启动后会话列表半天加载不出来，停留对话页也不会自己恢复。
+
+**根因（前端）：** §125 让窗口比后端早约 5~7s 打开，而 `/chat` 无健康守卫（router.js:5-17,80-88），`Chat.vue onMounted` 首屏立刻发唯一一次 `GET /stream/sessions`：
+1. 后端未监听 → Qt 代理返回 502 → `api.js request()` throw → `session.js loadSessions()` 的 `catch { sessions.value = [] }` 静默置空
+2. 无任何重试/轮询机制 → 列表永久空白（除非用户动作触发重新加载）
+3. 叠加：`Chat.vue:421` 的 `await loadSessions()` 排在 WS 监听注册之前，无超时，可能连带推迟对话功能初始化
+4. 再叠加：`frontend/dist` 构建产物（14:19）远旧于源码（21:33），§126 的 WS 403 修复根本没随包发布
+
+**修复：**
+- `session.js` 新增 `loadSessionsWithRetry(maxAttempts=20)`：失败后退避重试每秒轮询，直到拿到列表或达上限；`_loading`/`_retryTimer` 防 onMounted+onActivated 双发重复轮询；成功后停止重试。
+- `Chat.vue onMounted`：WS 监听注册前置到列表加载之前；列表改用 `loadSessionsWithRetry()`（非阻塞 fire-and-forget）。
+- **重新 `npm run build`**：确认新 bundle（Chat-D4j_Gm0-.js）含 loadSessionsWithRetry / runner_failed / interjected，让之前所有前端修复生效。
+
+**验证：** session.spec 新增"后端就绪后最终加载出列表"测试；相关 86 用例 + 前端全量通过；dist 已重建（21:46）。
+
+**教训：** 与 §126 同源——`--qt` 快速启动放大所有"首屏一次性、失败即放弃"的前端初始化。依赖后端的首次加载必须有"重试直到就绪"兜底；且改前端源码后必须重建 dist，否则 Qt 内嵌 WebEngine 一直跑旧包。

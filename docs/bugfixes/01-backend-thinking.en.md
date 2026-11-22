@@ -533,3 +533,91 @@ The `return` and the "record block" were indented under `if exec_mode == "plan"`
 - The 2 `tests/integration/test_thinking_e2e.py` cases (`test_delegation_chain_full_flow`, `test_query_delegation_e2e`) already failed at HEAD (a concurrent fixture pinned `EXECUTION_MODE` to plan and exposed this bug); all 5 cases pass after the fix.
 
 **Regression:** `test_model_runner_ext2.py` 178 cases and `tests/integration` 432 cases all passing.
+
+---
+
+## 121. Multi-model dispatch visibility: supervisor/expert bubbles + 5s delegation coalescing + inspect live status + real-time interjection
+
+**Background (5-item audit):** Investigation found "parallel dispatch" "end thinking turn after dispatch" "child results injected next round" are **already implemented** (runners are asyncio.Tasks, multiple delegates fan out in parallel, parent breaks into `_wait_for_wakeup_event`, child results flow via thinking_result→awakening_prompt). The genuinely missing items are all implemented this round — including "real-time interjection while waiting for children" (minimal approach, see #4).
+
+**Implementation:**
+1. **Supervisor/expert frontend bubbles**: root cause — `_write_final_result` only writes blackboard findings/observations for supervisor/expert, never broadcasts `entry_type='response'`, while the frontend only creates a bubble on `response`. Fix: supervisor/expert also call `blackboard.write_response(...)` on finalize. Chain: MessageBus broadcast → `_emit_event` (global emitter) → api_stream stage_queue → `_format_scheduler_event` → frontend `addExpertMessage`.
+2. **5s delegation coalescing**: `ModelRunner._delegate_coalesce` caches `(role, task[:120]) → (ts, result)`; repeats within 5s reuse the first result instead of re-calling `ProbeDelegationAdapter().delegate()`; 60s cleanup. Different roles/tasks unaffected (still parallel). `hasattr` guard for `__new__` test stubs.
+3. **inspect_delegation live status**: added a "live status" section — queries `manager.list_runners()` by target_model_id/role, shows status/status_detail/round, and failure reason on failure.
+4. **Real-time interjection (minimal approach)**: key finding — `_wait_for_wakeup_event` **already supports** `action='user_input'` wakeup (returns it as new input). Only missing piece: the busy branch didn't send that message. `api_stream._inject_user_interjection` finds the waiting tier=large runner this session and sends `{"action":"user_input","content":user_input}` via MessageBus to its channel; chain `bus.send → notify_subscribers → _on_wakeup_message(event.set) → _wait_for_wakeup_event → _check_messages → next round` is fully connected. Busy ack carries `interjected`; on success the frontend doesn't retry (shows "added to current turn"), on failure the original 2.5s retry applies. **No changes to busy lock / session queue / runner wakeup** — the user's judgment that "the workflow architecture makes this easy" was right because the wakeup mechanism already existed.
+
+**Tradeoff on "truly release busy lock":** did NOT adopt "release busy lock so interjection triggers a new think" (would refactor busy state machine + session queue + runner wakeup, high risk). Instead "keep busy but inject interjection directly into the current runner" — equivalent effect (user message enters current thinking immediately, without waiting for all child tasks), message-send-only change, zero architecture risk.
+
+**Validation:** model_runner/api_stream/blackboard 472 tests + frontend Chat 79 tests pass; new tests for response broadcast, 5s coalescing, interjection (no-runner / success / ack flag).
+
+**Lesson:** verify each user-described symptom against the code first — 3 of 5 items were already implemented; blindly "fixing" them would break working chains. The real gaps were in the "result outlet" (writes findings but no response broadcast) and observability (status transient not persisted).
+
+---
+
+## 122. Verified: supervisor/expert frontend visibility + expert ownership + new instance per delegation (with hierarchy display fix)
+
+**Three questions verified:**
+1. **Can the frontend see running supervisors/experts?** Yes. `api_stream.py:922` pushes `thinking_progress` from `rm.list_runners()` every 1s; supervisors/experts are included only when `running=True` (`:971,987`). Frontend `applyRunnerSnapshot` (chat.js:988) fills `runners`; panel condition `processing && runners.length` (Chat.vue:657). Running status values: thinking/tool_loop/waiting_delegation; the runner is removed from `_runners` on finish so it disappears from the panel.
+2. **Is a supervisor's expert owned only by that supervisor?** Yes. Ownership = `return_to_model_id` (= delegator's model_id), fixed at runner start (`start()` :218), results sent only to that recipient (`_run_runtime_expert` :408); result matching uses unique `probe_id/delegation_id` (workflow_thinker.py:205), not role/task_id — prevents mis-attribution. `validate_probe_start` (probe_permission.py:116-143) enforces tier-level rules (supervisor→expert, expert can't delegate) but doesn't bind specific supervisor.
+3. **Is a new instance created per delegation?** Yes. `start_runner` creates `new ModelRunner` each time (model_runner.py:4435-4441), model_id gets `_NNN` suffix from the count of live same-base runners (`:4395-4399`); the 5s coalescing window is the only "no new runner" case. Capacity: tier limits 1/3/8 + per-role max_concurrent_runners.
+
+**Display bug found + fixed:**
+- Supervisors were **root nodes** in the frontend tree: `api_stream` didn't include a supervisor field in `active_supervisors`, and `_flattenRunners` (chat.js:981) forced supervisor to '' → supervisors couldn't nest under the commander, breaking the 3-level hierarchy into 2. Fix: `api_stream.py:971-985` includes `supervisor=runner_info["supervisor"]` (= commander model_id) for supervisors; `chat.js:981` uses `s.supervisor`. Now commander→supervisor→expert hierarchy is complete.
+- Known limitation (not changed): pipeline experts have supervisor `pipeline::<id>` which doesn't match any node → become roots.
+
+**Validation:** new backend supervisor-field assertion + 2 manager tests (ownership / new-instance-per-delegation); frontend chat.spec 3-level assertion + ThinkingStatusPanel.spec 3-level tree render test. 356 (backend) + 99 (frontend) related cases pass.
+
+---
+
+## 123. Child runner failure propagation fix: visible to parent + frontend + queries + timeout clears pending
+
+**Investigation (failure propagation was severely incomplete):** Only delegation-creation failure sent `failed=True`; runner crashes, LLM failures, RuntimeExpert/pipeline failures, and wait timeouts had no failed flag (either downgraded to plain text or lost, leaving the parent pending until 600s); the blackboard delegation chain never wrote failed (two sites unconditionally wrote completed/replied); the frontend had error rendering code but the runner was deleted from `_runners` on failure and heartbeats only pushed `running=True`, so errors were never actually visible.
+
+**Fix (all 4 items):**
+1. **Parent gets failure**: `ModelRunner._notify_failure_to_parent(error)` called from `_run_task`'s `except Exception`, sends `failed=True` thinking_result to `_return_to_model_id` (same mechanism as delegation-creation failure); parent `_wait_for_wakeup_event` marks local delegation failed and wakes next round. Fixed `workflow_thinker._process_delegation_response` blackboard sync to write `status="failed"` + `error` (long-standing bug); fixed `model_runner._wait_for_wakeup_event` blackboard write to use failed instead of replied.
+2. **Frontend sees failure**: `ModelRunner._push_runner_error_event` pushes `msg_type="runner_failed"` event (uses runner_failed not error to avoid triggering frontend finalizeStream ending the whole turn early) + `_record_event` persists it; DURABLE_TYPES adds runner_failed; frontend Chat.vue registers a `runner_failed` handler (toast, doesn't end stream) + i18n.
+3. **inspect/query see failure**: `Delegation` dataclass adds `error` field (incl. restore path); `update_delegation_status` supports failed+error; `inspect_delegation`/`build_delegation_context` show "❌ failure reason" (the old dead branch now reachable).
+4. **Timeout clears pending**: `_wait_for_wakeup_event` timeout return marks still-pending delegations failed + writes blackboard + notes "N delegations timed out" in awakening prompt, avoiding the orchestrator waiting to the 600s cap.
+
+**Validation:** new tests: blackboard failed status+error readback+context, failure notification sends failed flag / no-parent noop, workflow_thinker failed→blackboard failed. 427 (backend) + 79 (frontend Chat) cases pass.
+
+**Lesson:** ① emit a standard failure signal (failed=True + event) uniformly at the source, don't rely on callers to convert to text; ② use a distinct msg_type (runner_failed) instead of reusing error to avoid side effects (early stream end); ③ new dataclass fields must be synced in restore paths and asdict views or query tools can't read them.
+
+---
+
+## 124. Multi-session broadcast cross-talk fix: per-session emitter + session_id routing
+
+**Symptom/root cause:** Supervisor/expert final replies flow `blackboard._broadcast` → MessageBus → api_stream stage_queue → frontend bubble. Two omissions caused cross-talk under parallel sessions:
+1. `blackboard._broadcast` message metadata only carried `dialog_id`/`tier`, **no `session_id`**;
+2. `api_stream.think()` registered a **global** emitter via `set_event_emitter(callback)` (`_event_emitters[""]`), and a later-started session overwrote the earlier one.
+
+Result: MessageBus `_emit_event` looked up with empty session_id → the global emitter (last session's) → all sessions' supervisor/expert bubbles were pushed to the last session (cross-talk).
+
+**Fix:**
+- `blackboard._broadcast`: add `session_id=self._session_id` to message metadata (same as dialog_id).
+- `api_stream.think()`: `set_event_emitter(callback, session_id=session_id)` registers per-session; finally uses `set_event_emitter(None, session_id=session_id)` to clear only this session (no longer global None that wipes others).
+- MessageBus `_emit_event` (per-session first, global fallback) needed no change: broadcasts with session_id now hit the per-session emitter precisely.
+
+**Validation:** new tests: blackboard broadcast metadata carries session_id; think() registers/clears emitter per-session (no global). 272 related cases pass.
+
+**Lesson:** a global singleton emitter/registration point inevitably cross-talks under concurrent sessions — broadcast events must carry session_id and route by session; cleanup must also be per-session, not a global reset that harms other sessions.
+
+---
+
+## 128. "No response" sessions: delegation placeholder treated as completion + log pollution + model degeneration
+
+**Investigation (user repeatedly reported "no response"):** Full logs + DB messages revealed three layers:
+
+1. **Orchestrator kills the expert (real bug, fixed)**: after `DELEGATE_ONLY` with no result_summary, `_write_final_result` fell back to writing a "【委托】..." placeholder into the blackboard `final_response`; the orchestrator (`multi_model_orchestrator.py:766-771`) saw a non-empty final_response and treated it as complete, and the finally block's `remove_runner_manager` shut down the whole manager, **cancelling the still-working expert runner** (log proof `23:40:02 expert_reviewer_001 思考循环被取消`). The user waited 72-75s (99.7% "waiting for large model") only to get the fallback "已处理：xxx".
+2. **Log pollution (dirty data, cleaned + injection fixed)**: a 5572-char log was mistakenly saved as a user message (metadata `{}`, content `erver_manager - INFO...`), then injected into every round's prompt 【当前任务】/【委托状态】, misleading the model. The session also accumulated 142 oversized thoughts (up to 30k chars), the model degenerating into "I execute / call continue_thinking / OK" loops.
+3. **Model degeneration (not fixed — model-side issue)**: user asked to leave the fallback text alone for now.
+
+**Fix:**
+- `multi_model_orchestrator.py:766-`: before accepting blackboard final_response, call `_has_pending_delegations()`; if pending exists, treat it as a placeholder signal and DON'T accept it, keep waiting for children; only accept when no pending.
+- `model_runner.py:_write_final_result`: with no result_summary, **don't write final_response at all** (removed the placeholder fallback); the real result comes from the next round after children return, via result_summary.
+- `dialog_memory.py:_MAX_SINGLE_MESSAGE_CHARS=6000`: oversized single messages are truncated with a "middle omitted N chars" marker, preventing mistakenly stored logs from flooding context.
+- Cleaned dirty data: deleted that 5572-char polluted user message and its corresponding thought.
+
+**Validation:** 304 related cases pass (incl. new oversized-message truncation test).
+
+**Lesson:** ① a "completion signal" can't be a single non-empty field — with delegation/async you must also check "any in-flight children" or you'll cut off working subtasks; ② writing a "placeholder result" as fallback is dangerous — better to have no result and let the caller keep waiting than fabricate a fake completion; ③ large one-shot text injection needs a per-message cap — mistakenly stored data pollutes every subsequent round.

@@ -109,3 +109,28 @@ source 相关 187 例全过；回退修复后 stderr 会再次写满并复现无
 优先怀疑日志通道本身（管道没人读 / 级别不对），而不是埋点没触发；③ "进程存活"与
 "进程健康"是两回事，poll() 不能替代真实健康探测，但也不能因怕误杀把恢复拖到分钟级 ——
 排空根因 + 短阈值重启才是正解。
+
+---
+
+## 125. `cortex --qt` 启动速度优化：并行启动前端 + OCR 后台化（1.22s vs ~9s）
+
+**背景：** 用户要求优化 `cortex --qt` 从命令到前端页面打开的耗时，先测量再优化。
+
+**测量（新增 `utils/startup_timer.py` 阶段埋点）：**
+- 后端 lifespan（独立测试端口）：基础初始化 0.87s + 模型/感知 2.75s + MCP 屏幕源 0.08s = 3.69s；`/health` 实际就绪 ~6.97s。
+- OCR 子进程（cv2 + RapidOCR）单独测：约 1.96s（有缓存）。
+- Qt import（PyQt6 + WebEngine）：约 0.37s。
+- **优化前 `cortex --qt`**：`cortex/main.py` 阻塞等 `/health`（≤120s，本机约 7s）+ 固定 `sleep(1)` + Qt spawn ≈ **9 秒**。
+
+**根因：** ① 外层 120s health 门闩——Qt 页面其实不需要后端完全就绪（Chat 页无 health 守卫，依赖页自带 2s×60s 轮询，`frontend/main.py` 自己有 `_ensure_backend`+`bind_backend`）；② `screen_monitor_source.start()` 同步 `_ensure_process()`（内部 `_read_response(timeout=180)`）阻塞 lifespan；③ 固定 sleep(1)/sleep(1.5)。
+
+**优化：**
+1. **--qt 快速路径**：`cortex/main.py` 抽 `_launch_qt()`，--qt 模式启动后端后**不等 /health**，直接并行拉起代理+Qt，由前端既有兜底机制等后端；非 --qt（TUI/--no-tui）保持原 health 等待。
+2. **固定等待改轮询**：`_wait_port(8765, timeout=5)` 替代 `sleep(1)`，端口就绪即返回。
+3. **OCR 后台化**：`screen_monitor_source.start()` 不再同步 `_ensure_process()`，改由 `_run_loop` 首次懒建立进程（与 mcp_screen_source 一致）——lifespan 的"MCP 屏幕源"阶段从阻塞 ~2s 降到 0.08s。
+
+**实测结果：** `cortex --qt` 从命令到 Qt 窗口 spawn **1.22 秒**（提速约 7 倍）；后端在窗口打开后并行初始化，不再挡窗口。
+
+**验证：** 223 相关用例通过；新旧两条路径（--qt 并行 / 非 --qt 等 health）均保留。
+
+**埋点留用：** `utils/startup_timer.py` 的 mark/report 保留在 cortex CLI、backend lifespan、Qt 进程三处，启动时会打印阶段耗时表到 stderr，便于后续回归测量。
