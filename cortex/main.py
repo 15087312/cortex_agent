@@ -127,7 +127,63 @@ def launch_tui(args):
     os.execvp(sys.executable, cmd)
 
 
+def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
+    """启动 Qt 桌面客户端（与后端并行，不等 /health）。
+
+    代理 server.py 与 Qt main.py 启动后，前端自行通过 _ensure_backend/bind_backend
+    等待后端就绪；本函数阻塞等待窗口关闭，窗口关闭时一并停止后端与代理。
+    """
+    from utils.startup_timer import mark as _mark, report as _report
+    project_root = _get_project_root()
+    frontend_dir = project_root / "frontend"
+    server_script = str(frontend_dir / "server.py")
+    main_script = str(frontend_dir / "main.py")
+
+    print("🚀 启动前端代理 (server.py)...")
+    import subprocess as _sp
+    front_server = _sp.Popen(
+        [sys.executable, server_script],
+        cwd=str(project_root),
+        stdout=_sp.DEVNULL, stderr=_sp.DEVNULL,
+    )
+    # 代理是纯静态服务器，端口起来即可；轮询而非固定 sleep(1)
+    if not _wait_port(8765, timeout=5):
+        print("⚠ 前端代理启动较慢，继续拉起窗口（前端会重试）")
+    _mark("前端代理就绪")
+
+    print("🪟 打开桌面窗口...")
+    import subprocess as _sp2
+    desktop_proc = _sp2.Popen([sys.executable, main_script], cwd=str(project_root))
+    _mark("Qt 进程 spawn")
+    _report("cortex --qt 启动耗时（到窗口 spawn）")
+
+    def qt_cleanup(signum=None, frame=None):
+        front_server.terminate()
+        desktop_proc.terminate()
+        cleanup()
+
+    signal.signal(signal.SIGINT, qt_cleanup)
+    signal.signal(signal.SIGTERM, qt_cleanup)
+    try:
+        desktop_proc.wait()
+    except KeyboardInterrupt:
+        qt_cleanup()
+
+
+def _wait_port(port: int, timeout: float = 5.0) -> bool:
+    """轮询端口是否监听（替代固定 sleep，端口就绪即返回）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _port_in_use(port):
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def main():
+    from utils.startup_timer import mark as _mark
+    _mark("CLI 参数解析")  # 注意：进程起点→此处含 Python 解释器启动+import
+
     args = parse_args()
 
     # 防残留: 让所有子进程监控本进程 PID，父进程被强杀后子进程自动退出
@@ -208,9 +264,21 @@ def main():
     signal.signal(signal.SIGINT, cleanup)
     signal.signal(signal.SIGTERM, cleanup)
 
-    # 等待就绪
+    _mark("后端进程 spawn + 端口探测")
+
+    # ── --qt 快速路径：不阻塞等 /health，直接拉起前端 ──
+    # Qt 页面本身不需要后端完全就绪即可显示（Chat 页无 health 守卫，依赖后端的页面
+    # 自带 2s×60s 轮询守卫），且 frontend/main.py 有 _ensure_backend + bind_backend
+    # 自行等待后端 PID/health。后端 lifespan 里的 OCR 同步初始化（≤180s）不该挡住窗口。
+    if args.qt:
+        print("🚀 Qt 模式：前端与后端并行启动（窗口无需等后端完全就绪）...")
+        _launch_qt(args, api_url, backend_proc, cleanup)
+        return  # _launch_qt 内部会 wait() 到窗口关闭
+
+    # 非 --qt（TUI / --no-tui）：仍需等 /health 确认后端可用
     print("⏳ 等待后端就绪（首次启动需加载感知/视觉/embedding，可能需 1~2 分钟）...")
     if _wait_for_server(api_url, timeout=120):
+        _mark("后端 /health 就绪")  # 关键门闩：这一段通常最慢
         print(f"✓ 后端就绪: {api_url}")
     else:
         print("✗ 后端启动超时（120s）。请检查：")
@@ -219,41 +287,7 @@ def main():
         backend_proc.terminate()
         sys.exit(1)
 
-    if args.qt:
-        # 启动 Qt 桌面客户端
-        project_root = _get_project_root()
-        frontend_dir = project_root / "frontend"
-        server_script = str(frontend_dir / "server.py")
-        main_script = str(frontend_dir / "main.py")
-
-        print("🚀 启动前端代理 (server.py)...")
-        import subprocess as _sp
-        front_server = _sp.Popen(
-            [sys.executable, server_script],
-            cwd=str(project_root),
-            stdout=_sp.DEVNULL, stderr=_sp.DEVNULL
-        )
-        time.sleep(1)
-
-        print("🪟 打开桌面窗口...")
-        import subprocess as _sp2
-        desktop_proc = _sp2.Popen(
-            [sys.executable, main_script],
-            cwd=str(project_root)
-        )
-
-        def qt_cleanup(signum=None, frame=None):
-            front_server.terminate()
-            desktop_proc.terminate()
-            cleanup()
-        signal.signal(signal.SIGINT, qt_cleanup)
-        signal.signal(signal.SIGTERM, qt_cleanup)
-
-        try:
-            desktop_proc.wait()
-        except KeyboardInterrupt:
-            qt_cleanup()
-    elif args.no_tui:
+    if args.no_tui:
         print(f"\n📡 API: {api_url}")
         print(f"   健康检查: {api_url}/health")
         print(f"   指标:     {api_url}/metrics")

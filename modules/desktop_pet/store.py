@@ -9,6 +9,7 @@
 
 复用 utils/logger 与 config.settings 的路径约定，但连接与表完全独立。
 """
+import json
 import os
 import sqlite3
 import threading
@@ -19,6 +20,16 @@ from typing import Any, Dict, List, Optional
 from utils.logger import setup_logger
 
 logger = setup_logger("pet_store")
+
+
+def _wl_to_json(value) -> str:
+    """工具白名单归一为 JSON 字符串（空 list → ''，表示用默认白名单）。"""
+    if isinstance(value, str):
+        return value  # 已经是 JSON 字符串
+    if not value:
+        return ""
+    return json.dumps([str(x) for x in value], ensure_ascii=False)
+
 
 # 项目根（独立于 modules.database，避免引入 sqlalchemy 依赖）
 PROJECT_ROOT = Path(__file__).resolve().parents[2]  # <project>/modules/desktop_pet/store.py → <project>
@@ -100,6 +111,7 @@ class PetStore:
                     voice_enabled INTEGER NOT NULL DEFAULT 0,
                     realtime_voice INTEGER NOT NULL DEFAULT 0,
                     active_persona_id INTEGER NOT NULL DEFAULT 1,
+                    tools_whitelist TEXT NOT NULL DEFAULT '',
                     updated_at REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS pet_history (
@@ -149,6 +161,7 @@ class PetStore:
             ("voice_enabled", "INTEGER NOT NULL DEFAULT 0"),
             ("realtime_voice", "INTEGER NOT NULL DEFAULT 0"),
             ("active_persona_id", "INTEGER NOT NULL DEFAULT 1"),
+            ("tools_whitelist", "TEXT NOT NULL DEFAULT ''"),
         ]
         for name, ddl in additions:
             if name not in cols:
@@ -201,14 +214,14 @@ class PetStore:
     # ── 配置（单行） ──
 
     _DEFAULT_ROW = (
-        DEFAULT_PERSONA, "", "", "", "", "", "direct", 1, 5.0, 1, 8, 512, 3, 8.0, 0, 0, 1, 0.0,
+        DEFAULT_PERSONA, "", "", "", "", "", "direct", 1, 5.0, 1, 8, 512, 3, 8.0, 0, 0, 1, "", 0.0,
     )
 
     _CONFIG_KEYS = [
         "persona", "api_url", "api_key", "api_model", "api_format", "api_provider",
         "loop_type", "memory_enabled", "min_think_interval", "tools_enabled",
         "max_history", "max_output_tokens", "max_loop_rounds", "idle_backoff_max",
-        "voice_enabled", "realtime_voice", "active_persona_id",
+        "voice_enabled", "realtime_voice", "active_persona_id", "tools_whitelist",
     ]
 
     def get_config(self) -> Dict[str, Any]:
@@ -229,13 +242,31 @@ class PetStore:
                 "max_history": 8, "max_output_tokens": 512, "max_loop_rounds": 0,
                 "idle_backoff_max": 8.0, "voice_enabled": False,
                 "realtime_voice": False, "active_persona_id": 1,
+                "tools_whitelist": self._default_tools_whitelist(),
             }
         out = dict(row)
         # 布尔列统一为 bool（get_config 与 update_config 返回结构一致）
         for key in ("memory_enabled", "tools_enabled", "voice_enabled", "realtime_voice"):
             if key in out:
                 out[key] = bool(out[key])
+        # tools_whitelist：JSON 数组 → list；空字符串 = 用默认白名单（兼容旧库）
+        raw_wl = out.get("tools_whitelist", "")
+        try:
+            out["tools_whitelist"] = (
+                json.loads(raw_wl) if raw_wl else self._default_tools_whitelist()
+            )
+        except Exception:
+            out["tools_whitelist"] = self._default_tools_whitelist()
         return out
+
+    @staticmethod
+    def _default_tools_whitelist() -> list:
+        """默认桌宠工具白名单（= 现有 PET_TOOL_WHITELIST 的排序列表）。"""
+        try:
+            from modules.desktop_pet.react_loop import CustomLoop
+            return sorted(CustomLoop.PET_TOOL_WHITELIST)
+        except Exception:
+            return ["web_search", "web_fetch", "calc", "list_directory", "understand_screen"]
 
     def _ensure_default(self) -> None:
         conn = self._connect()
@@ -244,8 +275,9 @@ class PetStore:
                 "INSERT OR IGNORE INTO pet_config (id, persona, api_url, api_key, api_model,"
                 " api_format, api_provider, loop_type, memory_enabled, min_think_interval,"
                 " tools_enabled, max_history, max_output_tokens, max_loop_rounds,"
-                " idle_backoff_max, voice_enabled, realtime_voice, active_persona_id, updated_at)"
-                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " idle_backoff_max, voice_enabled, realtime_voice, active_persona_id,"
+                " tools_whitelist, updated_at)"
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._DEFAULT_ROW,
             )
             conn.commit()
@@ -294,6 +326,18 @@ class PetStore:
                     cur[k] = max(1, int(v or 1))
                 except (TypeError, ValueError):
                     cur[k] = 1
+            elif k == "tools_whitelist":
+                # 前端传来工具名数组（或 JSON 字符串）→ 归一为 list，落库时由 _wl_to_json 序列化
+                if isinstance(v, list):
+                    cur[k] = [str(x) for x in v if str(x).strip()]
+                elif isinstance(v, str):
+                    try:
+                        parsed = json.loads(v)
+                        cur[k] = [str(x) for x in parsed] if isinstance(parsed, list) else []
+                    except Exception:
+                        cur[k] = []
+                else:
+                    cur[k] = []
             else:
                 cur[k] = str(v or "")
         self._ensure_default()
@@ -304,7 +348,7 @@ class PetStore:
                 " api_format=?, api_provider=?, loop_type=?, memory_enabled=?,"
                 " min_think_interval=?, tools_enabled=?, max_history=?,"
                 " max_output_tokens=?, max_loop_rounds=?, idle_backoff_max=?, voice_enabled=?,"
-                " realtime_voice=?, active_persona_id=?, updated_at=? WHERE id=1",
+                " realtime_voice=?, active_persona_id=?, tools_whitelist=?, updated_at=? WHERE id=1",
                 (
                     cur["persona"], cur["api_url"], cur["api_key"], cur["api_model"],
                     cur["api_format"], cur["api_provider"], cur["loop_type"],
@@ -312,7 +356,9 @@ class PetStore:
                     cur["tools_enabled"], cur["max_history"],
                     cur["max_output_tokens"], cur["max_loop_rounds"],
                     cur["idle_backoff_max"], cur["voice_enabled"], cur["realtime_voice"],
-                    cur.get("active_persona_id", 1), time.time(),
+                    cur.get("active_persona_id", 1),
+                    _wl_to_json(cur.get("tools_whitelist", [])),
+                    time.time(),
                 ),
             )
             conn.commit()
@@ -328,6 +374,17 @@ class PetStore:
         out["max_history"] = int(out["max_history"])
         out["max_output_tokens"] = int(out["max_output_tokens"])
         out["max_loop_rounds"] = int(out["max_loop_rounds"])
+        # tools_whitelist 返回给调用方时统一为 list（cur 里可能是 list 或 JSON 字符串）
+        wl = out.get("tools_whitelist")
+        if isinstance(wl, list):
+            out["tools_whitelist"] = wl if wl else self._default_tools_whitelist()
+        else:
+            try:
+                out["tools_whitelist"] = (
+                    json.loads(wl) if wl else self._default_tools_whitelist()
+                )
+            except Exception:
+                out["tools_whitelist"] = self._default_tools_whitelist()
         return out
 
     # ── 对话历史 ──

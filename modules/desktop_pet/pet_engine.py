@@ -9,6 +9,7 @@
   + 广播 pet_reply（桌宠窗口/前端展示气泡）
 """
 import asyncio
+import json
 import os
 import threading
 import time
@@ -372,6 +373,7 @@ class PetEngine:
             return
         # 每轮完整文本产出后注入的轮次完成标记（前端收到后结束"接收中"，准备下一轮）
         ROUND_DONE = "\x00ROUND_DONE\x00"
+        TOOL_PREFIX = "\x00TOOL\x00"  # 工具事件哨兵：后续跟 JSON（tool_call/tool_result）
         queue: "asyncio.Queue" = asyncio.Queue()
         collected: list = []
 
@@ -383,11 +385,34 @@ class PetEngine:
             except Exception as _swallowed_err:
                 logger.debug(f"[on_token] ignored Exception: {_swallowed_err}")
 
+        def on_tool(kind: str, info: dict):
+            """ReAct 工具事件 → 哨兵 token，让 SSE 层按标准 tool 帧推送给前端。"""
+            try:
+                payload = dict(info)
+                payload["event"] = kind
+                # 用 tool_view 生成渲染意图（call 只给骨架，result 带预览）
+                try:
+                    from modules.thinking.tool_view import present_call, present_result
+                    name = payload.get("name", "")
+                    args = payload.get("args", {})
+                    if kind == "tool_call":
+                        payload["view"] = present_call(name, args)
+                    else:
+                        payload["view"] = present_result(
+                            name, args, {"result": payload.get("preview", "")},
+                            payload.get("status", "ok"),
+                        )
+                except Exception:
+                    payload["view"] = None
+                queue.put_nowait(TOOL_PREFIX + json.dumps(payload, ensure_ascii=False))
+            except Exception as _swallowed_err:
+                logger.debug(f"[on_tool] ignored Exception: {_swallowed_err}")
+
         # 串行队列：流式对话作为任务入队，等待 worker 执行期间挂起（不占 SSE 连接），
         # 轮到本任务时才开始跑模型 —— 页面聊天/语音/定时思考统一串行。
         fut = await self.task_queue.submit(
             "stream" if (text or "").strip() else "auto_think",
-            lambda: self._stream_task(text, on_token, extra_system, on_reasoning),
+            lambda: self._stream_task(text, on_token, extra_system, on_reasoning, on_tool),
         )
         if fut is None:
             return
@@ -441,7 +466,7 @@ class PetEngine:
         except Exception:
             return False
 
-    async def _stream_task(self, text: str, on_token: Callable[[str], None], extra_system: str = "", on_reasoning: Optional[Callable[[str], None]] = None) -> None:
+    async def _stream_task(self, text: str, on_token: Callable[[str], None], extra_system: str = "", on_reasoning: Optional[Callable[[str], None]] = None, on_tool: Optional[Callable[[str, dict], None]] = None) -> None:
         # 持续思考循环：每轮完整文本产出即持久化（首次连同 user 落库），
         # 不等到循环结束 —— 无限循环可能永不自然结束（由用户停止/上下文上限终止）
         user_saved = False
@@ -509,11 +534,20 @@ class PetEngine:
 
         async def _run_once():
             # 桌宠独立页面形态：SSE 请求即连接存在，不做 WS 握手检查
-            return await self.loop.run(
-                self, text,
+            loop = self.loop
+            run_kwargs = dict(
                 on_token=_on_token, on_reasoning=on_reasoning,
                 on_message=on_message, extra_system=extra_system,
             )
+            # 仅在循环支持 on_tool 时传入（兼容测试桩/旧循环实现）
+            try:
+                import inspect
+                accepts_on_tool = "on_tool" in inspect.signature(loop.run).parameters
+            except Exception:
+                accepts_on_tool = False
+            if accepts_on_tool:
+                run_kwargs["on_tool"] = on_tool
+            return await loop.run(self, text, **run_kwargs)
 
         try:
             try:

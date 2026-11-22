@@ -71,6 +71,7 @@ class DirectLoop(PetReactLoop):
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_message: Optional[OnMessage] = None,
         extra_system: str = "",
+        on_tool: Optional[Callable[[str, dict], None]] = None,
     ) -> str:
         """单轮 ReAct：一次完整 think→tool→observe→answer，不计时不循环"""
         cfg = engine.config
@@ -80,6 +81,8 @@ class DirectLoop(PetReactLoop):
         context = await engine.build_context(text)
         combined = "\n\n".join(x for x in [context, extra_system] if x)
         messages = engine.build_messages(text, extra_system=combined)
+        allowed = CustomLoop._allowed_tools(cfg)
+        CustomLoop._run_allowed_tools = allowed
         native_tools = CustomLoop._native_tools() if tools_enabled else []
         if tools_enabled:
             listing = CustomLoop._tool_listing()
@@ -89,7 +92,7 @@ class DirectLoop(PetReactLoop):
         loop = CustomLoop()
         reply = await loop._react_cycle(
             engine, messages, max_tokens, native_tools, tools_enabled,
-            on_token, on_reasoning, None,
+            on_token, on_reasoning, None, allowed_tools=allowed, on_tool=on_tool,
         )
         if reply:
             if on_message is not None:
@@ -144,11 +147,27 @@ class CustomLoop(PetReactLoop):
         "understand_screen", "detect_ui_elements", "transcribe_audio",
         # 环境查询
         "list_windows", "get_mouse_position",
-        # 记忆回忆
-        "event_query",
+        # 记忆回忆 / 自主记忆与因果图管理（scope 由 _run_tool 自动注入 pet）
+        "event_query", "memory_manage",
         # 桌宠自主节奏控制：在用户基础思考间隔之上额外增加休眠秒数
         "sleep",
     }
+
+    @staticmethod
+    def _allowed_tools(config: Optional[Dict]) -> set:
+        """从配置读取允许的工具集；空/未配置时回退到类默认白名单。
+
+        配置项 tools_whitelist 是工具名数组（get_config 已解析为 list）；
+        PET_BUILTIN_TOOLS（如 sleep）始终允许，不受勾选影响。
+        """
+        names = None
+        if isinstance(config, dict):
+            wl = config.get("tools_whitelist")
+            if isinstance(wl, list) and wl:
+                names = [str(x) for x in wl if str(x).strip()]
+        if not names:
+            return set(CustomLoop.PET_TOOL_WHITELIST)
+        return set(names) | set(CustomLoop.PET_BUILTIN_TOOLS.keys())
 
     # 桌宠循环内置工具（由 CustomLoop 直接处理，不经 ToolManager）
     PET_BUILTIN_TOOLS: Dict[str, Dict[str, Any]] = {
@@ -198,6 +217,8 @@ class CustomLoop(PetReactLoop):
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_message: Optional[OnMessage] = None,
         max_steps: int = 10,
+        allowed_tools: Optional[set] = None,
+        on_tool: Optional[Callable[[str, dict], None]] = None,
     ) -> str:
         """标准 ReAct 单轮：think → tool → observe → think → … → 纯文本答案返回。
 
@@ -207,6 +228,7 @@ class CustomLoop(PetReactLoop):
         """
         from infra.model.base_model import ChatMessage
 
+        allowed = allowed_tools if allowed_tools is not None else set(self.PET_TOOL_WHITELIST)
         obs = ""
         for step in range(1, max_steps + 1):
             # 上下文 8k 预算保护（首步必试，避免 mock/短上下文误杀）
@@ -222,11 +244,31 @@ class CustomLoop(PetReactLoop):
                 on_token, on_reasoning, tools=native_tools,
             )
             if out.get("tool"):
-                if tools_enabled and out["tool"] in self.PET_TOOL_WHITELIST:
+                tool_name = out["tool"]
+                tool_params = out.get("params") or {}
+                tool_call_id = out.get("tool_call_id") or f"pet_{step}_{tool_name}"
+                if on_tool:
+                    try:
+                        on_tool("tool_call", {
+                            "call_id": tool_call_id, "name": tool_name,
+                            "args": tool_params, "status": "running",
+                        })
+                    except Exception:
+                        pass
+                if tools_enabled and tool_name in allowed:
                     # @link:block PetTool = Tool
-                    obs = await self._run_tool(engine, out["tool"], out.get("params"))
+                    obs = await self._run_tool(engine, tool_name, tool_params)
                 else:
-                    obs = f"工具 {out.get('tool')} 不可用（未启用或不在桌宠白名单）"
+                    obs = f"工具 {tool_name} 不可用（未启用或不在桌宠白名单）"
+                if on_tool:
+                    try:
+                        on_tool("tool_result", {
+                            "call_id": tool_call_id, "name": tool_name,
+                            "args": tool_params, "status": "ok",
+                            "preview": str(obs)[:400],
+                        })
+                    except Exception:
+                        pass
                 # @link:block PetObserve = Observe
                 obs = self._observe(obs)
                 if out.get("tool_call_id"):
@@ -257,6 +299,7 @@ class CustomLoop(PetReactLoop):
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_message: Optional[OnMessage] = None,
         extra_system: str = "",
+        on_tool: Optional[Callable[[str, dict], None]] = None,
     ) -> str:
         cfg = engine.config
 
@@ -281,6 +324,8 @@ class CustomLoop(PetReactLoop):
         # 工具描述：优先完整 OpenAI tools 数组（原生协议）；
         # 文本清单始终注入（兜底格式说明）：spark 等本地模型不支持原生 tool_calls，
         # 必须靠文本格式 {"tool":"名","params":{}} 触发；支持原生的模型两边都能用。
+        allowed = self._allowed_tools(cfg)
+        self.__class__._run_allowed_tools = allowed
         native_tools = self._native_tools() if tools_enabled else []
         if tools_enabled:
             listing = self._tool_listing()
@@ -330,7 +375,7 @@ class CustomLoop(PetReactLoop):
             # 一轮完整 ReAct（内含 think→tool→observe 微循环，无等待）
             answer = await self._react_cycle(
                 engine, messages, max_tokens, native_tools, tools_enabled,
-                on_token, on_reasoning, on_message,
+                on_token, on_reasoning, on_message, allowed_tools=allowed, on_tool=on_tool,
             )
             self._last_think_end = time.time()
             if not answer:
@@ -499,7 +544,14 @@ class CustomLoop(PetReactLoop):
                 info = available[tool_name]
             spec = info.get("params") if isinstance(info, dict) else {}
             spec = spec or {}
-            params = params or {}
+            params = dict(params or {})
+            if tool_name == "memory_manage":
+                # 桌宠写入当前人设的独立记忆库：scope 自动注入，模型只管选 action。
+                # 其余可选参数补空串，避免下面的模板检查把可选参数误判为缺失。
+                params.setdefault("scope", "pet")
+                for key in spec:
+                    if key not in ("action", "scope"):
+                        params.setdefault(key, "")
             # 只返回工具名 → 模板不预置；执行前查询模板，缺必填参数则引导补齐
             missing = [k for k in spec if k not in params]
             if missing:
@@ -563,18 +615,19 @@ class CustomLoop(PetReactLoop):
 
     @classmethod
     def _tool_listing(cls) -> str:
+        allowed = getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
         except Exception as e:
             logger.debug(f"[Pet] 工具列表不可用: {e}")
             return ""
-        if not available or not any(k in cls.PET_TOOL_WHITELIST for k in available):
+        if not available or not any(k in allowed for k in available):
             return ""
         merged = dict(available)
         merged.update(cls.PET_BUILTIN_TOOLS)
         lines = []
-        for name in sorted(cls.PET_TOOL_WHITELIST):
+        for name in sorted(allowed):
             spec = merged.get(name)
             if not spec:
                 continue
@@ -597,18 +650,19 @@ class CustomLoop(PetReactLoop):
         工具库不可用或白名单内无任何已注册工具时返回 []（调用方降级文本协议）。
         params 已是 dict（ParamSchema/字符串混合）→ 直接作为 properties（值归一为 {type, description}）。
         """
+        allowed = getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
         except Exception as e:
             logger.debug(f"[Pet] 原生工具列表不可用: {e}")
             return []
-        if not available or not any(k in cls.PET_TOOL_WHITELIST for k in available):
+        if not available or not any(k in allowed for k in available):
             return []
         merged = dict(available)
         merged.update(cls.PET_BUILTIN_TOOLS)
         tools = []
-        for name in sorted(cls.PET_TOOL_WHITELIST):
+        for name in sorted(allowed):
             spec = merged.get(name)
             if not spec:
                 continue

@@ -9,7 +9,7 @@ import asyncio
 import json
 import os
 import re
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, WebSocket
 from pydantic import BaseModel
@@ -46,6 +46,7 @@ class PetConfigRequest(BaseModel):
     voice_enabled: Optional[bool] = None
     realtime_voice: Optional[bool] = None
     active_persona_id: Optional[int] = None
+    tools_whitelist: Optional[List[str]] = None
 
 class PetPersonaRequest(BaseModel):
     name: str = ""
@@ -196,6 +197,13 @@ async def pet_chat_stream(body: PetChatRequest):
                         if val == "\x00ROUND_DONE\x00":
                             # 一轮完整回复已产出：前端结束"接收中"，准备下一轮思考
                             yield {"event": "round_complete", "data": json.dumps({"round_complete": True}, ensure_ascii=False)}
+                        elif isinstance(val, str) and val.startswith("\x00TOOL\x00"):
+                            # 工具事件哨兵 → 标准 tool 帧（含 tool_view 渲染意图）
+                            try:
+                                tool = json.loads(val[len("\x00TOOL\x00"):])
+                                yield {"event": "tool", "data": json.dumps({"tool": tool}, ensure_ascii=False)}
+                            except Exception:
+                                pass
                         else:
                             reply_parts.append(val)
                             yield {"event": "token", "data": json.dumps({"token": val}, ensure_ascii=False)}

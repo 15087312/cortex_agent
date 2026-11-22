@@ -459,3 +459,18 @@ def test_voice_websocket_hands_off_to_handler(client, store, monkeypatch):
     )
     with client.websocket_connect("/stream/pet/voice") as ws:
         assert ws.receive_text() == "hello"
+
+
+def test_chat_converts_tool_sentinel_to_sse_frame(client, engine):
+    """stream_chat 产出的工具事件哨兵 → SSE tool 帧（含 tool_view 投影）。"""
+    import json
+    tool_payload = {"event": "tool_call", "call_id": "c1", "name": "web_search",
+                    "args": {"query": "天气"}, "status": "running", "view": {"card": "web"}}
+    engine.tokens = ["\x00TOOL\x00" + json.dumps(tool_payload, ensure_ascii=False), "好的"]
+    with client.stream("POST", "/stream/pet/chat", json={"text": "查天气"}) as r:
+        body = "".join(r.iter_text())
+    assert "event: tool" in body
+    assert '"call_id": "c1"' in body
+    assert '"name": "web_search"' in body
+    # 哨兵不能作为普通 token 泄漏给前端
+    assert "\\u0000TOOL" not in body and "TOOL" not in body.split("event: tool")[0]

@@ -145,3 +145,28 @@ def test_get_history_after_id(store):
     rows = store.get_history_after_id(1, after_id=a2)
     assert [r["id"] for r in rows] == [a3]
     assert rows[0]["content"] == "问2"
+
+
+def test_tools_whitelist_config_roundtrip(store):
+    """tools_whitelist 存 JSON 列表，回读为 list；空=默认白名单。"""
+    from modules.desktop_pet.react_loop import CustomLoop
+    # 默认：空 → 回退默认白名单
+    default = store.get_config()["tools_whitelist"]
+    assert default == sorted(CustomLoop.PET_TOOL_WHITELIST)
+    # 设置自定义列表
+    chosen = ["web_search", "read_text_file", "list_directory"]
+    out = store.update_config({"tools_whitelist": chosen})
+    assert out["tools_whitelist"] == chosen
+    assert store.get_config()["tools_whitelist"] == chosen
+    # 清空 → 回退默认
+    store.update_config({"tools_whitelist": []})
+    assert store.get_config()["tools_whitelist"] == sorted(CustomLoop.PET_TOOL_WHITELIST)
+
+
+def test_allowed_tools_from_config():
+    """CustomLoop._allowed_tools：配置有值用配置，空用默认，内置工具始终允许。"""
+    from modules.desktop_pet.react_loop import CustomLoop
+    custom = {"read_text_file": {}, "web_search": {}}
+    assert CustomLoop._allowed_tools({"tools_whitelist": ["read_text_file"]}) == {"read_text_file", "sleep"}
+    assert CustomLoop._allowed_tools({"tools_whitelist": []}) == set(CustomLoop.PET_TOOL_WHITELIST)
+    assert CustomLoop.PET_TOOL_WHITELIST <= CustomLoop._allowed_tools(None)

@@ -68,11 +68,12 @@ class ScreenMonitorSource:
         if self._running:
             return
         self._running = True
-        # 启动时立即建立子进程（预热 RapidOCR 模型）
-        self._ensure_process()
+        # 子进程初始化（cv2 + RapidOCR 模型加载，本机约 2s、慢机可能数十秒）放到后台线程，
+        # 不再同步阻塞 lifespan —— 否则 /health 要等它完成，进而挡住 cortex --qt 的窗口。
+        # 与 mcp_screen_source 一致：_run_loop 首次 _check/ensure_process 时懒建立进程。
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name="screen-monitor")
         self._thread.start()
-        logger.info(f"屏幕内容源已启动 (interval={self._interval}s)")
+        logger.info("屏幕内容源已启动（子进程后台预热中）")
 
     def stop(self) -> None:
         self._running = False

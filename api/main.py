@@ -135,6 +135,8 @@ async def lifespan(app: FastAPI):
     哪些降级继续（视觉预加载、感知、MCP），是这一步的约定，不是巧合。
     """
     logger.info("Starting Humanoid AGI...")
+    from utils.startup_timer import mark as _mark, report as _report
+    _mark("后端 lifespan 开始")  # 进程起点含 uvicorn import + api.main 导入（58 能力/86 工具）
     async with AsyncExitStack() as stack:
         # 数据库连接池是被业务懒打开的，没有对应的启动步骤，所以它作为最早登记
         # 的时效放上栈 —— 于是它在所有组件都停下之后才关（原清单里也排最后）。
@@ -210,6 +212,8 @@ async def lifespan(app: FastAPI):
             settings._apply_current_memory_lib()
         except Exception as e:
             logger.debug(f"应用当前记忆库失败: {e}")
+
+        _mark(" lifespan 基础初始化完成")  # DB/密钥/目录/屏幕权限/daemon（阶段 1）
 
         # 预加载 Embedding 模型与知识库增量摄取
         # 默认后台异步预热（EMBEDDING_PRELOAD_BLOCKING=False），将冷启动从 ~15s 缩短至 ~2-3s；
@@ -446,6 +450,8 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"会话定时任务启动失败: {e}")
 
+        _mark(" lifespan 模型/感知初始化完成")  # Embedding/视觉/模型工厂/感知/定时任务（阶段 2）
+
         # MCP 屏幕差异检测（独立子进程，像素级帧差）
         if settings.SCREEN_DIFF_ENABLED and settings.DIFFERENCE_DETECTOR_ENABLED and settings.PERCEPTION_MCP_ENABLED:
             try:
@@ -508,6 +514,8 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.debug(f"开机启动应用失败 (非致命): {e}")
 
+        _mark(" lifespan MCP 屏幕源启动完成")  # screen_diff + screen_monitor(OCR)（阶段 3，关键路径）
+        _report("后端启动耗时（到端口就绪前）")
         yield
         logger.info("Shutting down Humanoid AGI...")
 
