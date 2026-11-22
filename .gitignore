@@ -161,6 +161,8 @@ data/backup_test_cleanup_*
 # 真实记忆库与备份（含隐私对话数据，绝不提交）
 data/memory.db
 data/memory.db.bak*
+*.bak-*
+data/checkpoints/
 data/*.db
 # 桌宠按人设隔离的记忆库/因果图/向量索引（本地数据，不入库）
 data/pet_memory/

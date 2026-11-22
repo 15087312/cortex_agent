@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import inspect
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
@@ -50,8 +51,35 @@ _NON_FS_TOOLS = frozenset({
 })
 
 
+# 每轮委托 / 每个 runner 的工作区上下文（优先于全局 settings.WORKSPACE_DIR）
+_current_workdir: contextvars.ContextVar = contextvars.ContextVar(
+    "current_workdir", default=""
+)
+
+
+def set_current_workdir(path: str):
+    """设置当前执行上下文的工作区（返回 token，供 reset_current_workdir）。"""
+    return _current_workdir.set((path or "").strip())
+
+
+def reset_current_workdir(token) -> None:
+    """恢复上一个工作区上下文。"""
+    try:
+        _current_workdir.reset(token)
+    except Exception:
+        pass
+
+
+def get_current_workdir() -> str:
+    """读取当前执行上下文的工作区（未设置返回空串）。"""
+    return _current_workdir.get() or ""
+
+
 def get_workspace_dir() -> str:
-    """读取当前生效的工作区绝对路径；未限制时返回空字符串 ''。"""
+    """读取当前生效的工作区绝对路径：优先 per-runner 上下文，其次全局设置；未限制时返回空字符串 ''。"""
+    ctx = _current_workdir.get()
+    if ctx:
+        return ctx
     try:
         from config.settings import settings
         return settings.effective_workspace_dir

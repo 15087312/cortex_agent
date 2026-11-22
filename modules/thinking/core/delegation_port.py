@@ -34,6 +34,24 @@ def build_delegation_payload(task: str, cap: int = DELEGATE_TASK_SOFT_CAP) -> st
 DEFAULT_DELEGATE_THINK_TIMEOUT = 300
 
 
+def resolve_workdir(explicit: str = "", runner_workdir: str = "") -> str:
+    """解析委托工作区，优先级：显式参数 > 当前 runner 工作区 > 全局 WORKSPACE_DIR > 空。
+
+    空字符串表示不限制工作区（工具按进程 cwd 解析相对路径）。
+    """
+    wd = (explicit or "").strip()
+    if wd:
+        return wd
+    wd = (runner_workdir or "").strip()
+    if wd:
+        return wd
+    try:
+        from config.settings import settings as _cfg
+        return (_cfg.effective_workspace_dir or "").strip()
+    except Exception:
+        return ""
+
+
 @dataclass
 class DelegationRequest:
     """一次思考调用中发出的模型内部委托请求。"""
@@ -47,6 +65,8 @@ class DelegationRequest:
     return_to_session_id: str = ""
     task_id: str = ""
     wait_seconds: Optional[int] = None
+    # 工作区：下级执行命令/读写文件的默认目录（绝对路径）。空=继承当前上下文。
+    workdir: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -148,6 +168,7 @@ class ProbeDelegationAdapter:
                     "think_timeout": int(think_timeout),
                     "parent_delegation_id": parent_delegation_id,
                     "origin_task_id": origin_task_id,
+                    "workdir": (request.workdir or "").strip(),
                 },
             )
             await bus.send(msg)

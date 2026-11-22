@@ -671,24 +671,7 @@ def list_directory(path: str, **kwargs) -> Dict[str, Any]:
     }
 
 
-@ToolRegistry.register(
-    "read_text_file",
-    description=(
-        "读取文本文件的内容。支持按行号范围读取并带行号输出，适合读源码。"
-        "图片文件请使用 read_image_file（本工具只按 UTF-8 文本读取）。"
-    ),
-    params={
-        "path": "文件路径（必填）",
-        "max_length": "可选，最大读取字符数（默认 50000）",
-        "start_line": "可选，起始行号（1-based，默认从第 1 行）",
-        "end_line": "可选，结束行号（含；0 或省略表示到末尾）",
-        "with_line_numbers": "可选，是否给每行加行号（默认 False）",
-    },
-    risk_level="LOW",
-    category="query",
-    core=True,
-)
-def read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
+def _read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
                    end_line: int = 0, with_line_numbers: bool = False,
                    **kwargs) -> Dict[str, Any]:
     """读取文本文件内容（可按行切片、带行号）"""
@@ -699,9 +682,9 @@ def read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
         return {"error": f"不是文件: {target}"}
     if target.suffix.lower() in IMAGE_SUFFIXES:
         return {
-            "error": "这是图片文件，不能按文本读取；请使用 read_image_file",
+            "error": "这是图片文件；请用 read 工具直接传该图片路径以启用视觉分析",
             "path": str(target),
-            "hint": "read_image_file",
+            "hint": "read",
         }
     try:
         content = target.read_text(encoding="utf-8", errors="replace")
@@ -710,7 +693,7 @@ def read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
     # 二进制文件（非图片）用 UTF-8 解码会返回大量 \ufffd / NUL，直接报错比返回乱码有用
     if "\x00" in content:
         return {
-            "error": "这是二进制文件，不能按文本读取；请用对应工具（图片用 read_image_file）",
+            "error": "这是二进制文件，不能按文本读取（图片请用 read 工具直接传路径）",
             "path": str(target),
         }
     lines = content.splitlines()
@@ -740,25 +723,7 @@ def read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
     }
 
 
-@ToolRegistry.register(
-    "read_image_file",
-    description=(
-        "读取图片文件并调用视觉模型理解内容，返回文字描述/OCR。"
-        "支持 PNG/JPG/JPEG/WEBP/GIF/BMP/TIFF。"
-        "工具结果是文字（不是图片二进制），因此任何文本模型都能继续推理。"
-        "给模型看图片请优先用本工具，而不是 read_text_file。"
-    ),
-    params={
-        "path": "图片文件路径（必填）",
-        "prompt": "可选，视觉分析提示词（默认描述画面并转写图中文字）",
-        "max_length": "可选，返回描述的最大字符数（默认 4000）",
-    },
-    risk_level="LOW",
-    category="query",
-    core=True,
-    tags=["file_rw", "vision"],
-)
-async def read_image_file(path: str, prompt: str = "",
+async def _read_image_file(path: str, prompt: str = "",
                           max_length: int = 4000, **kwargs) -> Dict[str, Any]:
     """读取图片 → 视觉模型 → 文字描述（异步，避免阻塞事件循环）"""
     target = Path(path).expanduser()
@@ -855,19 +820,8 @@ async def read_image_file(path: str, prompt: str = "",
     }
 
 
-@ToolRegistry.register(
-    "read_multiple_files",
-    description="批量读取多个文本文件（逗号分隔路径或 JSON 数组）。单文件失败不影响其它文件。",
-    params={
-        "paths": "文件路径列表：逗号分隔字符串，或 JSON 数组字符串",
-        "max_length": "可选，每个文件的最大返回字符数（默认 8000）",
-    },
-    risk_level="LOW",
-    category="query",
-    core=True,
-)
-def read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[str, Any]:
-    """批量读取文本文件；逐文件调用 read_text_file，错误按文件返回。"""
+def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[str, Any]:
+    """批量读取文本文件；逐文件调用 _read_text_file，错误按文件返回。"""
     if isinstance(paths, str):
         try:
             import json
@@ -891,13 +845,58 @@ def read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[st
         max_length = 8000
     results = []
     for p in items:
-        r = read_text_file(p, max_length=max_length)
+        r = _read_text_file(p, max_length=max_length)
         results.append({"path": p, **r})
     return {
         "success": True, "count": len(results),
         "read": sum(1 for r in results if r.get("success")),
         "results": results,
     }
+
+
+@ToolRegistry.register(
+    "read",
+    description=(
+        "统一读取工具，按参数区分功能："
+        "传 path 指向普通文本文件时按 UTF-8 读取（支持 start_line/end_line 切片与 with_line_numbers）；"
+        "传 path 指向图片（PNG/JPG/JPEG/WEBP/GIF/BMP/TIFF）时调用视觉模型返回文字描述/OCR，可用 prompt 指定分析要求；"
+        "传 paths（逗号分隔字符串或 JSON 数组）时批量读取多个文本文件，单文件失败不影响其它文件。"
+        "二进制文件会直接报错；图片不要只当文本读。"
+    ),
+    params={
+        "path": "单个文件路径（文本或图片）；与 paths 二选一",
+        "paths": "批量文本文件路径：逗号分隔字符串或 JSON 数组字符串；给出时忽略 path/prompt",
+        "prompt": "可选，图片分析提示词（默认描述画面并转写图中文字）",
+        "max_length": "可选，最大字符数（文本默认 50000，图片默认 4000，批量每文件默认 8000）",
+        "start_line": "可选，文本起始行号（1-based，默认第 1 行）",
+        "end_line": "可选，文本结束行号（含；0 或省略表示到末尾）",
+        "with_line_numbers": "可选，文本结果是否每行带行号（默认 False）",
+    },
+    risk_level="LOW",
+    category="query",
+    core=True,
+    tags=["file_rw", "vision"],
+)
+async def read(path: str = "", paths: Any = None, prompt: str = "",
+               max_length: int = 0, start_line: int = 0, end_line: int = 0,
+               with_line_numbers: bool = False, **kwargs) -> Dict[str, Any]:
+    """统一入口：path → 文本/图片自动识别；paths → 批量文本。"""
+    if paths is not None:
+        return _read_multiple_files(paths, max_length=max_length or 8000)
+    if not path or not str(path).strip():
+        return {"error": "请提供 path（单个文件）或 paths（批量文件）"}
+    target_path = str(path)
+    if Path(target_path).expanduser().suffix.lower() in IMAGE_SUFFIXES:
+        return await _read_image_file(
+            target_path, prompt=prompt, max_length=max_length or 4000
+        )
+    return _read_text_file(
+        target_path,
+        max_length=max_length or 50000,
+        start_line=start_line,
+        end_line=end_line,
+        with_line_numbers=with_line_numbers,
+    )
 
 
 def _project_root() -> Path:

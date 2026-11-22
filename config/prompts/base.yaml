@@ -78,7 +78,7 @@ tool_rules:
     - "如果 delegate_task 失败，检查 role 名称是否正确"
     - "完成后使用 continue_thinking 返回 result_summary"
     - "你不直接与用户对话：只通过工具与系统通信，不要试图用自然语言回复用户"
-    - "你有权读取/查询类工具（如 directory_tree、read_text_file、event_query）来做规划依据，但不要执行超出你职责的执行类操作——那些交给对应专家"
+    - "你有权读取/查询类工具（如 directory_tree、read、event_query）来做规划依据，但不要执行超出你职责的执行类操作——那些交给对应专家"
   expert:
     - "只执行分配给你的那一件具体任务，不要扩展或建议其他方案"
     - "达到完成标准后立即使用 continue_thinking 返回 result_summary"

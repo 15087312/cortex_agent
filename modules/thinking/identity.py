@@ -227,7 +227,7 @@ DEFAULT_PERMISSIONS: Dict[str, ModelPermissions] = {
         can_write_memory=True, can_inject_persona=True,
         allowed_tool_categories=["query", "mutation"],
         can_delegate=True, delegatable_tiers=["expert"],
-        max_instances=1, max_concurrent_runners=1,
+        max_instances=2, max_concurrent_runners=2,
     ),
     "code_supervisor": ModelPermissions(  # alias
         can_start_probes=True, can_stop_probes=True,
@@ -235,7 +235,7 @@ DEFAULT_PERMISSIONS: Dict[str, ModelPermissions] = {
         can_write_memory=True, can_inject_persona=True,
         allowed_tool_categories=["query", "mutation"],
         can_delegate=True, delegatable_tiers=["expert"],
-        max_instances=1, max_concurrent_runners=1,
+        max_instances=2, max_concurrent_runners=2,
     ),
     "supervisor_query": ModelPermissions(
         can_start_probes=True, can_stop_probes=True,
@@ -243,7 +243,7 @@ DEFAULT_PERMISSIONS: Dict[str, ModelPermissions] = {
         can_write_memory=True, can_inject_persona=True,
         allowed_tool_categories=["query"],
         can_delegate=True, delegatable_tiers=["expert"],
-        max_instances=1, max_concurrent_runners=1,
+        max_instances=2, max_concurrent_runners=2,
     ),
     "query_supervisor": ModelPermissions(  # alias
         can_start_probes=True, can_stop_probes=True,
@@ -251,30 +251,30 @@ DEFAULT_PERMISSIONS: Dict[str, ModelPermissions] = {
         can_write_memory=True, can_inject_persona=True,
         allowed_tool_categories=["query"],
         can_delegate=True, delegatable_tiers=["expert"],
-        max_instances=1, max_concurrent_runners=1,
+        max_instances=2, max_concurrent_runners=2,
     ),
     "supervisor_creative": ModelPermissions(
         can_start_probes=True, can_stop_probes=True,
         controllable_tiers=[],
         can_write_memory=True, can_inject_persona=True,
         allowed_tool_categories=["query"],
-        max_instances=1, max_concurrent_runners=1,
+        max_instances=2, max_concurrent_runners=2,
     ),
     "creative_supervisor": ModelPermissions(  # alias
         can_start_probes=True, can_stop_probes=True,
         controllable_tiers=[],
         can_write_memory=True, can_inject_persona=True,
         allowed_tool_categories=["query"],
-        max_instances=1, max_concurrent_runners=1,
+        max_instances=2, max_concurrent_runners=2,
     ),
 
     # ── 专家 ──
-    "expert_reviewer": ModelPermissions(requires_tool_approval=True),
-    "code_reviewer": ModelPermissions(requires_tool_approval=True),  # alias
+    "expert_reviewer": ModelPermissions(requires_tool_approval=True, max_instances=2, max_concurrent_runners=2),
+    "code_reviewer": ModelPermissions(requires_tool_approval=True, max_instances=2, max_concurrent_runners=2),  # alias
     "expert_implementer": ModelPermissions(allowed_tool_categories=["query", "mutation", "admin"], requires_tool_approval=True, max_instances=3, max_concurrent_runners=3),
     "code_writer": ModelPermissions(allowed_tool_categories=["query", "mutation", "admin"], requires_tool_approval=True, max_instances=3, max_concurrent_runners=3),  # alias
-    "expert_tester": ModelPermissions(allowed_tool_categories=["query", "mutation", "admin"], requires_tool_approval=True),
-    "tester": ModelPermissions(allowed_tool_categories=["query", "mutation", "admin"], requires_tool_approval=True),  # alias
+    "expert_tester": ModelPermissions(allowed_tool_categories=["query", "mutation", "admin"], requires_tool_approval=True, max_instances=2, max_concurrent_runners=2),
+    "tester": ModelPermissions(allowed_tool_categories=["query", "mutation", "admin"], requires_tool_approval=True, max_instances=2, max_concurrent_runners=2),  # alias
     "expert_analyzer": ModelPermissions(),
     "expert_customer": ModelPermissions(),
     "expert_ui_designer": ModelPermissions(allowed_tool_categories=["query", "mutation"]),

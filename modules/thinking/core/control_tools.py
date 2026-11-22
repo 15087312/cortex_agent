@@ -66,6 +66,10 @@ DELEGATE_TASK_TOOL = {
                     "type": "integer",
                     "description": "下级思考超时（秒），范围 1-600。委托必须指定：将作为下级模型本轮思考的超时上限，超时后自动从断点重试一次，再失败则通知你。",
                 },
+                "workdir": {
+                    "type": "string",
+                    "description": "工作区绝对路径（强烈建议每次委托都显式传）。指定后，下级执行命令、读写文件、相对路径解析都默认锚定到此目录；不传则继承当前工作区，再否则继承全局 WORKSPACE_DIR，最后才落到进程 cwd。跨项目委托必须显式指定，例如 /Users/abc/PycharmProjects/agent-roleplay。",
+                },
             },
             "required": ["role", "task", "wait_seconds"],
         },
@@ -106,6 +110,10 @@ DELEGATE_PIPELINE_TOOL = {
                         },
                         "required": ["role", "task"],
                     },
+                },
+                "workdir": {
+                    "type": "string",
+                    "description": "工作区绝对路径（可选）。整条接力链的所有步骤都默认锚定到此目录；不传则继承当前工作区。",
                 },
                 "on_error": {
                     "type": "string",
@@ -210,7 +218,7 @@ UPDATE_PERSONA_TOOL = {
         "name": "update_persona",
         "description": (
             "修改指定角色的人设，写入 personas.yaml，下一轮对话即生效。"
-            "权限：总指挥可改任意角色；主管只能改专家；专家只能改自己的角色。"
+            "权限：总指挥可改任意角色；主管可改专家和自己；专家只能改自己的角色。"
         ),
         "parameters": {
             "type": "object",

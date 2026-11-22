@@ -449,32 +449,32 @@ class TestListDirectory:
 
 
 class TestReadWriteTextFile:
-    def test_read_success(self, tmp_path):
+    async def test_read_success(self, tmp_path):
         p = tmp_path / "a.py"
         p.write_text("content", encoding="utf-8")
-        r = dt.read_text_file(str(p))
+        r = await dt.read(path=str(p))
         assert r["success"] is True
         assert r["content"] == "content"
         assert r["truncated"] is False
 
-    def test_read_truncated(self, tmp_path):
+    async def test_read_truncated(self, tmp_path):
         p = tmp_path / "a.py"
         p.write_text("x" * 100, encoding="utf-8")
-        r = dt.read_text_file(str(p), max_length=10)
+        r = await dt.read(path=str(p), max_length=10)
         assert r["truncated"] is True
         assert "[截断]" in r["content"]
 
-    def test_read_missing(self):
-        assert "文件不存在" in dt.read_text_file("/不存在/x.py")["error"]
+    async def test_read_missing(self):
+        assert "文件不存在" in (await dt.read(path="/不存在/x.py"))["error"]
 
-    def test_read_not_file(self, tmp_path):
-        assert "不是文件" in dt.read_text_file(str(tmp_path))["error"]
+    async def test_read_not_file(self, tmp_path):
+        assert "不是文件" in (await dt.read(path=str(tmp_path)))["error"]
 
-    def test_read_exception(self, tmp_path, monkeypatch):
+    async def test_read_exception(self, tmp_path, monkeypatch):
         p = tmp_path / "a.py"
         p.write_text("x", encoding="utf-8")
         monkeypatch.setattr(dt.Path, "read_text", MagicMock(side_effect=OSError("boom")))
-        r = dt.read_text_file(str(p))
+        r = await dt.read(path=str(p))
         assert "读取失败" in r["error"]
 
     def test_write_empty_path(self):
@@ -649,7 +649,7 @@ class TestReadImageFile:
     async def test_read_image_success(self, tmp_path, monkeypatch):
         p = self._png(tmp_path / "a.png")
         fake = self._fake_analyzer(monkeypatch)
-        r = await dt.read_image_file(str(p))
+        r = await dt.read(path=str(p))
         assert r["success"] is True
         assert r["kind"] == "image"
         assert r["content"] == "红色图片，宽 3 高 2"
@@ -662,7 +662,7 @@ class TestReadImageFile:
     async def test_read_image_custom_prompt_and_truncate(self, tmp_path, monkeypatch):
         p = self._png(tmp_path / "a.png")
         fake = self._fake_analyzer(monkeypatch, description="x" * 150)
-        r = await dt.read_image_file(str(p), prompt="只转写文字", max_length=10)
+        r = await dt.read(path=str(p), prompt="只转写文字", max_length=10)
         assert r["truncated"] is True
         assert "[截断]" in r["content"]
         assert fake.analyze.await_args.kwargs["prompt"] == "只转写文字"
@@ -670,39 +670,32 @@ class TestReadImageFile:
     async def test_read_image_rejects_non_image_suffix(self, tmp_path):
         p = tmp_path / "a.txt"
         p.write_text("x", encoding="utf-8")
-        r = await dt.read_image_file(str(p))
+        r = await dt._read_image_file(str(p))
         assert "不是支持的图片格式" in r["error"]
 
     async def test_read_image_rejects_invalid_bytes(self, tmp_path):
         p = tmp_path / "a.png"
         p.write_bytes(b"not an image")
-        r = await dt.read_image_file(str(p))
+        r = await dt.read(path=str(p))
         assert "不是有效图片" in r["error"]
 
     async def test_read_image_missing(self, tmp_path):
-        r = await dt.read_image_file(str(tmp_path / "nope.png"))
+        r = await dt.read(path=str(tmp_path / "nope.png"))
         assert "文件不存在" in r["error"]
 
     async def test_read_image_analyzer_error(self, tmp_path, monkeypatch):
         p = self._png(tmp_path / "a.png")
         self._fake_analyzer(monkeypatch, error="视觉后端不可用")
-        r = await dt.read_image_file(str(p))
+        r = await dt.read(path=str(p))
         assert r["success"] is False
         assert "视觉后端不可用" in r["error"]
 
     async def test_read_image_empty_description(self, tmp_path, monkeypatch):
         p = self._png(tmp_path / "a.png")
         self._fake_analyzer(monkeypatch, description="")
-        r = await dt.read_image_file(str(p))
+        r = await dt.read(path=str(p))
         assert r["success"] is False
         assert "没有返回可用描述" in r["error"]
-
-    def test_read_text_file_points_to_image_tool(self, tmp_path):
-        p = self._png(tmp_path / "a.png")
-        r = dt.read_text_file(str(p))
-        assert "read_image_file" in r["error"]
-        assert r["hint"] == "read_image_file"
-
 
 # ── 基础工具改进（P0/P1/P2） ──────────────────────────────────────────────
 
@@ -733,18 +726,18 @@ class TestToolImprovements:
         assert r["success"] is True
         assert any(d["name"] == "click" for d in r["dependencies"])
 
-    def test_read_text_file_line_range_and_numbers(self, tmp_path):
+    async def test_read_text_file_line_range_and_numbers(self, tmp_path):
         p = tmp_path / "a.py"
         p.write_text("l1\nl2\nl3\nl4", encoding="utf-8")
-        r = dt.read_text_file(str(p), start_line=2, end_line=3, with_line_numbers=True)
+        r = await dt.read(path=str(p), start_line=2, end_line=3, with_line_numbers=True)
         assert r["content"] == "     2  l2\n     3  l3"
         assert r["total_lines"] == 4
         assert r["end_line"] == 3
 
-    def test_read_text_file_rejects_binary(self, tmp_path):
+    async def test_read_text_file_rejects_binary(self, tmp_path):
         p = tmp_path / "a.bin"
         p.write_bytes(b"\x00\x01binary")
-        r = dt.read_text_file(str(p))
+        r = await dt.read(path=str(p))
         assert "二进制" in r["error"]
 
     def test_write_text_file_max_bytes(self, tmp_path):
@@ -802,10 +795,10 @@ class TestToolImprovements:
         assert r["total"] == 40
         assert r["truncated"] is True
 
-    def test_read_multiple_files(self, tmp_path):
+    async def test_read_multiple_files(self, tmp_path):
         (tmp_path / "a.txt").write_text("A", encoding="utf-8")
         (tmp_path / "b.txt").write_text("B", encoding="utf-8")
-        r = dt.read_multiple_files(f"{tmp_path/'a.txt'},{tmp_path/'b.txt'}")
+        r = await dt.read(paths=f"{tmp_path/'a.txt'},{tmp_path/'b.txt'}")
         assert r["read"] == 2
         assert [x["content"] for x in r["results"]] == ["A", "B"]
 
@@ -829,7 +822,7 @@ class TestToolImprovements:
 
     def test_tools_search_includes_params(self):
         from infra.tool_manager.tools.tools_search import tools_search
-        r = tools_search(keyword="read_text_file")
+        r = tools_search(keyword="read")
         assert r["count"] >= 1
         assert "path" in r["tools"][0]["params"]
 
