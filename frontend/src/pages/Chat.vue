@@ -249,6 +249,11 @@ const _onError = (d) => {
   toast.show(t('chat.errorPrefix') + ': ' + (d.content || t('chat.unknown')), 'error')
 }
 
+const _onRunnerFailed = (d) => {
+  if (!_isCurrent(d)) return
+  // 子 runner（主管/专家）失败：提示但不结束整轮（父级可能仍在工作）
+  toast.show(t('chat.runnerFailed') + ': ' + (d.data?.error || d.content || ''), 'error')
+}
 const _onStatus = (d) => {
   if (!_isCurrent(d)) return
   chat.elapsed = d.data?.elapsed_s || 0
@@ -274,9 +279,15 @@ const _onAck = (d) => {
     if (last && last.role === 'user' && !last.id) last.id = d.data.message_id
   }
   if (d.event === 'busy') {
-    // 后端正忙且丢弃了本条 input → 提示并稍后重发（避免"一直加载"）
-    chat.hint = t('chat.sessionBusy')
-    setTimeout(() => chat.retryLastInput(), 2500)
+    // 后端正忙：若消息已直接注入当前思考（interjected），说明已被处理，不再重发；
+    // 否则提示并稍后重发（避免"一直加载"）。
+    if (d.data?.interjected) {
+      chat.hint = t('chat.interjected')
+      setTimeout(() => { if (chat.hint === t('chat.interjected')) chat.hint = '' }, 2500)
+    } else {
+      chat.hint = t('chat.sessionBusy')
+      setTimeout(() => chat.retryLastInput(), 2500)
+    }
   }
 }
 
@@ -407,7 +418,7 @@ function scrollBottom(force = false) {
 }
 
 onMounted(async () => {
-  await session.loadSessions()
+  // 先注册 WS 监听，避免会话列表请求（快速启动时可能重试）阻塞对话功能初始化
   await chat.init()
   // 支持从仪表盘等通过 ?session= 跳转到指定会话
   // 必须走 switchToSession：加载历史消息 + 建立该会话的 WS 连接，
@@ -425,6 +436,7 @@ onMounted(async () => {
   ws.wsClient.on('mental', _onMessage)  // 心理活动事件（msg_type='mental'）复用 _onMessage 分支
   ws.wsClient.on('done', _onDone)
   ws.wsClient.on('error', _onError)
+  ws.wsClient.on('runner_failed', _onRunnerFailed)
   ws.wsClient.on('ack', _onAck)
   ws.wsClient.on('status', _onStatus)
   ws.wsClient.on('proactive', _onProactive)
@@ -434,6 +446,8 @@ onMounted(async () => {
   ws.wsClient.on('tool', _onTool)
   ws.wsClient.on('skill', _onSkill)
   ws.wsClient.on('chunk', _onChunk)
+  // 会话列表：带退避重试（快速启动时后端可能尚未就绪，首屏请求会 502）
+  session.loadSessionsWithRetry()
   // 连接看门狗：处理中断开 → 复位加载态并提示，避免"一直加载"
   watchTimer = setInterval(() => {
     if (chat.processing && !ws.wsClient.isConnected(session.sessionId)) {
@@ -457,6 +471,7 @@ onUnmounted(() => {
   ws.wsClient.off('mental', _onMessage)
   ws.wsClient.off('done', _onDone)
   ws.wsClient.off('error', _onError)
+  ws.wsClient.off('runner_failed', _onRunnerFailed)
   ws.wsClient.off('ack', _onAck)
   ws.wsClient.off('status', _onStatus)
   ws.wsClient.off('proactive', _onProactive)
@@ -569,7 +584,7 @@ async function handleEditMessage(idx) {
     toast.show(t('chat.msgNotSaved'), 'warning')
     return
   }
-  const val = await prompt(t('chat.editMsgTitle'), msg.content)
+  const val = await prompt(t('chat.editMsgTitle'), msg.content, { multiline: true })
   if (val === null) return
   const ok = await chat.editMessageAt(idx, val)
   if (!ok) toast.show(t('chat.editFailed'), 'error')

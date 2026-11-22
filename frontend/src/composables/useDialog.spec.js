@@ -32,6 +32,15 @@ describe('useDialog', () => {
     await expect(p).resolves.toBe('新值')
   })
 
+  it('usePrompt 支持 multiline 选项', async () => {
+    const prompt = usePrompt()
+    const p = prompt('编辑文本', '第一行', { multiline: true })
+    const s = dialogState()
+    expect(s.multiline).toBe(true)
+    resolveDialog('第一行\n第二行')
+    await expect(p).resolves.toBe('第一行\n第二行')
+  })
+
   it('resolveDialog 无 pending resolve 时安全 noop', () => {
     const s = dialogState()
     s._resolve = null

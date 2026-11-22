@@ -14,6 +14,7 @@ const state = reactive({
   title: '',
   message: '',
   defaultValue: '',
+  multiline: false,
   _resolve: null,
 })
 
@@ -26,17 +27,19 @@ export function useConfirm() {
     state.type = 'confirm'
     state.message = message
     state.title = title || useI18n().global.t('common.confirmTitle')
+    state.multiline = false
     state._resolve = resolve
     state.visible = true
   })
 }
 
 export function usePrompt() {
-  return (message, defaultValue = '') => new Promise((resolve) => {
+  return (message, defaultValue = '', options = {}) => new Promise((resolve) => {
     state.type = 'prompt'
     state.message = message
     state.title = ''
     state.defaultValue = defaultValue
+    state.multiline = !!options.multiline
     state._resolve = resolve
     state.visible = true
   })

@@ -24,6 +24,23 @@ describe('useSessionStore', () => {
     spy.mockRestore()
   })
 
+  it('loadSessionsWithRetry 后端就绪后最终加载出列表', async () => {
+    let call = 0
+    const spy = vi.spyOn(endpoints, 'sessions').mockImplementation(async () => {
+      call++
+      if (call < 3) throw new Error('backend not ready (502)')
+      return { data: [{ session_id: 'late' }] }
+    })
+    vi.useFakeTimers()
+    const s = useSessionStore()
+    await s.loadSessionsWithRetry(10)
+    // 推进两个 1s 重试周期（每次 tick 含 await microtask）
+    for (let i = 0; i < 2; i++) await vi.advanceTimersByTimeAsync(1000)
+    expect(s.sessions).toEqual([{ session_id: 'late' }])
+    vi.useRealTimers()
+    spy.mockRestore()
+  })
+
   it('createSession 成功后设置 sessionId 并刷新列表', async () => {
     const spy = vi.spyOn(endpoints, 'createSession').mockResolvedValue({ data: { session_id: 'new1' } })
     const spyL = vi.spyOn(endpoints, 'sessions').mockResolvedValue({ data: [] })

@@ -21,6 +21,21 @@ describe('ThinkingStatusPanel', () => {
     expect(w.text()).toContain('主管')
   })
 
+  it('三级层级：专家挂在主管下、主管挂在总指挥下', () => {
+    const runners = [
+      { model_id: 'L', name: '总指挥', status: 'thinking' },
+      { model_id: 'S', name: '主管', status: 'tool_loop', supervisor: 'L' },
+      { model_id: 'E', name: '专家', status: 'thinking', supervisor: 'S' },
+    ]
+    const w = mount(ThinkingStatusPanel, { props: { runners }, global: { plugins: [createTestPinia()] } })
+    // 渲染为树：三个节点都在，且专家作为主管子节点缩进更深
+    expect(w.text()).toContain('总指挥')
+    expect(w.text()).toContain('主管')
+    expect(w.text()).toContain('专家')
+    const nodes = w.findAll('.think-node')
+    expect(nodes.length).toBe(3)
+  })
+
   it('上下文占用百分比', () => {
     const runners = [{ model_id: 'L', name: '总指挥', status: 'idle' }]
     const w = mount(ThinkingStatusPanel, { props: { runners, contextTokens: 5000, contextWindowSize: 10000 }, global: { plugins: [createTestPinia()] } })

@@ -1,5 +1,7 @@
-import { getApiKey } from '@/api.js'
+import { getApiKey, autoDetectApiKey } from '@/api.js'
 
+// 快速启动（--qt）下窗口先开、后端仍在初始化，首次连 WS 时 /config/api-key 还没就绪 →
+// 拿到空 key → 403。每次重连前重新触发 key 检测，后端就绪后的重试即可带上正确 key。
 const MAX_RETRY = 3
 
 // 链路追踪：每次发送注入 trace_id / trace_seq（与 js/ws.js 对齐，供后端关联审计）
@@ -88,7 +90,12 @@ class WsClient {
     if (rec.attempt >= MAX_RETRY) { rec.reject?.('max retries'); rec.reject = null; return }
     const d = [1, 2, 4][rec.attempt] * 1000
     rec.attempt++
-    setTimeout(() => this._doConnect(sid, rec), d)
+    setTimeout(() => {
+      // 重连前非阻塞地重新拉取 key/端口（快速启动时首次检测可能失败或后端端口回退）
+      try { autoDetectApiKey() } catch {}
+      try { this._resolveBackendPort() } catch {}
+      this._doConnect(sid, rec)
+    }, d)
   }
 
   disconnect(sid) {

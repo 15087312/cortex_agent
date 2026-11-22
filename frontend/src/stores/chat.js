@@ -978,7 +978,7 @@ export const useChatStore = defineStore('chat', () => {
     const list = []
     const add = (r, tier, sup) => { if (r && r.model_id) list.push({ ...r, tier, supervisor: sup || '' }) }
     if (data?.large_model) add(data.large_model, 'large', '')
-    ;(data?.active_supervisors || []).forEach(s => add(s, 'supervisor', ''))
+    ;(data?.active_supervisors || []).forEach(s => add(s, 'supervisor', s?.supervisor || ''))
     ;(data?.active_experts || []).forEach(e => add(e, 'expert', e?.supervisor || ''))
     return list
   }

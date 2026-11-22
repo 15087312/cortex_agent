@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import {
-  request, createController, getApiKey, setApiKey, autoDetectApiKey, endpoints,
+  request, createController, getApiKey, setApiKey, autoDetectApiKey, watchApiKey, endpoints,
 } from './api.js'
 
 describe('api.js', () => {
@@ -112,6 +112,25 @@ describe('api.js', () => {
       // 再次调用会重新 fetch（失败不缓存）
       await mod.autoDetectApiKey()
       expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('watchApiKey 后端就绪后最终拿到 key', async () => {
+      const mod = await freshApi()
+      let call = 0
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        call++
+        // 前两次失败（后端启动中），第三次成功
+        if (call < 3) throw new Error('not ready')
+        return { ok: true, status: 200, json: async () => ({ data: { api_key: 'late-key' } }) }
+      }))
+      vi.useFakeTimers()
+      mod.watchApiKey(5)
+      // 推进两个 1s 重试周期（每次 tick 含 await microtask）
+      for (let i = 0; i < 2; i++) {
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      expect(mod.getApiKey()).toBe('late-key')
+      vi.useRealTimers()
     })
   })
 

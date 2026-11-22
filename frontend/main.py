@@ -312,6 +312,15 @@ class MainWindow(QMainWindow):
         # off-the-record 页面不落盘 localStorage，语言/主题偏好无法持久化
         if _profile is not None:
             self.browser.setPage(_CortexWebPage(_profile, self.browser))
+        # 测量页面真实加载完成时间（启动埋点，仅诊断用；异常不影响功能）
+        try:
+            from utils.startup_timer import mark as _mark, report as _report
+            def _on_loaded(ok):
+                _mark(f"页面 loadFinished({ok})")
+                _report("Qt 前端启动耗时")
+            self.browser.loadFinished.connect(_on_loaded)
+        except Exception:
+            pass
         self.browser.setUrl(QUrl("http://localhost:8765"))
         self.setCentralWidget(self.browser)
 
@@ -597,6 +606,8 @@ def _setup_qtwebengine_paths():
 # @link:block Main_Emit = Emit
 def main():
     global _server_thread
+    from utils.startup_timer import mark as _mark
+    _mark("Qt 进程起点→main()")  # 含 PyQt6/WebEngine import（模块级）
 
     # 诊断：多进程启动定位（谁在重复执行 main）
     try:
@@ -681,7 +692,9 @@ def main():
     )
 
     window = MainWindow(app)
+    _mark("Qt 窗口构造完成")
     window.show()
+    _mark("窗口 show（页面开始加载）")  # 页面打开的标志点
     print("[OK] cortex 已启动")
     print("[..] 如果窗口未自动加载，请手动打开 http://localhost:8765")
 

@@ -9,9 +9,9 @@ function mountTrace(trace) {
 describe('ToolCard', () => {
   it('渲染头部：名称 / 状态 / 耗时 / 参数', async () => {
     const w = mountTrace({
-      name: 'read_text_file', args: { path: 'a.py' }, status: 'ok', durationMs: 12,
+      name: 'read', args: { path: 'a.py' }, status: 'ok', durationMs: 12,
     })
-    expect(w.text()).toContain('read_text_file')
+    expect(w.text()).toContain('read')
     expect(w.text()).toContain('成功')
     expect(w.text()).toContain('12ms')
     expect(w.find('.trace-args').text()).toContain('a.py')
@@ -63,7 +63,7 @@ describe('ToolCard', () => {
 
   it('read 卡片：带行号的文件片段', async () => {
     const w = mountTrace({
-      name: 'read_text_file', status: 'ok',
+      name: 'read', status: 'ok',
       view: {
         card: 'read', title: 'a.py', path: '/repo/a.py', total_lines: 2,
         lines: [[1, 'import os'], [2, 'print(1)']], truncated: false,
@@ -158,9 +158,9 @@ it('交互契约：默认收起 + aria-expanded + 再次点击收起', async () 
 })
 
 
-it('read_image_file：复用 read 卡片显示视觉描述（结果为文字，不渲染缩略图）', async () => {
+it('read（图片模式）：复用 read 卡片显示视觉描述（结果为文字，不渲染缩略图）', async () => {
   const w = mountTrace({
-    name: 'read_image_file',
+    name: 'read',
     args: { path: '/repo/icon.png' },
     status: 'ok',
     view: {

@@ -4,6 +4,7 @@ import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useToastStore } from '@/stores/toast.js'
 import { endpoints, request } from '@/api.js'
 import Icon from '@/components/Icon.vue'
+import ToolCard from '@/components/tools/ToolCard.vue'
 import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/composables/useDialog.js'
 import { pickAudioMimeType } from '@/utils/audio.js'
@@ -16,6 +17,7 @@ const confirm = useConfirm()
 const tab = ref('chat')
 
 // ── 对话 ──
+let _uid = 0                      // 工具气泡本地 id 计数
 const messages = ref([])          // {role, content}
 const input = ref('')
 const sending = ref(false)
@@ -168,14 +170,36 @@ async function pumpSse(res, { last, onRoundStart, onError, onFallback } = {}) {
         last = messages.value[messages.value.length - 1]
         scrollDown()
       } else if (evt.tool && evt.tool.call_id != null) {
-        const toolMsg = {
-          _id: 't' + (++_uid),
-          role: 'assistant',
-          content: '',
-          tool: evt.tool,
+        const tl = evt.tool
+        if (tl.event === 'tool_call') {
+          // 新工具调用 → 生成 trace 形状对象（供 ToolCard 渲染）
+          messages.value.push({
+            _id: 't' + (++_uid),
+            role: 'assistant',
+            content: '',
+            tool: {
+              callId: tl.call_id,
+              name: tl.name || '',
+              args: tl.args || {},
+              status: 'running',
+              view: tl.view || null,
+              durationMs: 0,
+              error: '',
+              preview: '',
+            },
+          })
+          last = messages.value[messages.value.length - 1]
+        } else if (tl.event === 'tool_result') {
+          // 工具结果 → 按 call_id 找已有卡片原地更新
+          const existing = [...messages.value].reverse().find(
+            (m) => m.tool && m.tool.callId === tl.call_id,
+          )
+          if (existing) {
+            existing.tool.status = tl.status || 'ok'
+            existing.tool.preview = tl.preview || ''
+            existing.tool.view = tl.view || existing.tool.view
+          }
         }
-        messages.value.push(toolMsg)
-        last = toolMsg
         scrollDown()
       } else if (evt.error) {
         if (onError) onError(evt.error)
@@ -327,6 +351,36 @@ const cfg = ref({
   persona: '', api_url: '', api_model: '', api_format: '', api_provider: '',
   api_key_set: false, loop_type: 'direct', memory_enabled: true,
 })
+// 工具勾选：候选 = 全部工具；已选 = cfg.tools_whitelist
+const allTools = ref([])   // [{name, description}]
+const toolSearch = ref('')
+async function loadAllTools() {
+  try {
+    const r = await endpoints.tools()
+    const raw = r?.data?.tools || {}
+    allTools.value = Array.isArray(raw)
+      ? raw.map((x) => (typeof x === 'string' ? { name: x } : x))
+      : Object.keys(raw).map((n) => ({
+          name: n,
+          description: (raw[n] && typeof raw[n] === 'object' && raw[n].description) || '',
+        }))
+  } catch { allTools.value = [] }
+}
+const filteredToolChoices = computed(() => {
+  const q = (toolSearch.value || '').toLowerCase().trim()
+  const list = q ? allTools.value.filter((x) => (x.name || '').toLowerCase().includes(q)) : allTools.value
+  return list
+})
+function isToolAllowed(name) {
+  return Array.isArray(cfg.value.tools_whitelist) && cfg.value.tools_whitelist.includes(name)
+}
+function toggleTool(name, checked) {
+  const cur = Array.isArray(cfg.value.tools_whitelist) ? [...cfg.value.tools_whitelist] : []
+  const i = cur.indexOf(name)
+  if (checked && i < 0) cur.push(name)
+  if (!checked && i >= 0) cur.splice(i, 1)
+  cfg.value.tools_whitelist = cur
+}
 const apiKeyDraft = ref('')
 const savingCfg = ref(false)
 // 桌宠总开关（全局 DESKTOP_PET_ENABLED，运行时启停后端引擎）
@@ -460,6 +514,7 @@ async function loadConfig() {
       idle_backoff_max: d.idle_backoff_max ?? 8,
       voice_enabled: !!d.voice_enabled,
       realtime_voice: !!d.realtime_voice,
+      tools_whitelist: Array.isArray(d.tools_whitelist) ? d.tools_whitelist : [],
     }
   } catch { /* 静默 */ }
 }
@@ -482,6 +537,7 @@ async function saveConfig() {
       idle_backoff_max: Math.max(1, Number(cfg.value.idle_backoff_max) || 8),
       voice_enabled: !!cfg.value.voice_enabled,
       realtime_voice: !!cfg.value.realtime_voice,
+      tools_whitelist: Array.isArray(cfg.value.tools_whitelist) ? cfg.value.tools_whitelist : [],
     }
     if (apiKeyDraft.value.trim()) patch.api_key = apiKeyDraft.value.trim()
     const r = await endpoints.updatePetConfig(patch)
@@ -775,6 +831,7 @@ async function delMemory(mid) {
 
 onMounted(async () => {
   await loadConfig()
+  loadAllTools()
   await loadPersonas()
   await loadHistory()
   await loadMasterEnabled()
@@ -860,20 +917,7 @@ onUnmounted(() => {
               <span class="pet-waiting-dots"><i></i><i></i><i></i></span>
               {{ $t('pet.thinking') }}
             </div>
-            <div v-if="m.tool" class="pet-tool">
-              <div class="pet-tool-label">
-                <span class="pet-tool-dot"></span>
-                {{ $t('pet.toolLabel') }} {{ m.tool.name }}
-              </div>
-              <div class="pet-tool-body">
-                <div class="pet-tool-progress">{{ $t('pet.toolRunning') }}</div>
-                <pre v-if="m.tool.args && Object.keys(m.tool.args).length" class="pet-tool-args">{{ JSON.stringify(m.tool.args, null, 2) }}</pre>
-              </div>
-            </div>
-          </div>
-          <div class="pet-tool-timeline" v-if="m.tool">
-            <span class="pet-tool-timeline-dot"></span>
-            {{ $t('pet.toolTimeline') }} {{ m.tool.name }}
+            <ToolCard v-if="m.tool" :trace="m.tool" />
           </div>
         </div>
       </div>
@@ -1066,6 +1110,23 @@ onUnmounted(() => {
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.loopToolsEnabled') }}</div><div class="d">{{ $t('pet.loopToolsEnabledDesc') }}</div></div>
           <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="cfg.tools_enabled" /><span class="toggle-slider"></span></label></div>
+        </div>
+        <div class="setting-row pet-tools-whitelist" data-test="pet-tools-whitelist">
+          <div class="lbl">
+            <div class="t">{{ $t('pet.toolsWhitelist') }}</div>
+            <div class="d">{{ $t('pet.toolsWhitelistDesc') }}</div>
+          </div>
+          <div class="setting-ctl pet-tools-picker">
+            <input class="input" type="search" v-model="toolSearch" :placeholder="$t('pet.toolsSearchPlaceholder')" />
+            <div class="pet-tools-grid">
+              <label v-for="tool in filteredToolChoices" :key="tool.name" class="pet-tool-choice" :title="tool.description || tool.name">
+                <input type="checkbox" :checked="isToolAllowed(tool.name)" @change="toggleTool(tool.name, $event.target.checked)" />
+                <span>{{ tool.name }}</span>
+              </label>
+              <div v-if="!filteredToolChoices.length" class="pet-tools-empty">{{ $t('pet.toolsSearchEmpty') }}</div>
+            </div>
+            <div class="pet-tools-count">{{ $t('pet.toolsSelected') }} {{ (cfg.tools_whitelist || []).length }}</div>
+          </div>
         </div>
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.loopHistory') }}</div><div class="d">{{ $t('pet.loopHistoryDesc') }}</div></div>
@@ -1286,6 +1347,15 @@ onUnmounted(() => {
 .pet-settings .settings-group { margin-bottom: 8px; }
 .pet-persona-input { width: 100%; resize: vertical; font-family: inherit; }
 .pet-settings-actions { display: flex; gap: 8px; margin-top: 16px; }
+.pet-tools-picker { min-width: 0; max-width: 520px; }
+.pet-tools-picker > .input { width: 100%; margin-bottom: 6px; }
+.pet-tools-grid {
+  max-height: 200px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 4px 8px;
+  border: 1px solid var(--border, #444); border-radius: 6px; padding: 8px;
+}
+.pet-tool-choice { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.pet-tool-choice input { margin: 0; }
+.pet-tools-empty, .pet-tools-count { font-size: 12px; color: var(--text-muted, #888); margin-top: 6px; }
 .pet-memory { flex: 1; overflow-y: auto; padding: 16px; }
 .pet-memory-add { display: flex; min-width: 0; gap: 8px; margin-bottom: 14px; }
 .pet-memory-add .input { min-width: 0; }

@@ -36,6 +36,21 @@ describe('DialogHost', () => {
     await expect(p).resolves.toBe('新名称')
   })
 
+  it('multiline prompt：渲染大文本框，Enter 不提交，Ctrl+Enter 提交', async () => {
+    const w = mount(DialogHost, { global: { plugins: [createTestPinia()] } })
+    const prompt = usePrompt()
+    const p = prompt('编辑消息', '第一行\n第二行', { multiline: true })
+    await w.vm.$nextTick()
+    expect(w.find('input').exists()).toBe(false)
+    const ta = w.find('textarea.edit-textarea')
+    expect(ta.element.value).toBe('第一行\n第二行')
+    await ta.setValue('改后内容\n第二行')
+    await ta.trigger('keydown.enter')
+    expect(dialogState().visible).toBe(true)
+    await ta.trigger('keydown.ctrl.enter')
+    await expect(p).resolves.toBe('改后内容\n第二行')
+  })
+
   it('prompt 弹窗：取消 resolve null，Esc 取消', async () => {
     const w = mount(DialogHost, { global: { plugins: [createTestPinia()] } })
     const prompt = usePrompt()

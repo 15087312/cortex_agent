@@ -109,6 +109,27 @@ export function setApiKey(k) {
   _memKey = k || null
 }
 
+/**
+ * 后台持续探测 API key，直到拿到或达到最大次数。
+ *
+ * 快速启动（--qt）下窗口先于后端就绪打开，main.js 首次 autoDetectApiKey() 可能在
+ * 后端 /config/api-key 还没起来时失败。此函数用退避重试，确保后端就绪后 key 最终
+ * 落到内存（getApiKey() 可见），让后续 WS 连接带上正确 key。不阻塞页面渲染。
+ */
+export function watchApiKey(maxAttempts = 12) {
+  let attempt = 0
+  const tick = async () => {
+    if (_memKey) return
+    try {
+      const k = await autoDetectApiKey()
+      if (k) return
+    } catch {}
+    if (attempt++ >= maxAttempts) return
+    setTimeout(tick, 1000)  // 每秒重试，累计约 12s，覆盖后端启动窗口
+  }
+  tick()
+}
+
 // ═══════════════════════════════════════════
 // Cortex 会话 API → chat_gateway /stream/* 端点（统一后端 :8080）
 // ═══════════════════════════════════════════

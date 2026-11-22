@@ -1073,6 +1073,7 @@ describe('Chat 页面', () => {
     await new Promise((r) => setTimeout(r, 10))
     const { dialogState, resolveDialog } = await import('@/composables/useDialog.js')
     expect(dialogState().type).toBe('prompt')
+    expect(dialogState().multiline).toBe(true)
     resolveDialog('新内容')
     await p
     expect(editSpy).toHaveBeenCalledWith(0, '新内容')

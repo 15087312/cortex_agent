@@ -1074,12 +1074,14 @@ describe('会话投影', () => {
       key: 'runners', seq: 8,
       value: {
         large_model: { model_id: 'large_1', name: '总指挥', status: 'running', context_tokens: 100, context_window_size: 1000 },
-        active_supervisors: [{ model_id: 'sup_1', name: '主管', supervisor: '' }],
+        active_supervisors: [{ model_id: 'sup_1', name: '主管', supervisor: 'large_1' }],
         active_experts: [{ model_id: 'exp_1', name: '专家', supervisor: 'sup_1' }],
         context_tokens: 100, context_window_size: 1000,
       },
     })
     expect(chat.runners.map(r => r.tier)).toEqual(['large', 'supervisor', 'expert'])
+    // 主管挂到总指挥、专家挂到主管 —— 三级层级链完整
+    expect(chat.runners[1].supervisor).toBe('large_1')
     expect(chat.runners[2].supervisor).toBe('sup_1')
     expect(chat.contextTokens).toBe(100)
   })

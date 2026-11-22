@@ -1,5 +1,5 @@
 <script setup>
-// 读取卡片：路径、行数、带行号的文件片段（read_text_file / read_file）
+// 读取卡片：路径、行数、带行号的文件片段（read / read_file）
 defineOptions({ name: 'ReadCard' })
 import { computed } from 'vue'
 
