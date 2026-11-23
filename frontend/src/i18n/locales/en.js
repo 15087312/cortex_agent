@@ -1144,7 +1144,6 @@ export default {
     expandThinking: 'Expand thinking',
     waitingSave: 'Waiting to save',
     saving: 'Saving…',
-    thinkingDetails: 'Thinking details',
     innerMonologue: 'Inner monologue',
     eventMemory: 'Related event memory',
     sessionMemory: 'Session memory',
@@ -1190,22 +1189,6 @@ export default {
     permNocheckDesc: 'Allow all tools without review (dangerous)',
     permUpdated: 'Permission mode switched to: {mode}',
     permUpdateFailed: 'Failed to switch permission mode',
-  },
-
-  processPanel: {
-    thinkingProcess: 'Thinking process',
-    steps: '{count} steps',
-    collapseProcess: 'Collapse process',
-    expandProcess: 'Expand process',
-    noContent: 'No process content this turn',
-    status: {
-      thinking: 'Thinking',
-      tool_loop: 'Calling tools',
-      waiting_delegation: 'Waiting for delegation',
-      completed: 'Completed',
-      error: 'Error',
-      idle: 'Idle',
-    },
   },
 
   sessionList: {

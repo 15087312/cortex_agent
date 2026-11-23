@@ -1154,7 +1154,6 @@ export default {
     expandThinking: '展开思考过程',
     waitingSave: '等待保存',
     saving: '保存中…',
-    thinkingDetails: '思考详情',
     innerMonologue: '内心独白',
     eventMemory: '相关事件记忆',
     sessionMemory: '会话记忆',
@@ -1201,23 +1200,6 @@ export default {
     permNocheckDesc: '所有工具直接放行（危险）',
     permUpdated: '权限模式已切换为：{mode}',
     permUpdateFailed: '切换权限模式失败',
-  },
-
-  // ── ProcessPanel ──
-  processPanel: {
-    thinkingProcess: '思考过程',
-    steps: '{count} 步',
-    collapseProcess: '收起过程',
-    expandProcess: '展开过程',
-    noContent: '本轮无过程内容',
-    status: {
-      thinking: '思考中',
-      tool_loop: '调用工具',
-      waiting_delegation: '等待委托',
-      completed: '已完成',
-      error: '出错',
-      idle: '待命',
-    },
   },
 
   // ── SessionList ──

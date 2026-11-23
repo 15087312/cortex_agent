@@ -351,13 +351,20 @@ describe('Chat 页面', () => {
 
   it('send 按钮发送消息', async () => {
     const w = await mountChat()
-    const connectSpy = vi.spyOn(wsClient, 'connect').mockResolvedValue()
+    const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    vi.spyOn(wsClient, 'connect').mockResolvedValue()
     const sendSpy = vi.spyOn(wsClient, 'send').mockReturnValue(true)
     const input = w.find('textarea')
     await input.setValue('测试消息')
     const sendBtn = w.findAll('button').find(b => b.classes().includes('chat-send-btn'))
     await sendBtn.trigger('click')
-    expect(sendSpy).toHaveBeenCalled()
+    // 结论层：内容真的进了 WS 载荷并写入本会话历史，而不只是"send 被调用"
+    expect(sendSpy).toHaveBeenCalledWith('s1', expect.objectContaining({
+      type: 'input', content: '测试消息',
+    }))
+    expect(chat.messages.some(m => m.role === 'user' && m.content === '测试消息')).toBe(true)
     vi.restoreAllMocks()
   })
 
@@ -625,15 +632,24 @@ describe('Chat 页面', () => {
     expect(chat.messages.some(m => m.kind === 'process' && m.trajectory && m.trajectory.length)).toBe(true)
   })
 
-  it('WS ack busy 设置提示并稍后重发', async () => {
+  it('WS ack busy 设置提示并真的重发原输入', async () => {
     vi.useFakeTimers()
     await mountChat()
     const chat = useChatStore()
-    const retrySpy = vi.spyOn(chat, 'retryLastInput').mockImplementation(() => {})
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    vi.spyOn(wsClient, 'connect').mockResolvedValue()
+    vi.spyOn(wsClient, 'isConnected').mockReturnValue(true)
+    const sendSpy = vi.spyOn(wsClient, 'send').mockReturnValue(true)
+    await chat.sendMessage('原始问题')
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+
+    // 不 mock retryLastInput：结论是 2.5s 后原内容真的重新投递
     wsClient._emit('ack', { session_id: 's1', event: 'busy', data: {} })
     expect(chat.hint).toBe('会话正在处理中，请稍候…')
     vi.advanceTimersByTime(2600)
-    expect(retrySpy).toHaveBeenCalled()
+    expect(sendSpy).toHaveBeenCalledTimes(2)
+    expect(sendSpy.mock.calls[1][1]).toMatchObject({ type: 'input', content: '原始问题' })
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
@@ -674,20 +690,31 @@ describe('Chat 页面', () => {
   it('WS done 其他会话完成时仅清除其处理状态', async () => {
     await mountChat()
     const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    chat.markProcessing('s1')
     chat.markProcessing('other_sid')
+    expect(chat.isProcessingSession('other_sid')).toBe(true)
     wsClient._emit('done', { session_id: 'other_sid' })
-    expect(chat.processing).toBe(false)
+    expect(chat.isProcessingSession('other_sid')).toBe(false)
+    expect(chat.isProcessingSession('s1')).toBe(true)  // 当前会话不受影响
   })
 
-  it('handleSend 附带图片附件', async () => {
+  it('handleSend 附带图片附件（真 sendMessage → WS 载荷）', async () => {
     const w = await mountChat()
     const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's_attach'  // 避开其它用例遗留的 processing 状态
     vi.spyOn(wsClient, 'connect').mockResolvedValue()
-    vi.spyOn(wsClient, 'send').mockReturnValue(true)
-    const sendSpy = vi.spyOn(chat, 'sendMessage').mockResolvedValue()
+    const sendSpy = vi.spyOn(wsClient, 'send').mockReturnValue(true)
     const atts = [{ type: 'image/png', data: 'data:image/png;base64,xxx', name: 'a.png' }, { type: 'text/plain', data: 'hello', name: 'b.txt' }]
-    w.vm.handleSend({ text: '看图', attachments: atts })
-    expect(sendSpy).toHaveBeenCalledWith('看图', atts, undefined, '')
+    await w.vm.handleSend({ text: '看图', attachments: atts })
+    await flushPromises()
+    // 不再 mock sendMessage：断言附件真的进入 input 载荷（§115 跨层断裂同款）
+    expect(sendSpy).toHaveBeenCalledWith('s_attach', expect.objectContaining({
+      type: 'input', content: '看图',
+      attachments: atts,
+    }))
     const userMsg = chat.messages.find(m => m.role === 'user' && m.content === '看图')
     expect(userMsg.images).toEqual(['data:image/png;base64,xxx'])
     expect(chat.hint).toBe('思考中...')
@@ -1092,7 +1119,7 @@ it('收到 todo 推送事件 → 按需重新拉取 todo 列表', async () => {
     return { ok: true, status: 200, json: async () => ({}), text: async () => '' }
   }))
   w.vm.todos = []
-  await w.vm._onTodo({ session_id: 's1', content: 'todo 已变更' })
+  wsClient._emit('todo', { type: 'todo', session_id: 's1', content: 'todo 已变更' })
   await flushPromises()
   expect(w.vm.todos).toHaveLength(1)
   expect(w.vm.todos[0].text).toBe('新任务')
@@ -1104,7 +1131,7 @@ it('todo 推送事件属于其他会话 → 不刷新当前会话 todo', async (
   sessions.sessionId = 's1'
   w.vm.todos = [{ id: 'keep', status: 'pending', text: '保留' }]
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: { todos: [] } }), text: async () => '' })))
-  await w.vm._onTodo({ session_id: 'other_session', content: 'x' })
+  wsClient._emit('todo', { type: 'todo', session_id: 'other_session', content: 'x' })
   await flushPromises()
   expect(w.vm.todos).toHaveLength(1)
   expect(w.vm.todos[0].text).toBe('保留')
@@ -1116,11 +1143,11 @@ it('收到 session_projection 帧 → todo 列表与上下文占用按快照更�
   const w = await mountChat()
   const fetchSpy = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: { todos: [] } }), text: async () => '' }))
   vi.stubGlobal('fetch', fetchSpy)
-  w.vm._onProjection({
+  wsClient._emit('session_projection', { type: 'session_projection',
     type: 'session_projection', session_id: 's1', _seq: 12,
     data: { key: 'todos', seq: 12, value: { todos: [{ id: 't1', content: '投影任务', status: 'pending' }], done: 0, total: 1 } },
   })
-  w.vm._onProjection({
+  wsClient._emit('session_projection', { type: 'session_projection',
     type: 'session_projection', session_id: 's1', _seq: 13,
     data: { key: 'contextPressure', seq: 13, value: { tokens: 640, window: 6400, ratio: 0.1 } },
   })
@@ -1140,7 +1167,7 @@ it('收到 session_request 帧 → 重建审批横幅并接管输入区', async 
   const w = await mountChat()
   const chat = useChatStore()
   expect(chat.hasPendingRequest).toBe(false)
-  w.vm._onRequest({
+  wsClient._emit('session_request', { type: 'session_request',
     type: 'session_request', session_id: 's1',
     data: { requests: [{ request_id: 'r1', kind: 'approval', target: 'exec_command', detail: '执行 rm' }] },
   })
@@ -1181,15 +1208,15 @@ it('session_request 提问快照 → 重建提问框并接管输入区', async (
 it('session_request：其他会话忽略；空快照→横幅失效且输入区恢复', async () => {
   const w = await mountChat()
   const chat = useChatStore()
-  w.vm._onRequest({ session_id: 'other', data: { requests: [{ request_id: 'x', kind: 'approval' }] } })
+  wsClient._emit('session_request', { type: 'session_request', session_id: 'other', data: { requests: [{ request_id: 'x', kind: 'approval' }] } })
   expect(chat.hasPendingRequest).toBe(false)
-  w.vm._onRequest({
+  wsClient._emit('session_request', { type: 'session_request',
     session_id: 's1',
     data: { requests: [{ request_id: 'r1', kind: 'approval', target: 'exec_command' }] },
   })
   await flushPromises()
   expect(chat.hasPendingRequest).toBe(true)
-  w.vm._onRequest({ session_id: 's1', data: { requests: [] } })
+  wsClient._emit('session_request', { type: 'session_request', session_id: 's1', data: { requests: [] } })
   await flushPromises()
   expect(chat.hasPendingRequest).toBe(false)
   // 横幅保留（不凭空消失）但显示失效文案，按钮不可点
@@ -1217,10 +1244,10 @@ it('session_request 提问快照：其他会话的提问不串台', async () => 
 
 it('session_projection：其他会话 / 旧 seq 的帧被忽略', async () => {
   const w = await mountChat()
-  w.vm._onProjection({ session_id: 'other', data: { key: 'todos', seq: 5, value: { todos: [{ id: 'x' }], total: 1 } } })
+  wsClient._emit('session_projection', { type: 'session_projection', session_id: 'other', data: { key: 'todos', seq: 5, value: { todos: [{ id: 'x' }], total: 1 } } })
   expect(w.vm.todos).toHaveLength(0)
-  w.vm._onProjection({ session_id: 's1', data: { key: 'todos', seq: 9, value: { todos: [{ id: 'a' }], total: 1 } } })
-  w.vm._onProjection({ session_id: 's1', data: { key: 'todos', seq: 8, value: { todos: [{ id: 'b' }], total: 1 } } })
+  wsClient._emit('session_projection', { type: 'session_projection', session_id: 's1', data: { key: 'todos', seq: 9, value: { todos: [{ id: 'a' }], total: 1 } } })
+  wsClient._emit('session_projection', { type: 'session_projection', session_id: 's1', data: { key: 'todos', seq: 8, value: { todos: [{ id: 'b' }], total: 1 } } })
   expect(w.vm.todos[0].id).toBe('a')
 })
 
@@ -1238,14 +1265,16 @@ it('session_projection：其他会话 / 旧 seq 的帧被忽略', async () => {
     expect(chat.messages.some(m => m.content === 'A 的回复')).toBe(false)
   })
 
-  it('A 会话处理中切到 B，A 的 done 到达时 B 无处理 → processing 归零', async () => {
+  it('A 会话处理中切到 B，A 的 done 到达时只清 A 的处理态', async () => {
     await mountChat()
     const chat = useChatStore()
     const session = useSessionStore()
     chat.markProcessing('s1')
     session.sessionId = 's2'
+    expect(chat.isProcessingSession('s1')).toBe(true)
     wsClient._emit('done', { session_id: 's1' })
-    expect(chat.processing).toBe(false)
+    expect(chat.isProcessingSession('s1')).toBe(false)
+    expect(chat.processing).toBe(false)  // B 本来就无处理，仍为空闲
   })
 
   it('A 会话处理中切到 B 且 B 也在处理，A 的 done 不清除 B 的处理状态', async () => {

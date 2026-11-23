@@ -33,7 +33,6 @@ const messageClass = computed(() => {
   if (kind.value === 'approval') return 'approval-banner'
   if (kind.value === 'intent') return 'intent-banner'
   if (kind.value === 'mental') return 'ai mental-step'
-  if (kind.value === 'thinking') return 'ai thinking-step'
   return isUser.value ? 'user' : 'ai'
 })
 
@@ -224,55 +223,3 @@ function submitIntent() {
   </div>
 </template>
 
-<style scoped>
-.thinking-box {
-  background: var(--bg-secondary, rgba(255,255,255,0.03));
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
-  cursor: pointer;
-  max-width: 520px;
-}
-.thinking-text {
-  font-size: 12px;
-  color: var(--text-muted, #8b949e);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.thinking-toggle {
-  font-size: 11px;
-  color: var(--accent, #58a6ff);
-  margin-top: 4px;
-}
-.thinking-badge {
-  font-size: 11px;
-  color: var(--text-muted);
-  background: var(--bg-tertiary, rgba(139,148,158,0.15));
-  padding: 1px 7px;
-  border-radius: 8px;
-}
-.think-collapse {
-  margin-bottom: 8px;
-  padding: 5px 10px;
-  background: var(--bg-secondary, rgba(255,255,255,0.03));
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  max-width: 520px;
-}
-.think-collapse-title {
-  font-size: 11px;
-  color: var(--text-muted, #8b949e);
-}
-.think-collapse-text {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-muted, #8b949e);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 240px;
-  overflow-y: auto;
-}
-</style>

@@ -53,6 +53,36 @@ describe('WsClient', () => {
     expect(client.connected).toBe(true)
   })
 
+  it('双会话并行：连接独立、send 不串台、断开一个不影响另一个', async () => {
+    // §133 同构：出口归属必须校验具体会话，不能按全局状态清理
+    const p1 = client.connect('ses_A')
+    const ws1 = FakeWebSocket.instances[0]
+    const p2 = client.connect('ses_B')
+    const ws2 = FakeWebSocket.instances[1]
+    expect(ws1).not.toBe(ws2)
+    ws1._open()
+    ws2._open()
+    await Promise.all([p1, p2])
+
+    expect(ws1.url).toContain('/stream/ws/ses_A')
+    expect(ws2.url).toContain('/stream/ws/ses_B')
+
+    const s1 = vi.spyOn(ws1, 'send')
+    const s2 = vi.spyOn(ws2, 'send')
+    expect(client.send('ses_A', { type: 'input', content: 'A的问题' })).toBe(true)
+    expect(client.send('ses_B', { type: 'input', content: 'B的问题' })).toBe(true)
+    expect(s1).toHaveBeenCalledTimes(1)
+    expect(s2).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(s1.mock.calls[0][0]).content).toBe('A的问题')
+    expect(JSON.parse(s2.mock.calls[0][0]).content).toBe('B的问题')
+
+    client.disconnect('ses_A')
+    expect(ws1.readyState).toBe(3)
+    expect(ws2.readyState).toBe(FakeWebSocket.OPEN)
+    expect(client.isConnected('ses_A')).toBe(false)
+    expect(client.isConnected('ses_B')).toBe(true)
+  })
+
   it('connect 无 key 时不带查询参数', async () => {
     const p = client.connect('sess1')
     expect(FakeWebSocket.instances[0].url).toBe('ws://localhost:8080/stream/ws/sess1')

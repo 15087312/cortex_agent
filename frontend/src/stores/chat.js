@@ -1132,5 +1132,8 @@ export const useChatStore = defineStore('chat', () => {
     deleteMessageAt, editMessageAt,
     addApproval, approve, addIntent, answerIntent,
     markProcessing,
+    // 只读查询任意会话的处理态：当前 session 的 computed processing 无法观察其它会话，
+    // 导致跨会话 done 清理的测试变成空转断言。
+    isProcessingSession: (sid) => _processingSids.value.has(sid),
   }
 })

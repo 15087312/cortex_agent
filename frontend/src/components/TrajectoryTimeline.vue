@@ -2,7 +2,7 @@
 // 思考轨迹时间线（DSH 式）—— 可复用核心组件。
 // 把 技能 / 思考 / 工具(命令·读取·搜索·查看·修改) / 完成 这些不同来源的步骤，
 // 按时间顺序串成一条可折叠的垂直时间线。
-// 由 ProcessPanel（本轮实时 / 历史消息）与仪表盘"会话轨迹"页共用，避免重复实现。
+// 仪表盘"会话轨迹"页与需要展示轨迹的消息视图共用，避免重复实现。
 defineOptions({ name: 'TrajectoryTimeline' })
 import { ref, computed } from 'vue'
 import Icon from './Icon.vue'
