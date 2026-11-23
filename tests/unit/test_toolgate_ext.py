@@ -447,19 +447,17 @@ def test_get_tool_security_gate_model_fail(monkeypatch):
 
 # ── 超时自动拒绝（537-539）：直接构造 future 抛 TimeoutError ─────────────
 
-async def test_user_review_timeout(gate):
+async def test_user_review_timeout(gate, monkeypatch):
+    """真超时：缩短 REVIEW_TIMEOUT 让 wait_for 自己触发，不 patch 被测机制。"""
     gate._audit.log = MagicMock()
+    monkeypatch.setattr(type(gate), "REVIEW_TIMEOUT", 0.05)
+    rid_before = set(ToolSecurityGate._pending_reviews)
+    sessions_before = set(ToolSecurityGate._pending_review_sessions)
 
-    class _TimeoutFuture:
-        _done = False
-
-        def done(self):
-            return self._done
-
-    # 用 wait_for 包一层：_check_user_review 里 wait_for(future, timeout=None)
-    # 无法触发超时，直接 monkeypatch asyncio.wait_for 抛 TimeoutError
-    with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError("timeout")):
-        allowed, reason = await gate._check_user_review("run_script", {}, "expert", "m1")
+    allowed, reason = await gate._check_user_review("run_script", {}, "expert", "m1")
     assert allowed is False
     assert "超时" in reason
     assert not Suspension.is_suspended()
+    # 只断言"本次新增的 pending 已清理"，不假设其它用例遗留的类级状态为空
+    assert set(ToolSecurityGate._pending_reviews) == rid_before
+    assert set(ToolSecurityGate._pending_review_sessions) == sessions_before

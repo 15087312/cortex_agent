@@ -146,18 +146,31 @@ class _BlockingSystem:
 
 
 async def test_stream_sse_disconnect_cleans_up(monkeypatch):
-    fake = _BlockingSystem()
-    calls = []
-    monkeypatch.setattr(stream, "get_thinking_system", lambda: fake)
-
+    """真 Future + 真待办表：断言断开后审批被拒、提问被取消、卡片清空，而不只是"清理函数被调用"。"""
+    import threading
     import modules.security_system.tool_security_gate as gate
     import modules.thinking.pending_requests as pending
     import modules.thinking.core.model_runner as runner
-    monkeypatch.setattr(gate.ToolSecurityGate, "reject_session_reviews",
-                        classmethod(lambda cls, sid: calls.append(("reviews", sid))))
-    monkeypatch.setattr(runner, "reject_session_user_responses",
-                        lambda sid: calls.append(("responses", sid)))
-    monkeypatch.setattr(pending, "clear", lambda sid: calls.append(("pending", sid)))
+    from utils.suspension import Suspension
+
+    fake = _BlockingSystem()
+    monkeypatch.setattr(stream, "get_thinking_system", lambda: fake)
+
+    loop = asyncio.get_running_loop()
+    review_fut = loop.create_future()
+    monkeypatch.setattr(gate.ToolSecurityGate, "_pending_reviews", {"rv1": review_fut})
+    monkeypatch.setattr(gate.ToolSecurityGate, "_pending_review_sessions", {"rv1": "s2"})
+    user_fut = loop.create_future()
+    real_runner = runner.ModelRunner.__new__(runner.ModelRunner)
+    real_runner._pending_user_responses = {"u1": user_fut}
+    mgr = runner.ModelRunnerManager.__new__(runner.ModelRunnerManager)
+    mgr._runners = {"r": real_runner}
+    monkeypatch.setattr(runner, "_runner_managers", {"s2": mgr})
+    monkeypatch.setattr(runner, "_runner_managers_lock", threading.RLock())
+
+    pending.reset_registry()
+    pending.get_registry().register("s2", "u1", pending.KIND_QUESTION, question="还在吗")
+    Suspension.reset()
 
     agen = stream._stream_sse("s2", "问题")
     first = await agen.__anext__()
@@ -170,9 +183,12 @@ async def test_stream_sse_disconnect_cleans_up(monkeypatch):
         await asyncio.sleep(0)
 
     assert stream.connection_manager.has_stream("s2") is False
-    assert ("reviews", "s2") in calls
-    assert ("responses", "s2") in calls
-    assert ("pending", "s2") in calls
+    assert review_fut.done() and review_fut.result()["approved"] is False
+    assert "断开" in review_fut.result()["reason"]
+    assert user_fut.done(), "等待中的 ask_user_intent Future 必须被取消"
+    assert pending.get_registry().snapshot("s2") == []
+    # 清理函数只兑现 Future；条目摘除由等待方 _check_user_review 的 finally 完成
     assert fake.cancelled is True              # 断开后不再继续烧 token
-    # 会话不能停在“处理中”，否则下一个请求永远是 busy
     assert fake.sessions["s2"]["processing"] is False
+    pending.reset_registry()
+    Suspension.reset()
