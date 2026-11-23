@@ -454,3 +454,49 @@ question/options/request_id；状态面板显示 `status=tool_loop, tool=ask_use
 变量是静默断链的高发模式，改完必须端到端验证事件真的送达；② emitter 存在但内部空操作时，
 `fallback` 不能靠"emitter 抛异常"触发——空 return 也要能被检测到或主动桥接；③ 交互类工具
 （等待用户回答）断链后会同时挂起 Future 和全局计时器，破坏力远大于普通通知，必须重点回归。
+
+## 132. §131 修复引入新回归 + 并行审批安全缺口：交互事件按会话精确路由、审批 fail-closed、挂起改引用计数
+
+**现象：** §131 修复后单会话提问恢复正常，但排查发现同类问题并未除根：两个会话并行时，
+只有**最后注册回调**的会话能收到 ask_user_intent / 审批卡片，先启动的会话仍然卡死。
+进一步审计审批链路又发现三个独立问题：① 同名工具已有待审批时，第二个调用被直接放行
+（用户还没点批准，工具就执行了）；② 审批结果缓存 key 不含会话/调用者，A 会话批准过的
+危险调用会被 B 会话直接命中缓存跳过审批；③ 并行审批时先完成的一方 `Suspension.resume()`
+会把全局挂起标志清掉，另一会话的等待失去计时保护、可能被轮次超时误杀。
+
+**根因：**
+1. §131 的桥接把每个会话的 `scheduler_event_callback` 直接装进 `tool_security_gate._security_event_callback`
+   ——那是**全局单值**，后注册覆盖前者。事件只到最后一个会话，先启动会话的 Future 永久
+   pending + Suspension 冻结 → 回到同一种卡死。
+2. `_check_user_review` 的防重叠分支 `return True, "同一工具已在审批中..."`——本意是"别重复弹卡"，
+   实际却是在用户决策前就放行新调用（fail-open）。
+3. `_check_cache` 在全局单例上，key = 模式|工作区|工具|参数，缺少会话/调用者。
+4. `Suspension` 用布尔位 `_suspended_at`，不是引用计数。
+5. `resolve_review` / `interactive_response` 只按 request_id 全局查找，不校验归属。
+6. `USER_REVIEW_TIMEOUT=120` 定义了却从未使用，审批 `asyncio.wait_for(future, timeout=None)` 无限等待。
+
+**修复：**
+- 门面只装**一个固定 dispatcher**（`_security_event_dispatcher`）到安全系统，新增
+  `_session_callbacks: session_id → callback` 精确路由；`set_security_event_callback(cb, session_id=...)`
+  注册、`unset_security_event_callback(session_id)` 会话结束注销。安装器由安全系统通过
+  `register_event_callback_installer` 反向注册，保持 infra 门面不 import modules 的分层约束。
+- 交互类 emit 全部带 session_id（model_runner 的 ask_user_intent / request_mode_change、
+  tool_security_gate 的审批）；无 session 或会话已注销时降级广播并告警，不再静默丢弃。
+- 审批等待启用 `USER_REVIEW_TIMEOUT`（120s）兜底：事件丢失 / 无会话 HTTP 审批 / 用户不答时
+  自动拒绝并释放 Suspension，不再永久冻结。
+- 防重叠改 fail-closed：仅同会话提示等待，跨会话各自独立审批，绝不自动放行。
+- 缓存 key 加入 `session_id | caller_model_id | caller_role | caller_tier`。
+- `resolve_review(..., session_id=...)` 校验归属；`interactive_response` 只在本会话 manager 查找。
+- `Suspension` 改引用计数 `_suspend_count`，归零才解冻，新增 `reset()` 供测试隔离。
+- 所有 `except: pass` / 空回调 return 改 warning 日志，避免再次出现无声断链。
+
+**验证：** 安全/门控/挂起/流式相关 152 用例、api_stream/pending/message_bus/security/workflow 500 用例、
+model_runner/orchestrator 416 用例全部通过（并同步了 3 个 `[任务未执行]` 过期断言）。
+重启后端真跑**双会话并行** WebSocket：A 问「A 会话：你最喜欢什么颜色？」、B 问「B 会话：你最喜欢什么动物？」，
+两边各自收到自己的提问、request_id 不同、无串台；分别作答「红色」/「猫」后均被采纳并闭环 → PASS。
+
+**教训：** ① 修复"全局单值覆盖"类 bug 时，不能把 per-session 回调再塞回另一个全局单值——
+要装"稳定的分发器 + 路由表"，而不是"最后一个回调"；② 安全门控里任何"已有待审批就返回 True"
+都是提权，等待语义只能返回 False 或真正 await 同一决策；③ 缓存/去重/挂起的 key 必须包含会话与
+调用者，否则隔离性会在共享单例上悄悄失效；④ 兜底超时不是可选项：交互事件一旦断链，必须有
+确定性出口，否则 Future 和全局计时器一起冻结。

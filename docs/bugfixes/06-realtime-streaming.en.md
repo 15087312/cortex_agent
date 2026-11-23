@@ -391,3 +391,63 @@ end-to-end that events actually land; ② when an emitter exists but is a no-op 
 can't rely on "emitter raises" — silent returns must be detectable or actively bridged; ③
 interactive tools (waiting for user input) hang both the Future and global timers on a broken
 chain, far worse than plain notifications — prioritize their regression coverage.
+
+## 132. §131's own fix regressed multi-session isolation + parallel-approval security gaps: per-session interaction routing, fail-closed approvals, ref-counted suspension
+
+**Symptom:** after §131, prompts worked again in a single session, but the same class of bug was
+not fully rooted out: with two sessions running in parallel, only the **last-registered callback's**
+session received ask_user_intent / approval cards; the earlier session still hung. Auditing the
+approval chain surfaced three independent issues: ① when a tool already had a pending approval, a
+second call was **allowed immediately** (tool ran before the user approved anything); ② the approval
+cache key lacked session/caller, so a dangerous call approved in session A could hit the cache in
+session B and skip approval entirely; ③ when parallel approvals overlapped, the first `resume()`
+cleared the global suspension flag, leaving the other session's wait unprotected and vulnerable to
+a turn timeout.
+
+**Root causes:**
+1. §131's bridge installed each session's `scheduler_event_callback` directly into
+   `tool_security_gate._security_event_callback` — a **single global slot**, so later registrations
+   overwrote earlier ones. Events reached only the newest session; the earlier session's Future
+   stayed pending forever and Suspension froze global timers → the same hang again.
+2. `_check_user_review`'s overlap branch returned `True, "same tool is already awaiting approval"`.
+   The intent was "don't duplicate the card", but it actually let the new call run before any user
+   decision (fail-open).
+3. `_check_cache` lived on the global singleton with key = mode|workspace|tool|params — no session
+   or caller identity.
+4. `Suspension` used a boolean `_suspended_at` instead of a reference count.
+5. `resolve_review` / `interactive_response` looked up request_id globally without ownership checks.
+6. `USER_REVIEW_TIMEOUT=120` was defined but never used; approvals awaited with `timeout=None`.
+
+**Fix:**
+- Install exactly **one stable dispatcher** (`_security_event_dispatcher`) into the security system
+  and route through `_session_callbacks: session_id → callback`; `set_security_event_callback(cb,
+  session_id=...)` registers per session and `unset_security_event_callback(session_id)` removes it
+  on session teardown. The security system registers the installer via
+  `register_event_callback_installer`, keeping the infra facade free of reverse `modules` imports.
+- Every interactive emit carries a session_id (model_runner's ask_user_intent / request_mode_change,
+  tool_security_gate approvals). Events with no session, or a session that has already been
+  unregistered, fall back to broadcast with a warning instead of silent loss.
+- Approval waits now honor `USER_REVIEW_TIMEOUT` (120s): lost events, session-less HTTP approvals,
+  or an absent user auto-reject and release Suspension — no more permanent freeze.
+- Overlap handling is fail-closed: only same-session duplicates get a "wait" reply; different
+  sessions create independent approvals, never auto-allow.
+- Approval cache key now includes `session_id | caller_model_id | caller_role | caller_tier`.
+- `resolve_review(..., session_id=...)` validates ownership; `interactive_response` searches only
+  the originating session's manager.
+- `Suspension` is now ref-counted (`_suspend_count`), thawing only at zero, with `reset()` for tests.
+- Silent `except: pass` / empty-callback returns now log warnings so a broken chain is visible.
+
+**Validation:** 152 security/gate/suspension/streaming tests, 500 api_stream/pending/message_bus/
+security/workflow tests, and 416 model_runner/orchestrator tests all pass (three stale
+`[task not executed]` assertions were synchronized). After restarting the backend, a real **two-
+session parallel** WebSocket run had A ask "Session A: favorite color?" and B ask "Session B:
+favorite animal?"; each session received only its own prompt with distinct request_ids and no
+cross-talk; answering "red" / "cat" was accepted and both flows closed → PASS.
+
+**Lesson:** ① when fixing a "global single slot" bug, never stuff per-session callbacks back into
+another global slot — install a stable dispatcher plus a routing table; ② in a security gate, any
+"there is already a pending approval, therefore return True" is privilege escalation; waiting
+semantics must return False or genuinely await the same decision; ③ cache / dedupe / suspension
+keys must include session and caller, or isolation silently fails on shared singletons; ④ fallback
+timeouts are mandatory: once an interaction event chain breaks, there must be a deterministic exit,
+otherwise both the Future and the global timers freeze together.

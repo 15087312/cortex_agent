@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§131。
+> 后续新增 §108–§132。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -179,3 +179,4 @@
 | §129 | 思考/模型 | 委托"派出去没下文"根因：消息总线按 model_id 路由导致跨会话串台 | [01-backend-thinking](./01-backend-thinking.md) |
 | §130 | 流程/方法论 | 委托链路"没反应"的制作经验与修复经验（定位方法论 + 隔离/兜底/容错设计） | [09-process-docs](./09-process-docs.md) |
 | §131 | 实时链路 | 调用"询问用户"工具就卡死：安全事件回调门面拆分后断链，提问/审批事件静默丢失 | [06-realtime-streaming](./06-realtime-streaming.md) |
+| §132 | 实时链路 | §131 修复引入多会话回归 + 并行审批安全缺口：按会话路由、审批 fail-closed、挂起引用计数 | [06-realtime-streaming](./06-realtime-streaming.md) |
