@@ -66,19 +66,31 @@ def test_delegate_success(monkeypatch):
     import modules.thinking.identity as ident_mod
     import modules.thinking.communication.message_bus as mb
 
+    from modules.thinking.communication.message_bus import ModelMessageBus
+    from modules.thinking.communication.addressing import runner_manager_channel
+
     ppm = MagicMock()
     ppm.validate_probe_start.return_value = None
     monkeypatch.setattr(pp, "get_probe_permission_manager", lambda: ppm)
     monkeypatch.setattr(ident_mod, "get_identities", lambda: {"code_writer": {"tier": "expert"}})
-    bus = MagicMock()
-    bus.send = AsyncMock()
+    # 真 MessageBus：结论是"probe_started 投到本会话的 manager 通道"，假 bus 看不到 recipient
+    bus = ModelMessageBus()
     monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
+    sa, sb = "ses_dual_a_429614", "ses_dual_b_429614"
+    assert sa[:8] == sb[:8]  # 同前缀：截断到 8 位会串台
 
     a = _adapter()
-    result = asyncio.run(a.delegate(_req(role="code_writer", task_id="t1")))
+    result = asyncio.run(a.delegate(_req(role="code_writer", task_id="t1", session_id=sa)))
     assert result.success is True
     assert result.probe_id.startswith("probe_expert")
-    assert bus.send.called
+
+    got_a = asyncio.run(bus.receive(runner_manager_channel(sa)))
+    got_b = asyncio.run(bus.receive(runner_manager_channel(sb)))
+    assert len(got_a) == 1 and got_b == [], "probe 只能进本会话通道，不能串到同前缀会话"
+    msg = got_a[0]
+    assert msg.recipient == runner_manager_channel(sa)
+    assert msg.content["action"] == "probe_started"
+    assert msg.content["probe_id"] == result.probe_id
 
 
 def test_delegate_think_timeout_passed(monkeypatch):
@@ -99,8 +111,12 @@ def test_delegate_think_timeout_passed(monkeypatch):
     a = _adapter()
     result = asyncio.run(a.delegate(_req(role="code_writer", task_id="t1", wait_seconds=150)))
     assert result.success is True
-    content = bus.send.call_args.args[0].content
+    sent = bus.send.call_args.args[0]
+    content = sent.content
     assert content["think_timeout"] == 150
+    # 回归：recipient 必须按完整 session_id 隔离（曾截断到 [:8] 导致同前缀串台）
+    from modules.thinking.communication.addressing import runner_manager_channel
+    assert sent.recipient == runner_manager_channel("s1")
 
 
 def test_delegate_think_timeout_fallback(monkeypatch):
