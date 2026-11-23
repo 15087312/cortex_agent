@@ -243,6 +243,9 @@ runner 有 `__init__` 正常构造和测试 `__new__` 构造两种，新加的 `
 4. **AI 自限范围跨会话 fail-open**：`_AI_NARROWED[model_id]` 模型级单值镜像被同 model_id 的
    并行会话互相覆盖，任一会话 clear 还会弹掉别人的自限 → 执行门控失效。修复：改为会话级 key，
    `check_execution_permission` 接收并传递 `session_id`，彻底删除模型级镜像写入。
+   复核时又发现自限 key 和 `model_runner_manager_{session[:8]}` 通道名用了截断，违反本节
+   §130 制作经验 1（"相似前缀截断仍会碰撞"），已一并改为**完整 session_id**并补同前缀会话用例；
+   编排器 `orchestrator_{session[:12]}` 是历史兼容约束、收发两端一致，保留并在 addressing 注明。
 
 **测试问题（均已修）：** 7 处 api_stream 用例的 monkeypatch 仍打在
 `tool_security_gate.set_security_event_callback`，而生产已改走 `infra.security_gate` 门面 →
@@ -252,7 +255,9 @@ manager"的跨会话作答漏洞；`_DeniedGate.resolve_review` 缺少 `session_
 路径抛 `TypeError`，却被 MagicMock 测试掩盖。已逐项修正并补双会话接管、模式审批超时、
 自限隔离等回归用例。
 
-**验证：** 后端相关 727 用例通过，前端 680 用例通过。
+**验证：** 后端相关 866 用例通过，前端 680 用例通过。按 §130「改完必须真跑一条端到端链路」的
+纪律，重启后端后又真跑了两项：双会话并行 WS（A/B 各收到自己的提问、无串台、均作答闭环 → PASS），
+真实前端 + 真实后端 + 真实模型的浏览器可视化（提问框渲染 325x73、选项可点、无 JS 错误 → PASS）。
 
 **教训：** ① "会话接管/多通道并存"是隐藏的归属边界——任何按 session_id 的清理都要先校验
 **具体出口实例**并确认没有其它出口；② 同构 bug 修一处不算完，凡复用同一套 pending/Future/

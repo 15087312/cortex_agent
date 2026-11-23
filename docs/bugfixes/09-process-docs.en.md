@@ -266,7 +266,11 @@ bugs and a batch of fake-green tests turned up.
 4. **AI self-narrowing was fail-open across sessions**: the model-level mirror `_AI_NARROWED[model_id]`
    was overwritten by parallel sessions sharing a model_id, and any session's `clear` deleted
    another's narrowing. Fix: session-level keys only; `check_execution_permission` accepts and
-   forwards `session_id`; the model-level mirror is gone.
+   forwards `session_id`; the model-level mirror is gone. A later compliance check found the
+   narrowing key and `model_runner_manager_{session[:8]}` channel still used truncation, violating
+   §130 lesson 1 ("truncated similar prefixes collide") — both now use the **full session_id** with
+   same-prefix regression cases. The orchestrator's `orchestrator_{session[:12]}` stays as a
+   documented legacy constraint (both ends agree).
 
 **Test bugs (all fixed):** seven api_stream tests still monkeypatched
 `tool_security_gate.set_security_event_callback` though production now goes through the
@@ -277,7 +281,11 @@ still passed; `_DeniedGate.resolve_review` lacked the `session_id` parameter and
 in the fail-closed path, hidden by MagicMock tests. All corrected, with new regression cases for WS
 takeover, mode-approval timeout, and narrowing isolation.
 
-**Validation:** 727 backend tests and 680 frontend tests pass.
+**Validation:** 866 backend tests and 680 frontend tests pass. Following §130's "always run one real
+end-to-end chain" discipline, after restarting the backend two real runs were repeated: parallel
+two-session WS (each got only its own prompt, no crosstalk, both answered and closed → PASS), and a
+browser visual run against the real frontend/backend/model (prompt box rendered 325x73, option
+clickable, no JS errors → PASS).
 
 **Lessons:** ① takeover / multi-channel coexistence is a hidden ownership boundary — any cleanup by
 session_id must verify the concrete export instance and check no other export remains; ② fixing one
