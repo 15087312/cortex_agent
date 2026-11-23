@@ -8,6 +8,8 @@ import pytest
 from fastapi import WebSocketDisconnect
 
 import modules.thinking.api_stream as stream
+from modules.thinking.pending_requests import KIND_QUESTION
+
 from modules.thinking.api_stream import (
     StreamThinkingSystem,
     ConnectionManager,
@@ -940,14 +942,36 @@ async def test_ws_flow_attachment_parse_error(monkeypatch):
 
 
 async def test_ws_flow_security_response(monkeypatch):
+    """回归：security_response 必须真正兑现审批 Future、返回值与挂起状态，不只是"调了 resolve"。"""
+    import infra.security_gate as sg
+    from modules.security_system.tool_security_gate import ToolSecurityGate
+    from utils.suspension import Suspension
+
     s, safe = _ws_env(monkeypatch)
-    gate = MagicMock()
-    # 门控类现在经 infra.security_gate 门面取得（模块间已无直接 import），
-    # 故在门面访问器处打桩，才能作用到 api_stream 的实际取值路径。
-    monkeypatch.setattr("infra.security_gate.get_tool_security_gate_cls", lambda: gate)
-    ws = FakeWS(incoming=[json.dumps({"type": "security_response", "request_id": "r1", "approved": True})])
+    monkeypatch.setattr(sg, "emit_security_event", lambda *a, **k: None)  # 仅替换事件传输
+    monkeypatch.setattr(ToolSecurityGate, "_pending_reviews", {})
+    monkeypatch.setattr(ToolSecurityGate, "_pending_review_sessions", {})
+    Suspension.reset()
+    monkeypatch.setattr("infra.security_gate.get_tool_security_gate_cls", lambda: ToolSecurityGate)
+
+    gate = ToolSecurityGate(lite_model=None)
+    review = asyncio.create_task(
+        gate._check_user_review("run_script", {"code": "echo hi"}, "expert", "m1", "s1")
+    )
+    await asyncio.sleep(0.05)  # 等审批 future 挂上
+    rid = next(iter(ToolSecurityGate._pending_reviews))
+    assert Suspension.is_suspended()
+
+    ws = FakeWS(incoming=[json.dumps({
+        "type": "security_response", "request_id": rid, "approved": True, "reason": "用户批准",
+    })])
     await stream.websocket_chat(ws, "s1")
-    gate.resolve_review.assert_called_once_with("r1", True, "", session_id="s1")
+
+    allowed, reason = await asyncio.wait_for(review, timeout=2)
+    assert allowed is True and "用户批准" in reason
+    assert rid not in ToolSecurityGate._pending_reviews
+    assert not Suspension.is_suspended()
+    Suspension.reset()
 
 
 async def test_ws_flow_security_response_error(monkeypatch):
@@ -960,20 +984,59 @@ async def test_ws_flow_security_response_error(monkeypatch):
 
 
 async def test_ws_flow_interactive_response_only_own_session(monkeypatch):
-    """回归：响应只能路由到发起会话的 manager，别的会话凭 request_id 不能作答。"""
+    """回归：响应只 resolve 发起会话的真实 Future，并真清掉该会话卡片；别的会话不动。"""
     s, safe = _ws_env(monkeypatch)
     import modules.thinking.core.model_runner as mr_mod
-    mgr_s1 = MagicMock()
-    mgr_s1.resolve_user_response = MagicMock(return_value=True)
-    mgr_other = MagicMock()
-    mgr_other.resolve_user_response = MagicMock(return_value=True)
-    # 故意把别的会话放在字典前面：若回滚成"遍历所有 manager"，它会先被命中
+    from modules.thinking.core.model_runner import ModelRunner, ModelRunnerManager
+    from modules.thinking import pending_requests as _pending
+
+    loop = asyncio.get_running_loop()
+    _pending.reset_registry()
+    _pending.get_registry().register("s1", "q1", KIND_QUESTION, question="选哪个", options=["A", "B"])
+    _pending.get_registry().register("s_other", "q1", KIND_QUESTION, question="别的会话")
+
+    def real_manager(session_id, request_id):
+        runner = ModelRunner.__new__(ModelRunner)
+        runner._pending_user_responses = {request_id: loop.create_future()}
+        mgr = ModelRunnerManager.__new__(ModelRunnerManager)
+        mgr._runners = {"runner": runner}
+        mgr._lock = threading.RLock()
+        return mgr, runner._pending_user_responses[request_id]
+
+    mgr_s1, fut_s1 = real_manager("s1", "q1")
+    mgr_other, fut_other = real_manager("s_other", "q1")
+    # 别的会话故意放前面：若回滚成"遍历所有 manager"，它会先被命中
     monkeypatch.setattr(mr_mod, "_runner_managers", {"s_other": mgr_other, "s1": mgr_s1})
-    monkeypatch.setattr(mr_mod, "_runner_managers_lock", threading.Lock())
-    ws = FakeWS(incoming=[json.dumps({"type": "interactive_response", "request_id": "r1", "answer": "是"})])
-    await stream.websocket_chat(ws, "s1")
-    mgr_s1.resolve_user_response.assert_called_once()
-    mgr_other.resolve_user_response.assert_not_called()
+    monkeypatch.setattr(mr_mod, "_runner_managers_lock", threading.RLock())
+
+    class WaitingWS(FakeWS):
+        """答完后保持连接，便于观察 fire-and-forget 投递的快照帧。"""
+
+        def __init__(self, incoming=None):
+            super().__init__(incoming)
+            self.release = asyncio.Event()
+
+        async def receive_text(self):
+            if self.incoming:
+                return self.incoming.pop(0)
+            await self.release.wait()
+            raise WebSocketDisconnect()
+
+    ws = WaitingWS([json.dumps({
+        "type": "interactive_response", "request_id": "q1", "answer": "A",
+    })])
+    task = asyncio.create_task(stream.websocket_chat(ws, "s1"))
+    await asyncio.sleep(0.1)
+
+    assert fut_s1.done() and fut_s1.result()["answer"] == "A"
+    assert not fut_other.done(), "别的会话的同名 request_id 不能被 resolve"
+    assert _pending.get_registry().snapshot("s1") == []
+    assert len(_pending.get_registry().snapshot("s_other")) == 1
+    assert any(ev.get("event") == "requests_snapshot" for ev in ws.sent)
+
+    ws.release.set()
+    await asyncio.wait_for(task, timeout=3)
+    _pending.reset_registry()
 
 
 async def test_ws_flow_interactive_response_not_found(monkeypatch):
