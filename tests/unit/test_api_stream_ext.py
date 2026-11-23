@@ -358,7 +358,11 @@ async def test_think_success(monkeypatch):
     monkeypatch.setattr(stream, "connection_manager", MagicMock())
     stream.connection_manager.send_json = AsyncMock()
     monkeypatch.setattr("modules.thinking.communication.get_message_bus", lambda: MagicMock())
-    monkeypatch.setattr("infra.security_gate.set_security_event_callback", lambda cb, session_id="": None)
+    # 记录型替身：注册本身是 think() 的结论之一，空 lambda 会让删掉注册行仍绿
+    sec_calls = []
+    def _record_sec(cb, session_id=""):
+        sec_calls.append((session_id, callable(cb)))
+    monkeypatch.setattr("infra.security_gate.set_security_event_callback", _record_sec)
     monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_connection", lambda sid: True)
     monkeypatch.setattr("modules.thinking.session_graph.get_session_graph_store", lambda: MagicMock())
     repo = MagicMock()
@@ -366,6 +370,7 @@ async def test_think_success(monkeypatch):
 
     out = await s.think("s1", "你好")
     assert out == "最终回答"
+    assert ("s1", True) in sec_calls, "think 必须按 session_id 注册安全事件回调"
 
 
 async def test_think_connection_lost(monkeypatch):
@@ -714,10 +719,13 @@ async def test_think_registers_per_session_emitter(monkeypatch):
             return _noop()
 
     fake_bus = _Bus()
+    sec_calls = []
+    def _record_sec(cb, session_id=""):
+        sec_calls.append((session_id, callable(cb)))
     monkeypatch.setattr(stream, "connection_manager", MagicMock())
     stream.connection_manager.send_json = AsyncMock()
     monkeypatch.setattr("modules.thinking.communication.get_message_bus", lambda: fake_bus)
-    monkeypatch.setattr("infra.security_gate.set_security_event_callback", lambda cb, session_id="": None)
+    monkeypatch.setattr("infra.security_gate.set_security_event_callback", _record_sec)
     monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_connection", lambda sid: True)
     monkeypatch.setattr("modules.thinking.session_graph.get_session_graph_store", lambda: MagicMock())
     monkeypatch.setattr(s, "_get_session_repo", lambda: MagicMock())
@@ -727,3 +735,4 @@ async def test_think_registers_per_session_emitter(monkeypatch):
     assert any(sid == "s1" and is_none is False for sid, is_none in calls)  # 注册
     assert any(sid == "s1" and is_none is True for sid, is_none in calls)   # 清理
     assert all(sid != "" for sid, _ in calls)  # 不应再用全局 emitter
+    assert sec_calls == [("s1", True)], "安全事件回调也必须按 session 注册，不能空转"
