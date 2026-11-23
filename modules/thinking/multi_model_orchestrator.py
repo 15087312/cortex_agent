@@ -554,8 +554,8 @@ class MultiModelOrchestrator:
                 )
             except Exception as e:
                 logger.debug(f"[编排器] 初始化失败 (非致命): {e}")
-            except Exception as e:  # pragma: no cover  # 死代码：上方 `except Exception` 已捕获全部异常，此分支不可达
-                logger.debug(f"[SessionLifecycle] 初始化失败 (非致命): {e}")
+                # 原第二个 except Exception 不可达（上方已捕获全部异常），但其清理动作
+                # 是必要的：初始化失败时不能让半成品 blackboard/turn_context 继续往下走。
                 blackboard = None
                 turn_context = None
 

@@ -562,8 +562,7 @@ class ToolSecurityGate:
         if len(params_summary) > 300:
             params_summary = params_summary[:300] + "..."
 
-        # 确定风险等级和提示样式
-        tool_name in _get_high_risk_tools()
+        # 风险等级在此前的模式分支已裁决；此处不再做无效表达式求值（静态扫描 B015）
 
         _emit_security_event(
             "等待用户审批",

@@ -593,7 +593,8 @@ class ModelRunner:
                 from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
                 _cp_mgr = get_checkpoint_manager()
                 _pending_map = getattr(self._thinker, "_pending_delegations", None) or {}
-                _waiting_did = next(iter(_pending_map.keys()), "") or f"deleg_{self.session_id[:8]}"
+                # §130 制作经验：隔离键必须用完整 session_id（同前缀会话会碰撞串台）
+                _waiting_did = next(iter(_pending_map.keys()), "") or f"deleg_{self.session_id}"
                 _cp_mgr.suspend(
                     session_id=self.session_id,
                     model_id=self.model_id,

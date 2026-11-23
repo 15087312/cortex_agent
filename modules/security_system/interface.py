@@ -12,15 +12,19 @@ class SecurityPort(Protocol):
 
 
 _security_port: SecurityPort | None = None
+# 显式 override：生产经 bootstrap 注册 capability 后，单例 setter 只写 _security_port
+# 不会生效（get 优先取 capability）——测试/集成的接管语义必须优先于端口注册。
+_security_port_override: SecurityPort | None = None
 
 
 def get_security_port() -> SecurityPort:
-    """端口优先取默认安全端口对象：接管 ``security_port`` 端口 = 换掉全部调用点。
+    """优先返回显式接管的端口，其次取端口注册，最后回退内置单例。
 
-    取不到端口才回退内置单例（脚本、没跑过 bootstrap 的入口）。bootstrap 注册
-    的 provider 必须是 ``_default_security_port`` 而不是本函数，否则端口→本函数→端口
-    一调用就递归。
+    bootstrap 注册的 provider 必须是 ``_default_security_port`` 而不是本函数，
+    否则端口→本函数→端口一调用就递归。
     """
+    if _security_port_override is not None:
+        return _security_port_override
     from infra.tool_manager.service_registry import get_capability
 
     factory = get_capability("security_port")
@@ -39,8 +43,9 @@ def _default_security_port() -> SecurityPort:
 
 
 def set_security_port(port: SecurityPort | None) -> None:
-    """覆盖安全端口，主要用于集成测试。"""
-    global _security_port
+    """覆盖安全端口（优先于端口注册），None 表示撤销接管、恢复默认。"""
+    global _security_port, _security_port_override
+    _security_port_override = port
     _security_port = port
     if _security_port is None:
         from modules.security_system.api import get_security_api

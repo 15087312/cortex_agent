@@ -11,6 +11,7 @@ from modules.security_system.interface import (
 
 def _reset_port():
     sec_face._security_port = None
+    sec_face._security_port_override = None
 
 
 def test_security_port_is_runtime_checkable_protocol():
@@ -54,6 +55,18 @@ def test_set_security_port_override():
     new_port = MagicMock()
     set_security_port(new_port)
     assert get_security_port() is new_port
+
+
+def test_set_security_port_override_wins_over_capability():
+    """回归：生产注册 security_port capability 后，setter 曾完全失效。"""
+    from infra.tool_manager import service_registry
+    _reset_port()
+    cap_port = MagicMock()
+    override = MagicMock()
+    with patch.object(service_registry, "get_capability", return_value=lambda: cap_port):
+        set_security_port(override)
+        assert get_security_port() is override
+    _reset_port()
 
 
 def test_set_security_port_none_reinitializes():
