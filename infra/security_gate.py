@@ -354,8 +354,8 @@ def emit_security_event(
             # 否则继续走下面的直接分发，保证订阅者一定收到（不再静默丢失）。
             if dispatcher_ready:
                 return
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"[安全事件] emitter 失败，改走直接分发: {e}", exc_info=True)
     # emitter 缺席/未装分发器时直接分发（降级路径，绝不静默吞事件）
     _security_event_dispatcher(
         event_type, tool_name, caller_model_id, success, detail,

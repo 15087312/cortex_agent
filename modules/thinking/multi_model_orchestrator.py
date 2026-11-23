@@ -688,7 +688,8 @@ class MultiModelOrchestrator:
             POLL_INTERVAL = 15  # 每 15s 检查一次
             bus = get_message_bus()
             done_event = asyncio.Event()
-            orch_channel = f"orchestrator_{session_id[:12]}"
+            from modules.thinking.communication.addressing import orch_channel as _orch_channel
+            orch_channel = _orch_channel(session_id or "")
             logger.info(f"[编排器] 等待 thinking_complete: channel={orch_channel} session={session_id}")
 
             async def _on_orchestrator_msg(_msg):

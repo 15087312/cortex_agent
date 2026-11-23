@@ -453,7 +453,10 @@ class ToolPermissionController:
                                 return ModelPermissions(allowed_tool_categories=cats)
             except Exception as yaml_err:
                 # 单层 YAML 解析失败不致命（外层还有 template_key 回退），但必须留痕
-                logger.debug(f"[权限] YAML 身份权限解析失败: {yaml_err}")
+                logger.warning(
+                    f"[权限] YAML 身份权限解析失败 (回退 template_key，可能放宽): "
+                    f"role={caller_role} tier={caller_tier}: {yaml_err}"
+                )
 
             # 最后回退: 通过 template_key 查找 DEFAULT_PERMISSIONS
             # 注：身份模块未加载时 get_permissions 返回 None（而非抛出），

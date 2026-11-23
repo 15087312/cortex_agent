@@ -1443,11 +1443,12 @@ class ModelRunner:
             from modules.thinking.communication.interface import (
                 Message, MessageType, get_message_bus_port,
             )
+            from modules.thinking.communication.addressing import orch_channel as _orch_channel
             bus = get_message_bus_port()
             msg = Message(
                 msg_type=MessageType.SYSTEM,
                 sender=self.model_id,
-                recipient=f"orchestrator_{self.session_id[:12]}",
+                recipient=_orch_channel(self.session_id),
                 content={
                     "action": "thinking_complete",
                     "model_id": self.model_id,
@@ -1459,7 +1460,7 @@ class ModelRunner:
             await bus.send(msg)
             logger.info(
                 f"[ModelRunner] thinking_complete 已发送: {self.model_id} "
-                f"→ orchestrator_{self.session_id[:12]}"
+                f"→ {_orch_channel(self.session_id)}"
             )
         except Exception as e:
             logger.warning(
@@ -1570,7 +1571,7 @@ class ModelRunner:
             # 与工具审批共用同一上限：事件丢失 / 用户不答时自动拒绝并释放挂起，
             # 否则 Future 永久 pending + Suspension 引用计数永不归零 → 全局冻结。
             result = await asyncio.wait_for(
-                future, timeout=getattr(ToolSecurityGate, "REVIEW_TIMEOUT", 120),
+                future, timeout=ToolSecurityGate.REVIEW_TIMEOUT,
             )
             approved = bool(result.get("approved", False))
         except asyncio.TimeoutError:

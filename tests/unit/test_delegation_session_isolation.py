@@ -9,6 +9,7 @@
 import pytest
 
 from modules.thinking.communication.addressing import (
+    orch_channel,
     runner_bus_addr,
     runner_manager_channel,
     return_bus_addr,
@@ -51,9 +52,10 @@ class TestAddressIsolation:
         assert runner_manager_channel(a) == f"model_runner_manager_{a}"
 
     def test_orchestrator_addr_keeps_legacy_format(self):
-        """编排器通道保持 orchestrator_{session[:12]}，与订阅端一致。"""
+        """编排器通道保持 orchestrator_{session[:12]}，且收发两端共用同一函数。"""
         assert return_bus_addr("orchestrator", "session_abcdefghijkl") == "orchestrator_session_abcd"
         assert return_bus_addr("orchestrator", "") == "orchestrator"
+        assert return_bus_addr("orchestrator", "session_abcdefghijkl") == orch_channel("session_abcdefghijkl")
 
     def test_return_addr_no_session_fallback(self):
         assert return_bus_addr("supervisor_001", "") == "supervisor_001"

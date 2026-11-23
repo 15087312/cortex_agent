@@ -15,9 +15,14 @@ model_id，跨会话的同名 runner 会互相串台——A 会话的子结果�
 
 from __future__ import annotations
 
-# 与 multi_model_orchestrator.py:693 的 orch_channel 格式保持一致
+# 编排器通道：历史格式 orchestrator_{session[:12]}，收发两端必须共用本函数，
+# 不能在各自模块里再写一份切片（改常量时会造成收发不一致）。
 _ORCHESTRATOR_PREFIX = "orchestrator"
 _ORCH_SESSION_LEN = 12
+
+
+def orch_channel(session_id: str) -> str:
+    return f"{_ORCHESTRATOR_PREFIX}_{(session_id or '')[:_ORCH_SESSION_LEN]}"
 
 
 def runner_manager_channel(session_id: str) -> str:
@@ -59,5 +64,5 @@ def return_bus_addr(recipient_id: str, session_id: str = "") -> str:
     if not session_id:
         return recipient_id
     if recipient_id == _ORCHESTRATOR_PREFIX:
-        return f"{_ORCHESTRATOR_PREFIX}_{session_id[:_ORCH_SESSION_LEN]}"
+        return orch_channel(session_id)
     return f"{recipient_id}@{session_id}"

@@ -895,7 +895,7 @@ class StreamThinkingSystem:
                     scheduler_event_callback, session_id=session_id
                 )
             except Exception as e:
-                logger.debug(f"[消息总线] 设置事件发射器失败 (非致命): {e}")
+                logger.warning(f"[消息总线] 设置事件发射器失败 (非致命): {e}")
 
             # 注入安全门控事件回调 — 按 session 精确路由，交互事件只进本会话队列，
             # 避免多会话并行时后注册覆盖前者导致先启动会话的提问/审批丢失卡死。
@@ -903,7 +903,7 @@ class StreamThinkingSystem:
                 from infra.security_gate import set_security_event_callback
                 set_security_event_callback(scheduler_event_callback, session_id=session_id)
             except Exception as e:
-                logger.debug(f"[安全门控] 设置事件回调失败 (非致命): {e}")
+                logger.warning(f"[安全门控] 设置事件回调失败 (非致命): {e}")
 
             async with self._lock:
                 session_data = self.sessions.get(session_id, {})
@@ -1075,8 +1075,9 @@ class StreamThinkingSystem:
                     try:
                         from modules.thinking import pending_requests as _pending
                         _pending.register_from_stage_event(session_id, formatted)
-                    except Exception as _swallowed_err:
-                        logger.debug(f"[Pending] 登记可应答请求失败 (非致命): {_swallowed_err}")
+                    except Exception as e:
+                        # 卡片登记失败 → 前端无按钮、用户无法作答；必须告警留痕（§133-5）
+                        logger.warning(f"[Pending] 登记可应答请求失败 (非致命): {e}", exc_info=True)
                     # ── 连续同角色广播合并：同一 identity 连续输出时，去掉重复标签 ──
                     _cur_identity = (formatted.get("data") or {}).get("identity_name", "")
                     _cur_tier = (formatted.get("data") or {}).get("dialog_tier", "")
