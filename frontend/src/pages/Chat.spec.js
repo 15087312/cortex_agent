@@ -1152,6 +1152,30 @@ it('收到 session_request 帧 → 重建审批横幅并接管输入区', async 
   expect(w.find('.chat-send-btn').attributes('disabled')).toBeDefined()
 })
 
+it('session_request 提问快照 → 重建提问框并接管输入区', async () => {
+  const w = await mountChat()
+  const chat = useChatStore()
+  expect(chat.hasPendingRequest).toBe(false)
+  w.vm._onRequest({
+    type: 'session_request', session_id: 's1',
+    data: {
+      requests: [{
+        request_id: 'q1', kind: 'question',
+        question: '用哪个框架？', options: ['Vue', 'React'],
+      }],
+    },
+  })
+  await flushPromises()
+  expect(chat.hasPendingRequest).toBe(true)
+  const banner = w.find('.intent-banner')
+  expect(banner.exists()).toBe(true)
+  expect(banner.text()).toContain('用哪个框架？')
+  expect(banner.findAll('.intent-box .btn')).toHaveLength(2)
+  // 输入区被接管：必须先处理提问
+  expect(w.find('.chat-input-field').attributes('placeholder')).toContain('请先在上方处理')
+  expect(w.find('.chat-send-btn').attributes('disabled')).toBeDefined()
+})
+
 it('session_request：其他会话忽略；空快照→横幅失效且输入区恢复', async () => {
   const w = await mountChat()
   const chat = useChatStore()
