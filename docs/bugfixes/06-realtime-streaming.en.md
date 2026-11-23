@@ -350,3 +350,44 @@ A pre-existing race, amplified by "instant window" (previously waiting for /heal
 **Validation:** session.spec adds "list eventually loads once backend ready" test; 86 related + full frontend suite pass; dist rebuilt (21:46).
 
 **Lesson:** same source as §126 — `--qt` fast startup amplifies every "one-shot, give-up-on-failure" frontend init. First loads that depend on the backend must retry until ready; and frontend source changes require rebuilding dist or the Qt WebEngine keeps running the stale bundle.
+
+---
+
+## 131. "Call the ask-user tool" hangs: security-event callback bridge broken after facade split → prompt/approval events silently dropped
+
+**Symptom:** the model decides to call `ask_user_intent` to clarify a vague request, then goes
+silent. Logs show thinking reached "should use ask_user_intent to clarify" and then stalls.
+
+**Root cause (regression from the infra-downward refactor 2da45fa2):** `emit_security_event` and
+`set_security_event_callback` were split into two modules with **two separate state variables**:
+- `infra.security_gate.emit_security_event` prefers `_raw_emitter` (= `tool_security_gate._emit_security_event`),
+  which reads `tool_security_gate._security_event_callback` (never set in production) → silent return;
+- after the emitter path "succeeds", emit `return`s directly and **never reaches the `_event_subscribers` fallback**;
+- meanwhile `api_stream` calls `infra.security_gate.set_security_event_callback`, registering only
+  into `_event_subscribers` (the other variable) → never receives anything.
+
+Net result: ask_user_intent / request_mode_change / high-risk-tool approval events are **all
+silently dropped**; the frontend never shows the prompt card → user can't answer →
+`_wait_for_user_response`'s Future hangs forever + `Suspension.suspend()` freezes global timers →
+"hang". Same family as §100 (frontend-unreachable / event-chain-break stalling interactions), but
+this break is inside the facade's two callback variables.
+
+**Fix:** `infra.security_gate.set_security_event_callback` now also installs the callback into the
+actual emitter's `tool_security_gate._security_event_callback`; `clear_security_event_subscribers`
+clears it symmetrically. The facade-registered callback (api_stream's `scheduler_event_callback`)
+now truly receives events → stage_queue → `pending_requests` registration → frontend
+`session_request` snapshot shows the prompt card.
+
+**Validation:** added `test_real_emitter_path_delivers_interaction_event` pinning the
+"facade register → emit delivered" chain; 340 related cases pass. After restarting the backend and
+sending the vague request "call an expert and let it reply", the SSE stream showed
+`ask_user_intent` ×16, `user_intent_request` ×17, `requests_snapshot` ×4, with the prompt card
+carrying full question/options/request_id; status panel showed `status=tool_loop, tool=ask_user_intent`;
+on disconnect `session disconnected, cancelling 1 pending interaction` cleaned up the Future.
+
+**Lesson:** ① in facade/port refactors, the register function and the emit function must act on
+**the same state** — splitting into two variables is a prime silent-break pattern; always verify
+end-to-end that events actually land; ② when an emitter exists but is a no-op internally, fallback
+can't rely on "emitter raises" — silent returns must be detectable or actively bridged; ③
+interactive tools (waiting for user input) hang both the Future and global timers on a broken
+chain, far worse than plain notifications — prioritize their regression coverage.

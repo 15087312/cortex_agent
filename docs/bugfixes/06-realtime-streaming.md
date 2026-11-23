@@ -418,3 +418,39 @@ WS 与 SSE 的 `finally` 共用；SSE 额外 `task.cancel()`（SSE 没有“重�
 **验证：** session.spec 新增"后端就绪后最终加载出列表"测试；相关 86 用例 + 前端全量通过；dist 已重建（21:46）。
 
 **教训：** 与 §126 同源——`--qt` 快速启动放大所有"首屏一次性、失败即放弃"的前端初始化。依赖后端的首次加载必须有"重试直到就绪"兜底；且改前端源码后必须重建 dist，否则 Qt 内嵌 WebEngine 一直跑旧包。
+
+---
+
+## 131. 调用"询问用户"工具就卡死：安全事件回调在门面拆分后断链，提问/审批事件静默丢失
+
+**现象：** 模型思考到"用 ask_user_intent 澄清用户模糊指令"后就没下文了。用户日志显示
+thinking 走到"应该用 ask_user_intent 澄清"，然后卡住、无响应。
+
+**根因（infra 下沉重构 2da45fa2 引入的回归）：** `emit_security_event` 与
+`set_security_event_callback` 被拆到两个模块后变成**两套独立变量**：
+- `infra.security_gate.emit_security_event` 优先走 `_raw_emitter`（= `tool_security_gate._emit_security_event`），
+  后者读的是 `tool_security_gate._security_event_callback`（生产环境从未被设置）→ 静默 return；
+- emit 走 emitter 路径"成功"后直接 `return`，**不再走 `_event_subscribers` 兜底**；
+- 而 `api_stream` 在 think 启动时调 `infra.security_gate.set_security_event_callback`，
+  只注册到 `_event_subscribers`（另一套变量）→ 永远收不到。
+
+结果：ask_user_intent / request_mode_change / 高危工具审批的提问或审批事件**全部静默丢失**，
+前端不弹卡片 → 用户无法作答 → `_wait_for_user_response` 的 Future 永久 pending +
+`Suspension.suspend()` 全局冻结计时 → 表现为"卡死"。和 §100 一样属于"前端不可达/事件断链
+导致交互挂死"家族，但这次断在门面内部两套 callback 变量。
+
+**修复：** `infra.security_gate.set_security_event_callback` 注册时**同时把 callback 装到
+真正执行 emit 的 `tool_security_gate._security_event_callback`**；`clear_security_event_subscribers`
+对称清理。这样通过门面注册的回调（api_stream 的 `scheduler_event_callback`）能真正收到事件，
+进入 stage_queue → `pending_requests` 登记 → 前端 `session_request` 快照弹出提问卡片。
+
+**验证：** 新增 `test_real_emitter_path_delivers_interaction_event` 钉住"门面注册 → emit 送达"
+链路；相关 340 用例通过。重启后端真发模糊指令"调用专家让它给他回个话"，SSE 流确认收到
+`ask_user_intent` ×16、`user_intent_request` ×17、`requests_snapshot` ×4，提问卡片含完整
+question/options/request_id；状态面板显示 `status=tool_loop, tool=ask_user_intent`；断开连接时
+`会话断开，取消 1 个待交互` 正确清理 Future，无泄漏。
+
+**教训：** ① 门面/端口化重构时，"注册函数"和"发射函数"必须作用在**同一份状态**——拆成两套
+变量是静默断链的高发模式，改完必须端到端验证事件真的送达；② emitter 存在但内部空操作时，
+`fallback` 不能靠"emitter 抛异常"触发——空 return 也要能被检测到或主动桥接；③ 交互类工具
+（等待用户回答）断链后会同时挂起 Future 和全局计时器，破坏力远大于普通通知，必须重点回归。
