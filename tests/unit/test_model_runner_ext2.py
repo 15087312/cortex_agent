@@ -1067,7 +1067,7 @@ async def test_generate_with_tools_supervisor_forced_end(monkeypatch):
     r.MAX_CHAT_TOOL_TURNS = 1
     client = _chat_client(_resp(content="", calls=None))
     out = await r._generate_with_tools("system", "user", client)
-    assert "已处理" in out
+    assert "[任务未执行]" in out
     r._thinker.record_control_decision.assert_called_once()
 
 
@@ -1083,7 +1083,7 @@ async def test_generate_with_tools_supervisor_no_tool_rejection_cap(monkeypatch)
         _resp(content=None, calls=None),
     )
     out = await r._generate_with_tools("system", "user", client)
-    assert "已处理" in out
+    assert "[任务未执行]" in out
     # 重试 2 次 + 最终强制结束 1 次 = 3 次模型调用
     assert client.chat.await_count == 3
     r._thinker.record_control_decision.assert_called_once()
@@ -1096,7 +1096,7 @@ async def test_generate_with_tools_supervisor_no_tool_rejection_default_cap(monk
     assert isinstance(n, int) and n >= 1
     client = _chat_client(*([_resp(content=None, calls=None)] * (n + 1)))
     out = await r._generate_with_tools("system", "user", client)
-    assert "已处理" in out
+    assert "[任务未执行]" in out
     assert client.chat.await_count == n + 1
 
 
