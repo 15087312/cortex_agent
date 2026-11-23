@@ -171,6 +171,39 @@ def test_clear_subscribers():
     assert gate.get_event_subscribers() == []
 
 
+def test_real_emitter_path_delivers_interaction_event(monkeypatch):
+    """回归：安全系统已加载时 emit 走 tsg emitter，注册必须桥接到底层，
+    否则 ask_user_intent / 审批的提问事件静默丢失 → 前端不弹卡片 → Future 卡死。"""
+    import modules.security_system.tool_security_gate as tsg
+
+    # 模拟真实运行环境：门面 emitter = tsg 的原始发射器
+    monkeypatch.setattr(gate, "_raw_emitter", tsg._emit_security_event)
+    monkeypatch.setattr(tsg, "_security_event_callback", None)
+
+    seen = []
+    gate.set_security_event_callback(seen.append)
+    assert tsg._security_event_callback is not None, "注册必须桥接到真正执行 emit 的 tsg"
+
+    gate.emit_security_event(
+        event_type="user_intent_request",
+        tool_name="user_intent_request",
+        caller_model_id="large_primary",
+        success=True,
+        detail="问题?",
+        request_id="req_intent_1",
+        extra_fields={"question": "选哪个?", "options": ["A", "B"]},
+    )
+    assert len(seen) == 1, "交互事件必须送达前端回调"
+    e = seen[0]
+    assert e["event_type"] == "security"
+    assert e["action"] == "user_intent_request"
+    assert e["payload"]["request_id"] == "req_intent_1"
+    assert e["payload"]["question"] == "选哪个?"
+
+    gate.clear_security_event_subscribers()
+    monkeypatch.setattr(tsg, "_security_event_callback", None)
+
+
 # ── 权限 / 输入校验 ──
 
 def test_permissions_bootstrap_identity_module_when_port_absent():

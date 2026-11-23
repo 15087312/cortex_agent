@@ -227,15 +227,41 @@ def emit_security_event(
 
 
 def set_security_event_callback(callback: Callable[[Dict[str, Any]], None]) -> None:
-    """注册安全事件订阅者（思考侧调用）。"""
+    """注册安全事件订阅者（思考侧调用）。
+
+    关键（跨会话交互 bug 修复）：本门面的 ``emit_security_event`` 优先走
+    ``_raw_emitter``（= tool_security_gate._emit_security_event），而后者使用的是
+    自己模块里的 ``_security_event_callback``，与门面的 ``_event_subscribers``
+    是两套变量。infra 下沉重构后，思考侧只调本函数注册到 subscribers，导致
+    emit 走 emitter 路径时收不到任何回调 —— ask_user_intent / request_mode_change /
+    高危工具审批的提问或审批事件静默丢失，前端不弹卡片，等待中的 Future 永久
+    pending + Suspension 全局冻结 → 表现为"调用询问用户的工具就卡死"。
+
+    因此这里必须把 callback 同时装到真正执行 emit 的 tool_security_gate 上。
+    """
     with _LOCK:
         if callback not in _event_subscribers:
             _event_subscribers.append(callback)
+    try:
+        from modules.security_system.tool_security_gate import (
+            set_security_event_callback as _tsg_set,
+        )
+        _tsg_set(callback)
+    except Exception:
+        # 安全系统未加载时忽略（门面订阅者仍保留，emit 的 subscribers 兜底仍可用）
+        pass
 
 
 def clear_security_event_subscribers() -> None:
     with _LOCK:
         _event_subscribers.clear()
+    try:
+        from modules.security_system.tool_security_gate import (
+            set_security_event_callback as _tsg_set,
+        )
+        _tsg_set(None)
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------
