@@ -180,18 +180,21 @@ def test_narrowing_not_shared_across_sessions():
     from modules.security_system.tool_permission_controller import set_ai_narrowed_tools
 
     m = "m_narrow_shared"
-    clear_ai_narrowed_tools(m, "sess_A", "task_A")
-    clear_ai_narrowed_tools(m, "sess_B", "task_B")
+    # §130 制作经验：故意让两个会话前 8 位相同——截断做 key 会碰撞并 fail-open
+    sa, sb = "ses_sameprefix_A", "ses_sameprefix_B"
+    assert sa[:8] == sb[:8]
+    clear_ai_narrowed_tools(m, sa, "task_A")
+    clear_ai_narrowed_tools(m, sb, "task_B")
     try:
-        set_ai_narrowed_tools(m, {"calc"}, "sess_A", "task_A")
-        set_ai_narrowed_tools(m, {"read"}, "sess_B", "task_B")
-        # 执行门控没有 task_id，按会话维度读取（不能是模型级单值）
-        assert get_ai_narrowed_tools(m, "sess_A") == {"calc"}
-        assert get_ai_narrowed_tools(m, "sess_B") == {"read"}
+        set_ai_narrowed_tools(m, {"calc"}, sa, "task_A")
+        set_ai_narrowed_tools(m, {"read"}, sb, "task_B")
+        # 执行门控没有 task_id，按会话维度读取（不能是模型级单值，也不能截断前缀）
+        assert get_ai_narrowed_tools(m, sa) == {"calc"}
+        assert get_ai_narrowed_tools(m, sb) == {"read"}
 
-        clear_ai_narrowed_tools(m, "sess_A", "task_A")
-        assert get_ai_narrowed_tools(m, "sess_A") is None
-        assert get_ai_narrowed_tools(m, "sess_B") == {"read"}, "A 结束不得清掉 B 的自限"
+        clear_ai_narrowed_tools(m, sa, "task_A")
+        assert get_ai_narrowed_tools(m, sa) is None
+        assert get_ai_narrowed_tools(m, sb) == {"read"}, "A 结束不得清掉 B 的自限"
     finally:
-        clear_ai_narrowed_tools(m, "sess_A", "task_A")
-        clear_ai_narrowed_tools(m, "sess_B", "task_B")
+        clear_ai_narrowed_tools(m, sa, "task_A")
+        clear_ai_narrowed_tools(m, sb, "task_B")

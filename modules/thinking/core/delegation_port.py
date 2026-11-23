@@ -94,6 +94,7 @@ class ProbeDelegationAdapter:
     async def delegate(self, request: DelegationRequest) -> DelegationResult:
         try:
             from modules.thinking.communication.message_bus import Message, MessageType, get_message_bus
+            from modules.thinking.communication.addressing import runner_manager_channel
             from modules.thinking.probes.probe_permission import get_probe_permission_manager
             from modules.thinking.identity import get_identities
             import uuid
@@ -150,7 +151,7 @@ class ProbeDelegationAdapter:
             msg = Message(
                 msg_type=MessageType.SYSTEM,
                 sender=request.caller_model_id or "delegation_adapter",
-                recipient=f"model_runner_manager_{request.session_id[:8]}",
+                recipient=runner_manager_channel(request.session_id),
                 content={
                     "action": "probe_started",
                     "probe_id": probe_id,

@@ -45,12 +45,14 @@ _EXPERT_HIGH_RISK_ALLOWED: Dict[str, frozenset] = {
 
 
 def _narrow_scope_key(model_id: str, session_id: str = "", task_id: str = "") -> str:
-    return f"{model_id}::{(session_id or '')[:8]}::{task_id or ''}"
+    # §130 制作经验：隔离键必须用完整 session_id。真实会话名前缀高度相似
+    # （deltest_1795...），截断到 8 位仍会碰撞 → 跨会话自限互相覆盖（fail-open）。
+    return f"{model_id}::{session_id or ''}::{task_id or ''}"
 
 
 def _session_scope_key(model_id: str, session_id: str) -> str:
     """执行门控用的会话级 key（门控拿不到 task_id，故按会话维度存一份）。"""
-    return f"{model_id}::{(session_id or '')[:8]}::"
+    return f"{model_id}::{session_id or ''}::"
 
 
 def set_ai_narrowed_tools(model_id: str, tools: set | None,

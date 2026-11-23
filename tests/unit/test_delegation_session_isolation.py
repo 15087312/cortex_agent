@@ -10,6 +10,7 @@ import pytest
 
 from modules.thinking.communication.addressing import (
     runner_bus_addr,
+    runner_manager_channel,
     return_bus_addr,
 )
 
@@ -41,6 +42,13 @@ class TestAddressIsolation:
             return_bus_addr("large_primary_001", parent_session)
             == runner_bus_addr("large_primary_001", parent_session)
         )
+
+    def test_runner_manager_channel_not_truncated(self):
+        """回归：manager 监听通道曾按 session[:8] 命名，同前缀会话的 probe 会串台。"""
+        a, b = "ses_dual_a_429614", "ses_dual_b_429614"
+        assert a[:8] == b[:8]
+        assert runner_manager_channel(a) != runner_manager_channel(b)
+        assert runner_manager_channel(a) == f"model_runner_manager_{a}"
 
     def test_orchestrator_addr_keeps_legacy_format(self):
         """编排器通道保持 orchestrator_{session[:12]}，与订阅端一致。"""

@@ -4514,7 +4514,8 @@ class ModelRunnerManager:
         self.blackboard = blackboard
         self.turn_context = turn_context
         self.session_id = session_id or str(uuid.uuid4())
-        self._channel = f"model_runner_manager_{self.session_id[:8]}"
+        from modules.thinking.communication.addressing import runner_manager_channel
+        self._channel = runner_manager_channel(self.session_id)
         self._runners: Dict[str, ModelRunner] = {}  # model_id → ModelRunner
         self._count_by_tier: Dict[str, int] = {"large": 0, "supervisor": 0, "expert": 0}
         self._lock = threading.RLock()  # 保护 _runners / _count_by_tier / _probe_map

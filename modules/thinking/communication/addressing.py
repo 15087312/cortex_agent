@@ -10,7 +10,7 @@ model_id，跨会话的同名 runner 会互相串台——A 会话的子结果�
 - return_bus_addr: 回传给目标（父 runner 或 orchestrator）时的 recipient
 
 编排器通道格式（orchestrator_{session[:12]}）与历史实现保持一致，避免破坏现有
-编排器订阅逻辑；普通 runner 用 model_id@session[:8] 做隔离。
+编排器订阅逻辑；普通 runner 用 model_id@{完整 session_id} 做隔离（见 runner_bus_addr）。
 """
 
 from __future__ import annotations
@@ -18,6 +18,16 @@ from __future__ import annotations
 # 与 multi_model_orchestrator.py:693 的 orch_channel 格式保持一致
 _ORCHESTRATOR_PREFIX = "orchestrator"
 _ORCH_SESSION_LEN = 12
+
+
+def runner_manager_channel(session_id: str) -> str:
+    """ModelRunnerManager 在消息总线上的监听通道（收发两端必须共用）。
+
+    §130 制作经验：不能用 session_id 的前缀做隔离键。真实会话名
+    ``ses_dual_a_...`` / ``ses_dual_b_...`` 前 8 位相同，截断后会让不同会话的
+    probe/委托消息串台。通道名只存在于进程内存，无持久化兼容负担。
+    """
+    return f"model_runner_manager_{session_id or ''}"
 
 
 def runner_bus_addr(model_id: str, session_id: str = "") -> str:

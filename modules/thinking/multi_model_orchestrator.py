@@ -656,11 +656,12 @@ class MultiModelOrchestrator:
             try:
                 if runner_manager and blackboard:
                     from modules.thinking.communication.message_bus import Message, MessageType, get_message_bus
+                    from modules.thinking.communication.addressing import runner_manager_channel
                     bus = get_message_bus()
                     probe_start_msg = Message(
                         msg_type=MessageType.SYSTEM,
                         sender="orchestrator",
-                        recipient=f"model_runner_manager_{str(session_id)[:8]}",
+                        recipient=runner_manager_channel(str(session_id)),
                         content=self._build_probe_started_content(user_input, session_id or "", skill_id),
                     )
                     await bus.send(probe_start_msg)
