@@ -2,7 +2,7 @@
 
 [← Back to index](./README.en.md) | [简体中文](./09-process-docs.md)
 
-> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 2 sections: §15、§38.
+> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). Process/methodology sections: §15, §38, §116, §125, §130.
 
 ---
 ## 15. Supplementary historical lessons (previously unrecorded)
@@ -139,3 +139,104 @@ minutes; draining the root cause + a short restart threshold is the right combin
 **Validation:** 223 related tests pass; both paths retained (--qt parallel / non --qt health wait).
 
 **Instrumentation kept:** `utils/startup_timer.py` mark/report remain in cortex CLI, backend lifespan, and Qt process, printing a phase timing table to stderr on startup for future regression measurement.
+
+---
+
+## 130. Development & debugging lessons from the delegation "no response" bug
+
+> Companion to §129 (root cause & fix). This section distills the **reusable methodology**
+> from this investigation + fix, for similar async / multi-session / event-driven systems.
+> Two parts: "Debugging lessons" (how to locate) and "Development lessons" (how to design).
+
+### I. Debugging lessons (how we found it)
+
+**1. Reproduce first — use the real chain, not test doubles.**
+This bug survived fully-green unit tests. It was only pinned by **sending a real delegation
+request over SSE** and walking the full-chain logs frame by frame. Lesson: for event-driven /
+concurrent / timing bugs, mocked MessageBuses and fake runners will never surface it — you must
+run one real end-to-end chain and watch what actually happens at each hop.
+
+**2. Timeline alignment + success/failure comparison is the microscope for async bugs.**
+The decisive evidence came from lining up the failing case (supervisor delegates then idles)
+against a historical success case (another supervisor delegation) by timestamp:
+- Success: `[thinking result returned]` → `[delegation response processed] ... → completed` → parent restarts a new round
+- Failure: `[thinking result returned]` → (the above log missing) → parent goes silent → 300s timeout
+
+"The log present in success but absent in failure" localized the fault to the gap between
+"child result returned" and "parent received it". Lesson: for async chains, first find a
+historical passing log as a baseline, then diff the failing case's event sequence.
+
+**3. Locate silent failures by "logs that are missing", not just "errors that are logged".**
+The nastiest bugs don't throw — `_process_delegation_response` did a bare `return` on a
+delegation_id mismatch with **zero logging**. The first fix was adding a `logger.warning` to make
+the silent failure visible. Lesson: **"an expected log that never appeared" is the strongest clue**;
+enumerate "what logs should a normal flow print", then see which one is missing — more directive
+than a screen full of ERRORs.
+
+**4. Suspect "who consumed/overwrote the state" — destructive consumption is a hidden multi-instance killer.**
+The root cause was `bus.receive()` destructively popping the queue while 3 same-named runner
+instances subscribed to the same key; an old instance consumed this session's result while
+building its prompt. Lesson: when "a message was clearly sent but nobody got it", ask three things:
+① is the queue key unique (can sessions/instances collide)? ② is consumption destructive (pop)?
+③ are there multiple consumers racing for one key?
+
+**5. Version comparison: ask "why did the old version work?"**
+The user's hint "go see why 0.1.0 worked" was invaluable. Comparing showed the dispatch/wait
+logic was nearly byte-identical; the difference was **more complete fault tolerance** in the old
+version (timeout wrote result_summary, orchestrator accepted unconditionally). Lesson: regression
+root causes are often not "what was added" but "what tolerance was silently deleted in a refactor".
+`git tag` + `git show <tag>:<file>` is the fastest archaeology tool.
+
+**6. Separate "surface symptom" from "root cause" — don't stop at the first explanation.**
+Layer 1 was "the model calls tools but doesn't summarize" (surface), layer 2 "frontend disconnect
+skips LLM" (middle), root cause "message bus routes by bare model_id → cross-session crosstalk"
+(bottom). Lesson: one bug usually has 3–4 causal layers; "explains the symptom" isn't enough —
+chase it to the layer where fixing it makes the symptom vanish entirely.
+
+### II. Development lessons (how to design & implement)
+
+**1. Routing keys must carry an isolation dimension — and must not use similar-prefix truncation.**
+Adding session isolation to the bus first used `session_id[:8]` — but names like `deltest_1795...`
+all truncate to `deltest_`, still colliding. **The full session_id must be the isolation key.**
+Lesson: for any "take a prefix/truncate as a key" design, ask: can different entities' truncations
+collide? Do the names share a common prefix?
+
+**2. Change both ends of the route in pairs; audit every send point.**
+The address change touched 3 receive points (subscribe/unsubscribe/receive) plus every return-recipient
+send point. Missing any one (user interjection `api_stream`, handoff pipeline `workflow_orchestration`,
+timeout/failure notifications) creates a new "sent to bare name, unroutable after isolation" break.
+Lesson: when changing a routing protocol, `grep "recipient="` across the repo, inventory "receive
+end" and "send end" as two columns, align them item by item — don't just fix the one that throws.
+
+**3. Backend tasks must not gate execution on frontend connection state.**
+The old logic skipped LLM generation when the frontend disconnected, swallowing the delegation
+summary round. Lesson: long-running backend results should be generated, returned, and persisted
+regardless; the frontend is only the presentation layer — on reconnect it replays by seq.
+Mixing "is the frontend connected" into "should the backend work" is coupling.
+
+**4. Every async layer needs a worst-case fallback output.**
+0.1.0 had a result_summary timeout fallback that was lost in refactoring, so a hang meant endless
+idling. This fix restored `record_control_decision` on workflow timeout/error and added a 120s
+grace period to the orchestrator. Lesson: assume "downstream may never reply" by default — every
+layer needs a deterministic post-timeout output; returning "timeout/partial result" beats returning
+nothing and letting callers wait forever.
+
+**5. Silent failures need "fallback match + explicit warning", not a silent drop.**
+On delegation_id mismatch: if there is exactly one pending, fall back to it and WARN; if multiple,
+don't guess, drop with a warning. Lesson: fault tolerance should be "bounded-intelligent" — recover
+when unambiguous, fail explicitly otherwise, but **always leave a trace**.
+
+**6. With test doubles, use `getattr` fallbacks — don't let construction style bind the implementation.**
+Runners are built both via `__init__` and via `__new__` in tests; the new `_bus_addr` attribute
+doesn't exist in the latter. A `_get_bus_addr()` helper with `getattr` fallback computes it on
+demand for both. Lesson: when adding instance attributes that tests may construct bypassing
+`__init__`, defend the read site with `getattr(..., default)`.
+
+### III. Validation loop
+
+Methodology is only as good as its data: before the fix, the same request idled 300s+ and only
+produced a fallback message; after restarting the backend and sending a real delegation,
+**a full loop completed in 24s** (expert result → pending marked completed → parent wakes and
+re-thinks → summary `assistant_message` → `done`). 628 related tests passed.
+**"Always run one real end-to-end chain after changing"** is the key closing discipline here —
+fully-green unit tests had hidden this bug for a long time.
