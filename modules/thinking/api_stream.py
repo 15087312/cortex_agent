@@ -749,21 +749,35 @@ class StreamThinkingSystem:
             )
             mgr = get_runner_manager(session_id)
             runners = mgr.get_active_runners()
+            large_runner = None
             large_id = ""
             for mid, r in runners.items():
                 if getattr(r, "tier", "") == "large" and getattr(r, "_running", False):
+                    large_runner = r
                     large_id = mid
                     break
-            if not large_id:
+            if not large_runner:
                 return False
+            # 用 runner 的 session 隔离地址投递（与 ModelRunner 的收发地址一致），
+            # 否则插话发到裸 model_id，隔离后的 runner 收不到。
+            # 只接受非空字符串返回值（测试桩/MagicMock 可能返回非字符串，回退裸 id）。
+            recipient = large_id
+            _get_addr = getattr(large_runner, "_get_bus_addr", None)
+            if callable(_get_addr):
+                try:
+                    _addr = _get_addr()
+                    if isinstance(_addr, str) and _addr:
+                        recipient = _addr
+                except Exception:
+                    pass
             msg = Message(
                 msg_type=MessageType.SYSTEM,
                 sender="user",
-                recipient=large_id,
+                recipient=recipient,
                 content={"action": "user_input", "content": user_input},
             )
             await get_message_bus().send(msg)
-            logger.info(f"[api_stream] 用户插话已注入大模型 runner {large_id}: {user_input[:40]}")
+            logger.info(f"[api_stream] 用户插话已注入大模型 runner {large_id} (addr={recipient}): {user_input[:40]}")
             return True
         except Exception as e:
             logger.debug(f"[api_stream] 用户插话注入失败: {e}")

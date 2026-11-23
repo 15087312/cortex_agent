@@ -737,6 +737,11 @@ class MultiModelOrchestrator:
             completed = False
             # 24 小时硬上限（用户要求改回）
             MAX_WALL_TIME = 86400
+            # 有 pending 委托时，黑板 final_response 可能是占位信号。但也不能无限等待：
+            # 若子结果丢失（消息串台/ID 失配），父级会一直挂 pending，编排器就永久卡死。
+            # 给一个宽限期，超时后即使仍有 pending 也采纳黑板结果并告警。
+            PENDING_PLACEHOLDER_GRACE = 120.0
+            pending_placeholder_since: Optional[float] = None
 
             try:
                 await bus.subscribe(orch_channel, _on_orchestrator_msg)
@@ -764,21 +769,36 @@ class MultiModelOrchestrator:
 
                     elapsed = time.time() - t_wait_start
                     if blackboard and blackboard.final_response:
-                        # 关键：有 pending 委托时，黑板上的 final_response 很可能是
-                        # DELEGATE_ONLY 后回退写入的占位思考（非真实结果）。此时若判定完成，
-                        # finally 会 shutdown 整个 manager，把还在干活的专家 runner 腰斩。
-                        # 必须先确认没有 pending 委托，才认这个完成信号。
+                        # 有 pending 委托时，黑板 final_response 可能是 DELEGATE_ONLY 后
+                        # 回退写入的占位思考（非真实结果）。先按占位信号继续等待子任务，
+                        # 避免 finally 把还在干活的专家腰斩；但超过宽限期仍未等到则采纳，
+                        # 防止子结果丢失时永久卡死（子任务失败也会在父级被标记 failed）。
                         if _has_pending_delegations():
-                            logger.info(
-                                f"[编排器] 黑板有 final_response 但仍有 pending 委托，"
-                                f"视为占位信号，继续等待子任务 (+{elapsed:.0f}s)"
-                            )
+                            if pending_placeholder_since is None:
+                                pending_placeholder_since = time.time()
+                            _grace_elapsed = time.time() - pending_placeholder_since
+                            if _grace_elapsed < PENDING_PLACEHOLDER_GRACE:
+                                logger.info(
+                                    f"[编排器] 黑板有 final_response 但仍有 pending 委托，"
+                                    f"视为占位信号，继续等待子任务 "
+                                    f"(+{elapsed:.0f}s, 宽限 {_grace_elapsed:.0f}/{PENDING_PLACEHOLDER_GRACE:.0f}s)"
+                                )
+                            else:
+                                final_response = blackboard.final_response
+                                completed = True
+                                logger.warning(
+                                    f"[编排器] 等待 pending 委托超过宽限期 "
+                                    f"({_grace_elapsed:.0f}s)，采纳黑板 final_response 完成本轮 "
+                                    f"(+{elapsed:.0f}s)；若非预期请检查委托回传链路"
+                                )
+                                break
                         else:
                             final_response = blackboard.final_response
                             completed = True
                             logger.info(f"[编排器] 从黑板获取到 final_response (+{elapsed:.0f}s)")
                             break
                     elif _has_pending_delegations():
+                        pending_placeholder_since = None  # 无 final_response，重置宽限计时
                         logger.info(f"[编排器] 大模型等待委托中，延长等待 (+{elapsed:.0f}s)")
                     # else:
                     #     consecutive_idle += 1

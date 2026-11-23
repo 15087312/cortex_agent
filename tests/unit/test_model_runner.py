@@ -6,7 +6,7 @@ _visible_tool_whitelist 委托、_push_reasoning 推送。
 import asyncio
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, AsyncMock
 
 from infra.mcp.types import ToolCallRequest, ToolCallResult
 from infra.model.base_model import ChatMessage, ChatResponse, ToolCall
@@ -193,12 +193,19 @@ def test_missing_required_args_intercepted(monkeypatch):
 
 
 def test_generate_frontend_disconnected(monkeypatch):
-    """前端不可达 → 跳过 LLM 调用"""
+    """前端不可达 → 不再阻断后台生成（委托汇总必须继续产出结果）"""
     import modules.thinking.frontend_channel as fc_mod
     monkeypatch.setattr(fc_mod, "confirm_frontend_connection", lambda sid: False)
-    runner, _ = _make_runner(client=MagicMock())
+    client = MagicMock()
+    client.max_tokens = 100
+    client.generate = AsyncMock(return_value="后台生成结果")
+    runner, _ = _make_runner(client=client)
+    monkeypatch.setattr(runner, "_supports_native_tool_chat", lambda c: False)
     result = _run(runner._generate("prompt"))
-    assert "前端连接已断开" in result
+    # 前端断开只告警不跳过：必须真的调用了模型，且不返回旧的断开兜底文案
+    client.generate.assert_awaited()
+    assert result == "后台生成结果"
+    assert "前端连接已断开" not in result
 
 
 def test_generate_native_tools_path(monkeypatch):

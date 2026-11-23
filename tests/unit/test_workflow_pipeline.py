@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from modules.thinking.communication.interface import Message, MessageType
+from modules.thinking.communication.addressing import return_bus_addr
 from modules.thinking.communication.message_bus import ModelMessageBus
 from modules.thinking.core.delegation_port import DelegationResult
 from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager
@@ -74,7 +75,10 @@ async def test_large_delegates_supervisor_handoff_pipeline(tmp_path):
     cp_mgr = WorkflowCheckpointManager(base_dir=tmp_path / "cp")
 
     parent_wakeups = []
-    await bus.subscribe("large_primary", lambda _: parent_wakeups.append(1))
+    await bus.subscribe(
+        return_bus_addr("large_primary", "sess_pipe_001"),
+        lambda _: parent_wakeups.append(1),
+    )
 
     adapter = _ScriptedDelegationAdapter(
         bus,
@@ -121,7 +125,7 @@ async def test_large_delegates_supervisor_handoff_pipeline(tmp_path):
     assert "根据调研结果完成修改" in req1.task
     # 3. 总指挥仅被唤醒一次，并收到包含两步产出的最终报告
     assert len(parent_wakeups) == 1
-    parent_msgs = await bus.receive("large_primary", limit=10)
+    parent_msgs = await bus.receive(return_bus_addr("large_primary", "sess_pipe_001"), limit=10)
     assert len(parent_msgs) == 1
     msg_body = parent_msgs[0].content
     assert msg_body["action"] == "thinking_result"
@@ -175,7 +179,7 @@ async def test_supervisor_delegates_three_experts_handoff_pipeline(tmp_path):
     assert "已实现新功能模块 foo.py" in req2.task  # 更早步骤摘要
     assert "审查通过，无高危缺陷" in req2.task     # 上一步完整产出
 
-    sv_msgs = await bus.receive("supervisor_code_001", limit=10)
+    sv_msgs = await bus.receive(return_bus_addr("supervisor_code_001", "sess_pipe_002"), limit=10)
     assert len(sv_msgs) == 1
     assert "12 项单测全部通过" in sv_msgs[0].content["result"]
 
@@ -218,7 +222,7 @@ async def test_pipeline_abort_on_error_stops_remaining_steps(tmp_path):
     assert len(adapter.dispatched) == 1
     assert "接力工作流中途终止" in report
     assert "网络连接失败" in report
-    msgs = await bus.receive("large_primary", limit=10)
+    msgs = await bus.receive(return_bus_addr("large_primary", "sess_pipe_err"), limit=10)
     assert len(msgs) == 1
     assert msgs[0].content["pipeline_completed"] is False
 

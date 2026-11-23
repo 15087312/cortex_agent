@@ -724,12 +724,16 @@ class DelegationPipelineRunner:
         # 一次性唤醒最初发起接力的上级模型（总指挥或主管）
         try:
             from modules.thinking.communication.interface import Message, MessageType
+            from modules.thinking.communication.addressing import return_bus_addr
 
             await bus.send(
                 Message(
                     msg_type=MessageType.SYSTEM,
                     sender=last_model,
-                    recipient=self.caller_model_id,
+                    recipient=return_bus_addr(
+                        self.caller_model_id,
+                        self.return_to_session_id or self.session_id,
+                    ),
                     content={
                         "action": "thinking_result",
                         "delegation_id": self.pipeline_id,

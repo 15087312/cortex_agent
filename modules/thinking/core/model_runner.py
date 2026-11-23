@@ -86,6 +86,12 @@ class ModelRunner:
         self.session_id = session_id or str(uuid.uuid4())
         self.manager = manager
 
+        # 消息总线收发地址（session 隔离）：同名 model_id 在跨会话时会重复，
+        # 用裸 model_id 作队列 key 会让不同会话的同名 runner 串台——子结果被
+        # 别的会话的父级抢先消费，本会话永远等不到。统一走 addressing 工具。
+        from modules.thinking.communication.addressing import runner_bus_addr
+        self._bus_addr = runner_bus_addr(self.model_id, self.session_id)
+
         # 思考超时可配置：settings.MODEL_THINK_TIMEOUT 或上级委托时覆盖（不再硬编码）
         try:
             from config.settings import settings as _s
@@ -409,7 +415,11 @@ class ModelRunner:
 
             # 唤醒委托方：发送 thinking_result，让 _wait_for_wakeup_event 收到
             try:
-                wakeup_recipient = self._return_to_model_id or "large_primary"
+                from modules.thinking.communication.addressing import return_bus_addr
+                wakeup_recipient = return_bus_addr(
+                    self._return_to_model_id or "large_primary",
+                    self._return_to_session_id or self.session_id,
+                )
                 if wakeup_recipient:
                     wakeup_msg = Message(
                         msg_type=MessageType.SYSTEM,
@@ -508,7 +518,7 @@ class ModelRunner:
         try:
             from modules.thinking.communication.interface import get_message_bus_port
             _bus = get_message_bus_port()
-            await _bus.subscribe(self.model_id, self._on_wakeup_message)
+            await _bus.subscribe(self._get_bus_addr(), self._on_wakeup_message)
         except Exception as e:
             logger.debug(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
 
@@ -642,7 +652,7 @@ class ModelRunner:
         try:
             from modules.thinking.communication.interface import get_message_bus_port
             _bus = get_message_bus_port()
-            await _bus.unsubscribe(self.model_id, self._on_wakeup_message)
+            await _bus.unsubscribe(self._get_bus_addr(), self._on_wakeup_message)
         except Exception as e:
             logger.debug(f"[ModelRunner] {self.model_id} MessageBus 取消订阅失败 (非致命): {e}")
         self._wakeup_event = None
@@ -937,6 +947,18 @@ class ModelRunner:
         """MessageBus 订阅回调 — 收到消息时立即唤醒等待循环"""
         if self._wakeup_event:
             self._wakeup_event.set()
+
+    def _get_bus_addr(self) -> str:
+        """返回本 runner 在 MessageBus 上的收发地址（session 隔离）。
+
+        正常构造时 __init__ 已设置 _bus_addr；测试或用 __new__ 构造的实例可能
+        没有该属性，这里兜底即时计算，确保收发两端始终用同一隔离地址。
+        """
+        addr = getattr(self, "_bus_addr", "")
+        if addr:
+            return addr
+        from modules.thinking.communication.addressing import runner_bus_addr
+        return runner_bus_addr(self.model_id, getattr(self, "session_id", ""))
 
     def _are_all_delegations_done(self) -> bool:
         """检查是否所有 pending 委托都已完成（供批量唤醒判断）"""
@@ -1333,12 +1355,16 @@ class ModelRunner:
             from modules.thinking.communication.interface import (
                 Message, MessageType, get_message_bus_port,
             )
+            from modules.thinking.communication.addressing import return_bus_addr
             bus = get_message_bus_port()
             progress = await self._collect_expert_progress()
             await bus.send(Message(
                 msg_type=MessageType.SYSTEM,
                 sender=self.model_id,
-                recipient=self._return_to_model_id,
+                recipient=return_bus_addr(
+                    self._return_to_model_id,
+                    self._return_to_session_id or self.session_id,
+                ),
                 content={
                     "action": "thinking_result",
                     "result": (
@@ -1372,11 +1398,15 @@ class ModelRunner:
             from modules.thinking.communication.interface import (
                 Message, MessageType, get_message_bus_port,
             )
+            from modules.thinking.communication.addressing import return_bus_addr
             bus = get_message_bus_port()
             await bus.send(Message(
                 msg_type=MessageType.SYSTEM,
                 sender=self.model_id,
-                recipient=self._return_to_model_id,
+                recipient=return_bus_addr(
+                    self._return_to_model_id,
+                    self._return_to_session_id or self.session_id,
+                ),
                 content={
                     "action": "thinking_result",
                     "result": f"【下级执行失败】{self.model_id} 运行异常：{error}",
@@ -2015,15 +2045,18 @@ class ModelRunner:
         超时保护：超过 self.THINK_TIMEOUT 秒（含重试）则抛出 TimeoutError，
         由外层 think_loop 捕获并终止思考循环，防止模型调用永久挂起。
         """
-        # 握手：LLM 调用前确认前端可达（统一出口），前端断开则跳过本轮生成
+        # 前端可达性检测（仅告警，不再阻断生成）：
+        # 委托链路可能等待数分钟，期间前端 WS/SSE 极易超时断开。旧逻辑在前端断开时
+        # 直接 return，导致唤醒后的汇总轮被跳过、委托结果永远产不出来（表现为"没反应"）。
+        # 后端任务不应因前端连接状态而放弃：继续生成，结果照常回传父级并落库，
+        # 前端重连后按 seq 回放即可拿到。
         try:
             from modules.thinking.frontend_channel import confirm_frontend_connection
             if not confirm_frontend_connection(self.session_id):
                 logger.warning(
-                    f"[ModelRunner] {self.model_id} 前端不可达，跳过本轮 LLM 调用 "
+                    f"[ModelRunner] {self.model_id} 前端不可达，但后台继续生成 "
                     f"(session={self.session_id[:8]})"
                 )
-                return f"[系统] 前端连接已断开，本轮思考已跳过。"
         except Exception as e:
             logger.debug(f"[ModelRunner] 握手失败 (非致命): {e}")
 
@@ -3480,7 +3513,16 @@ class ModelRunner:
                             "强制结束思考循环"
                         )
                         # 直接写入黑板作为最终回复
-                        response_text = content or f"[{self.identity.role}] 已处理：{self._task_description}"
+                        if content and content.strip():
+                            response_text = content
+                        else:
+                            logger.error(
+                                f"[ModelRunner] {self.model_id} 空响应：0字正文 0工具调用"
+                            )
+                            response_text = (
+                                f"[任务未执行] 模型返回空响应（0 字正文、0 工具调用）。"
+                                f"任务：{self._task_description[:150]} 建议：重试一次或更换模型。"
+                            )
                         if self._thinker:
                             self._thinker.record_control_decision({"continue": False, "result_summary": response_text})
                         return response_text
@@ -4349,8 +4391,8 @@ class ModelRunner:
         try:
             from modules.thinking.communication.interface import get_message_bus_port
             bus = get_message_bus_port()
-            # 接收本模型的消息（非阻塞）
-            raw = await bus.receive(self.model_id)
+            # 接收本模型的消息（非阻塞）——按 session 隔离地址读，避免串台
+            raw = await bus.receive(self._get_bus_addr())
             if not raw:
                 return []
             messages = raw if isinstance(raw, list) else [raw]
@@ -4960,11 +5002,15 @@ class ModelRunnerManager:
                 from modules.thinking.communication.interface import (
                     Message, MessageType, get_message_bus_port,
                 )
+                from modules.thinking.communication.addressing import return_bus_addr
                 bus = get_message_bus_port()
                 await bus.send(Message(
                     msg_type=MessageType.SYSTEM,
                     sender="model_runner_manager",
-                    recipient=return_to_model_id or "orchestrator",
+                    recipient=return_bus_addr(
+                        return_to_model_id or "orchestrator",
+                        return_to_session_id or self.session_id,
+                    ),
                     content={
                         "action": "thinking_result",
                         "result": (

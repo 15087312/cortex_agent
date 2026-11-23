@@ -2175,7 +2175,8 @@ async def test_handle_probe_started_failure_notifies_caller(monkeypatch):
     })
     bus.send.assert_awaited_once()
     msg = bus.send.await_args.args[0]
-    assert msg.recipient == "expert_reverse_001"
+    from modules.thinking.communication.addressing import return_bus_addr
+    assert msg.recipient == return_bus_addr("expert_reverse_001", "s1")
     assert msg.content["action"] == "thinking_result"
     assert msg.content["failed"] is True
     assert msg.content["delegation_id"] == "probe_supervisor_code_supervisor_abc123"
@@ -3059,7 +3060,8 @@ async def test_notify_timeout_to_parent(monkeypatch):
     assert content["task_id"] == "task_root_1"
     assert "超时" in content["result"]
     assert "resume_delegation" in content["result"]
-    assert sent[0].recipient == "large_primary"
+    from modules.thinking.communication.addressing import return_bus_addr
+    assert sent[0].recipient == return_bus_addr("large_primary", "s1")
 
 
 # ── 关键边界补充 ───────────────────────────────────────────────────────────
@@ -3496,7 +3498,8 @@ async def test_notify_failure_to_parent_sends_failed_flag(monkeypatch):
     await r._notify_failure_to_parent("LLM 超时")
     fake_bus.send.assert_awaited_once()
     sent = fake_bus.send.call_args.args[0]
-    assert sent.recipient == "supervisor_001"
+    from modules.thinking.communication.addressing import return_bus_addr
+    assert sent.recipient == return_bus_addr("supervisor_001", r._return_to_session_id or r.session_id)
     assert sent.content["action"] == "thinking_result"
     assert sent.content["failed"] is True
     assert "LLM 超时" in sent.content["result"]

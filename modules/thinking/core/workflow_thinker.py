@@ -202,14 +202,37 @@ class WorkflowThinker:
         if not delegation_id:
             self.logger.warning("[委托响应处理] 缺少 delegation_id，无法更新委托状态")
             return
-        if delegation_id in self._pending_delegations:
+        _match_id = delegation_id
+        if delegation_id not in self._pending_delegations:
+            # 静默失配是委托卡死的头号元凶：回传的 delegation_id 与本地登记 key
+            # 不一致时，原本直接 return，pending 永不完成、父级空等到超时。
+            # 若本地恰有唯一 pending 委托，兜底匹配它并显式告警；多候选则不猜。
+            _live = [
+                k for k, v in self._pending_delegations.items()
+                if isinstance(v, dict) and v.get("status") == "pending"
+            ]
+            if len(_live) == 1:
+                _match_id = _live[0]
+                self.logger.warning(
+                    "[委托响应处理] delegation_id=%s 未命中本地记录，"
+                    "按唯一 pending 兜底匹配: %s (keys=%s)",
+                    delegation_id, _match_id, list(self._pending_delegations.keys()),
+                )
+            else:
+                self.logger.warning(
+                    "[委托响应处理] delegation_id=%s 未命中本地记录且无法兜底，"
+                    "丢弃响应 (pending=%s)",
+                    delegation_id, _live,
+                )
+                return
+        if _match_id in self._pending_delegations:
             status = "failed" if failed else "completed"
-            self._pending_delegations[delegation_id]["status"] = status
-            self._pending_delegations[delegation_id]["reply_time"] = time.time()
-            self._pending_delegations[delegation_id]["response"] = response_msg[:500]
+            self._pending_delegations[_match_id]["status"] = status
+            self._pending_delegations[_match_id]["reply_time"] = time.time()
+            self._pending_delegations[_match_id]["response"] = response_msg[:500]
             if failed:
-                self._pending_delegations[delegation_id]["error"] = response_msg[:500]
-            self.logger.info(f"[委托响应处理] 本地记录已更新: {delegation_id} → {status}")
+                self._pending_delegations[_match_id]["error"] = response_msg[:500]
+            self.logger.info(f"[委托响应处理] 本地记录已更新: {_match_id} → {status}")
 
         # 同步黑板状态（如果存在且能匹配）——必须用与本地一致的 status，失败写 failed，
         # 否则黑板永远显示 completed，query/inspect_delegation 无法看到失败。
@@ -218,7 +241,7 @@ class WorkflowThinker:
             try:
                 bb_status = "failed" if failed else "completed"
                 blackboard.update_delegation_status(
-                    delegation_id=delegation_id,
+                    delegation_id=_match_id,
                     status=bb_status,
                     metadata={"response": response_msg[:1000]},
                     error=response_msg[:500] if failed else "",
@@ -687,6 +710,13 @@ class WorkflowThinker:
                             )
                         except Exception as _dlg_err:
                             self.logger.debug(f"[SharedDialog] 超时写入失败 (非致命): {_dlg_err}")
+                    # 兜底产出 result_summary：否则 _write_final_result 无 summary 可写，
+                    # 编排器拿不到任何结果 → 用户看到「没反应」。这是 0.1.0 有、
+                    # workflow 引擎早期重构时丢失的关键容错。
+                    self.record_control_decision({
+                        "continue": False,
+                        "result_summary": f"[思考超时] 本轮思考超过 {_timeout}s 未完成。请重试或更换模型。",
+                    })
                     return {
                         "thought": "[思考超时]",
                         "duration_ms": 0,
@@ -702,6 +732,11 @@ class WorkflowThinker:
                 await asyncio.sleep(0.5)
 
         # @link:block ThinkStep_Emit = Emit
+        # 异常耗尽重试后同样兜底 result_summary，保证用户能拿到一条可见结果。
+        self.record_control_decision({
+            "continue": False,
+            "result_summary": f"[思考异常] 本轮思考失败：{last_error[:200]}。请重试或更换模型。",
+        })
         return {
             "thought": f"思考异常: {last_error}",
             "duration_ms": 0,
@@ -1076,11 +1111,15 @@ class WorkflowThinker:
             )
 
             bus = get_message_bus_port()
+            from modules.thinking.communication.addressing import return_bus_addr
             _probe_id = getattr(getattr(self, "_runner_ref", None), "_delegation_id", "") or ""
             await bus.send(Message(
                 msg_type=MessageType.SYSTEM,
                 sender=self._model_id or ctx.origin_model_id or "workflow_thinker",
-                recipient=ctx.return_to_model_id,
+                recipient=return_bus_addr(
+                    ctx.return_to_model_id,
+                    ctx.return_to_session_id or self._session_id,
+                ),
                 content={
                     "action": "thinking_result",
                     "task_id": ctx.task_id,
