@@ -16,6 +16,7 @@ from modules.knowledge.store import KnowledgeStore, is_enabled
 logger = setup_logger("knowledge_service")
 
 
+# @link:block CovModulesKnowledgeServiceKnowledgeService = Guard
 class KnowledgeService:
     """知识库门面（检索 / 摄取 / 列举 / 删除 / 统计）"""
 

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Dict, Optional
 
 
+# @link:block CovInfraToolManagerContextBudgetContextBudget = Guard
 @dataclass
 class ContextBudget:
     """上下文预算配置"""

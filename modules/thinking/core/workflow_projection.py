@@ -24,6 +24,7 @@ class WorkflowTopologyProjector:
         self._edges: List[Dict[str, str]] = []
         self._active_node: Optional[str] = None
 
+# @link:block CovModulesThinkingCoreWorkflowProjectionWorkflowTopologyProjector = Guard
     def set_topology(self, nodes: List[str], edges: List[Dict[str, str]]) -> None:
         """注册静态图拓扑"""
         self._edges = edges

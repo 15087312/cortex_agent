@@ -21,6 +21,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_voice_pipeline")
 
 
+# @link:block CovModulesDesktopPetVoicePipelineRealtimeVoicePipeline = Guard
 class RealtimeVoicePipeline:
     """实时语音管线
 

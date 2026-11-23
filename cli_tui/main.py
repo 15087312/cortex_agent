@@ -4,6 +4,7 @@ import argparse
 import os
 
 
+# @link:block CovCliTuiMainParseArgs = Emit
 def parse_args():
     parser = argparse.ArgumentParser(
         description="AI CLI — 多模型协作 TUI",

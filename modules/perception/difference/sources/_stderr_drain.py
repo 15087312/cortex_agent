@@ -32,6 +32,7 @@ class StderrDrain:
         )
         self._thread.start()
 
+# @link:block CovModulesPerceptionDifferenceSourcesStderrDrainStderrDrain = Guard
     def stop(self, join_timeout: float = 3.0):
         self._running = False
         if self._thread:

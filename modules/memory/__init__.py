@@ -1,3 +1,4 @@
+# @link:block CovModulesMemoryInitModule = Structure
 """
 事件记忆系统 + 因果树深度回忆
 

@@ -18,6 +18,7 @@ from utils.logger import setup_logger
 logger = setup_logger("context_slicer")
 
 
+# @link:block CovModulesThinkingCognitionContextSlicerContextSlicer = Guard
 class ContextSlicer:
     """上下文切片器 — 为不同 tier 生成定制化上下文
 

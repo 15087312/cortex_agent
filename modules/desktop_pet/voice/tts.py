@@ -35,6 +35,7 @@ _EDGE_HINT: dict = {"ok": None}
 _SAY_HINTS = ("Tingting", "Meijia", "Sinji", "Eddy", "Flo", "Ting-Ting")
 
 
+# @link:block CovModulesDesktopPetVoiceTtsOutputDir = Emit
 def _output_dir() -> Path:
     try:
         from config.settings import settings

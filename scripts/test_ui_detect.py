@@ -19,6 +19,7 @@ import argparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+# @link:block CovScriptsTestUiDetectDetectOnce = Guard
 def detect_once(depth: int = 3, role_filter: str = "", app: str = "", named_only: bool = True):
     """执行一次 UI 检测并打印结果"""
     from infra.tool_manager.tools.perception_tools import detect_ui_elements

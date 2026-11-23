@@ -15,6 +15,7 @@ from utils.logger import setup_logger
 logger = setup_logger("causal_graph_edit")
 
 
+# @link:block CovInfraToolManagerToolsCausalGraphEditResolveNodes = Guard
 def _resolve_nodes(graph, label: str):
     """按标签模糊查找节点，返回节点列表（可能多个匹配）"""
     if not label or not label.strip():

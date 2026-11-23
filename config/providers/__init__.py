@@ -1,3 +1,4 @@
+# @link:block CovConfigProvidersInitModule = Structure
 """
 Provider 适配层 - 封装不同模型 API 的差异
 

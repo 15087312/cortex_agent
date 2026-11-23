@@ -15,6 +15,7 @@ from .identity import ModelIdentity
 logger = setup_logger("model_factory")
 
 
+# @link:block CovModulesThinkingModelFactoryModelInstance = Guard
 @dataclass
 class ModelInstance:
     """模型实例 — 一个完整的独立模型个体"""

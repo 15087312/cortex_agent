@@ -95,6 +95,7 @@ _registry: Optional[PendingRequestRegistry] = None
 _registry_lock = threading.Lock()
 
 
+# @link:block CovModulesThinkingPendingRequestsPendingRequestRegistry = Guard
 def get_registry() -> PendingRequestRegistry:
     global _registry
     if _registry is None:

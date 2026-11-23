@@ -66,6 +66,7 @@ except Exception:  # pragma: no cover - 日志非功能性依赖
     logger = _logging.getLogger("security_gate")
 
 
+# @link:block CovInfraSecurityGateInstallDispatcher = Guard
 def _install_dispatcher() -> None:
     """把固定分发器装到 tsg（幂等一次）。
 

@@ -40,6 +40,7 @@ _NEUTRAL_SYSTEM_PROMPT = (
 )
 
 
+# @link:block CovModulesThinkingRuntimeExpertRuntimeExpert = Guard · Retrieve · Throttle
 class RuntimeExpert(ABC):
     """常驻型专家基类 — 生命周期: init → start → run_cli_mode → stop
 

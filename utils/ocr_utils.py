@@ -19,6 +19,7 @@ _ocr_type: Optional[str] = None
 _ocr_lock = threading.Lock()
 
 
+# @link:block CovUtilsOcrUtilsGetOcrEngine = Guard
 def get_ocr_engine() -> Tuple[Optional[Any], Optional[str]]:
     """获取全局共享 OCR 引擎（线程安全，只初始化一次）"""
     global _ocr_engine, _ocr_type

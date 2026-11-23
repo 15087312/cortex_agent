@@ -23,6 +23,7 @@ VERSION_FILE = os.path.join(ROOT, "VERSION")
 PKG_JSON = os.path.join(ROOT, "frontend", "package.json")
 
 
+# @link:block CovScriptsReleaseReadVersion = Emit
 def read_version() -> str:
     with open(VERSION_FILE, "r", encoding="utf-8") as f:
         return f.read().strip()

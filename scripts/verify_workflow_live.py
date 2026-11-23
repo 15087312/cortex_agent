@@ -16,6 +16,7 @@ from modules.thinking.core.workflow_streaming import (
 from modules.thinking.core.workflow_react import ReActSubflow
 from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager, CheckpointStatus
 
+# @link:block CovScriptsVerifyWorkflowLiveDemonstrateLiveWorkflow = Guard
 async def demonstrate_live_workflow():
     print("=" * 68)
     print("🚀 [1/4] 实机运行：WorkflowThinker 多轮思考与状态机流转")

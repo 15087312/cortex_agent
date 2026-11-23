@@ -1,3 +1,4 @@
+# @link:block CovModulesOutputSystemInitModule = Structure
 """
 输出系统 - 统一对外入口
 

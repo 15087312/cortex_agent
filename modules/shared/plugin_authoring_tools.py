@@ -29,6 +29,7 @@ logger = get_logger("plugin_authoring_tools")
 __all__ = ["mount_plugin", "unmount_plugin", "list_plugins", "delete_plugin"]
 
 
+# @link:block CovModulesSharedPluginAuthoringToolsRun = Emit
 def _run(coro) -> Any:
     """在同步工具面里跑一个协程：没有循环就自己开，有循环就换线程开。"""
     try:

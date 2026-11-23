@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 
 
+# @link:block CovInfraTextCleanupCleanResponse = Guard
 def clean_response(text: str) -> str:
     """清洗模型输出：去除记事本标记、格式化冗余等。
 

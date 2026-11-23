@@ -1,3 +1,4 @@
+# @link:block CovCortexWatchdogModule = Structure
 """卫星进程看门狗 — 实现已下沉 infra.watchdog。
 
 为什么搬家

@@ -18,6 +18,7 @@ class VisionBackend:
     def __init__(self):
         self._analyzer = None
 
+# @link:block CovModulesPerceptionScreenVisionBackendVisionBackend = Emit
     def is_available(self) -> bool:
         """检查视觉模型是否可用"""
         try:

@@ -6,6 +6,7 @@ from typing import Any
 from datetime import datetime, date
 
 
+# @link:block CovUtilsJsonUtilsDateTimeEncoder = Guard
 class DateTimeEncoder(json.JSONEncoder):
     """日期时间编码器"""
     

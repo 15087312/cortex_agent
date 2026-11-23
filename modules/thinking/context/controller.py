@@ -30,6 +30,7 @@ from utils.logger import setup_logger
 logger = setup_logger("context_controller")
 
 
+# @link:block CovModulesThinkingContextControllerContextController = Guard
 class ContextController:
     """Token 计算器 — 单例
 

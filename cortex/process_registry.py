@@ -1,3 +1,4 @@
+# @link:block CovCortexProcessRegistryModule = Structure
 """后端子进程登记 — 实现已下沉 infra.process_registry。
 
 为什么搬家

@@ -1,3 +1,4 @@
+# @link:block CovModulesSharedInitModule = Structure
 """共享契约层 — 跨业务模块复用的类型/常量/协议。
 
 业务模块（perception / thinking / desktop_pet / ...）之间的公共

@@ -20,6 +20,7 @@ import subprocess
 _memory_scheduler = None
 
 
+# @link:block CovScriptsStartAllGracefulShutdown = Guard
 def _graceful_shutdown(signum, frame):
     """优雅退出：停止记忆调度器"""
     global _memory_scheduler

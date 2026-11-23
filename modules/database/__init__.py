@@ -1,3 +1,4 @@
+# @link:block CovModulesDatabaseInitModule = Structure
 """
 数据库模块
 

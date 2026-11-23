@@ -4,6 +4,7 @@
 from infra.context_types import ContextFragment
 
 
+# @link:block CovModulesThinkingContextSourcesPerceptionSourcePerceptionSource = Guard
 class PerceptionSource:
     """从 PerceptionPool 取快照 → ContextFragment"""
 

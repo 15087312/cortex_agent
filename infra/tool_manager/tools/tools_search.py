@@ -9,6 +9,7 @@ from utils.logger import setup_logger
 logger = setup_logger("tools_search")
 
 
+# @link:block CovInfraToolManagerToolsToolsSearchToolsSearch = Guard · Retrieve
 @ToolRegistry.register(
     "tools_search",
     description=(

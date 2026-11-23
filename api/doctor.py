@@ -24,6 +24,7 @@ from utils.logger import setup_logger
 logger = setup_logger("doctor")
 
 
+# @link:block CovApiDoctorCheckFfmpeg = Guard · Tool
 def _check_ffmpeg() -> Dict[str, Any]:
     from infra.data_process.core.video_analyzer import find_ffmpeg_tool
 

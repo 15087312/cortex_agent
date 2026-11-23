@@ -28,6 +28,7 @@ import sys
 from typing import Any, Dict, List
 
 
+# @link:block CovToolsTokenCounterGetController = Emit
 def _get_controller():
     from modules.thinking.context.controller import get_context_controller
     return get_context_controller()

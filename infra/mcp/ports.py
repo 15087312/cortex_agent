@@ -1,3 +1,4 @@
+# @link:block CovInfraMcpPortsModule = Structure
 """Abstract ports for MCP-backed tool integration."""
 from __future__ import annotations
 

@@ -6,6 +6,7 @@ from typing import List, Callable, Any
 from functools import wraps
 
 
+# @link:block CovUtilsAsyncUtilsAsyncWrap = Emit
 def async_wrap(func: Callable) -> Callable:
     """将同步函数包装为异步函数"""
 

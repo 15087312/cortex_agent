@@ -125,6 +125,7 @@ class PipelineStepResult:
     elapsed_s: float = 0.0
 
 
+# @link:block CovModulesThinkingCoreWorkflowOrchestrationDelegationWorkflowOrchestra = Guard
 def validate_pipeline_steps(
     raw_steps: Any,
     caller_tier: str,

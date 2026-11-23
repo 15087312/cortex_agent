@@ -32,6 +32,7 @@ class PromptComposer:
             logger.warning(f"Failed to load prompts: {e}, using defaults")
             self._identity = ""
 
+# @link:block CovModulesThinkingChatLightPromptComposerPromptComposer = Guard
     def _ensure_fresh_identity(self):
         """检测 base.yaml 是否被修改（mtime 变化），变化则重读——改提示词实时生效，无需重启"""
         try:

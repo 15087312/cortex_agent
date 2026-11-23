@@ -1,3 +1,4 @@
+# @link:block CovInfraDataProcessCoreInitModule = Structure
 """
 核心业务逻辑
 """

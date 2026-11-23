@@ -31,6 +31,7 @@ if not DEFAULT_TTS_OUTPUT_DIR.is_absolute():
     DEFAULT_TTS_OUTPUT_DIR = _PROJECT_ROOT / DEFAULT_TTS_OUTPUT_DIR
 
 
+# @link:block CovModulesOutputSystemTtsGetTtsOutputDir = Guard
 def get_tts_output_dir() -> Path:
     """端口优先取TTS 输出目录：接管 ``tts_output_dir`` 端口 = 换掉全部调用点。
 

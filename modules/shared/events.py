@@ -1,3 +1,4 @@
+# @link:block CovModulesSharedEventsModule = Structure
 """共享事件类型 — 跨业务模块的事件契约。
 
 事件类型是模块间通过 Event Bus 协作的公共协议：

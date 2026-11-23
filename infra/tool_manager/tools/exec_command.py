@@ -87,6 +87,7 @@ _DANGEROUS_REGEX = [
 ]
 
 
+# @link:block CovInfraToolManagerToolsExecCommandDetectDangerousCommand = Guard
 def _detect_dangerous_command(command: str) -> List[str]:
     """检测命令中的危险模式，返回匹配的警告列表"""
     warnings = []

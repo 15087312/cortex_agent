@@ -1,0 +1,1 @@
+# @link:block CovModulesThinkingChatLightInitModule = Structure

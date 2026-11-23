@@ -1,3 +1,4 @@
+# @link:block CovInfraModelInterfaceModule = Structure
 """
 模型系统抽象层 - 模块间交互接口
 

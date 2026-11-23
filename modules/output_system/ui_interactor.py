@@ -16,6 +16,7 @@ from utils.logger import setup_logger
 logger = setup_logger("ui_interactor")
 
 
+# @link:block CovModulesOutputSystemUiInteractorUIElement = Emit · Throttle · Tool
 @dataclass
 class UIElement:
     """UI元素"""

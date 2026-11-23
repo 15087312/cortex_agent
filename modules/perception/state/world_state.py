@@ -9,6 +9,7 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_world_state")
 
 
+# @link:block CovModulesPerceptionStateWorldStateWorldState = Guard
 @dataclass
 class WorldState:
     """当前世界状态快照"""

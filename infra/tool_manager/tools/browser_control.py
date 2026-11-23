@@ -25,6 +25,7 @@ _pages: Dict[str, Any] = {}
 _ref_map: Dict[str, Dict[str, str]] = {}  # page_id -> {ref: selector}
 
 
+# @link:block CovInfraToolManagerToolsBrowserControlEnsureBrowser = Guard
 def _ensure_browser():
     """惰性启动 chromium（headless）"""
     global _playwright, _browser

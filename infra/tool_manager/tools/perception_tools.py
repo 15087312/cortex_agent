@@ -16,6 +16,7 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_tools")
 
 
+# @link:block CovInfraToolManagerToolsPerceptionToolsTranscribeAudio = Guard · Tool
 @ToolRegistry.register(
     "transcribe_audio",
     description="将音频文件转为文字。支持 WAV/MP3/FLAC/OGG/WebM。用本地 Whisper，可指定模型与大小上限。",

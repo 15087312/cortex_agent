@@ -25,6 +25,7 @@ class ContextSlicer:
         self.window_size = window_size
         self.chunk_chars = chunk_chars
 
+# @link:block CovModulesThinkingChatLightContextSlicerContextSlicer = Guard
     async def slice(
         self,
         messages: List[dict],

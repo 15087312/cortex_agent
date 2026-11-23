@@ -1,3 +1,4 @@
+# @link:block CovModulesDesktopPetVoiceInitModule = Structure
 """桌宠实时语音模块 — 全双工语音管线
 
 Silero VAD → 流式 ASR → 轮次管理 → PetEngine → TTS

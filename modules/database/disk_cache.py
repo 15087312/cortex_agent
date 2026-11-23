@@ -10,6 +10,7 @@ from utils.logger import setup_logger
 logger = setup_logger("diskcache")
 
 
+# @link:block CovModulesDatabaseDiskCacheDiskCache = Guard · Write
 class DiskCache:
     """
     diskcache 缓存管理器

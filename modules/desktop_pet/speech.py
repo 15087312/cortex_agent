@@ -20,6 +20,7 @@ _MARKUP_RE = re.compile(r"[*_#>~|]+")
 _URL_RE = re.compile(r"https?://\S+")
 
 
+# @link:block CovModulesDesktopPetSpeechHasSay = Emit
 def has_say(text: str) -> bool:
     """文本里是否出现 <say> 标记（无论是否闭合）"""
     return bool(_SAY_TAG_RE.search(text or ""))

@@ -20,6 +20,7 @@ for d in DIRS.values():
     d.mkdir(parents=True, exist_ok=True)
 
 
+# @link:block CovCliTuiServicesCordexStoreWriteDebugLog = Structure
 def write_debug_log(entry: str, session_id: str = ""):
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     tag = f"_{session_id[:8]}" if session_id else ""

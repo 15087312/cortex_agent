@@ -21,6 +21,7 @@ _MODEL_CACHE = {}
 _FALLBACK_SIZES = ("base", "tiny")
 
 
+# @link:block CovModulesDesktopPetVoiceAsrWhisperCacheDir = Emit
 def _whisper_cache_dir() -> str:
     return os.path.expanduser("~/.cache/whisper")
 

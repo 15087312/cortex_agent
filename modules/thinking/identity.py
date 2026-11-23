@@ -27,6 +27,7 @@ class ModelTier(str, Enum):
 _merged_identities: Optional[Dict[str, dict]] = None
 
 
+# @link:block CovModulesThinkingIdentityGetIdentities = Guard
 def get_identities() -> Dict[str, dict]:
     """端口优先取身份表：接管 ``identities`` 端口 = 换掉角色模板的来源。
 

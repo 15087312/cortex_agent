@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingInitModule = Structure
 """
 思维模块 — 多模型认知架构
 

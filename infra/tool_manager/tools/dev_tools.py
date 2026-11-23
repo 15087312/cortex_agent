@@ -39,6 +39,7 @@ JS_SUFFIXES = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue"})
 CODE_SUFFIXES = PY_SUFFIXES | JS_SUFFIXES
 
 
+# @link:block CovInfraToolManagerToolsDevToolsPyRun = Emit · Tool
 def _py_run(args: list, timeout: int = DEV_TIMEOUT, cwd: Optional[str] = None) -> Dict:
     try:
         r = subprocess.run([sys.executable, "-m"] + args, capture_output=True, text=True, timeout=timeout, cwd=cwd)

@@ -26,6 +26,7 @@ _PET_MEMORY_ROOT = Path(
 )
 
 
+# @link:block CovModulesDesktopPetMemoryBankPetMemoryBank = Guard · Retrieve
 class PetMemoryBank:
     """按人设隔离的 EventStore + CausalGraph + EventRetrieval 缓存。"""
 

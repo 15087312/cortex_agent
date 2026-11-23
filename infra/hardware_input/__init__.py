@@ -1,3 +1,4 @@
+# @link:block CovInfraHardwareInputInitModule = Structure
 """
 硬件输入控制基础设施
 

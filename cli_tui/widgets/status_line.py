@@ -21,6 +21,7 @@ class StatusLine(Static):
         super().__init__("")
         self._state = state
 
+# @link:block CovCliTuiWidgetsStatusLineStatusLine = Guard
     def render(self) -> Text:
         s = self._state
         parts = []

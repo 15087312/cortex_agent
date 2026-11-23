@@ -21,6 +21,7 @@ PASS = 0
 FAIL = 0
 
 
+# @link:block CovScriptsTestAiToolsFullCheck = Guard
 def check(name: str, condition: bool, detail: str = ""):
     global PASS, FAIL
     if condition:

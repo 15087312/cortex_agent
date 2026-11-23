@@ -1,3 +1,4 @@
+# @link:block CovModulesPerceptionDetectorsBaseModule = Structure
 """感知检测器抽象基类
 
 所有检测器（OCR、UI、Window）实现此接口。

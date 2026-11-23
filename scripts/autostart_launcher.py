@@ -10,6 +10,7 @@ import sys
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# @link:block CovScriptsAutostartLauncherStartBackend = Tool
 def _start_backend():
     port = os.environ.get("SERVER_PORT", "8080")
     # 默认只绑定本机回环（安全）：局域网/公网访问需显式设置 SERVER_HOST=0.0.0.0

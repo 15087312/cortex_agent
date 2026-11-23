@@ -10,6 +10,7 @@ import uuid
 from .connection import Base
 
 
+# @link:block CovModulesDatabaseChatModelsUtcnowDefault = Emit
 def _utcnow_default():
     """naive UTC now（替代弃用的 datetime.utcnow）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)

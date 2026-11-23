@@ -20,6 +20,7 @@ logger = setup_logger("pet_memory")
 MIN_SIM = 0.35
 
 
+# @link:block CovModulesDesktopPetMemoryPetMemory = Guard · Retrieve
 class PetMemory:
     """桌宠独立记忆检索（单例，线程安全）"""
 

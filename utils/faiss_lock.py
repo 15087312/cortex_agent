@@ -20,6 +20,7 @@ except ImportError:  # Windows 等无 fcntl 平台退化为仅线程锁
     fcntl = None  # type: ignore[assignment]
 
 
+# @link:block CovUtilsFaissLockPathLock = Guard · Write
 class _PathLock:
     """单个锁文件路径的锁：进程内可重入，跨进程 flock 互斥。
 

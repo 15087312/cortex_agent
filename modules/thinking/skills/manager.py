@@ -16,6 +16,7 @@ logger = setup_logger("skill_manager")
 _SKILLS_DIR = None
 
 
+# @link:block CovModulesThinkingSkillsManagerGetSkillsDir = Guard
 def _get_skills_dir() -> Path:
     global _SKILLS_DIR
     if _SKILLS_DIR is None:

@@ -1,3 +1,4 @@
+# @link:block CovInfraDataProcessInitModule = Structure
 """
 数据处理基础设施
 

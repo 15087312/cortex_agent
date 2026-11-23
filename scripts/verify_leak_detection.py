@@ -53,6 +53,7 @@ ENV_DELIBERATE = {"LEAK_INTERVAL": "1", "LEAK_RATE_THRESHOLD": "50"}
 ENV_SAFETY = {"LEAK_INTERVAL": "1", "LEAK_RATE_THRESHOLD": "500"}
 
 
+# @link:block CovScriptsVerifyLeakDetectionRunSingle = Guard
 def run_single(test_file: str) -> str:
     env = dict(os.environ)
     env.update(ENV_SAFETY if os.path.basename(test_file) in SAFETY_ONLY else ENV_DELIBERATE)

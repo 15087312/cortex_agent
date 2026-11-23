@@ -5,6 +5,7 @@ import os
 import subprocess
 
 
+# @link:block CovScriptsDeployDeployLocal = Think
 def deploy_local():
     """本地部署"""
     print("Starting local deployment...")

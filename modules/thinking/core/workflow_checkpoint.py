@@ -29,6 +29,7 @@ class CheckpointStatus(str, Enum):
     FAILED = "failed"
 
 
+# @link:block CovModulesThinkingCoreWorkflowCheckpointWorkflowCheckpoint = Emit
 @dataclass
 class WorkflowCheckpoint:
     """工作流检查点数据模型"""

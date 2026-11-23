@@ -14,6 +14,7 @@ class DebugPanel(Static):
         super().__init__("")
         self._state = state
 
+# @link:block CovCliTuiWidgetsDebugPanelDebugPanel = Guard
     def render(self) -> Panel:
         s = self._state
         if not s.debug_enabled:

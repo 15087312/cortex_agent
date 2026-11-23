@@ -18,6 +18,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_mic_listener")
 
 
+# @link:block CovModulesDesktopPetVoiceMicListenerBackendMicListener = Guard · Emit · Throttle
 class BackendMicListener:
     """后端常驻麦克风监听
 

@@ -27,6 +27,7 @@ class SuggestionItem(Static):
         self.selected = selected
         super().__init__(self._build_markup())
 
+# @link:block CovCliTuiWidgetsCommandSuggestionsSuggestionItem = Guard
     def _build_markup(self) -> str:
         name = self.cmd.name
         aliases = ", ".join(self.cmd.aliases) if self.cmd.aliases else ""

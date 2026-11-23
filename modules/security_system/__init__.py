@@ -33,6 +33,7 @@ from .validators import (
     OutputValidator as _OutputValidator,
 )
 
+# @link:block CovModulesSecuritySystemInitRegisterSecurityPorts = Structure
 def _register_security_ports() -> None:
     """登记本模块对外端口。import 时执行一次，测试隔离 fixture 亦可重放
     （端口表为进程级全局状态；见 tests/conftest.py）。"""

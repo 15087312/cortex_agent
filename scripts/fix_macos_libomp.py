@@ -34,6 +34,7 @@ TORCH_OMP_REL = os.path.join("torch", "lib", "libomp.dylib")
 SKIP_DIRS = ("torch",)
 
 
+# @link:block CovScriptsFixMacosLibompSitePackages = Guard
 def _site_packages() -> str:
     import site
     paths = site.getsitepackages()

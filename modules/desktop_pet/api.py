@@ -61,6 +61,7 @@ _pet_move_queues: set = set()  # SSE 推送连接（Qt 长连接收位移，替�
 
 router = APIRouter(prefix="/stream/pet", tags=["桌宠"])
 
+# @link:block CovModulesDesktopPetApiPetLastReply = Emit
 @router.get("/last-reply")
 async def pet_last_reply():
     """桌宠最近一条回复（桌宠窗口轮询）"""

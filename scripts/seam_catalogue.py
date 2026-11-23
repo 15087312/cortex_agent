@@ -72,6 +72,7 @@ BUSINESS_SYSTEM = "业务"
 PORTS_SYSTEM = "门面"
 
 
+# @link:block CovScriptsSeamCatalogueDocPath = Emit
 def _doc_path() -> Path:
     """生成物落在 ``docs/SEAMS.md``。做成函数而不是常量：测试要把 ROOT 换到临时树。"""
     return ROOT / "docs" / "SEAMS.md"

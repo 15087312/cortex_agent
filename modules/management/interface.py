@@ -11,6 +11,7 @@ class ErrorReporterPort(Protocol):
         ...
 
 
+# @link:block CovModulesManagementInterfaceGetErrorReporter = Emit
 def get_error_reporter() -> ErrorReporterPort:
     """工厂函数 - 获取统一错误报告器"""
     from .core.error_reporter import _reporter

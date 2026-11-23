@@ -17,6 +17,7 @@ from infra.tool_manager.tool_registry import ToolRegistry
 logger = setup_logger("memory_matcher")
 
 
+# @link:block CovInfraToolManagerToolsMemoryMatcherMemoryMatchEngine = Guard
 class MemoryMatchEngine:
     """多维度记忆匹配引擎"""
     

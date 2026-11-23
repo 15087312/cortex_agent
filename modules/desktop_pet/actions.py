@@ -70,6 +70,7 @@ for a in ACTIONS:
     _BY_CATEGORY.setdefault(a["category"], []).append(a)
 
 
+# @link:block CovModulesDesktopPetActionsGetAction = Emit
 def get_action(action_id: str) -> Optional[Dict]:
     return _BY_ID.get(action_id)
 

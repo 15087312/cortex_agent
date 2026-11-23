@@ -1475,3 +1475,10 @@
 - **已清理的死代码/漂移**：未使用的 `_build_event` 构造、零引用 ProcessPanel 组件/spec/i18n、ChatMessage 死 CSS、编排器通道与审批超时常量副本；关键静默失败改 warning。
 - **验证基线**：后端 911 用例、前端 675 vitest + 4 Playwright 通过；双会话 WS 与真实浏览器可视化两条真端到端链路 PASS。
 - **待决策项（未擅改）**：日志中 payload 全量打印的隐私风险、`_session_guidance` 无锁与生命周期、MessageBus 清理周期未接线、`send_json_from_thread` fire-and-forget 返回语义。
+
+## 六、logiclink 文件级覆盖结果（已完成）
+
+- **覆盖：353 / 353 Python 源文件（100%）** 均有 `# @link:block <Name> = <Atom>`；纯结构/包文件用 `Structure` atom 声明，不伪造代码证据。
+- `logiclink` 根项目检查：**0 error**（仅剩历史允许的 W304 循环告警与 6 条 W011 弱证据 info）。
+- checker 扩展：`AtomRule.no_evidence` + `[atoms.Structure]`，配套 4 个新测试；logiclink 自身 **146 用例全过**。
+- 新增标注只插入注释，未改任何业务代码；`compileall` 全通过。

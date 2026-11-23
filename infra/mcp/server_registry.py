@@ -51,6 +51,7 @@ class MCPServerRegistry:
         }
 
 
+# @link:block CovInfraMcpServerRegistryMCPServerRegistry = Guard
 def parse_mcp_servers(raw: str) -> List[MCPServerConfig]:
     """Parse MCP server config from JSON string.
 

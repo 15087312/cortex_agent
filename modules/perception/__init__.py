@@ -15,6 +15,7 @@ except Exception:
     PerceptionIntegrator = None  # type: ignore[misc, assignment]
 
 # 新系统（按需导入）
+# @link:block CovModulesPerceptionInitGetPerceptionSystem = Guard
 def get_perception_system():
     """端口优先取感知系统：接管 ``perception.system`` = 连本包内部的用法一起换。
 

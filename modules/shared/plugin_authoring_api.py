@@ -37,6 +37,7 @@ class AuthoredPluginRequest(BaseModel):
     replace: bool = False
 
 
+# @link:block CovModulesSharedPluginAuthoringApiFailure = Emit
 def _failure(code: ErrorCode, exc: BaseException) -> JSONResponse:
     payload = pa.failure(exc)
     return JSONResponse(

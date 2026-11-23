@@ -53,6 +53,7 @@ _VALID_FIELDS = {
 }
 
 
+# @link:block CovModulesThinkingIdentityLoaderLoadYamlIdentities = Guard
 def load_yaml_identities(directory: str = None) -> Dict[str, dict]:
     """扫描目录中的 .yaml/.yml 文件，返回 {identity_key: template_dict}。
 

@@ -10,6 +10,7 @@ router = APIRouter(prefix="/differences", tags=["差异检测"],
 )
 
 
+# @link:block CovModulesPerceptionDifferenceApiGetDetectorStatus = Emit
 @router.get("/status")
 async def get_detector_status():
     """获取检测器 + 心跳的状态信息"""

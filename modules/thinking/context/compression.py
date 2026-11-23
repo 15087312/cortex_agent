@@ -42,6 +42,7 @@ _instance = None
 _init_lock = _threading.Lock()
 
 
+# @link:block CovModulesThinkingContextCompressionCompressionEngine = Guard
 def get_compression_engine() -> CompressionEngine:
     """端口优先取压缩引擎：接管 ``compression_engine`` 端口 = 换掉全部调用点。
 

@@ -17,6 +17,7 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_window_detector")
 
 
+# @link:block CovModulesPerceptionDetectorsWindowDetectorWindowDetector = Guard
 class WindowDetector(PerceptionDetector):
     """窗口状态检测器
 

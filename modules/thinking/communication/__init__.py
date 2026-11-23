@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingCommunicationInitModule = Structure
 """
 模型间通信模块 — ModelMessageBus
 

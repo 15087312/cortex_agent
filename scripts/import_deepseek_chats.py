@@ -34,6 +34,7 @@ from modules.database.chat_models import (  # noqa: E402
 )
 
 
+# @link:block CovScriptsImportDeepseekChatsParseTs = Guard
 def parse_ts(value):
     """DeepSeek ISO 时间（UTC，带 Z）→ naive UTC datetime（与本项目 DB 一致）。"""
     if not value:

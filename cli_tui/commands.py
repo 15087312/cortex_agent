@@ -28,6 +28,7 @@ class Command:
 _default_commands: List[Command] = []
 
 
+# @link:block CovCliTuiCommandsRegister = Emit
 def register(name: str, aliases: List[str], description: str, action: str = "action",
              handler=None, is_visible: bool = True):
     """注册一个命令"""

@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 from modules.perception.difference.models import Difference
 
 
+# @link:block CovModulesPerceptionDifferenceSourcesBaseDifferenceSource = Emit
 class DifferenceSource(ABC):
     """差异源抽象基类
 

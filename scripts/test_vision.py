@@ -18,6 +18,7 @@ import io
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+# @link:block CovScriptsTestVisionRunVision = Guard
 async def run_vision():
     from utils.screen_capture import capture_screen
     from mlx_vlm import load, generate

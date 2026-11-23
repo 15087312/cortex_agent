@@ -71,6 +71,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error("pyautogui 未安装")
             self._initialized = False
     
+# @link:block CovInfraHardwareInputControllerPyAutoGUIController = Emit
     def _apply_randomness(self, x: int, y: int) -> Tuple[int, int]:
         rx = x + random.randint(-3, 3)
         ry = y + random.randint(-3, 3)

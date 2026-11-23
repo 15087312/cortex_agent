@@ -1,0 +1,1 @@
+# @link:block CovCliTuiWidgetsInitModule = Structure

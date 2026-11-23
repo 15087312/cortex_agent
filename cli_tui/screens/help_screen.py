@@ -36,6 +36,7 @@ HELP_TEXT = """
 """
 
 
+# @link:block CovCliTuiScreensHelpScreenHelpScreen = Guard
 class HelpScreen(ModalScreen[None]):
     """帮助弹窗 — ModalScreen"""
 

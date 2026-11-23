@@ -18,6 +18,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_streaming_asr")
 
 
+# @link:block CovModulesDesktopPetVoiceStreamingAsrStreamingASR = Guard
 class StreamingASR:
     """流式语音转写
 

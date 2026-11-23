@@ -18,6 +18,7 @@ logger = setup_logger("todo")
 # 任务列表上限：防止反复 create 把单会话 JSON 列表撑成无界增长
 MAX_TODOS = 50
 
+# @link:block CovInfraToolManagerToolsTodoTodosPath = Emit
 def _todos_path(session_id: str = "") -> str:
     """每个会话独立的任务文件（对齐主流 AI 的 per-task todo）"""
     sid = (session_id or "default").strip().replace("/", "_")

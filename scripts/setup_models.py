@@ -51,6 +51,7 @@ COMPONENTS = {
 }
 
 
+# @link:block CovScriptsSetupModelsCheckHuggingfaceCli = Emit
 def check_huggingface_cli():
     """检查 hf CLI 是否可用"""
     try:

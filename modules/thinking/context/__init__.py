@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingContextInitModule = Structure
 """
 ThinkingContext — 思考模块上下文管理
 

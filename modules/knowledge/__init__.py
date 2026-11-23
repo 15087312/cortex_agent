@@ -1,3 +1,4 @@
+# @link:block CovModulesKnowledgeInitModule = Structure
 """知识库（文档 RAG）— 只存知识的独立检索库
 
 与事件记忆（modules.memory）的关系：并存但完全分离。

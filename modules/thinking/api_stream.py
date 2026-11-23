@@ -209,6 +209,7 @@ class ConnectionManager:
 connection_manager = ConnectionManager()
 
 
+# @link:block CovModulesThinkingApiStreamConnectionManager = Guard
 def _ws_auth_ok(websocket: WebSocket) -> bool:
     """WebSocket 握手鉴权（与 HTTP 中间件 api_key_middleware 行为一致）。
 

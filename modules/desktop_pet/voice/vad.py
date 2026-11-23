@@ -13,6 +13,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_vad")
 
 
+# @link:block CovModulesDesktopPetVoiceVadSileroVAD = Guard · Think
 class SileroVAD:
     """Silero VAD 封装：16kHz 16bit mono PCM → 语音概率
 

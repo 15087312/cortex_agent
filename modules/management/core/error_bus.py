@@ -1,3 +1,4 @@
+# @link:block CovModulesManagementCoreErrorBusModule = Structure
 """错误总线兼容壳 — 真身已迁移至 infra/error_bus.py。
 
 保留此文件仅为维持 `modules.management` 包既有公开 API 的引用路径；

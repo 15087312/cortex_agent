@@ -6,6 +6,7 @@ from .skill import Skill
 from .manager import SkillManager, skill_manager
 
 
+# @link:block CovModulesThinkingSkillsInitGetSkillManager = Guard
 def get_skill_manager() -> SkillManager:
     """端口优先取技能管理器：接管 ``skill_manager`` 端口 = 换掉全部调用点。
 

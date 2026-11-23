@@ -36,6 +36,7 @@ _TOKEN_SKEW = 60
 _TOKEN_CACHE: Dict[str, Any] = {}
 
 
+# @link:block CovInfraToolManagerToolsCortexflowToolsSettings = Emit
 def _settings():
     from config.settings import settings
     return settings

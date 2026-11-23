@@ -26,6 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RSS_SAMPLE_INTERVAL = 5.0  # 秒
 
 
+# @link:block CovScriptsLeakCheckRssMb = Emit
 def _rss_mb(pid: int) -> float:
     try:
         out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]).decode().strip()

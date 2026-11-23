@@ -37,6 +37,7 @@ CATEGORY_MODIFIERS = {
 }
 
 
+# @link:block CovModulesPerceptionDifferenceIntensityIntensityAssigner = Guard
 class IntensityAssigner:
     """强度分配器
 

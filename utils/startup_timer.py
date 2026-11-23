@@ -13,6 +13,7 @@ _MARKS: List[Tuple[str, float]] = []
 _ENABLED = True
 
 
+# @link:block CovUtilsStartupTimerMark = Guard
 def mark(label: str) -> None:
     """记录一个阶段完成的时间点。相邻 mark 的差值 = 上一阶段耗时。"""
     if not _ENABLED:

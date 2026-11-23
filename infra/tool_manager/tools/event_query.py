@@ -7,6 +7,7 @@ from utils.logger import setup_logger
 logger = setup_logger("event_query")
 
 
+# @link:block CovInfraToolManagerToolsEventQueryEventQuery = Guard · Retrieve
 @ToolRegistry.register(
     name="event_query",
     description="查询历史记忆事件。根据问题检索相关的历史对话、经验教训、技术决策等（已按遗忘曲线+重要性自动排序）",

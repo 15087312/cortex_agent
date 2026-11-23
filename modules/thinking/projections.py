@@ -23,6 +23,7 @@ PROJECTION_KEYS = ("todos", "runners", "tokenUsage", "contextPressure", "workflo
 
 # ── 发射 ──────────────────────────────────────────────────────────────
 
+# @link:block CovModulesThinkingProjectionsEmitProjection = Guard
 def emit_projection(session_id: str, key: str, value: Any) -> Optional[Dict[str, Any]]:
     """覆盖写一个投影并推送整值快照帧；失败返回 None（不抛）。"""
     if not session_id or not key:

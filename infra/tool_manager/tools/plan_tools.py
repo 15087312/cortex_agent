@@ -21,6 +21,7 @@ def _ensure_dir():
     PLANS_DIR.mkdir(parents=True, exist_ok=True)
 
 
+# @link:block CovInfraToolManagerToolsPlanToolsPlanPath = Emit
 def _plan_path(plan_id: str) -> Path:
     return PLANS_DIR / f"{plan_id}.json"
 

@@ -11,6 +11,7 @@ class ValueFormatter:
     def __init__(self, value_system):
         self._vs = value_system
 
+# @link:block CovModulesThinkingValueFormatterValueFormatter = Emit
     def build_context(self) -> str:
         content = self._vs.load()
         return f"""

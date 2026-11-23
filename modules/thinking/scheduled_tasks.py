@@ -241,6 +241,7 @@ class ScheduledTaskManager:
 _manager: Optional[ScheduledTaskManager] = None
 
 
+# @link:block CovModulesThinkingScheduledTasksScheduledTaskManager = Guard
 def get_task_manager() -> ScheduledTaskManager:
     """端口优先取定时任务管理器：接管 ``task_manager`` 端口 = 换掉全部调用点。
 

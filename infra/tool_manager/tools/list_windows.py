@@ -13,6 +13,7 @@ logger = setup_logger("list_windows_tool")
 _electron_cache: Dict[str, bool] = {}
 
 
+# @link:block CovInfraToolManagerToolsListWindowsIsElectron = Guard · Tool
 def _is_electron(app_name: str) -> bool:
     """检测应用是否为 Electron"""
     if app_name in _electron_cache:

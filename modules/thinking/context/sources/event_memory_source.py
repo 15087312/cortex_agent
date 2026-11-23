@@ -10,6 +10,7 @@ thinking 层合法依赖 memory，这里把"检索事件记忆并格式化为 pr
 """
 
 
+# @link:block CovModulesThinkingContextSourcesEventMemorySourceCollectEventMemory = Guard · Retrieve
 async def collect_event_memory(prompt: str, max_results: int = 3, threshold: float = 0.10) -> str:
     """检索与 prompt 相关的全局事件记忆，返回格式化文本片段；无结果返回空串。"""
     try:

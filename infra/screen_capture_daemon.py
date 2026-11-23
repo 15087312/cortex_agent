@@ -39,6 +39,7 @@ SLOW_CAPTURE_WARN_SECONDS = 2.0
 LOG_PREFIX = "[screen_capture_daemon]"
 
 
+# @link:block CovInfraScreenCaptureDaemonLog = Write
 def _log(msg: str):
     sys.stderr.write(f"{LOG_PREFIX} {msg}\n")
     sys.stderr.flush()

@@ -57,6 +57,7 @@ class ErrorReporter:
 _reporter = ErrorReporter()
 
 
+# @link:block CovUtilsErrorReporterBuildReport = Emit
 def _build_report(
     error: Exception,
     *,

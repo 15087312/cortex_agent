@@ -598,6 +598,7 @@ class ThinkingTaskContext:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+# @link:block CovModulesThinkingCoreControlToolsThinkingControlDecision = Guard
 @dataclass
 class ThinkingControlDecision:
     """模型对当前思考循环的控制决策。"""

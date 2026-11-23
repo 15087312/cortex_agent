@@ -18,6 +18,7 @@ _lock = threading.Lock()
 _children: List[Tuple[str, subprocess.Popen]] = []
 
 
+# @link:block CovInfraProcessRegistryRegister = Guard
 def register(name: str, proc: Optional[subprocess.Popen]) -> None:
     """登记一个后端拉起的子进程（重复名字覆盖旧登记）"""
     if proc is None:

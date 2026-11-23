@@ -1,3 +1,4 @@
+# @link:block CovInfraModelInitModule = Structure
 """
 模型调用基础设施 - 所有模型走云端 API
 """

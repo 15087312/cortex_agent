@@ -11,6 +11,7 @@ from utils.logger import setup_logger
 logger = setup_logger("blackboard_history")
 
 
+# @link:block CovInfraToolManagerToolsBlackboardHistoryBlackboardHistory = Guard
 @ToolRegistry.register(
     name="blackboard_history",
     description="查询黑板协作观察历史（多模型协作过程：委托引导、对话历史注入、专家发现、思考记录等）。"

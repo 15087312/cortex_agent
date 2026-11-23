@@ -11,6 +11,7 @@ from infra.tool_manager.tool_registry import ToolRegistry
 from infra.tool_manager.service_registry import get_capability
 
 
+# @link:block CovInfraToolManagerToolsFileHistoryToolsGetHistory = Emit
 def _get_history() -> Any:
     """从能力端口获取 file_history 服务；未注册返回 None"""
     factory = get_capability("file_history")

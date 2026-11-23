@@ -5,6 +5,7 @@
 from datetime import datetime, timedelta, timezone
 
 
+# @link:block CovModulesDatabaseSessionRepoUtcnow = Emit
 def _utcnow():
     """naive UTC now（替代弃用的 datetime.utcnow）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)

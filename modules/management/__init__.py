@@ -1,3 +1,4 @@
+# @link:block CovModulesManagementInitModule = Structure
 """
 管理系统 - 模块调度、全局监控、自适应优化
 """

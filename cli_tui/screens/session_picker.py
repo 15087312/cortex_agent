@@ -15,6 +15,7 @@ class SessionPicker(ModalScreen):
         self._on_switch = on_switch
         self._on_actions = on_actions
 
+# @link:block CovCliTuiScreensSessionPickerSessionPicker = Structure
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Static("【选择会话 — 上下键导航，Enter 操作】", id="picker-title")

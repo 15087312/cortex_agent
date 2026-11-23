@@ -37,6 +37,7 @@ _MAX_DEATH_STREAK = 5
 _DEATH_WINDOW = 600.0
 
 
+# @link:block CovModulesDesktopPetWindowSupervisorProjectRoot = Emit
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 

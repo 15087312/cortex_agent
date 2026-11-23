@@ -21,6 +21,7 @@ _ORCHESTRATOR_PREFIX = "orchestrator"
 _ORCH_SESSION_LEN = 12
 
 
+# @link:block CovModulesThinkingCommunicationAddressingOrchChannel = Emit
 def orch_channel(session_id: str) -> str:
     return f"{_ORCHESTRATOR_PREFIX}_{(session_id or '')[:_ORCH_SESSION_LEN]}"
 

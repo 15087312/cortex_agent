@@ -6,6 +6,7 @@ import shutil
 from datetime import datetime, timedelta
 
 
+# @link:block CovScriptsCleanupDataCleanupTemp = Guard
 def cleanup_temp(temp_dir: str = "data/temp", max_age_days: int = 7):
     """清理临时文件"""
     print(f"Cleaning up temporary files older than {max_age_days} days...")

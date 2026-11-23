@@ -24,6 +24,7 @@ from utils.suspension import Suspension
 logger = setup_logger(__name__)
 
 
+# @link:block CovUtilsActivityActivityClock = Guard
 class ActivityClock:
     """线程安全的活动时钟：``idle()`` 返回距上次活动的“有效静默秒数”。
 

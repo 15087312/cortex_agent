@@ -37,6 +37,7 @@ _MAX_DATA_CHARS = 20000       # data JSON 上限（工具结果预览已在上�
 _MAX_LIST_LIMIT = 2000        # 单次读取上限，避免一帧过大
 
 
+# @link:block CovModulesDatabaseSessionEventsUtcnow = Emit
 def _utcnow() -> datetime:
     """naive UTC now（与 chat_models 一致）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)

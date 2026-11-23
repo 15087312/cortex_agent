@@ -1,3 +1,4 @@
+# @link:block CovInfraContextTypesModule = Structure
 """上下文片段的共享契约类型。
 
 为什么放在 infra

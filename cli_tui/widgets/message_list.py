@@ -23,6 +23,7 @@ class MessageList(RichLog):
         super().__init__(highlight=True, markup=True, wrap=True, max_lines=10000)
         self._total = 0
 
+# @link:block CovCliTuiWidgetsMessageListMessageList = Write
     def on_mount(self):
         self.border_title = "对话"
         self.write("[dim]等待模型对话...[/dim]")

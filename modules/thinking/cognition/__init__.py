@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingCognitionInitModule = Structure
 """
 认知黑板模块 - Blackboard Architecture 实现
 

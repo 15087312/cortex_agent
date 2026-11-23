@@ -32,6 +32,7 @@ def reset_memory_model_client() -> None:
         _memory_client_key = None
 
 
+# @link:block CovModulesMemoryEventReducerGetMemoryModelClient = Guard
 def get_memory_model_client():
     """返回记忆提取专用客户端；未配置时返回 None，由调用方回退主模型。
 

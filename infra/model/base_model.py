@@ -13,6 +13,7 @@ from utils.logger import setup_logger
 logger = setup_logger("model_client")
 
 
+# @link:block CovInfraModelBaseModelNormalizeApiKey = Guard
 def _normalize_api_key(key: str) -> str:
     """规范化 API key — 去掉手工配置时多写的 "Bearer " 前缀。
 

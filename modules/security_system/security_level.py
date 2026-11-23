@@ -47,6 +47,7 @@ DANGEROUS_FUNCTIONS: Set[str] = {
 }
 
 
+# @link:block CovModulesSecuritySystemSecurityLevelCheckCodeWithAst = Guard · Parse
 def _check_code_with_ast(code: str) -> Tuple[bool, str]:
     """SEC-10: Use AST parsing to detect dangerous patterns statically"""
     try:

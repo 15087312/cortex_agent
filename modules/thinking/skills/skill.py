@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 
+# @link:block CovModulesThinkingSkillsSkillSkill = Guard
 @dataclass
 class Skill:
     """技能说明书 — 提示词文档 + 可选工具约束"""

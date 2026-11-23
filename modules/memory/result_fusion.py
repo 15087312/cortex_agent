@@ -28,6 +28,7 @@ _COUNTER_EXAMPLE_TEMPLATE = """
 {counter_text}"""
 
 
+# @link:block CovModulesMemoryResultFusionFormatDeepRecallResult = Guard
 def format_deep_recall_result(result: DeepRecallResult, max_events: int = 5) -> str:
     """将深度回忆结果格式化为可注入 prompt 的文本"""
     if not result.success or result.fallback:

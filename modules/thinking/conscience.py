@@ -393,6 +393,7 @@ _mental_client = None
 _mental_client_key = None
 
 
+# @link:block CovModulesThinkingConscienceConscience = Guard
 def get_mental_model_client():
     """心理活动专用模型客户端。
 

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 
+# @link:block CovInfraComponentPathsCortexHome = Emit
 def cortex_home() -> Path:
     return Path.home() / ".cortex"
 

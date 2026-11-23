@@ -25,6 +25,7 @@ _started = False
 _lock = threading.Lock()
 
 
+# @link:block CovModulesKnowledgeWarmupIngestOnce = Guard
 def ingest_once(service: Any = None) -> Dict[str, Any]:
     """同步执行一次白名单全量增量摄取（供启动线程与测试直接调用）。"""
     if service is None:

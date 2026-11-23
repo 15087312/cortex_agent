@@ -1,3 +1,4 @@
+# @link:block CovConfigInitModule = Structure
 """
 配置层 - 统一入口
 

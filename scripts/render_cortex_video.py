@@ -56,6 +56,7 @@ SUBTITLES = [
     (42.00, 45.83, "立刻探索项目，开启多模型协作未来！"),
 ]
 
+# @link:block CovScriptsRenderCortexVideoGetCurrentSubtitle = Guard
 def get_current_subtitle(t):
     for st, et, txt in SUBTITLES:
         if st <= t < et:

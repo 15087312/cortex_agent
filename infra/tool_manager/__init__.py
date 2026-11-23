@@ -12,6 +12,7 @@ from .tool_manager import ToolManager, tool_manager, extract_json
 # 获取工具管理器单例
 _tool_manager_instance = None
 
+# @link:block CovInfraToolManagerInitGetToolManager = Guard
 def get_tool_manager() -> ToolManager:
     """获取工具管理器单例"""
     global _tool_manager_instance

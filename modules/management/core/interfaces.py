@@ -10,6 +10,7 @@ class ModuleStatusPort(Protocol):
         """Return module status for management collection."""
 
 
+# @link:block CovModulesManagementCoreInterfacesPerceptionStatusAdapter = Guard
 class PerceptionStatusAdapter:
     def get_status(self) -> Dict[str, Any]:
         import platform

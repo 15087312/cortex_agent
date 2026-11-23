@@ -20,6 +20,7 @@ class ToolPanel(Static):
         super().__init__("")
         self._state = state
 
+# @link:block CovCliTuiWidgetsToolPanelToolPanel = Guard
     def render(self) -> Panel:
         s = self._state
 

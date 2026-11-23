@@ -56,6 +56,7 @@ class ConfigError(BackendError):
 
 # ── 安全调用工具 ──
 
+# @link:block CovUtilsExceptionsSafeCall = Emit
 def safe_call(
     fn: Callable[[], T],
     fallback: Any = None,

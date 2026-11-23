@@ -12,6 +12,7 @@ from utils.logger import setup_logger
 logger = setup_logger("skill_tools")
 
 
+# @link:block CovInfraToolManagerToolsSkillToolsGetManager = Guard
 def _get_manager():
     factory = get_capability("skill_manager")
     if factory is None:

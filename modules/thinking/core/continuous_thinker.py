@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingCoreContinuousThinkerModule = Structure
 """连续思考内核 (v0.2.0 工作流版)
 
 v0.1.0 传统阻塞循环实现已归档至 git tag `v0.1.0`。

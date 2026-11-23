@@ -43,6 +43,7 @@ _bound_lock = threading.Lock()
 _bound = False
 
 
+# @link:block CovInfraWatchdogParentAlive = Guard
 def _parent_alive(pid: int) -> bool:
     if pid <= 1:
         return False

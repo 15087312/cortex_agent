@@ -59,6 +59,7 @@ class UnknownServiceError(KeyError):
     """整条作用域链上没有任何一层提供这个服务。"""
 
 
+# @link:block CovModulesSharedPluginApiCtx = Guard
 class Ctx:
     """具名服务槽 + LIFO 撤销栈 + 子作用域。"""
 

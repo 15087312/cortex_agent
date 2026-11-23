@@ -14,6 +14,7 @@ class MessageBusPort(Protocol):
     async def unsubscribe(self, recipient: str, callback: Callable) -> None: ...
 
 
+# @link:block CovModulesThinkingCommunicationInterfaceGetMessageBusPort = Emit
 def get_message_bus_port() -> MessageBusPort:
     """Return the default message bus through the module facade."""
     from modules.thinking.communication.message_bus import get_message_bus

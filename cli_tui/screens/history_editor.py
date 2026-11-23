@@ -23,6 +23,7 @@ class HistoryEditor(ModalScreen):
                 yield Button("保存", variant="primary", id="save-btn")
                 yield Button("取消", variant="default", id="cancel-btn")
 
+# @link:block CovCliTuiScreensHistoryEditorHistoryEditor = Guard
     def on_button_pressed(self, event):
         if event.button.id == "save-btn":
             self._save()

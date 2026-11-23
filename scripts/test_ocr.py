@@ -17,6 +17,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+# @link:block CovScriptsTestOcrRunOcr = Guard
 def run_ocr():
     from utils.screen_capture import capture_screen
     from rapidocr_onnxruntime import RapidOCR

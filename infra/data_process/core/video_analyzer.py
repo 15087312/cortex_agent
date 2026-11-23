@@ -47,6 +47,7 @@ _COMMON_TOOL_DIRS = (
 _EXTRA_TOOL_DIRS: List[str] = []   # 运行时可追加（测试/嵌入环境）
 
 
+# @link:block CovInfraDataProcessCoreVideoAnalyzerBundledToolDirs = Guard
 def bundled_tool_dirs() -> List[str]:
     """自带/下载的 ffmpeg 候选目录。
 

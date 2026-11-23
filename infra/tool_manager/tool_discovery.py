@@ -215,6 +215,7 @@ _discovery_engine = None
 _discovery_engine_lock = threading.Lock()
 
 
+# @link:block CovInfraToolManagerToolDiscoveryToolDiscoveryEngine = Guard
 def get_tool_discovery_engine() -> ToolDiscoveryEngine:
     """获取全局工具发现引擎"""
     global _discovery_engine

@@ -1,3 +1,4 @@
+# @link:block CovInfraMcpInitModule = Structure
 """MCP tool integration package."""
 
 from .types import MCPServerConfig, ToolCallRequest, ToolCallResult, ToolSpec

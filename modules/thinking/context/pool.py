@@ -27,6 +27,7 @@ class TurnState(str, Enum):
     ERROR = "error"
 
 
+# @link:block CovModulesThinkingContextPoolTurnContext = Guard
 class TurnContext:
     """单轮上下文池 + 生命周期
 

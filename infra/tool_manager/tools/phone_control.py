@@ -45,6 +45,7 @@ class PhoneUnavailable(Exception):
 # ── 依赖与设备探测 ──
 
 
+# @link:block CovInfraToolManagerToolsPhoneControlImportUiautomator2 = Emit
 def _import_uiautomator2():
     """惰性导入 uiautomator2，缺失时给出安装指引。"""
     try:

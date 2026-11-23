@@ -28,6 +28,7 @@ class MCPServerConfig:
     disabled_tools: List[str] = field(default_factory=list)  # 禁用的工具名（其余全启用）
 
 
+# @link:block CovInfraMcpTypesToolSpec = Emit
 @dataclass(frozen=True)
 class ToolSpec:
     """Normalized tool definition independent of a concrete backend."""

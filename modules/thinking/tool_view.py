@@ -64,6 +64,7 @@ SEARCH_TOOLS = frozenset({"search_files", "grep", "rg", "knowledge_search", "too
 
 # ── 取值与截断 ──────────────────────────────────────────────────────────────
 
+# @link:block CovModulesThinkingToolViewText = Guard
 def _text(value: Any) -> str:
     if value is None:
         return ""

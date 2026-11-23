@@ -45,6 +45,7 @@ STATUS_INVALID = "invalid"
 STATUS_INTERRUPTED = "interrupted"
 
 
+# @link:block CovModulesThinkingToolEventsPreview = Guard
 def preview(value: Any, limit: int = _MAX_RESULT_PREVIEW) -> str:
     """转成单行预览并截断，超长显式标注，避免前端拿到整段输出。"""
     if value is None:

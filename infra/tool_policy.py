@@ -1,3 +1,4 @@
+# @link:block CovInfraToolPolicyModule = Structure
 """工具策略常量 —— 与模块无关的纯数据，供 thinking 与 security_system 共用。
 
 放在 infra 而不是 modules/thinking：安全系统需要按层级查白名单，

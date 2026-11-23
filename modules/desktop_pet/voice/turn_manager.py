@@ -24,6 +24,7 @@ class VoiceState(enum.Enum):
     SPEAKING = "speaking"
 
 
+# @link:block CovModulesDesktopPetVoiceTurnManagerTurnManager = Guard
 class TurnManager:
     """语音轮次管理器
 

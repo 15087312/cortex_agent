@@ -17,6 +17,7 @@ class SecurityAuditLogger:
         self._write_lock = threading.Lock()
         self._ensure_dir()
 
+# @link:block CovModulesSecuritySystemAuditLoggerSecurityAuditLogger = Guard · Write
     def _ensure_dir(self) -> None:
         dir_path = os.path.dirname(self.archive_path)
         if dir_path:

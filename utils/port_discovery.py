@@ -18,6 +18,7 @@ _PORT_FILE = os.path.join(os.path.expanduser("~"), ".cortex", "backend_port.json
 _HEALTH_TIMEOUT = 0.6
 
 
+# @link:block CovUtilsPortDiscoveryIsFree = Emit
 def _is_free(port: int) -> bool:
     """端口是否可绑定（空闲）"""
     try:

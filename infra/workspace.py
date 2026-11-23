@@ -57,6 +57,7 @@ _current_workdir: contextvars.ContextVar = contextvars.ContextVar(
 )
 
 
+# @link:block CovInfraWorkspaceSetCurrentWorkdir = Emit
 def set_current_workdir(path: str):
     """设置当前执行上下文的工作区（返回 token，供 reset_current_workdir）。"""
     return _current_workdir.set((path or "").strip())

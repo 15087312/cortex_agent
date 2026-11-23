@@ -177,6 +177,7 @@ def set_thinking_process_collector_factory(factory: ThinkingProcessCollectorFact
     _DEFAULT_FACTORY = factory
 
 
+# @link:block CovModulesThinkingCoreProcessCollectorInMemoryThinkingProcessCollector = Emit
 def get_thinking_process_collector_factory() -> ThinkingProcessCollectorFactory:
     """Return the configured collector factory."""
     return _DEFAULT_FACTORY

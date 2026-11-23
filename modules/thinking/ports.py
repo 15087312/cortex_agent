@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingPortsModule = Structure
 """思考编排边界的协议端口。"""
 from __future__ import annotations
 

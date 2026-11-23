@@ -32,6 +32,7 @@ class PromptInput(TextArea):
         self.border_title = "输入"
         self._resize_to_content()
 
+# @link:block CovCliTuiWidgetsPromptInputPromptInput = Guard
     async def _on_key(self, event: events.Key) -> None:
         if event.key == "enter":
             event.stop()

@@ -107,6 +107,7 @@ class Mount:
         await unmount(self.ctx)
 
 
+# @link:block CovModulesSharedPluginAuthoringSourcePlugin = Guard
 class SourcePlugin(Plugin):
     """源码本身就是插件主体，而不是磁盘上的一个模块。"""
 

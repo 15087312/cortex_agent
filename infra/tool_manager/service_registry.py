@@ -33,6 +33,7 @@ def register_capability(name: str, provider: Callable[..., Any]) -> None:
     logger.debug(f"[capability] 已注册: {name}")
 
 
+# @link:block CovInfraToolManagerServiceRegistryGetCapability = Emit
 def get_capability(name: str) -> Any:
     """获取业务能力。未注册返回 None（调用方负责降级提示）。"""
     return _capabilities.get(name)

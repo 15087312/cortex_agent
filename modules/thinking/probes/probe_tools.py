@@ -31,6 +31,7 @@ def set_session_guidance(session_id: str, guidance: Dict[str, str], model_id: st
 # deep_recall — 深度因果回忆
 # ============================================================================
 
+# @link:block CovModulesThinkingProbesProbeToolsDeepRecall = Guard
 @ToolRegistry.register(
     "deep_recall",
     description="深度因果回忆 — 当需要分析原因、预测后果、归纳规律时使用。比普通记忆检索更深，能给出因果链路和规律结论。",

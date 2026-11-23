@@ -1,3 +1,4 @@
+# @link:block CovModulesManagementCoreInitModule = Structure
 """
 管理核心业务逻辑
 """

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict
 
 
+# @link:block CovModulesKnowledgeModelsKnowledgeDoc = Emit
 @dataclass
 class KnowledgeDoc:
     """已入库文档（一份文件一条记录）"""

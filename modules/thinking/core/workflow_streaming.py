@@ -38,6 +38,7 @@ class EventType(str, Enum):
     WORKFLOW_END = "workflow/end"
 
 
+# @link:block CovModulesThinkingCoreWorkflowStreamingWorkflowStreamEvent = Emit · Throttle
 @dataclass
 class WorkflowStreamEvent:
     """发往客户端的标准化事件帧 (对齐 dsh Typed Event 协议)"""

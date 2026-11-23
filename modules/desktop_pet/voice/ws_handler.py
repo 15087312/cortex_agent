@@ -13,6 +13,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_voice_ws")
 
 
+# @link:block CovModulesDesktopPetVoiceWsHandlerVoiceWebSocketHandler = Guard · Retrieve
 class VoiceWebSocketHandler:
     """实时语音 WebSocket 处理器
 

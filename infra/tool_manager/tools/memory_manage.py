@@ -31,6 +31,7 @@ _VALID_NODE_TYPES = ("root", "cause", "effect", "condition", "counterfactual")
 _VALID_RELATIONS = ("causes", "prevents", "requires", "alternatives")
 
 
+# @link:block CovInfraToolManagerToolsMemoryManageOut = Emit
 def _out(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 

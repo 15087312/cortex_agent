@@ -19,6 +19,7 @@ from utils.logger import get_logger
 from ..state import merge_tool_record
 
 
+# @link:block CovCliTuiServicesWsClientSafeWaitFor = Guard
 async def _safe_wait_for(coro, timeout):
     """替代 asyncio.wait_for，兜底 Python 3.13 任务上下文检查异常。"""
     try:

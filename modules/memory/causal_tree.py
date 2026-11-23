@@ -24,6 +24,7 @@ class CacheEntry:
     expires_at: float  # 过期时间戳
 
 
+# @link:block CovModulesMemoryCausalTreeCausalChain = Emit · Retrieve
 @dataclass
 class CausalChain:
     """一条因果链（图推理用）"""

@@ -14,6 +14,7 @@ __all__ = [
 ]
 
 
+# @link:block CovModulesPerceptionDifferenceInitGetRegistry = Emit
 def get_registry() -> DifferenceSourceRegistry:
     return get_detector().registry
 

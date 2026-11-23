@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingProbesInitModule = Structure
 """
 探针模块
 

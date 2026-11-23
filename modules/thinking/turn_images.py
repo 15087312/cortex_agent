@@ -20,6 +20,7 @@ def set_turn_images(images: Optional[List[str]]) -> None:
     _turn_images.set(images)
 
 
+# @link:block CovModulesThinkingTurnImagesGetTurnImages = Emit
 def get_turn_images() -> Optional[List[str]]:
     return _turn_images.get()
 

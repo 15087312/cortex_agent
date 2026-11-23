@@ -10,6 +10,7 @@ import time
 IS_WIN = sys.platform == "win32"
 
 
+# @link:block CovScriptsStopAllFindPidsOnPort = Guard
 def _find_pids_on_port(port: int) -> list:
     """查找占用指定端口的进程 PID 列表"""
     pids = []

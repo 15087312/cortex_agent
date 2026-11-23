@@ -231,6 +231,7 @@ class SpeakerClassifier:
 _default_classifier: Optional[SpeakerClassifier] = None
 
 
+# @link:block CovInfraDataProcessCoreSpeakerClassifierSpeakerClassifier = Guard
 async def get_default_classifier() -> SpeakerClassifier:
     global _default_classifier
     if _default_classifier is None:

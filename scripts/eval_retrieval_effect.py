@@ -64,6 +64,7 @@ except Exception:  # pragma: no cover
 # 2. 嵌入引擎 — 真实模型优先，失败降级到确定性嵌入器
 # ════════════════════════════════════════════════════════════════════
 
+# @link:block CovScriptsEvalRetrievalEffectFallbackEmbedder = Guard
 class _FallbackEmbedder:
     """确定性中文 bigram / 英文词 嵌入器（真实模型不可用时兜底，结果可复现）"""
 

@@ -1,3 +1,4 @@
+# @link:block CovModulesSecuritySystemValidatorsInitModule = Structure
 """
 校验器统一入口
 """

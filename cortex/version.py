@@ -7,6 +7,7 @@ import re
 import datetime
 
 
+# @link:block CovCortexVersionReadVersionFile = Guard
 def _read_version_file() -> str:
     """从 VERSION 文件读取版本号"""
     version_file = Path(__file__).parent.parent / "VERSION"

@@ -1,3 +1,4 @@
+# @link:block CovModulesPerceptionScreenInitModule = Structure
 """
 屏幕理解模块 — 统一 UI 元素检测
 

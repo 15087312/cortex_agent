@@ -31,6 +31,7 @@ ALLOWED_VIDEO_EXT = {
 }
 
 
+# @link:block CovModulesThinkingAttachmentHandlerIsVideo = Guard
 def _is_video(att: dict) -> bool:
     """判断附件是否为视频（MIME video/* 或扩展名白名单[某些客户端不传 video MIME]）"""
     atype = str(att.get("type") or "")

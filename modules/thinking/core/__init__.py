@@ -1,3 +1,4 @@
+# @link:block CovModulesThinkingCoreInitModule = Structure
 """
 思维核心业务逻辑
 

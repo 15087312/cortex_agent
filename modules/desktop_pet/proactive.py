@@ -14,6 +14,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_proactive")
 
 
+# @link:block CovModulesDesktopPetProactiveProactiveTrigger = Guard
 class ProactiveTrigger:
     """感知事件 → 视觉分析 → 感知池注入
 

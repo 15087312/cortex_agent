@@ -28,6 +28,7 @@ logger = setup_logger("session_projections")
 _MAX_VALUE_CHARS = 20000
 
 
+# @link:block CovModulesDatabaseSessionProjectionsUtcnow = Emit
 def _utcnow() -> datetime:
     """naive UTC now（与 chat_models / session_events 一致）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)

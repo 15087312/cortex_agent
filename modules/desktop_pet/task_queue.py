@@ -24,6 +24,7 @@ logger = setup_logger("pet_task_queue")
 class PetTask:
     """队列任务：工厂函数产出实际协程，future 绑定提交方的事件循环"""
 
+# @link:block CovModulesDesktopPetTaskQueuePetTask = Structure
     def __init__(self, kind: str, factory: Callable[[], Coroutine[Any, Any, Any]]):
         self.kind = kind
         self.factory = factory

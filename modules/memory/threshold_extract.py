@@ -15,6 +15,7 @@ from typing import Any, List
 logger = logging.getLogger(__name__)
 
 
+# @link:block CovModulesMemoryThresholdExtractGetThreshold = Emit
 def get_threshold() -> int:
     try:
         from config.settings import settings as cfg

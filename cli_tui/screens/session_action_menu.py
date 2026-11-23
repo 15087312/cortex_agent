@@ -6,6 +6,7 @@ from textual.widgets import Static, Button
 from textual.containers import Vertical
 
 
+# @link:block CovCliTuiScreensSessionActionMenuSessionActionMenu = Guard
 class SessionActionMenu(ModalScreen):
     """会话操作弹窗 — 删除 / 回滚+删除 / 分叉"""
 

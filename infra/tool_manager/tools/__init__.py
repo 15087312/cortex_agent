@@ -1,3 +1,4 @@
+# @link:block CovInfraToolManagerToolsInitModule = Structure
 """
 内置工具集 — 自动扫描并导入本目录下所有模块，触发 @ToolRegistry.register 装饰器。
 

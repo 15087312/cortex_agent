@@ -40,6 +40,7 @@ class _Factory:
         return self._fn()
 
 
+# @link:block CovInfraPortsFactory = Guard
 def register(name: str, provider: Any) -> None:
     """登记端口提供方；重复登记以最后一次为准。"""
     if not name:

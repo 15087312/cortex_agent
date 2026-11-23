@@ -30,6 +30,7 @@ _HIT_META_KEYS = (
 )
 
 
+# @link:block CovInfraToolManagerToolsKnowledgeToolsEncode = Guard
 def _encode(payload: Dict[str, Any], limit: int = _MAX_JSON_CHARS) -> str:
     """序列化为不超过 limit 的**合法** JSON。
 
