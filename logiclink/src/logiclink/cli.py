@@ -53,6 +53,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--html-flow", metavar="OUT", help="write the wired flow view (interactive HTML/SVG)")
     p.add_argument("--html-detail", metavar="OUT", help="write the three-level drill-down view (inter-module / intra-module / logic nodes)")
     p.add_argument("--recall", metavar="NAME", nargs="?", const="", help="recall named @link:block code blocks (no arg: list all names)")
+    p.add_argument("--orphans", action="store_true", help="investigate function-level reachability (orphans/islands/dynamic dispatch)")
+    p.add_argument("--audit", action="store_true", help="federate installed static analyzers (ruff/mypy/vulture/bandit)")
+    p.add_argument("--tools", metavar="NAMES", help="comma-separated analyzer names for --audit (default: all installed)")
+    p.add_argument("--audit-config", metavar="PATH", help="config passed to ruff/mypy in --audit")
     return p
 
 
@@ -64,6 +68,47 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"logiclink: invalid link.toml: {exc}", file=sys.stderr)
         return 2
+
+    if args.orphans:
+        from .fngraph import investigate
+
+        report = investigate(root, cfg)
+        if args.json:
+            print(json.dumps({
+                "total": report.total,
+                "reachable": report.reachable,
+                "entry_points": report.entry_points,
+                "orphans": [n.__dict__ | {"edges": sorted(n.edges), "ambiguous": sorted(n.ambiguous)} for n in report.orphans],
+                "islands": [n.__dict__ | {"edges": sorted(n.edges), "ambiguous": sorted(n.ambiguous)} for n in report.islands],
+                "referenced_but_unreachable": [n.__dict__ | {"edges": sorted(n.edges)} for n in report.referenced_but_unreachable],
+                "ambiguous": [{"path": n.path, "line": n.line, "qualname": n.qualname, "calls": calls}
+                              for n, calls in report.ambiguous],
+            }, ensure_ascii=False, default=list, indent=2))
+        else:
+            from .fngraph import render as render_fngraph
+            print(render_fngraph(report, root))
+        return 0
+
+    if args.audit:
+        from .audit import render as render_audit, run_audit
+
+        # External analyzers only understand Python; scan_roots may include
+        # declaration files such as app.link — pass directories only.
+        paths = [p for p in cfg.scan_roots if (root / p).is_dir()] or ["."]
+        tools = [t.strip() for t in args.tools.split(",")] if args.tools else None
+        results = run_audit(root, paths, tools, config=args.audit_config)
+        if args.json:
+            print(json.dumps([
+                {
+                    "tool": r.tool, "available": r.available, "returncode": r.returncode,
+                    "error": r.error, "count": r.count,
+                    "findings": [f.__dict__ for f in r.findings],
+                }
+                for r in results
+            ], ensure_ascii=False, indent=2))
+        else:
+            print(render_audit(results, root))
+        return 0
 
     if args.explain:
         from .collect import collect

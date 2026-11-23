@@ -205,3 +205,28 @@ logiclink . --html-detail out.html # 三层钻取：模块间（边标注发起�
 
 全景图按真实 import 计算模块间依赖（长包名优先，避免同名目录误配），
 wired 模块之间的边按 L3 着色（已声明/未声明/方向），未治理边灰色显示。
+
+## 函数级链路调查与外部分析器联动
+
+```bash
+logiclink --orphans          # 函数级可达性调查（不进门禁）
+logiclink --audit            # 联动已安装的 ruff / mypy / vulture / bandit
+logiclink --audit --tools ruff,mypy
+logiclink --orphans --json
+```
+
+`--orphans` 不是架构门禁，而是调查工具：它构造**函数级调用图**，从入口点（框架装饰器、
+`__main__`、`main`/`lifespan`/`compose`/`action_*`/`on_*` 等、`.link` 的 `export` 符号）做可达性分析，输出：
+
+- `orphan`：不可达且**完全没有被按名引用**（死代码候选）
+- `island`：不可达但被另一个不可达函数调用（孤岛子图）
+- `referenced-but-unreachable`：不可达但被按名引用（回调/注册表/动态派发，需人工确认）
+- `ambiguous`：同名函数多处定义，静态解析无法唯一确定（动态接线候选）
+
+注意：`@link:block … = Structure` 是**覆盖标记**，不产生调用边、不参与组合校验，
+所以 100% 函数标注不会被误当成"已接入主链路"的证据。静态解析无法覆盖
+`ports.resolve` / `getattr` / 工具注册表等运行期接线，结果是可审计候选清单，不是硬门禁。
+
+`--audit` 只做联动与归一化：缺失的分析器显示 `SKIPPED`；每个分析器的原始退出码和
+前若干条 finding 都会显示，`--json` 输出结构化结果。mypy 会使用项目自身的
+`[tool.mypy]` 配置并排除 `dist/`/`_vidres/` 等构建物与 vendored 目录。

@@ -1497,3 +1497,13 @@
   不触发 W010；新增 3 个测试，logiclink 自身 **149 用例全过**。
 - 根项目 `logiclink`：**0 error**，仅历史 W304 + 6 条 W011 info。
 - 全部改动只插入注释，`compileall` 全通过。
+
+## 八、logiclink 函数级链路调查与外部分析器联动（已实现）
+
+- 新增 `--orphans`：函数级调用图 + 入口可达性；区分 orphan / island / referenced-but-unreachable /
+  ambiguous。当前 HEAD：3088 函数、478 入口、1451 可达（47%）；orphan 377、island 0、
+  动态/按名引用 1260、歧义调用 1462（均为调查候选，非门禁错误）。
+- 新增 `--audit`：联动 ruff / mypy / vulture / bandit（未安装自动 SKIPPED）。
+  当前：ruff 199、mypy 15、vulture 747、bandit SKIPPED。
+- `Structure` 覆盖标记不参与组合、不截断区间、不产生 W010；新增 7 个测试，logiclink **156 用例全过**。
+- 原有架构门禁不受影响：`logiclink` 仍 0 error。
