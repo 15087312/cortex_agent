@@ -621,3 +621,27 @@ Result: MessageBus `_emit_event` looked up with empty session_id → the global 
 **Validation:** 304 related cases pass (incl. new oversized-message truncation test).
 
 **Lesson:** ① a "completion signal" can't be a single non-empty field — with delegation/async you must also check "any in-flight children" or you'll cut off working subtasks; ② writing a "placeholder result" as fallback is dangerous — better to have no result and let the caller keep waiting than fabricate a fake completion; ③ large one-shot text injection needs a per-message cap — mistakenly stored data pollutes every subsequent round.
+
+---
+
+## 129. Delegation "dispatched then nothing" root cause: message bus routed by model_id causes cross-session crosstalk
+
+**Real test (SSE delegation request + full-chain logs):** dispatch works, the child expert finishes in 3s and reports back, but the parent supervisor then produces no logs — it idles until a 300s timeout, `[思考超时]` is skipped because the frontend disconnected, and the user only gets a fallback message. Comparing with an earlier successful case (parent was a supervisor) pinned the root cause.
+
+**Four layers (causal order):**
+
+1. **Message bus routed by bare model_id → cross-session crosstalk (core)**: a runner's `model_id` is an identity name (`large_primary_001`) that repeats across sessions. The bus indexes queues/subscriptions by recipient; at 12:30 there were 3 `large_primary_001` instances alive (created 12:06/12:09/12:30) subscribed to the same queue. `_build_runner_prompt:1567` uses destructive `bus.receive()`, so an old session's instance consumed this session's expert result. Sessions with similar prefixes (`deltest_1795...`) still collide with `session_id[:8]` truncation — the full session_id must be used.
+2. **Frontend connection used as an LLM gate**: `_generate` checks `confirm_frontend_connection` before every model call and `return`s when disconnected. Delegation waits minutes, frontend often times out, so the wakeup/summary round is skipped.
+3. **No result_summary fallback on timeout/error**: the workflow engine's timeout/error paths only return an error dict without `record_control_decision`, so `_write_final_result` has no summary to write → orchestrator gets nothing. This tolerance existed in v0.1.0 `ContinuousThinker` and was lost in refactoring.
+4. **Silent mismatch + orchestrator permanent hang**: `_process_delegation_response` returns silently on delegation_id mismatch; the orchestrator has no grace period for "pending but final_response present", hanging up to 24h.
+
+**Fix:**
+- Added `communication/addressing.py`: `runner_bus_addr`/`return_bus_addr` build isolated addresses with the full session_id (`model_id@session_id`); orchestrator channel keeps `orchestrator_{session[:12]}` to match subscribers. Runner subscribe/unsubscribe/receive go through `_get_bus_addr()`; all parent/orchestrator sends (incl. user interjection `api_stream`, handoff pipeline `workflow_orchestration`) use `return_bus_addr`.
+- `_generate` frontend disconnect now only warns instead of blocking; backend keeps generating and reports/stores the result.
+- Workflow timeout/error paths add `record_control_decision(result_summary=...)`.
+- `_process_delegation_response`: fall back to the unique pending entry with a warning; don't guess when multiple candidates.
+- Orchestrator adds a 120s grace period for "pending but final_response present", then accepts to avoid permanent hangs.
+
+**Validation:** 628 related cases pass (incl. 8 new session-isolation cases); after restarting the backend, a real delegation request completed the full loop in **24s** (before: 300s+ idle): expert result → parent pending marked completed → parent wakes and re-thinks → summary `assistant_message` → `done`.
+
+**Lesson:** ① In multi-session systems, routing by "identity name" inevitably crosstalks — the routing key must include the isolation dimension and cannot use a truncated similar-prefix key; ② backend background tasks must not gate execution on frontend connection state; ③ every async layer needs a worst-case fallback output — tolerance is the easiest thing to silently lose in refactoring; ④ silent failure is worse than an error — mismatches must leave observable logs.

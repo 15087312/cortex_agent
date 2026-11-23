@@ -625,3 +625,27 @@ if exec_mode == "plan":
 **验证：** 相关 304 用例通过（含新增超长消息截断测试）。
 
 **教训：** ① "完成信号"不能只看单个字段非空——委托/异步场景下必须结合"是否还有在途子任务"判定，否则会腰斩工作；② 回退写入"占位结果"是危险设计，宁可没有结果让上层继续等，也不要造一个假完成信号；③ 一次性大段文本注入要有单条上限，误存数据会持续污染多轮。
+
+---
+
+## 129. 委托"派出去就没下文"根因：消息总线按 model_id 路由导致跨会话串台
+
+**真实测试（用 SSE 真发委托请求 + 全链路日志）发现：** 派发正常、子 expert 3 秒就完成并回传，但父总指挥从此再无日志，空转到 300s 超时，`[思考超时]` 也因前端断开被跳过，用户只拿到兜底文案。对比 12:09 一个成功案例（父级是主管）才定位到真根因。
+
+**四层根因（按因果顺序）：**
+
+1. **消息总线按裸 model_id 路由 → 跨会话串台（核心）**：runner 的 `model_id` 是身份名（`large_primary_001`），跨会话重复。MessageBus 队列/订阅按 recipient 索引，12:30 现场同时有 3 个 `large_primary_001` 实例（12:06/12:09/12:30 创建）订阅同一队列；`_build_runner_prompt:1567` 用 `bus.receive()` 破坏性消费，旧会话实例构建 prompt 时把本次 expert 结果"偷走"，本会话父级永远等不到。命名前缀相似的 session（如 `deltest_1795...`）若用 `session_id[:8]` 隔离仍会碰撞，必须用完整 session_id。
+2. **前端连接被当作 LLM 门槛**：`_generate` 每次调模型前 `confirm_frontend_connection`，断开就 `return "[系统] 前端连接已断开"`。委托等待数分钟前端极易超时断开，唤醒后的汇总轮被跳过。
+3. **超时/异常无 result_summary 兜底**：workflow 引擎超时/异常路径只返回 error dict，不 `record_control_decision`，`_write_final_result` 无 summary 可写 → 编排器拿不到结果。这是 0.1.0 `ContinuousThinker` 有、重构时丢失的容错。
+4. **静默失配 + 编排器永久挂死**：`_process_delegation_response` 的 delegation_id 失配直接 return（无日志）；编排器"有 pending 绝不认完成"无宽限期，结果一丢就挂到 24h。
+
+**修复：**
+- 新增 `communication/addressing.py`：`runner_bus_addr`/`return_bus_addr` 用完整 session_id 生成隔离地址（`model_id@session_id`）；orchestrator 通道保持 `orchestrator_{session[:12]}` 与订阅端一致。runner 的 subscribe/unsubscribe/receive 统一走 `_get_bus_addr()`；回传父级/orchestrator 的所有 send（含用户插话 `api_stream`、接力流水线 `workflow_orchestration`）统一用 `return_bus_addr`。
+- `_generate` 前端断开改为只告警不阻断，后台继续生成并回传、落库。
+- workflow 超时/异常路径补 `record_control_decision(result_summary=...)`。
+- `_process_delegation_response`：唯一 pending 时兜底匹配并告警，多候选则不猜。
+- 编排器对"有 pending 但黑板有 final_response"加 120s 宽限期，超时采纳，避免永久挂死。
+
+**验证：** 628 个相关用例通过（含新增 session 隔离 8 用例）；重启后端后真发委托请求，**24 秒完成完整闭环**（修复前空转 300s+）：expert 回传 → 父级 pending 标记 completed → 父级唤醒重启思考 → 产出汇总 `assistant_message` → `done`。
+
+**教训：** ① 多租户/多会话系统里，用"身份名"作消息路由 key 必然串台，路由键必须带隔离维度且不能用相似前缀的截断；② 后端后台任务不应以前端连接状态为执行门槛；③ 异步链路的每一层都要有"最坏情况兜底输出"，容错在重构中最容易被悄悄删掉；④ 静默失败比报错更致命——失配必须留可观测日志。

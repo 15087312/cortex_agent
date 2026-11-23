@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§128。
+> 后续新增 §108–§129。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -176,3 +176,4 @@
 | §126 | 实时链路 | 快速启动后 WS 反复 403：API key 检测竞态 | [06-realtime-streaming](./06-realtime-streaming.md) |
 | §127 | 实时链路 | 快速启动后会话列表长时间空白：首屏 502 + 无重试 + dist 陈旧 | [06-realtime-streaming](./06-realtime-streaming.md) |
 | §128 | 思考/模型 | 会话"没反应"真相：委托占位被当完成信号腰斩专家 + 日志污染 + 模型退化 | [01-backend-thinking](./01-backend-thinking.md) |
+| §129 | 思考/模型 | 委托"派出去没下文"根因：消息总线按 model_id 路由导致跨会话串台 | [01-backend-thinking](./01-backend-thinking.md) |
