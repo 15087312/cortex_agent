@@ -221,3 +221,42 @@ runner 有 `__init__` 正常构造和测试 `__new__` 构造两种，新加的 `
 **24 秒完成完整闭环**（expert 回传 → pending 标记 completed → 父级唤醒重启思考 → 汇总
 `assistant_message` → `done`）。628 个相关用例通过。
 **"改完必须真跑一条端到端链路"**是这次最重要的收尾纪律——单测全绿曾让这个 bug 藏了很久。
+
+## 133. 按失败经验复盘的第二轮同构审计：会话出口归属、审批/提问超时、自限范围 fail-open、测试假绿
+
+**背景：** §131/§132 修完后，用那几类失败模式（全局单值覆盖、注册/发射断链、无超时等待 +
+全局挂起、响应不校验归属、共享单例缺会话 key、静默丢弃）对全仓和测试用例做第二轮扫描。
+结果又发现 4 个真实代码问题和一批"假绿"测试。
+
+**代码问题（均已修）：**
+
+1. **会话接管的反向清理**：`ConnectionManager.connect()` 显式支持"新连接顶掉旧连接"，
+   但旧连接退出时 `disconnect(session_id)` 无条件删当前登记的连接，并触发
+   `_cleanup_session_on_disconnect()` 拒绝新会话的审批/提问、清空卡片。修复：
+   `disconnect(session_id, websocket)` 只在 `current is websocket` 时删除；只有"当前出口真的
+   断了且无其它出口（WS 或 SSE）"才清理。
+2. **模式切换审批漏网**：`_handle_mode_change_request` 同样用 `_pending_reviews` + `Suspension`，
+   却还是 `timeout=None`。修复：共享 `ToolSecurityGate.REVIEW_TIMEOUT`（=120s），超时自动拒绝。
+3. **提问用户无兜底**：`_wait_for_user_response` 默认不限时，卡片登记/推送静默失败且连接仍在时
+   Future 永久 pending + 挂起引用计数不归零。修复：新增可配置上限
+   `CORTEX_USER_INTERACTION_TIMEOUT`（默认 1800s，0/负数=不限时），超时返回 `{"timeout": True}`。
+4. **AI 自限范围跨会话 fail-open**：`_AI_NARROWED[model_id]` 模型级单值镜像被同 model_id 的
+   并行会话互相覆盖，任一会话 clear 还会弹掉别人的自限 → 执行门控失效。修复：改为会话级 key，
+   `check_execution_permission` 接收并传递 `session_id`，彻底删除模型级镜像写入。
+
+**测试问题（均已修）：** 7 处 api_stream 用例的 monkeypatch 仍打在
+`tool_security_gate.set_security_event_callback`，而生产已改走 `infra.security_gate` 门面 →
+mock 打空、测试空转；`test_suspension.py` 没有任何真正验证引用计数的用例（回滚成布尔位仍绿），
+另有 2 个用例残留挂起态；`test_ws_flow_interactive_response` 只放一个 manager，抓不住"遍历全部
+manager"的跨会话作答漏洞；`_DeniedGate.resolve_review` 缺少 `session_id` 参数会在 fail-closed
+路径抛 `TypeError`，却被 MagicMock 测试掩盖。已逐项修正并补双会话接管、模式审批超时、
+自限隔离等回归用例。
+
+**验证：** 后端相关 727 用例通过，前端 680 用例通过。
+
+**教训：** ① "会话接管/多通道并存"是隐藏的归属边界——任何按 session_id 的清理都要先校验
+**具体出口实例**并确认没有其它出口；② 同构 bug 修一处不算完，凡复用同一套 pending/Future/
+Suspension 的入口（工具审批、模式审批、提问用户）都要逐个核对超时兜底；③ fail-closed 替身的
+签名必须跟生产调用点一致，否则错误被 `except` 吞掉后"看起来没事"；④ 门面重构后要回头扫测试
+的 monkeypatch 目标——打空的 mock 比没有测试更危险；⑤ 测试要问"把修复回滚，它会失败吗"，
+只断言 `assert_called_once` 或把结论层整个 mock 掉的用例不算覆盖。

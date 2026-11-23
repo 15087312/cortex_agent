@@ -240,3 +240,49 @@ produced a fallback message; after restarting the backend and sending a real del
 re-thinks → summary `assistant_message` → `done`). 628 related tests passed.
 **"Always run one real end-to-end chain after changing"** is the key closing discipline here —
 fully-green unit tests had hidden this bug for a long time.
+
+## 133. Second-pass audit driven by earlier failures: export ownership, approval/prompt timeouts, narrowing fail-open, fake-green tests
+
+**Background:** after §131/§132, the same failure patterns (global single slot, register/emit split,
+wait without timeout + global suspension, unvalidated response ownership, shared singleton keys
+without session, silent drops) were used to audit the code and the tests again. Four more real code
+bugs and a batch of fake-green tests turned up.
+
+**Code bugs (all fixed):**
+
+1. **Takeover cleanup backfire**: `ConnectionManager.connect()` explicitly supports replacing an old
+   socket, but the old socket's `finally` called `disconnect(session_id)` unconditionally, deleting
+   the *new* connection and triggering `_cleanup_session_on_disconnect()` — rejecting the new
+   session's approvals/prompts and clearing its cards. Fix: `disconnect(session_id, websocket)` only
+   removes when `current is websocket`, and cleanup runs only when the current export is gone and no
+   WS/SSE export remains.
+2. **Mode-switch approval missed the timeout fix**: `_handle_mode_change_request` reuses the same
+   `_pending_reviews` + `Suspension` but still waited with `timeout=None`. Fix: share
+   `ToolSecurityGate.REVIEW_TIMEOUT` (120s) and auto-reject on timeout.
+3. **Ask-user prompt had no bound**: `_wait_for_user_response` waited forever by default; a silently
+   failed card registration with a live connection left the Future pending forever and the
+   suspension count nonzero. Fix: configurable `CORTEX_USER_INTERACTION_TIMEOUT` (default 1800s;
+   0/negative = unlimited), returning `{"timeout": True}` on expiry.
+4. **AI self-narrowing was fail-open across sessions**: the model-level mirror `_AI_NARROWED[model_id]`
+   was overwritten by parallel sessions sharing a model_id, and any session's `clear` deleted
+   another's narrowing. Fix: session-level keys only; `check_execution_permission` accepts and
+   forwards `session_id`; the model-level mirror is gone.
+
+**Test bugs (all fixed):** seven api_stream tests still monkeypatched
+`tool_security_gate.set_security_event_callback` though production now goes through the
+`infra.security_gate` facade — the mocks hit nothing; `test_suspension.py` had no test that actually
+caught a revert to a boolean flag, and two tests leaked suspension state;
+`test_ws_flow_interactive_response` registered only one manager so reverting to "scan all managers"
+still passed; `_DeniedGate.resolve_review` lacked the `session_id` parameter and raised `TypeError`
+in the fail-closed path, hidden by MagicMock tests. All corrected, with new regression cases for WS
+takeover, mode-approval timeout, and narrowing isolation.
+
+**Validation:** 727 backend tests and 680 frontend tests pass.
+
+**Lessons:** ① takeover / multi-channel coexistence is a hidden ownership boundary — any cleanup by
+session_id must verify the concrete export instance and check no other export remains; ② fixing one
+entry point of a shared pending/Future/Suspension mechanism is not enough — audit every entry
+(tool approval, mode approval, ask-user); ③ fail-closed stand-ins must match the production call
+signature or errors get swallowed and "look fine"; ④ after a facade refactor, re-scan test
+monkeypatch targets — a mock that hits nothing is worse than no test; ⑤ ask "would this test fail if
+the fix were reverted?" — `assert_called_once` or mocking away the conclusion layer is not coverage.
