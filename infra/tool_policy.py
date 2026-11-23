@@ -28,18 +28,19 @@ DEFAULT_TOOL_WHITELISTS: Dict[str, List[str]] = {
         "knowledge_search", "knowledge_list",
         "causal_graph_edit", "memory_manage",
         "directory_tree", "list_directory", "read", "todo",
+        "exec_command", "run_command",
     ],
-    "expert_code_reviewer": ["memory_match", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
+    "expert_code_reviewer": ["memory_match", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo", "run_command"],
 
-    "code_reviewer": ["memory_match", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
+    "code_reviewer": ["memory_match", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo", "run_command"],
 
-    "expert_code_writer": ["run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
+    "expert_code_writer": ["exec_command", "run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
 
-    "code_writer": ["run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
+    "code_writer": ["exec_command", "run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
 
-    "expert_test_writer": ["run_pytest", "run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
+    "expert_test_writer": ["exec_command", "run_pytest", "run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
 
-    "tester": ["run_pytest", "run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
+    "tester": ["exec_command", "run_pytest", "run_command", "npm_run", "npm_install", "write_text_file", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
 
     "expert_data_analyzer": ["web_search", "memory_match", "event_query", "knowledge_search", "knowledge_list", "directory_tree", "list_directory", "read", "todo"],
 

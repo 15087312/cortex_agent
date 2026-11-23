@@ -367,7 +367,7 @@ class Settings(BaseSettings):
     LOGGING_ENABLED: bool = True
 
     # ── 纯对话（chatonly）兼容字段（原 backend/config/settings 并入，统一基础设施）──
-    MODEL_MAX_TOKENS: int = 4096
+    MODEL_MAX_TOKENS: int = 8192
     MODEL_TEMPERATURE: float = 0.7
     MEMORY_REDUCE_ENABLED: bool = True
     CHAT_CONTEXT_MAX_MESSAGES: int = 20   # messages 模式：最多注入条数（0 = 不限）

@@ -27,7 +27,7 @@ def test_visible_with_skill_rules_dict(monkeypatch):
     ctrl = _make()
     monkeypatch.setattr(ctrl, "_get_base_whitelist", lambda tier, role: ["calc", "todo", "event_query"])
     monkeypatch.setattr(ctrl, "_expand_tags", lambda wl: wl)
-    monkeypatch.setattr(ctrl, "_apply_tier_filter", lambda tools, tier, reg: tools)
+    monkeypatch.setattr(ctrl, "_apply_tier_filter", lambda tools, tier, reg, role="": tools)
     rules = {
         "restrict_to": False,
         "allow_tools": ["todo"],

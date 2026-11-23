@@ -40,11 +40,14 @@ class TestExpertToolVisibility:
         assert "list_directory" in tools
         assert "read" in tools
 
-    def test_code_writer_no_high_risk_tools(self):
+    def test_code_writer_high_risk_role_exception(self):
         ctrl = _make_controller()
         tools = ctrl.get_visible_tools(tier="expert", mode="edit", role="code_writer")
-        # 专家不可见 HIGH/CRITICAL 工具（如 exec_command）
-        assert "exec_command" not in tools
+        # code_writer 被显式放行 exec_command（角色级白名单例外，见 _EXPERT_HIGH_RISK_ALLOWED）
+        assert "exec_command" in tools
+        # 其他 HIGH/CRITICAL 工具仍不可见
+        assert "run_script" not in tools
+        assert "kill_process" not in tools
 
     def test_reviewer_whitelist_applied(self):
         ctrl = _make_controller()
@@ -64,7 +67,8 @@ class TestExpertToolVisibility:
         ctrl = _make_controller()
         tools = ctrl.get_visible_tools(tier="supervisor", mode="edit", role="code_supervisor")
         assert "event_query" in tools
-        assert "exec_command" not in tools
+        # 主管已放开 exec_command（可执行命令验证）
+        assert "exec_command" in tools
 
 
 # ======================================================================

@@ -314,7 +314,16 @@ class ReActToolDispatchNode(StreamingNode):
 
             role_name = getattr(getattr(runner, "identity", None), "role", tier) if runner else tier
             task_desc = getattr(runner, "_task_description", "") if runner else ""
-            response_text = content or f"[{role_name}] 已处理：{task_desc}"
+            if content and content.strip():
+                response_text = content
+            else:
+                logger.error(
+                    f"[ReAct] {role_name} 空响应：0字正文 0工具调用，task={task_desc[:80]}"
+                )
+                response_text = (
+                    f"[任务未执行] 模型返回空响应（0 字正文、0 工具调用）。"
+                    f"任务：{task_desc[:150]} 建议：重试一次或更换模型。"
+                )
             if runner and getattr(runner, "_thinker", None):
                 runner._thinker.record_control_decision({"continue": False, "result_summary": response_text})
             return {"is_finished": True, "final_output": response_text, "needs_retry": False}

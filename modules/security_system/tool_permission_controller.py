@@ -32,6 +32,18 @@ _AI_NARROWED: Dict[str, set] = {}
 _AI_NARROWED_LOCK = threading.Lock()
 
 
+# 专家层高风险工具的角色级白名单例外：默认专家看不到 HIGH/CRITICAL 工具，
+# 但下列角色因职责需要（执行命令/跑测试验证）显式放行对应工具。
+_EXPERT_HIGH_RISK_ALLOWED: Dict[str, frozenset] = {
+    "code_writer": frozenset({"exec_command"}),
+    "implementer": frozenset({"exec_command"}),
+    "test_writer": frozenset({"exec_command"}),
+    "tester": frozenset({"exec_command"}),
+    "code_reviewer": frozenset({"exec_command"}),
+    "reviewer": frozenset({"exec_command"}),
+}
+
+
 def _narrow_scope_key(model_id: str, session_id: str = "", task_id: str = "") -> str:
     return f"{model_id}::{(session_id or '')[:8]}::{task_id or ''}"
 
@@ -151,7 +163,7 @@ class ToolPermissionController:
         expanded = self._expand_tags(whitelist)
 
         # 3. 按 tier 风险过滤（专家不能看 HIGH 工具）
-        tier_filtered = self._apply_tier_filter(expanded, tier, ToolRegistry)
+        tier_filtered = self._apply_tier_filter(expanded, tier, ToolRegistry, role)
 
         # 4. 技能工具规则（重排/排除 — 当技能激活时作为主要过滤源）
         if skill_tool_rules:
@@ -235,14 +247,23 @@ class ToolPermissionController:
         return result
 
     def _apply_tier_filter(self, tools: List[str], tier: str,
-                           registry) -> List[str]:
-        """按 tier 过滤（专家不能看 HIGH 风险工具）"""
+                           registry, role: str = "") -> List[str]:
+        """按 tier 过滤（专家默认不能看 HIGH 风险工具；白名单角色例外）
+
+        role 命中 _EXPERT_HIGH_RISK_ALLOWED 时，该角色被显式放行对应的高风险工具
+        （如 code_writer/tester 需要 exec_command 执行命令验证）。
+        """
         if tier != "expert":
             return tools
-        return [
-            t for t in tools
-            if registry.get_tool(t) and registry.get_tool(t).risk_level not in ("HIGH", "CRITICAL")
-        ]
+        allowed_high = _EXPERT_HIGH_RISK_ALLOWED.get(role, frozenset())
+        result: List[str] = []
+        for t in tools:
+            info = registry.get_tool(t)
+            if not info:
+                continue
+            if info.risk_level not in ("HIGH", "CRITICAL") or t in allowed_high:
+                result.append(t)
+        return result
 
     def _apply_skill_rules(self, tools: List[str], rules, registry) -> List[str]:
         """应用技能工具规则（重排 + 排除 + 限制模式）"""
