@@ -15,7 +15,7 @@
 |----------|-------|------|
 | §1、§10、§19、§21、§25、§39、§46–§48、§57、§59–§64、§67、§70、§76、§79–§80、§83–§84、§92–§93、§95、§97 | Backend · Thinking / Model / Tools / Delegation | [01-backend-thinking.en.md](./bugfixes/01-backend-thinking.en.md) |
 | §2、§9、§11、§16、§40–§43、§49–§51、§65、§105–§107 | Backend · Memory / Causality / Mental Activity / Perception | [02-backend-memory.en.md](./bugfixes/02-backend-memory.en.md) |
-| §13、§18、§28–§29、§56、§77–§78、§86–§90、§96、§102 | Backend · Config Persistence & Security | [03-backend-config-security.en.md](./bugfixes/03-backend-config-security.en.md) |
+| §13、§18、§28–§29、§56、§77–§77、§86–§90、§96、§102 | Backend · Config Persistence & Security | [03-backend-config-security.en.md](./bugfixes/03-backend-config-security.en.md) |
 | §3–§5、§8、§17、§26、§69、§71–§74、§85、§91、§94、§101 | Frontend · Chat / Bubbles / Replay / Multi-session | [04-frontend-chat.en.md](./bugfixes/04-frontend-chat.en.md) |
 | §6–§7、§14、§22–§23、§75 | Frontend · Pages / Styling / Build / Buttons | [05-frontend-ui.en.md](./bugfixes/05-frontend-ui.en.md) |
 | §12、§24、§68、§82、§98–§100、§104 | Realtime · WS / SSE / Push / Proxy / TUI | [06-realtime-streaming.en.md](./bugfixes/06-realtime-streaming.en.md) |

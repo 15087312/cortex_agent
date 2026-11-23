@@ -2,7 +2,7 @@
 
 [← Back to index](./README.en.md) | [简体中文](./03-backend-config-security.md)
 
-> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 14 sections: §13、§18、§28、§29、§56、§77、§78、§86、§87、§88、§89、§90、§96、§102.
+> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 14 sections: §13、§18、§28、§29、§56、§77、§77、§86、§87、§88、§89、§90、§96、§102.
 
 ---
 ## 13. settings double @property → multi-agent thinking crash (backend)
@@ -221,7 +221,9 @@ Remaining low coverage: the full `_think_loop` orchestration loop, `api_stream` 
 
 ---
 
-## 77. Redundant manual API-Key input on the authorization settings page (frontend, security-exposure anti-pattern)
+## 77. Authorization page API Key exposure and redundancy (manual input + plaintext display)
+
+> Merged from original sections §77 and §78 (same topic); all cases and validation data are preserved.
 
 **Symptom:** The "Authorization Settings" tab had a manual "API Key" input box (`X-API-Key`, governed by backend `SIMPLE_API_KEY`) able to save/clear the key.
 
@@ -231,11 +233,13 @@ Remaining low coverage: the full `_think_loop` orchestration loop, `api_stream` 
 
 **Verification:** Settings.spec.js dropped 3 tests dependent on that UI and rewrote 1 tab test; 50 frontend tests pass; after rerunning `npm run build`, dist contains no `key-input`/`输入 X-API-Key` residue.
 
-**Lesson:** Any configuration already covered by "auto-detect/auto-recovery" should not keep a manual frontend entry — it is both redundant and an enlarged attack surface. Same-class checks: see §78, §79.
+**Lesson:** Any configuration already covered by "auto-detect/auto-recovery" should not keep a manual frontend entry — it is both redundant and an enlarged attack surface. Same-class checks: see §77, §79.
 
 ---
 
-## 78. Authorization settings tab's runtime config table displays model API Keys in plaintext (frontend, §77 class)
+### 77.2 Authorization settings tab's runtime config table displays model API Keys in plaintext (frontend, §77 class)
+
+> Case 2 below was originally §77; its full text is preserved.
 
 **Symptom:** The authorization tab's "Runtime Configuration" table rendered every modifiable entry of `configStore.config` line by line via `String(v)`, including plaintext secrets such as `LARGE_MODEL_API_KEY`/`MEDIUM_MODEL_API_KEY`/`SMALL_MODEL_API_KEY`/`PERCEPTION_VOICE_API_KEY`/`OUTPUT_TTS_API_KEY`/`VISION_API_KEY`.
 

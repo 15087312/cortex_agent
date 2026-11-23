@@ -310,7 +310,9 @@ After §99 opened the SSE frame outlet, three places still equated "is there a W
 
 ---
 
-## 126. WS 403 loop after fast startup: API key detection race
+## 126. Fast-startup races: API key detection 403 + first-paint 502 without retry
+
+> Merged from original sections §126 and §127 (same topic); all cases and validation data are preserved.
 
 **Symptom:** After the §125 `cortex --qt` optimization (window opens instantly), logs showed WebSocket `/stream/ws/{sid}` repeatedly 403 Forbidden, `js: WS error`, handshakes failing.
 
@@ -332,7 +334,9 @@ A pre-existing race, amplified by "instant window" (previously waiting for /heal
 
 ---
 
-## 127. Session list stays blank after fast startup: first-request 502 + silent empty + no retry
+### 126.2 Session list stays blank after fast startup: first-request 502 + silent empty + no retry
+
+> Case 2 below was originally §126; its full text is preserved.
 
 **Symptom:** After `--qt` startup the session list takes forever to load and never recovers while staying on the chat page.
 
@@ -353,7 +357,9 @@ A pre-existing race, amplified by "instant window" (previously waiting for /heal
 
 ---
 
-## 131. "Call the ask-user tool" hangs: security-event callback bridge broken after facade split → prompt/approval events silently dropped
+## 131. Ask-user hang and its fix regression: event chain break, per-session routing, fail-closed approvals, ref-counted suspension
+
+> Merged from original sections §131 and §132 (same topic); all cases and validation data are preserved.
 
 **Symptom:** the model decides to call `ask_user_intent` to clarify a vague request, then goes
 silent. Logs show thinking reached "should use ask_user_intent to clarify" and then stalls.
@@ -392,7 +398,9 @@ can't rely on "emitter raises" — silent returns must be detectable or actively
 interactive tools (waiting for user input) hang both the Future and global timers on a broken
 chain, far worse than plain notifications — prioritize their regression coverage.
 
-## 132. §131's own fix regressed multi-session isolation + parallel-approval security gaps: per-session interaction routing, fail-closed approvals, ref-counted suspension
+### 131.2 §131's own fix regressed multi-session isolation + parallel-approval security gaps: per-session interaction routing, fail-closed approvals, ref-counted suspension
+
+> Case 2 below was originally §131; its full text is preserved.
 
 **Symptom:** after §131, prompts worked again in a single session, but the same class of bug was
 not fully rooted out: with two sessions running in parallel, only the **last-registered callback's**

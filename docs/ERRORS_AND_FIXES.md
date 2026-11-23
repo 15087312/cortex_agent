@@ -14,7 +14,7 @@
 |----------|------|------|
 | §1、§10、§19、§21、§25、§39、§46–§48、§57、§59–§64、§67、§70、§76、§79–§80、§83–§84、§92–§93、§95、§97 | 后端 · 思考 / 模型 / 工具 / 委托 | [01-backend-thinking.md](./bugfixes/01-backend-thinking.md) |
 | §2、§9、§11、§16、§40–§43、§49–§51、§65、§105–§107 | 后端 · 记忆 / 因果 / 心理活动 / 感知 | [02-backend-memory.md](./bugfixes/02-backend-memory.md) |
-| §13、§18、§28–§29、§56、§77–§78、§86–§90、§96、§102 | 后端 · 配置持久化与安全 | [03-backend-config-security.md](./bugfixes/03-backend-config-security.md) |
+| §13、§18、§28–§29、§56、§77–§77、§86–§90、§96、§102 | 后端 · 配置持久化与安全 | [03-backend-config-security.md](./bugfixes/03-backend-config-security.md) |
 | §3–§5、§8、§17、§26、§69、§71–§74、§85、§91、§94、§101 | 前端 · 聊天 / 气泡 / 重放 / 多会话 | [04-frontend-chat.md](./bugfixes/04-frontend-chat.md) |
 | §6–§7、§14、§22–§23、§75 | 前端 · 页面 / 样式 / 构建 / 按钮 | [05-frontend-ui.md](./bugfixes/05-frontend-ui.md) |
 | §12、§24、§68、§82、§98–§100、§104 | 实时链路 · WS / SSE / 推送 / 代理 / TUI | [06-realtime-streaming.md](./bugfixes/06-realtime-streaming.md) |

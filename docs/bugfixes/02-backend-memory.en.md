@@ -375,3 +375,24 @@ Measured: for psychological-activity requests, in the normal case `content` is a
 **Validation:** `tests/unit/test_causal_graph_ops.py` adds daily-cap cases (cap / cross-day reset / negative unbounded) + conscience feedback, event_reducer, causal-system related 148 tests pass.
 
 **Lesson:** ① persistence methods (save_*) must stay in sync with dataclass fields — missing columns silently invalidate all upstream defenses (the value stays in the in-memory object, just not persisted); unit tests miss this, need "write → re-read" assertions; ② when multiple sites mutate the same field, converge on one constrained shared method (boost_confidence) so constraints aren't bypassed; ③ before deleting dead code check for hidden cross-instance assumptions (merge hardcoding the global store was a latent hazard for sharded DBs — deleting was safer than wiring it in).
+
+## 135. Conscience feedback merged into memory summary — no per-turn standalone model call
+
+**Change:** `Conscience.analyze_feedback` used to invoke a memory model after every reply to decide
+which causal concepts were confirmed/contradicted and adjust confidence. That chain depended on a
+mental-activity node snapshot and was a complete no-op when `MENTAL_ACTIVITY_ENABLED=false`.
+
+**Actions:**
+- Removed `Conscience.analyze_feedback`, `_pending_feedback_by_session`, `_last_analyzed_node_ids`,
+  and the orchestrator's step-6 `_conscience_feedback` call/method.
+- `EventReducer.reduce` now emits a `feedback` field in the same LLM call:
+  `confirmed_nodes` / `contradicted_nodes` (only existing node ids supplied in that call).
+- The prompt gained an "existing experience" section (max 12 entries, filtered by keyword overlap +
+  importance); node ids are whitelist-checked, with `contradicted` winning on conflict.
+- `_save_causal_graph` applies feedback: confirmed +0.05, neighbors +0.02 (subject to the daily cap),
+  contradicted -0.1 (floor 0.1); feedback-adjusted nodes no longer stack the old +0.02 repeat bonus.
+- Trigger timing now follows the memory-summary mechanism (per-owner message-count threshold) — no
+  per-turn call, no extra model cost.
+
+**Validation:** added `tests/unit/test_event_reducer_feedback.py` (whitelist / confirmation /
+contradiction / neighbors / prompt / legacy-format compatibility); 122 related unit tests pass.

@@ -48,7 +48,7 @@ The OpenAI API validates strictly: **every `tool` message's `tool_call_id` must 
 
 **Verification:** All four sites syntax OK; timers pause while waiting; users can take indefinitely long on choices/approvals until they click explicitly.
 
-> **Later revision (§131/§132/§133):** indefinite waits caused permanently pending Futures and
+> **Later revision (§131/§133):** indefinite waits caused permanently pending Futures and
 > global `Suspension` freeze when the event chain broke. The current implementation uses bounded
 > waits: approvals time out after 120s (`ToolSecurityGate.REVIEW_TIMEOUT`); ask-user prompts default
 > to 1800s and are configurable via `CORTEX_USER_INTERACTION_TIMEOUT` (0/negative = unlimited).
@@ -610,7 +610,9 @@ Result: MessageBus `_emit_event` looked up with empty session_id → the global 
 
 ---
 
-## 128. "No response" sessions: delegation placeholder treated as completion + log pollution + model degeneration
+## 128. Two root causes of delegation “no response”: placeholder-as-completion + bus cross-session crosstalk
+
+> Merged from original sections §128 and §129 (same topic); all cases and validation data are preserved.
 
 **Investigation (user repeatedly reported "no response"):** Full logs + DB messages revealed three layers:
 
@@ -630,7 +632,9 @@ Result: MessageBus `_emit_event` looked up with empty session_id → the global 
 
 ---
 
-## 129. Delegation "dispatched then nothing" root cause: message bus routed by model_id causes cross-session crosstalk
+### 128.2 Delegation "dispatched then nothing" root cause: message bus routed by model_id causes cross-session crosstalk
+
+> Case 2 below was originally §128; its full text is preserved.
 
 **Real test (SSE delegation request + full-chain logs):** dispatch works, the child expert finishes in 3s and reports back, but the parent supervisor then produces no logs — it idles until a 300s timeout, `[思考超时]` is skipped because the frontend disconnected, and the user only gets a fallback message. Comparing with an earlier successful case (parent was a supervisor) pinned the root cause.
 

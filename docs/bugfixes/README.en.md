@@ -3,7 +3,8 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§134 were added later.
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135 were added later
+> (§78/§127/§129/§132/§134 were merged into their duplicate-topic sections).
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
 > High-risk behavior changes awaiting confirmation live in [`pending.en.md`](./pending.en.md).
@@ -131,8 +132,7 @@ in code comments and other docs therefore remain valid.
 | §74 | Chat/Bubbles | Architectural root cure: runtime and restore share one classification rule (frontend refactor) | [04-frontend-chat](./04-frontend-chat.en.md) |
 | §75 | Pages/Styling | AI ordered-list output overflows the bubble boundary (frontend styling) | [05-frontend-ui](./05-frontend-ui.en.md) |
 | §76 | Thinking/Model | After long idle periods: "Task was destroyed but it is pending!" (leftover asyncio Event.wait, backend) | [01-backend-thinking](./01-backend-thinking.en.md) |
-| §77 | Config/Security | Redundant manual API-Key input on the authorization settings page (frontend, security-exposure anti-pattern) | [03-backend-config-security](./03-backend-config-security.en.md) |
-| §78 | Config/Security | Authorization settings tab's runtime config table displays model API Keys in plaintext (frontend, §77 class) | [03-backend-config-security](./03-backend-config-security.en.md) |
+| §77 | Config/Security | Authorization page API Key exposure and redundancy (manual input + plaintext display; merged former §78) | [03-backend-config-security](./03-backend-config-security.en.md) |
 | §79 | Thinking/Model | Delegation role-name resolution hardcoded (delegation_port ROLE_TO_IDENTITY, backend, §77-class hazard) | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §80 | Thinking/Model | "Thinking Ns" timer counts from session connection, not the current task (backend api_stream) | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §81 | Testing/CI | Vercel deployment failure: pyaudio compilation requires portaudio.h (server/headless environment dependency governance) | [08-testing-ci](./08-testing-ci.en.md) |
@@ -175,13 +175,12 @@ in code comments and other docs therefore remain valid.
 | §123 | Thinking/Model | Child runner failure propagation fix: visible to parent + frontend + queries + timeout clears pending | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §124 | Thinking/Model | Multi-session broadcast cross-talk fix: per-session emitter + session_id routing | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §125 | Process/Startup | `cortex --qt` startup optimization: parallel frontend + OCR backgrounded (1.22s vs ~9s) | [09-process-docs](./09-process-docs.en.md) |
-| §126 | Realtime | WS 403 loop after fast startup: API key detection race | [06-realtime-streaming](./06-realtime-streaming.en.md) |
-| §127 | Realtime | Session list stays blank after fast startup: first-request 502 + no retry + stale dist | [06-realtime-streaming](./06-realtime-streaming.en.md) |
+| §126 | Realtime | Fast-startup races: API key detection 403 + first-paint 502 without retry (merged former §127) | [06-realtime-streaming](./06-realtime-streaming.en.md) |
 | §128 | Thinking/Model | "No response" sessions: delegation placeholder treated as completion + log pollution + model degeneration | [01-backend-thinking](./01-backend-thinking.en.md) |
-| §129 | Thinking/Model | Delegation "dispatched then nothing": bus routed by model_id causes cross-session crosstalk | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §128 | Thinking/Model | Delegation "dispatched then nothing": bus routed by model_id causes cross-session crosstalk | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §130 | Process/Methodology | Development & debugging lessons from the delegation "no response" bug | [09-process-docs](./09-process-docs.en.md) |
-| §131 | Realtime | "Ask-user" tool hangs: security-event callback bridge broken after facade split, prompt/approval events silently dropped | [06-realtime-streaming](./06-realtime-streaming.en.md) |
-| §132 | Realtime | §131's fix regressed multi-session isolation + parallel-approval security gaps: per-session routing, fail-closed approvals, ref-counted suspension | [06-realtime-streaming](./06-realtime-streaming.en.md) |
-| §133 | Process/Methodology | Second-pass audit from earlier failures: export ownership, approval/prompt timeouts, narrowing fail-open, fake-green tests | [09-process-docs](./09-process-docs.en.md) |
-| §134 | Process/Methodology | Full audit: fake-green tests to real chains, mutation reasoning, dead code and constant drift cleanup | [09-process-docs](./09-process-docs.en.md) |
+| §131 | Realtime | Ask-user hang and fix regression: event break, per-session routing, fail-closed approvals, ref-counted suspension (merged former §132) | [06-realtime-streaming](./06-realtime-streaming.en.md) |
+| §131 | Realtime | §131's fix regressed multi-session isolation + parallel-approval security gaps: per-session routing, fail-closed approvals, ref-counted suspension | [06-realtime-streaming](./06-realtime-streaming.en.md) |
+| §133 | Process/Methodology | Two audit passes driven by earlier failures and fake-green test remediation (merged former §134) | [09-process-docs](./09-process-docs.en.md) |
 | §108 | Pages/Styling | Session list / input widened by long text — missing units in Vue inline sizes + flex children without min-width:0 (frontend styling) | [05-frontend-ui](./05-frontend-ui.en.md) |
+| §135 | Memory/Causal | Conscience feedback merged into memory summary — no per-turn standalone model call | [02-backend-memory](./02-backend-memory.en.md) |

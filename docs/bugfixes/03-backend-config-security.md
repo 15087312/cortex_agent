@@ -2,7 +2,7 @@
 
 [← 返回总索引](./README.md) | [English](./03-backend-config-security.en.md)
 
-> 由 `docs/ERRORS_AND_FIXES.md` 按模块拆分；章节编号沿用原文（§104–§107 为原文重复编号的修订，见总索引）。本文件共 14 节：§13、§18、§28、§29、§56、§77、§78、§86、§87、§88、§89、§90、§96、§102。
+> 由 `docs/ERRORS_AND_FIXES.md` 按模块拆分；章节编号沿用原文（§104–§107 为原文重复编号的修订，见总索引）。本文件共 14 节：§13、§18、§28、§29、§56、§77、§77、§86、§87、§88、§89、§90、§96、§102。
 
 ---
 ## 13. settings 双重 @property → 多 Agent 思考崩溃（后端）
@@ -221,7 +221,9 @@ _run_task/_think_loop）、`api_stream` 完整 WS 流、`output_system` 深路�
 
 ---
 
-## 77. 授权设置页冗余的 API Key 手动输入（前端，安全暴露反模式）
+## 77. 授权设置页 API Key 暴露与冗余（手动输入 + 明文展示）
+
+> 本节由原 §77 与 §78 合并（题材相同），全部案例与真实验证数据保留。
 
 **现象：** "授权设置" tab 有一个"API 密钥"手动输入框（`X-API-Key`，由后端 `SIMPLE_API_KEY` 控制），可保存/清除密钥。
 
@@ -231,11 +233,13 @@ _run_task/_think_loop）、`api_stream` 完整 WS 流、`output_system` 深路�
 
 **验证：** Settings.spec.js 删除 3 个依赖该 UI 的测试、改写 1 个 tab 测试；50 个前端测试通过；重新 `npm run build` 后 dist 中无 `key-input`/`输入 X-API-Key` 残留。
 
-**教训：** 凡"自动检测/自动恢复已覆盖"的配置，前端不要再留手动入口——既冗余又扩大攻击面。检查同类：见 §78、§79。
+**教训：** 凡"自动检测/自动恢复已覆盖"的配置，前端不要再留手动入口——既冗余又扩大攻击面。检查同类：见 §77、§79。
 
 ---
 
-## 78. 授权设置 tab 运行时配置表明文展示模型 API Key（前端，§77 同类）
+### 77.2 授权设置 tab 运行时配置表明文展示模型 API Key（前端，§77 同类）
+
+> 以下案例原为 §77，正文完整保留。
 
 **现象：** 授权设置 tab 的"运行时配置"表把 `configStore.config` 全部可改配置项逐行渲染 `String(v)`，包括 `LARGE_MODEL_API_KEY`/`MEDIUM_MODEL_API_KEY`/`SMALL_MODEL_API_KEY`/`PERCEPTION_VOICE_API_KEY`/`OUTPUT_TTS_API_KEY`/`VISION_API_KEY` 等密钥明文。
 

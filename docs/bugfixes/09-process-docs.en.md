@@ -144,7 +144,7 @@ minutes; draining the root cause + a short restart threshold is the right combin
 
 ## 130. Development & debugging lessons from the delegation "no response" bug
 
-> Companion to §129 (root cause & fix). This section distills the **reusable methodology**
+> Companion to §128 (root cause & fix). This section distills the **reusable methodology**
 > from this investigation + fix, for similar async / multi-session / event-driven systems.
 > Two parts: "Debugging lessons" (how to locate) and "Development lessons" (how to design).
 
@@ -241,9 +241,11 @@ re-thinks → summary `assistant_message` → `done`). 628 related tests passed.
 **"Always run one real end-to-end chain after changing"** is the key closing discipline here —
 fully-green unit tests had hidden this bug for a long time.
 
-## 133. Second-pass audit driven by earlier failures: export ownership, approval/prompt timeouts, narrowing fail-open, fake-green tests
+## 133. Two audit passes driven by earlier failures and fake-green test remediation
 
-**Background:** after §131/§132, the same failure patterns (global single slot, register/emit split,
+> Merged from original sections §133 and §134 (same topic); all cases and validation data are preserved.
+
+**Background:** after §131, the same failure patterns (global single slot, register/emit split,
 wait without timeout + global suspension, unvalidated response ownership, shared singleton keys
 without session, silent drops) were used to audit the code and the tests again. Four more real code
 bugs and a batch of fake-green tests turned up.
@@ -295,7 +297,9 @@ signature or errors get swallowed and "look fine"; ④ after a facade refactor, 
 monkeypatch targets — a mock that hits nothing is worse than no test; ⑤ ask "would this test fail if
 the fix were reverted?" — `assert_called_once` or mocking away the conclusion layer is not coverage.
 
-## 134. Full audit: replace fake-green tests with real chains and accept them via mutation reasoning
+### 133.2 Full audit: replace fake-green tests with real chains and accept them via mutation reasoning
+
+> Case 2 below was originally §133; its full text is preserved.
 
 **Background:** the old `docs/MOCK_AUDIT.md` claimed "all 7412 mocks retained, none need removal",
 yet seven monkeypatch targets were later found to hit nothing and several tests only asserted call

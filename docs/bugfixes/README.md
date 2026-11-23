@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§134。
+> 后续新增 §108–§135（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -128,8 +128,7 @@
 | §74 | 聊天/气泡 | 架构根治：运行时与恢复路径共用同一分类规则（前端重构） | [04-frontend-chat](./04-frontend-chat.md) |
 | §75 | 页面/样式 | AI 输出序号（有序列表）超出气泡边界（前端样式） | [05-frontend-ui](./05-frontend-ui.md) |
 | §76 | 思考/模型 | 长时间挂机后："Task was destroyed but it is pending!"（asyncio Event.wait 残留，后端） | [01-backend-thinking](./01-backend-thinking.md) |
-| §77 | 配置/安全 | 授权设置页冗余的 API Key 手动输入（前端，安全暴露反模式） | [03-backend-config-security](./03-backend-config-security.md) |
-| §78 | 配置/安全 | 授权设置 tab 运行时配置表明文展示模型 API Key（前端，§77 同类） | [03-backend-config-security](./03-backend-config-security.md) |
+| §77 | 配置/安全 | 授权设置页 API Key 暴露与冗余（手动输入 + 明文展示，合并原 §78） | [03-backend-config-security](./03-backend-config-security.md) |
 | §79 | 思考/模型 | 委托角色名解析硬编码（delegation_port ROLE_TO_IDENTITY，后端，§77 同类隐患） | [01-backend-thinking](./01-backend-thinking.md) |
 | §80 | 思考/模型 | "正在思考 Ns" 计时从会话连接起算，而非当前任务（后端 api_stream） | [01-backend-thinking](./01-backend-thinking.md) |
 | §81 | 测试/CI | Vercel 部署失败：pyaudio 编译需要 portaudio.h（服务器/无头环境依赖治理） | [08-testing-ci](./08-testing-ci.md) |
@@ -173,12 +172,9 @@
 | §123 | 思考/模型 | 子 runner 失败传播修复：父级/前端/查询可见 + 超时清 pending | [01-backend-thinking](./01-backend-thinking.md) |
 | §124 | 思考/模型 | 多会话并行 broadcast 串台修复：per-session emitter + session_id 路由 | [01-backend-thinking](./01-backend-thinking.md) |
 | §125 | 进程/启动 | `cortex --qt` 启动优化：并行前端 + OCR 后台化（1.22s vs ~9s） | [09-process-docs](./09-process-docs.md) |
-| §126 | 实时链路 | 快速启动后 WS 反复 403：API key 检测竞态 | [06-realtime-streaming](./06-realtime-streaming.md) |
-| §127 | 实时链路 | 快速启动后会话列表长时间空白：首屏 502 + 无重试 + dist 陈旧 | [06-realtime-streaming](./06-realtime-streaming.md) |
-| §128 | 思考/模型 | 会话"没反应"真相：委托占位被当完成信号腰斩专家 + 日志污染 + 模型退化 | [01-backend-thinking](./01-backend-thinking.md) |
-| §129 | 思考/模型 | 委托"派出去没下文"根因：消息总线按 model_id 路由导致跨会话串台 | [01-backend-thinking](./01-backend-thinking.md) |
+| §126 | 实时链路 | 快速启动竞态：API key 检测 403 + 首屏 502 与无重试（合并原 §127） | [06-realtime-streaming](./06-realtime-streaming.md) |
+| §128 | 思考/模型 | 委托链路“没反应”两个根因：占位被当完成信号 + 总线跨会话串台（合并原 §129） | [01-backend-thinking](./01-backend-thinking.md) |
 | §130 | 流程/方法论 | 委托链路"没反应"的制作经验与修复经验（定位方法论 + 隔离/兜底/容错设计） | [09-process-docs](./09-process-docs.md) |
-| §131 | 实时链路 | 调用"询问用户"工具就卡死：安全事件回调门面拆分后断链，提问/审批事件静默丢失 | [06-realtime-streaming](./06-realtime-streaming.md) |
-| §132 | 实时链路 | §131 修复引入多会话回归 + 并行审批安全缺口：按会话路由、审批 fail-closed、挂起引用计数 | [06-realtime-streaming](./06-realtime-streaming.md) |
-| §133 | 流程/方法论 | 按失败经验第二轮同构审计：连接接管归属、审批/提问超时、自限 fail-open、测试假绿 | [09-process-docs](./09-process-docs.md) |
-| §134 | 流程/方法论 | 全量审核：假绿测试换真链路、变异推理验收、死代码与常量漂移清理 | [09-process-docs](./09-process-docs.md) |
+| §131 | 实时链路 | 询问用户卡死与修复回归：事件断链、按会话路由、审批 fail-closed、挂起引用计数（合并原 §132） | [06-realtime-streaming](./06-realtime-streaming.md) |
+| §133 | 流程/方法论 | 按失败经验的两轮审计与假绿测试治理（合并原 §134） | [09-process-docs](./09-process-docs.md) |
+| §135 | 记忆/因果 | 良知反馈并入记忆总结 —— 取消每轮独立模型调用 | [02-backend-memory](./02-backend-memory.md) |
