@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§133。
+> 后续新增 §108–§134。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -181,3 +181,4 @@
 | §131 | 实时链路 | 调用"询问用户"工具就卡死：安全事件回调门面拆分后断链，提问/审批事件静默丢失 | [06-realtime-streaming](./06-realtime-streaming.md) |
 | §132 | 实时链路 | §131 修复引入多会话回归 + 并行审批安全缺口：按会话路由、审批 fail-closed、挂起引用计数 | [06-realtime-streaming](./06-realtime-streaming.md) |
 | §133 | 流程/方法论 | 按失败经验第二轮同构审计：连接接管归属、审批/提问超时、自限 fail-open、测试假绿 | [09-process-docs](./09-process-docs.md) |
+| §134 | 流程/方法论 | 全量审核：假绿测试换真链路、变异推理验收、死代码与常量漂移清理 | [09-process-docs](./09-process-docs.md) |

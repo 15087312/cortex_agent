@@ -3,7 +3,7 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§133 were added later.
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§134 were added later.
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
 > High-risk behavior changes awaiting confirmation live in [`pending.en.md`](./pending.en.md).
@@ -183,4 +183,5 @@ in code comments and other docs therefore remain valid.
 | §131 | Realtime | "Ask-user" tool hangs: security-event callback bridge broken after facade split, prompt/approval events silently dropped | [06-realtime-streaming](./06-realtime-streaming.en.md) |
 | §132 | Realtime | §131's fix regressed multi-session isolation + parallel-approval security gaps: per-session routing, fail-closed approvals, ref-counted suspension | [06-realtime-streaming](./06-realtime-streaming.en.md) |
 | §133 | Process/Methodology | Second-pass audit from earlier failures: export ownership, approval/prompt timeouts, narrowing fail-open, fake-green tests | [09-process-docs](./09-process-docs.en.md) |
+| §134 | Process/Methodology | Full audit: fake-green tests to real chains, mutation reasoning, dead code and constant drift cleanup | [09-process-docs](./09-process-docs.en.md) |
 | §108 | Pages/Styling | Session list / input widened by long text — missing units in Vue inline sizes + flex children without min-width:0 (frontend styling) | [05-frontend-ui](./05-frontend-ui.en.md) |

@@ -580,7 +580,7 @@ class ToolSecurityGate:
         try:
             # 等待用户显式审批；带超时兜底：事件丢失 / 无会话 HTTP 审批 / 用户不答时，
             # 超时自动拒绝并释放 Suspension，避免 Future 永久 pending + 全局计时冻结。
-            # 之前 timeout=None 配合 USER_REVIEW_TIMEOUT 常量定义了却从未使用，是漏网缺口。
+            # 历史问题：曾为 timeout=None 且 USER_REVIEW_TIMEOUT 定义后从未使用（已修）。
             result = await asyncio.wait_for(future, timeout=self.REVIEW_TIMEOUT)
             approved = result.get("approved", False)
             reason = result.get("reason", "用户决定")

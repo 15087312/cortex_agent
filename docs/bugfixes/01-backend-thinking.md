@@ -48,6 +48,11 @@ OpenAI API 严格校验：**每条 `tool` 消息的 `tool_call_id` 必须在前�
 
 **验证：** 四处语法 OK；等待期间计时器暂停，用户可无限期操作选项/审批，直到显式点击。
 
+> **后续修订（§131/§132/§133）：** 无限等待在事件链路断链时会造成 Future 永久 pending +
+> `Suspension` 全局冻结。现行实现已改为**有上限等待**：审批 120s 自动拒绝
+> （`ToolSecurityGate.REVIEW_TIMEOUT`），提问用户默认 1800s 且可通过
+> `CORTEX_USER_INTERACTION_TIMEOUT` 配置（0/负数恢复不限时）。本节"无限等待"仅作历史记录。
+
 ---
 
 ## 19. 自动化替换留下的运行时 NameError + 同名索引重复（后端）

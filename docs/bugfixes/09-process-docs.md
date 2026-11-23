@@ -265,3 +265,40 @@ Suspension 的入口（工具审批、模式审批、提问用户）都要逐个
 签名必须跟生产调用点一致，否则错误被 `except` 吞掉后"看起来没事"；④ 门面重构后要回头扫测试
 的 monkeypatch 目标——打空的 mock 比没有测试更危险；⑤ 测试要问"把修复回滚，它会失败吗"，
 只断言 `assert_called_once` 或把结论层整个 mock 掉的用例不算覆盖。
+
+## 134. 全量审核：把"假绿测试"换成真链路，并用变异推理验收
+
+**背景：** 旧 `docs/MOCK_AUDIT.md` 曾断言"7412 处 mock 全部保留、未发现需删除"，
+但随后实际发现 7 处 monkeypatch 目标打空、多个只断言调用次数的用例。本轮按
+`docs/plan/full-audit-2026-11-23.md` 的严格标准重扫全仓测试与生产代码。
+
+**判定标准（取代旧报告）：** ① mock 掉结论层（事件是否真送达、Future 是否真 resolve、
+卡片是否真登记、状态是否真变化）→ 必须替换；② monkeypatch 目标与生产实际取值路径
+不一致 → 打空，必须修；③ 只断言 `assert_called_once` → 假绿，必须补状态断言；
+④ **黄金问题：把修复回滚，这条测试会不会失败？不会 → 继续加强。**
+
+**典型假绿与修法：**
+- `test_spatial.py` 在测试内自定义 `_run_push()` 重造推送逻辑，删掉生产实现仍绿 →
+  抽生产入口 `_push_mental_activity`，测试调用真实入口 + 真实 `push_content`，只替换落库/传输。
+- 委托测试用假 bus 只断言 `send.called` → 真 `ModelMessageBus` + 同前缀两会话，断言 recipient
+  与队列隔离，能抓住 `session_id[:8]` 截断串台。
+- WS 审批/提问测试只断言 `resolve_review` / `resolve_user_response` 被调用 →
+  真 `ToolSecurityGate` / 真 `ModelRunner` Future + 真 `pending_requests`，断言 Future 兑现、
+  卡片清空、B 会话同名 request_id 不受影响。
+- 审批超时用例 patch `asyncio.wait_for` 抛异常 → 缩 `REVIEW_TIMEOUT=0.05` 让真超时触发。
+- 前端 11 处直接调 `w.vm._onXxx()` 绕过 `wsClient.on` 注册 → 改走 `wsClient._emit`，
+  删掉注册行会让测试变红。
+- 前端 `done` 跨会话用例断言的 `processing` 在事件前就已为 false → 暴露 `isProcessingSession(sid)`
+  只读查询，断言具体会话的处理态。
+
+**死代码/规范：** 删无效表达式、不可达 except、零引用 ProcessPanel 组件/spec/i18n、ChatMessage
+死 CSS；修门面 setter 失效（`set_security_port` 被 capability 盖过）、截断回退键、
+编排器通道与审批超时的常量漂移；关键静默失败（事件注册、卡片登记、落库、权限回退）改 warning。
+
+**验证：** 后端 911 用例、前端 675 vitest + 4 Playwright 通过；重启后端真跑双会话 WS
+与真实浏览器可视化，均 PASS。
+
+**教训：** ① 测试替身的目标必须与实际生产路径一字不差，门面重构后要回头全量 grep 测试
+monkeypatch；② "调用次数"不是结论，结论是状态/Future/事件/落库的变化；③ 测试里出现与生产
+同名的局部实现（如 `_run_push`）就是空测试信号；④ 变异推理要成为合并前固定动作；
+⑤ 删死代码时同步删它的 spec/i18n，否则"测试还在保护一个不存在的组件"。

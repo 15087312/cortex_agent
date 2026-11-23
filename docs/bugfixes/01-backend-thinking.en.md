@@ -48,6 +48,12 @@ The OpenAI API validates strictly: **every `tool` message's `tool_call_id` must 
 
 **Verification:** All four sites syntax OK; timers pause while waiting; users can take indefinitely long on choices/approvals until they click explicitly.
 
+> **Later revision (§131/§132/§133):** indefinite waits caused permanently pending Futures and
+> global `Suspension` freeze when the event chain broke. The current implementation uses bounded
+> waits: approvals time out after 120s (`ToolSecurityGate.REVIEW_TIMEOUT`); ask-user prompts default
+> to 1800s and are configurable via `CORTEX_USER_INTERACTION_TIMEOUT` (0/negative = unlimited).
+> The "indefinite wait" above is kept only as historical record.
+
 ---
 
 ## 19. Automated-replacement NameError at runtime + duplicate index name (backend)

@@ -294,3 +294,42 @@ entry point of a shared pending/Future/Suspension mechanism is not enough — au
 signature or errors get swallowed and "look fine"; ④ after a facade refactor, re-scan test
 monkeypatch targets — a mock that hits nothing is worse than no test; ⑤ ask "would this test fail if
 the fix were reverted?" — `assert_called_once` or mocking away the conclusion layer is not coverage.
+
+## 134. Full audit: replace fake-green tests with real chains and accept them via mutation reasoning
+
+**Background:** the old `docs/MOCK_AUDIT.md` claimed "all 7412 mocks retained, none need removal",
+yet seven monkeypatch targets were later found to hit nothing and several tests only asserted call
+counts. This pass re-audited the whole repo under the stricter standard in
+`docs/plan/full-audit-2026-11-23.md`.
+
+**Criteria (superseding the old report):** ① a mock that replaces the conclusion layer (event truly
+delivered, Future truly resolved, card truly registered, state truly changed) must be replaced;
+② a monkeypatch target that doesn't match the production lookup path is a no-op and must be fixed;
+③ `assert_called_once` alone is fake-green and needs state assertions; ④ **golden question: would
+this test fail if the fix were reverted? If not, keep strengthening it.**
+
+**Typical fake greens and fixes:** a spatial test defined its own `_run_push()` and stayed green
+with production deleted → extracted `_push_mental_activity` and tested the real entry with real
+`push_content`; delegation tests used a fake bus and only checked `send.called` → real
+`ModelMessageBus` with two same-prefix sessions asserting recipient isolation; WS approval/prompt
+tests only checked resolver calls → real Futures plus real `pending_requests`, asserting resolution,
+card removal and that another session's same request_id is untouched; the approval-timeout test
+patched `asyncio.wait_for` → shortened the real `REVIEW_TIMEOUT`; eleven frontend tests called
+`w.vm._onXxx()` directly → switched to `wsClient._emit` so deleting the registration breaks them;
+cross-session `done` tests asserted an already-false `processing` → exposed `isProcessingSession(sid)`.
+
+**Dead code / compliance:** removed a no-op expression, an unreachable except, the zero-reference
+ProcessPanel component/spec/i18n and dead CSS; fixed a facade setter shadowed by capability, a
+truncated fallback key and drifting constants for orchestrator channels / review timeouts; upgraded
+silent failures (event registration, card registration, DB persistence, permission fallback) to
+warnings.
+
+**Validation:** 911 backend tests, 675 frontend vitest and 4 Playwright tests pass; after a backend
+restart, the parallel two-session WS run and the real-browser visual run both passed.
+
+**Lesson:** ① mock targets must match the real production lookup path character-for-character — after
+a facade refactor, grep all test monkeypatches; ② "called once" is not a conclusion — assert state,
+Futures, events and persistence; ③ a locally reimplemented production-looking helper inside a test
+is an empty-test smell; ④ mutation reasoning ("revert the fix, does it go red?") should be a
+mandatory pre-merge step; ⑤ when deleting dead code, delete its spec and i18n keys too, or tests
+keep guarding a component that no longer exists.

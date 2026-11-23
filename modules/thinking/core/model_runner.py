@@ -1525,7 +1525,8 @@ class ModelRunner:
             from utils.suspension import Suspension
             Suspension.suspend()
             try:
-                # 无限等待用户响应，不自动超时（由前端提交 interactive_response 结束）
+                # 有上限等待（CORTEX_USER_INTERACTION_TIMEOUT，默认 1800s；0/负数不限时），
+                # 由前端 interactive_response 或超时兜底结束，绝不永久挂起。
                 return await asyncio.wait_for(future, timeout=timeout)
             except asyncio.TimeoutError:
                 return {"response": "用户未响应（超时）", "timeout": True}
