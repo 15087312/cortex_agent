@@ -40,6 +40,8 @@ class AtomRule:
     forbidden_calls: list[str] = field(default_factory=list)  # 禁止调用
     requires_import: list[str] = field(default_factory=list)  # 必须导入
     requires_context: list[str] = field(default_factory=list)  # 必须在特定上下文中（async/with）
+    # 结构性 atom（如空的包 __init__.py）：声明本身即覆盖，不要求代码证据。
+    no_evidence: bool = False
     min_calls: int = 0  # 最少调用次数
     max_calls: int = -1  # 最多调用次数（-1 表示无限制）
 
@@ -166,6 +168,7 @@ def load_config(start: Path) -> Config:
                     forbidden_calls=[str(c) for c in rule.get("forbidden_calls", base.forbidden_calls)],
                     requires_import=[str(i) for i in rule.get("requires_import", base.requires_import)],
                     requires_context=[str(c) for c in rule.get("requires_context", base.requires_context)],
+                    no_evidence=bool(rule.get("no_evidence", base.no_evidence)),
                     min_calls=int(rule.get("min_calls", base.min_calls)),
                     max_calls=int(rule.get("max_calls", base.max_calls)),
                 )
@@ -177,6 +180,7 @@ def load_config(start: Path) -> Config:
                     forbidden_calls=[str(c) for c in rule.get("forbidden_calls", base.forbidden_calls)],
                     requires_import=[str(i) for i in rule.get("requires_import", base.requires_import)],
                     requires_context=[str(c) for c in rule.get("requires_context", base.requires_context)],
+                    no_evidence=bool(rule.get("no_evidence", base.no_evidence)),
                     min_calls=int(rule.get("min_calls", base.min_calls)),
                     max_calls=int(rule.get("max_calls", base.max_calls)),
                 )

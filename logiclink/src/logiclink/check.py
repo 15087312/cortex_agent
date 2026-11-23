@@ -672,6 +672,10 @@ def _check_evidence(blocks, resolve, cfg: Config, facts_for, py_texts, strict: b
             # (e.g. Emit may be witnessed by a notify-call OR a return).
             hits: list[bool] = []
             notes: list[str] = []
+            # 结构性 atom（空包标记等）：声明即覆盖，不伪造代码证据。
+            if rule.no_evidence:
+                hits.append(True)
+                evidenced.add(atom)
             if rule.calls or rule.weak_calls:
                 from .evidence import evidence_hit
 

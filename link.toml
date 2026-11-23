@@ -44,6 +44,11 @@ calls = ["_observe"]
 [atoms.Guard]
 requires_branch = true
 
+# 结构性覆盖：空的包 __init__.py 等文件没有可执行逻辑，声明即覆盖，
+# 不为其伪造 return/if/call 证据（checker 的 no_evidence 规则）。
+[atoms.Structure]
+no_evidence = true
+
 [atoms.Write]
 calls = ["set_working_memory", "record_step", "notebook.append", "write", "save", "_write_final_result", "_save_partial_result", "_dialog_entries.append", "commit", "_save_event_inner", "save_event", "_save_pair", "save_pair", "s.add", "setup_asyncio_handler", "create_engine", "_touch_edge", "add_history", "touch_event", "makedirs", "addHandler", "persist", "_persist_message"]
 
