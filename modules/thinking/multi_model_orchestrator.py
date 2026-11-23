@@ -97,6 +97,27 @@ def resolve_active_large_role() -> str:
     return "orchestrator"
 
 
+async def _push_mental_activity(session_id: str, inner_thoughts: str) -> None:
+    """把良知内心独白作为 mental 事件推送到前端并持久化（生产唯一入口）。
+
+    心理活动持久化为 role="mental"：前端切会话后可见历史；恢复 AI 上下文时
+    按 role 过滤，不污染模型输入。纯通知失败不得影响主思考流程。
+    """
+    try:
+        from modules.thinking.frontend_channel import push_content
+        await push_content(
+            session_id,
+            msg_type="mental",
+            event="mental",
+            content=inner_thoughts,
+            role="mental",
+            data={"label": "心理活动"},
+            persist=True,
+        )
+    except Exception as e:
+        logger.debug(f"[编排器] 心理活动推送失败 (非致命): {e}")
+
+
 class MultiModelOrchestrator:
     """多模型编排器"""
 
@@ -625,31 +646,7 @@ class MultiModelOrchestrator:
                     set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
                 except Exception as e:
                     logger.debug(f"[编排器] 会话引导注入失败 (非致命): {e}")
-                # 推送心理活动到前端（标注为"心理活动"）
-                try:
-                    from modules.thinking.api_stream import connection_manager, _build_event
-                    event = _build_event(
-                        session_id=session_id or "",
-                        msg_type="mental",
-                        event="mental",
-                        content=inner_thoughts,
-                        role="system",
-                        data={"label": "心理活动"},
-                    )
-                    # 统一推送出口（心理活动持久化为 role="mental"：前端切会话后可见历史；
-                    # 恢复 AI 上下文时按 role 过滤，不污染模型输入——见 api_stream）
-                    from modules.thinking.frontend_channel import push_content
-                    await push_content(
-                        session_id or "",
-                        msg_type="mental",
-                        event="mental",
-                        content=inner_thoughts,
-                        role="mental",
-                        data={"label": "心理活动"},
-                        persist=True,
-                    )
-                except Exception as e:
-                    logger.debug(f"[编排器] 心理活动推送失败 (非致命): {e}")
+                await _push_mental_activity(session_id or "", inner_thoughts)
 
             # ---- 直接激活大模型（替代 SessionMonitor）----
             # 用户输入后立即发送 probe_start，通知 ModelRunnerManager 启动大模型

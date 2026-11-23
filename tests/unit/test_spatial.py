@@ -69,50 +69,41 @@ def test_conscience_prompt_format():
 
 
 def test_mental_event_pushed_to_frontend(monkeypatch):
-    """内心独白生成后推送 mental 事件到前端（标注心理活动）"""
-    from modules.thinking import api_stream
+    """内心独白经生产入口 _push_mental_activity → 真实 push_content 推送 mental 帧。
+
+    旧版本在测试里自己拼事件、自己调 FakeCM，等于测一个本地闭包：删除生产实现
+    仍全绿。现在只替换落库与外部传输，事件组装/出口路由走真实生产代码。
+    """
+    from modules.thinking import frontend_channel
+    from modules.thinking.multi_model_orchestrator import _push_mental_activity
 
     sent = []
 
     class FakeCM:
         active_connections = {"ses1": object()}
 
-        def send_json_from_thread(self, sid, event):
+        async def send_json(self, sid, event):
             sent.append((sid, event))
 
-    class FakeEvent:
-        def __init__(self, session_id="", msg_type="", event="", content="", role="", data=None):
-            self.session_id = session_id
-            self.msg_type = msg_type
-            self.event = event
-            self.content = content
-            self.role = role
-            self.data = data or {}
+    persisted = []
 
-    fake_cm = FakeCM()
-    monkeypatch.setattr(api_stream, "connection_manager", fake_cm)
-    monkeypatch.setattr(api_stream, "_build_event", lambda **kw: FakeEvent(**kw))
+    async def fake_persist(sid, role, content, identity_name=""):
+        persisted.append((sid, role, content))
+        return "msg-mental-1"
 
-    from modules.thinking.probes import probe_tools
-    monkeypatch.setattr(probe_tools, "set_session_guidance", lambda *a, **kw: None)
+    monkeypatch.setattr(frontend_channel, "_connections", lambda: FakeCM())
+    monkeypatch.setattr(frontend_channel, "_persist_message", fake_persist)
 
-    async def _run_push():
-        inner_thoughts = "我记得之前这样规划过动作…"
-        session_id = "ses1"
-        try:
-            from modules.thinking.api_stream import connection_manager, _build_event
-            event = _build_event(
-                session_id=session_id, msg_type="mental", event="mental",
-                content=inner_thoughts, role="system", data={"label": "心理活动"},
-            )
-            for sid in list(connection_manager.active_connections.keys()):
-                connection_manager.send_json_from_thread(sid, event)
-        except Exception:
-            pass
+    _run(_push_mental_activity("ses1", "我记得之前这样规划过动作…"))
 
-    _run(_run_push())
+    assert persisted == [("ses1", "mental", "我记得之前这样规划过动作…")]
     assert len(sent) == 1
     sid, event = sent[0]
     assert sid == "ses1"
-    assert event.msg_type == "mental"
-    assert event.content == "我记得之前这样规划过动作…"
+    assert event["session_id"] == "ses1"
+    assert event["type"] == "mental"  # envelope 用 type 表示 msg_type
+    assert event["event"] == "mental"
+    assert event["role"] == "mental"
+    assert event["content"] == "我记得之前这样规划过动作…"
+    assert event["data"]["label"] == "心理活动"
+    assert event["data"]["message_id"] == "msg-mental-1"
