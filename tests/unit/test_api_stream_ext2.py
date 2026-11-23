@@ -892,6 +892,9 @@ async def test_ws_flow_input_ping_stop_unsupported(monkeypatch):
     await stream.websocket_chat(ws, "s1")
     await asyncio.sleep(0.05)
     safe.assert_called_once()
+    # 结论层：用户输入文本必须真的进入 think，而不只是"think 被调用过"
+    assert safe.call_args.args[1] == "s1"   # _safe_think(system, session_id, user_input, ...)
+    assert safe.call_args.args[2] == "你好"
     events = [m["event"] for m in ws.sent]
     assert "pong" in events
     assert "stopped" in events

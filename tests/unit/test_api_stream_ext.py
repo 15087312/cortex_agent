@@ -206,9 +206,10 @@ async def test_emit_with_callback(monkeypatch):
     cb = AsyncMock()
     monkeypatch.setattr(stream, "connection_manager", MagicMock())
     stream.connection_manager.send_json = AsyncMock()
-    await s._emit("s1", {"type": "x"}, cb)
-    cb.assert_awaited_once()
-    stream.connection_manager.send_json.assert_awaited_once()
+    envelope = {"type": "x", "session_id": "s1"}
+    await s._emit("s1", envelope, cb)
+    cb.assert_awaited_once_with(envelope)
+    stream.connection_manager.send_json.assert_awaited_once_with("s1", envelope)
 
 
 async def test_set_and_is_processing():
@@ -337,6 +338,10 @@ async def test_think_busy(monkeypatch):
     s._emit = AsyncMock()
     assert await s.think("s1", "输入") == ""
     s._emit.assert_awaited_once()
+    sid, busy_frame = s._emit.call_args.args[0], s._emit.call_args.args[1]
+    assert sid == "s1"
+    assert busy_frame["event"] == "busy"
+    assert "会话正在处理中" in busy_frame["content"]
 
 
 async def test_think_success(monkeypatch):
@@ -371,6 +376,10 @@ async def test_think_success(monkeypatch):
     out = await s.think("s1", "你好")
     assert out == "最终回答"
     assert ("s1", True) in sec_calls, "think 必须按 session_id 注册安全事件回调"
+    # 结论层：最终回复必须落库并推送 assistant_message + done，而不是只断言 mock 被调用
+    s._append_message.assert_awaited()
+    assert any(c.args[1].get("event") == "assistant_message" for c in s._emit.await_args_list)
+    assert any(c.args[1].get("event") == "done" for c in s._emit.await_args_list)
 
 
 async def test_think_connection_lost(monkeypatch):
