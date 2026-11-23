@@ -19,7 +19,7 @@ import argparse
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-# @link:block CovScriptsTestUiDetectDetectOnce = Guard
+# @link:block FnScriptsTestUiDetectDetectOnce_c4a7b9 = Structure
 def detect_once(depth: int = 3, role_filter: str = "", app: str = "", named_only: bool = True):
     """执行一次 UI 检测并打印结果"""
     from infra.tool_manager.tools.perception_tools import detect_ui_elements
@@ -62,6 +62,7 @@ def detect_once(depth: int = 3, role_filter: str = "", app: str = "", named_only
     print()
 
 
+# @link:block FnScriptsTestUiDetectMain_d9bfa9 = Structure
 def main():
     parser = argparse.ArgumentParser(description="UI 元素检测测试 (touchpoint)")
     parser.add_argument("--depth", type=int, default=3, help="检测深度 (1=顶层, 2=面板, 3=控件, 0=全部)")

@@ -16,7 +16,6 @@ from utils.logger import setup_logger
 logger = setup_logger("ui_interactor")
 
 
-# @link:block CovModulesOutputSystemUiInteractorUIElement = Emit · Throttle · Tool
 @dataclass
 class UIElement:
     """UI元素"""
@@ -30,6 +29,7 @@ class UIElement:
     center_x: int = 0
     center_y: int = 0
     
+# @link:block FnModulesOutputSystemUiInteractorRandomOffset_f6295b = Structure
     def random_offset(self, offset_range: int = 5) -> Tuple[int, int]:
         """生成随机偏移的点击坐标"""
         cx = self.center_x + random.randint(-offset_range, offset_range)
@@ -58,6 +58,7 @@ class UIInteractor:
     - 智能点击
     """
     
+# @link:block FnModulesOutputSystemUiInteractorInit_665b2f = Structure
     def __init__(
         self,
         controller=None,
@@ -70,6 +71,7 @@ class UIInteractor:
         
         self._init_dependencies()
     
+# @link:block FnModulesOutputSystemUiInteractorInitDependencies_b695a3 = Structure
     def _init_dependencies(self) -> None:
         """初始化依赖"""
         if self.controller is None:
@@ -86,6 +88,7 @@ class UIInteractor:
             except Exception as e:
                 logger.warning(f"无法初始化图像分析器: {e}")
     
+# @link:block FnModulesOutputSystemUiInteractorCaptureScreen_2152ef = Structure
     def capture_screen(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
         """截图（统一走 screen_capture：macOS 上避免 PyAutoGUI 的 ImageGrab X11 错误）"""
         from utils.screen_capture import SCREENSHOT_ENABLED, capture_screen_bytes
@@ -93,6 +96,7 @@ class UIInteractor:
             return None
         return capture_screen_bytes(max_width=1280, region=region)
     
+# @link:block FnModulesOutputSystemUiInteractorFindElementByImage_0868b3 = Structure
     def find_element_by_image(
         self,
         template_path: str,
@@ -114,6 +118,7 @@ class UIInteractor:
             logger.error(f"查找图像失败: {e}")
         return None
     
+# @link:block FnModulesOutputSystemUiInteractorFindAllElementsByImage_743d5c = Structure
     def find_all_elements_by_image(
         self,
         template_path: str,
@@ -134,6 +139,7 @@ class UIInteractor:
             logger.error(f"查找图像失败: {e}")
         return results
     
+# @link:block FnModulesOutputSystemUiInteractorDetectUiElements_29c7e8 = Structure
     async def detect_ui_elements(
         self,
         image_data: bytes = None,
@@ -176,6 +182,7 @@ class UIInteractor:
             logger.error(f"检测UI元素失败: {e}")
         return []
     
+# @link:block FnModulesOutputSystemUiInteractorClickElement_8dc2fb = Structure
     def click_element(
         self,
         element: UIElement,
@@ -207,6 +214,7 @@ class UIInteractor:
             message="" if success else "点击失败"
         )
     
+# @link:block FnModulesOutputSystemUiInteractorClickAtPosition_2f4c72 = Structure
     def click_at_position(
         self,
         x: int,
@@ -238,6 +246,7 @@ class UIInteractor:
             message="" if success else "点击失败"
         )
     
+# @link:block FnModulesOutputSystemUiInteractorFindAndClick_581f0b = Structure
     def find_and_click(
         self,
         text: str,
@@ -257,6 +266,7 @@ class UIInteractor:
             message="基于图像的UI元素查找功能需接入视觉模型（如Qwen-VL、LLaVA）"
         )
     
+# @link:block FnModulesOutputSystemUiInteractorTypeAtElement_41b9b4 = Structure
     def type_at_element(
         self,
         element: UIElement,
@@ -280,6 +290,7 @@ class UIInteractor:
         
         return self.controller.typewrite(text)
     
+# @link:block FnModulesOutputSystemUiInteractorHoverElement_033275 = Structure
     def hover_element(self, element: UIElement) -> bool:
         """悬停到元素"""
         if self.controller is None:
@@ -289,6 +300,7 @@ class UIInteractor:
         result = self.controller.move_to(x, y, duration=0.2)
         return result.success
     
+# @link:block FnModulesOutputSystemUiInteractorScrollAtElement_52f6f5 = Structure
     def scroll_at_element(
         self,
         element: UIElement,

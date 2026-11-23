@@ -17,7 +17,6 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_window_detector")
 
 
-# @link:block CovModulesPerceptionDetectorsWindowDetectorWindowDetector = Guard
 class WindowDetector(PerceptionDetector):
     """窗口状态检测器
 
@@ -25,6 +24,7 @@ class WindowDetector(PerceptionDetector):
     不依赖屏幕图像，直接调用系统 API。
     """
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorInit_abb8b3 = Structure
     def __init__(self):
         self._platform = platform.system()
         self._last_window: Optional[str] = None
@@ -32,6 +32,7 @@ class WindowDetector(PerceptionDetector):
         self._backend = None
         self._detect_count = 0
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorInitBackend_222f0a = Structure
     def _init_backend(self):
         """根据平台初始化窗口检测后端
 
@@ -51,15 +52,18 @@ class WindowDetector(PerceptionDetector):
             except ImportError:
                 logger.debug("Quartz 不可用")
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorIsAvailable_b905e1 = Structure
     def is_available(self) -> bool:
         if self._backend is None:
             self._init_backend()
         return self._backend is not None
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorDetectorType_46c609 = Structure
     @property
     def detector_type(self) -> str:
         return "window"
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorDetect_a8f881 = Structure
     def detect(
         self,
         roi_image: np.ndarray,
@@ -103,6 +107,7 @@ class WindowDetector(PerceptionDetector):
 
         return [event]
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorGetActiveWindow_810498 = Structure
     def _get_active_window(self):
         """获取当前活跃窗口标题和应用名
 
@@ -117,6 +122,7 @@ class WindowDetector(PerceptionDetector):
             logger.warning(f"获取窗口信息失败: {type(e).__name__}: {e}")
         return None, None
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorGetWindowWin32_9cc807 = Structure
     @staticmethod
     def _get_window_win32():
         """Windows 窗口信息获取（pywin32 + psutil）"""
@@ -134,6 +140,7 @@ class WindowDetector(PerceptionDetector):
             app = ""
         return title, app
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorGetWindowQuartz_dcae36 = Structure
     @staticmethod
     def _get_window_quartz():
         """macOS 窗口信息获取（纯 Quartz，线程安全）
@@ -163,6 +170,7 @@ class WindowDetector(PerceptionDetector):
         logger.warning("未找到 layer==0 的窗口")
         return None, None
 
+# @link:block FnModulesPerceptionDetectorsWindowDetectorReset_4f5d8b = Structure
     def reset(self) -> None:
         """重置窗口状态缓存"""
         self._last_window = None

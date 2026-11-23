@@ -13,7 +13,7 @@ logger = setup_logger("list_windows_tool")
 _electron_cache: Dict[str, bool] = {}
 
 
-# @link:block CovInfraToolManagerToolsListWindowsIsElectron = Guard · Tool
+# @link:block FnInfraToolManagerToolsListWindowsIsElectron_aedd4c = Structure
 def _is_electron(app_name: str) -> bool:
     """检测应用是否为 Electron"""
     if app_name in _electron_cache:
@@ -73,6 +73,7 @@ def _is_electron(app_name: str) -> bool:
     return False
 
 
+# @link:block FnInfraToolManagerToolsListWindowsListWindows_2e7469 = Structure
 @ToolRegistry.register(
     "list_windows",
     description="列出当前所有运行中的桌面应用窗口，返回每个应用的名称和类型（native/electron）。"

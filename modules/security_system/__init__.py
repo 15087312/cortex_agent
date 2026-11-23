@@ -33,7 +33,7 @@ from .validators import (
     OutputValidator as _OutputValidator,
 )
 
-# @link:block CovModulesSecuritySystemInitRegisterSecurityPorts = Structure
+# @link:block FnModulesSecuritySystemInitRegisterSecurityPorts_8dd12d = Structure
 def _register_security_ports() -> None:
     """登记本模块对外端口。import 时执行一次，测试隔离 fixture 亦可重放
     （端口表为进程级全局状态；见 tests/conftest.py）。"""
@@ -60,32 +60,38 @@ from infra.security_gate import (  # noqa: E402
 )
 
 
+# @link:block FnModulesSecuritySystemInitGateProvider_cb6a06 = Structure
 def _gate_provider():
     from .tool_security_gate import get_tool_security_gate as _g
     return _g()
 
 
+# @link:block FnModulesSecuritySystemInitPermProvider_5c015a = Structure
 def _perm_provider():
     from .tool_permission_controller import get_tool_permission_controller as _g
     return _g()
 
 
+# @link:block FnModulesSecuritySystemInitApiProvider_537de1 = Structure
 def _api_provider():
     from .api import get_security_api as _g
     return _g()
 
 
+# @link:block FnModulesSecuritySystemInitEmitProvider_bed53f = Structure
 def _emit_provider(**payload):
     from .tool_security_gate import _emit_security_event as _e
     return _e(**payload)
 
 
+# @link:block FnModulesSecuritySystemInitCbInstallerProvider_f38a6f = Structure
 def _cb_installer_provider(callback):
     """把门面的固定分发器装到 tsg 的发射路径上（门面不反向 import）。"""
     from .tool_security_gate import set_security_event_callback as _set
     return _set(callback)
 
 
+# @link:block FnModulesSecuritySystemInitRegisterSecurityFacadePorts_c48e6e = Structure
 def _register_security_facade_ports() -> None:
     """登记门面端口（供 thinking 取用）。同样可被测试隔离 fixture 重放。"""
     _reg_gate(_as_factory(_gate_provider))
@@ -98,12 +104,14 @@ def _register_security_facade_ports() -> None:
 _register_security_facade_ports()
 
 
+# @link:block FnModulesSecuritySystemInitKeywordsProvider_73c605 = Structure
 def _keywords_provider():
     from .tool_security_gate import DELEGATE_WRITE_KEYWORDS as _kw
     return _kw
 
 
 class _KeywordsProvider:
+# @link:block FnModulesSecuritySystemInitGetDelegateWriteKeywords_7a0c70 = Structure
     @staticmethod
     def get_delegate_write_keywords():
         return _keywords_provider()
@@ -112,6 +120,7 @@ class _KeywordsProvider:
 from infra.security_gate import register_provider as _reg_provider  # noqa: E402
 from infra.security_gate import PORT_WRITE_KEYWORDS as _PORT_KW  # noqa: E402
 
+# @link:block FnModulesSecuritySystemInitRegisterKeywordsPort_75038a = Structure
 def _register_keywords_port() -> None:
     _reg_provider(_PORT_KW, _KeywordsProvider())
 
@@ -127,16 +136,19 @@ class _NarrowingProvider:
     导致「收窄」看似登记成功、实际不生效。
     """
 
+# @link:block FnModulesSecuritySystemInitSetAiNarrowedTools_c540e5 = Structure
     @staticmethod
     def set_ai_narrowed_tools(model_id, tools, session_id="", task_id=""):
         from .tool_permission_controller import set_ai_narrowed_tools as _f
         return _f(model_id, tools, session_id, task_id)
 
+# @link:block FnModulesSecuritySystemInitGetAiNarrowedTools_c95617 = Structure
     @staticmethod
     def get_ai_narrowed_tools(model_id, session_id="", task_id=""):
         from .tool_permission_controller import get_ai_narrowed_tools as _f
         return _f(model_id, session_id, task_id)
 
+# @link:block FnModulesSecuritySystemInitClearAiNarrowedTools_f9e83d = Structure
     @staticmethod
     def clear_ai_narrowed_tools(model_id, session_id="", task_id=""):
         from .tool_permission_controller import clear_ai_narrowed_tools as _f
@@ -145,6 +157,7 @@ class _NarrowingProvider:
 
 from infra.security_gate import PORT_NARROWING as _PORT_NARROW  # noqa: E402
 
+# @link:block FnModulesSecuritySystemInitRegisterNarrowingPort_a2f777 = Structure
 def _register_narrowing_port() -> None:
     _reg_provider(_PORT_NARROW, _NarrowingProvider())
 

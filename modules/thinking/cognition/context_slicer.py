@@ -18,7 +18,6 @@ from utils.logger import setup_logger
 logger = setup_logger("context_slicer")
 
 
-# @link:block CovModulesThinkingCognitionContextSlicerContextSlicer = Guard
 class ContextSlicer:
     """上下文切片器 — 为不同 tier 生成定制化上下文
 
@@ -26,6 +25,7 @@ class ContextSlicer:
     可由工具调用参数自行决定读取 x 轮到 y 轮）。
     """
 
+# @link:block FnModulesThinkingCognitionContextSlicerSliceForLarge_b2c7e6 = Structure
     def slice_for_large(
         self,
         bb: CognitiveBlackboard,
@@ -90,6 +90,7 @@ class ContextSlicer:
 
         return "\n\n".join(parts)
 
+# @link:block FnModulesThinkingCognitionContextSlicerSliceForSupervisor_fea5a4 = Structure
     def slice_for_supervisor(
         self,
         bb: CognitiveBlackboard,
@@ -132,6 +133,7 @@ class ContextSlicer:
 
         return "\n\n".join(parts)
 
+# @link:block FnModulesThinkingCognitionContextSlicerSliceForExpert_2238ac = Structure
     def slice_for_expert(
         self,
         bb: CognitiveBlackboard,
@@ -178,6 +180,7 @@ class ContextSlicer:
 
     # ── 格式化辅助方法 ──
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatDialog_eeb56d = Structure
     def _format_dialog(self, dialog: List[Dict[str, Any]]) -> str:
         """格式化对话记录（按轮次）"""
         lines = []
@@ -189,6 +192,7 @@ class ContextSlicer:
             lines.append(f"[轮{r} {t} {m}] {content}")
         return "\n".join(lines) if lines else "(无对话)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatPlan_30fd9c = Structure
     def _format_plan(self, plan: List[Dict[str, Any]]) -> str:
         """格式化计划步骤"""
         lines = []
@@ -197,6 +201,7 @@ class ContextSlicer:
             lines.append(f"{i}. {step_str}")
         return "\n".join(lines) if lines else "(无计划)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatDelegations_688dd1 = Structure
     def _format_delegations(self, delegations: Dict[str, Any]) -> str:
         """格式化委托状态"""
         lines = []
@@ -207,6 +212,7 @@ class ContextSlicer:
             lines.append(f"- [{status}] {role}: {task}")
         return "\n".join(lines) if lines else "(无委托)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatRisks_910994 = Structure
     def _format_risks(self, risks: List[Dict[str, Any]]) -> str:
         """格式化风险"""
         lines = []
@@ -216,6 +222,7 @@ class ContextSlicer:
             lines.append(f"- 【{severity}】{description}")
         return "\n".join(lines) if lines else "(无风险)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatFindings_db688f = Structure
     def _format_findings(self, findings: Dict[str, Any]) -> str:
         """格式化专家发现"""
         lines = []
@@ -225,6 +232,7 @@ class ContextSlicer:
             lines.append(f"- [{role}] {content}")
         return "\n".join(lines) if lines else "(无发现)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatTools_1d814e = Structure
     def _format_tools(self, tools: Dict[str, Any]) -> str:
         """格式化工具列表"""
         lines = []
@@ -232,6 +240,7 @@ class ContextSlicer:
             lines.append(f"- {tool_name}")
         return "\n".join(lines) if lines else "(无工具)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatRuntimeState_472fe2 = Structure
     def _format_runtime_state(self, state: Dict[str, Any]) -> str:
         """格式化运行时状态"""
         lines = []
@@ -241,6 +250,7 @@ class ContextSlicer:
             lines.append(f"- {key}: {value}")
         return "\n".join(lines) if lines else "(无状态)"
 
+# @link:block FnModulesThinkingCognitionContextSlicerFormatObservations_c2eb69 = Structure
     def _format_observations(self, observations: List[Any]) -> str:
         """格式化观察结果"""
         lines = []

@@ -31,6 +31,7 @@ class Suspension:
     先完成的 A resume() 不能提前解冻、让仍在等待的 B 失去计时保护。
     """
 
+# @link:block FnUtilsSuspensionSuspend_c69131 = Structure
     @staticmethod
     def suspend() -> None:
         global _suspended_at, _suspend_count
@@ -39,6 +40,7 @@ class Suspension:
                 _suspended_at = time.monotonic()
             _suspend_count += 1
 
+# @link:block FnUtilsSuspensionResume_4fb832 = Structure
     @staticmethod
     def resume() -> None:
         global _suspended_at, _total_suspended, _suspend_count
@@ -50,6 +52,7 @@ class Suspension:
                 _total_suspended += time.monotonic() - _suspended_at
                 _suspended_at = None
 
+# @link:block FnUtilsSuspensionReset_117676 = Structure
     @staticmethod
     def reset() -> None:
         """测试用：清空挂起状态与计数。"""
@@ -59,6 +62,7 @@ class Suspension:
             _suspend_count = 0
             _total_suspended = 0.0
 
+# @link:block FnUtilsSuspensionSuspendedDuration_f16c9d = Structure
     @staticmethod
     def suspended_duration() -> float:
         """返回自程序启动以来累计的挂起秒数（含当前正在挂起的时间）"""
@@ -68,12 +72,14 @@ class Suspension:
                 d += time.monotonic() - _suspended_at
             return d
 
+# @link:block FnUtilsSuspensionIsSuspended_dee20a = Structure
     @staticmethod
     def is_suspended() -> bool:
         with _lock:
             return _suspended_at is not None
 
 
+# @link:block FnUtilsSuspensionEffectiveElapsedSince_d33008 = Structure
 def effective_elapsed_since(mono_start: float, susp_start: float) -> float:
     """自某一起点以来的有效耗时（秒），扣除期间挂起的时间。
 

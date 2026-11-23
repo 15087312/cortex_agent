@@ -22,6 +22,7 @@ logger = setup_logger("probe_tools")
 _session_guidance: Dict[tuple, Dict[str, str]] = {}
 
 
+# @link:block FnModulesThinkingProbesProbeToolsSetSessionGuidance_0e231a = Structure
 def set_session_guidance(session_id: str, guidance: Dict[str, str], model_id: str = "large_primary") -> None:
     """编排器调用，写入当前会话的引导文本"""
     _session_guidance[(model_id, session_id)] = guidance
@@ -31,7 +32,7 @@ def set_session_guidance(session_id: str, guidance: Dict[str, str], model_id: st
 # deep_recall — 深度因果回忆
 # ============================================================================
 
-# @link:block CovModulesThinkingProbesProbeToolsDeepRecall = Guard
+# @link:block FnModulesThinkingProbesProbeToolsDeepRecall_2e2ac4 = Structure
 @ToolRegistry.register(
     "deep_recall",
     description="深度因果回忆 — 当需要分析原因、预测后果、归纳规律时使用。比普通记忆检索更深，能给出因果链路和规律结论。",
@@ -101,6 +102,7 @@ def deep_recall(
 # request_intermediate_response — 中途回复
 # ============================================================================
 
+# @link:block FnModulesThinkingProbesProbeToolsRequestIntermediateResponse_a7170c = Structure
 @ToolRegistry.register(
     "request_intermediate_response",
     description=(

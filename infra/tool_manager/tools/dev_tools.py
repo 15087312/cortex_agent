@@ -39,7 +39,7 @@ JS_SUFFIXES = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue"})
 CODE_SUFFIXES = PY_SUFFIXES | JS_SUFFIXES
 
 
-# @link:block CovInfraToolManagerToolsDevToolsPyRun = Emit · Tool
+# @link:block FnInfraToolManagerToolsDevToolsPyRun_33a599 = Structure
 def _py_run(args: list, timeout: int = DEV_TIMEOUT, cwd: Optional[str] = None) -> Dict:
     try:
         r = subprocess.run([sys.executable, "-m"] + args, capture_output=True, text=True, timeout=timeout, cwd=cwd)
@@ -60,6 +60,7 @@ _JS_DEF_RE = re.compile(
 )
 
 
+# @link:block FnInfraToolManagerToolsDevToolsJsDefinitions_71bfe3 = Structure
 def _js_definitions(source: str, name: Optional[str] = None) -> List[Dict[str, Any]]:
     """从 JS/TS/Vue 源码提取顶层定义（轻量正则，不依赖 node 模块）。"""
     out: List[Dict[str, Any]] = []
@@ -80,6 +81,7 @@ def _js_definitions(source: str, name: Optional[str] = None) -> List[Dict[str, A
     return out
 
 
+# @link:block FnInfraToolManagerToolsDevToolsIterCodeFiles_636277 = Structure
 def _iter_code_files(search_root: Path, suffixes):
     """遍历代码文件（跳过噪音目录），按 (created? no) 固定顺序返回。"""
     skip = {".git", "__pycache__", "node_modules", "dist", "build", ".venv", "venv"}
@@ -91,12 +93,14 @@ def _iter_code_files(search_root: Path, suffixes):
         yield f
 
 
+# @link:block FnInfraToolManagerToolsDevToolsNormalizeSuffixes_089eb2 = Structure
 def _normalize_suffixes(extensions: Optional[List[str]]) -> set:
     if not extensions:
         return set(CODE_SUFFIXES)
     return {s if str(s).startswith(".") else "." + str(s) for s in extensions}
 
 
+# @link:block FnInfraToolManagerToolsDevToolsJsImports_8d654a = Structure
 def _js_imports(source: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for lineno, line in enumerate(source.splitlines(), 1):
@@ -106,6 +110,7 @@ def _js_imports(source: str) -> List[Dict[str, Any]]:
     return out
 
 
+# @link:block FnInfraToolManagerToolsDevToolsJsSignature_9e4469 = Structure
 def _js_signature(source: str, name: str) -> Optional[Dict[str, Any]]:
     for lineno, line in enumerate(source.splitlines(), 1):
         if not re.search(rf"\b{re.escape(name)}\s*[\(=]", line):
@@ -126,6 +131,7 @@ def _js_signature(source: str, name: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+# @link:block FnInfraToolManagerToolsDevToolsParseAst_378eca = Structure
 @ToolRegistry.register("parse_ast", description="解析 Python 代码的抽象语法树；JS/TS/Vue 文件退化为轻量正则解析（函数/类/变量/import）。", params={"path": "代码文件路径（Python / JS / TS / Vue）", "include_body": "可选，是否包含函数体（默认 False）"}, risk_level="LOW", category="query")
 def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     p = Path(path).expanduser()
@@ -167,6 +173,7 @@ def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     except SyntaxError as e: return {"error": f"语法错误: {e}"}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsFindDefinition_dffa0d = Structure
 @ToolRegistry.register("find_definition", description="查找函数/类/变量的定义位置。支持 Python（AST）与 JS/TS/Vue（正则）。", params={
     "name": "符号名", "path": "可选，限定搜索目录",
     "extensions": "可选，文件后缀列表（默认 py/js/jsx/ts/tsx/mjs/cjs/vue）",
@@ -201,6 +208,7 @@ def find_definition(name: str, path: Optional[str] = None,
                 results.append({"file": str(code_file), "line": d["line"], "type": d["type"]})
     return {"success": True, "count": len(results), "results": results[:20], "truncated": len(results) > 20}
 
+# @link:block FnInfraToolManagerToolsDevToolsFindReferences_1f21e0 = Structure
 @ToolRegistry.register("find_references", description="查找指定符号被引用的位置。支持 Python / JS / TS / Vue；可指定 limit 与 extensions。", params={
     "name": "符号名", "path": "可选，限定搜索目录",
     "limit": "可选，最多返回条数（默认 30，0=不限）",
@@ -240,6 +248,7 @@ def find_references(name: str, path: Optional[str] = None,
         "results": results, "truncated": truncated, "limit": limit,
     }
 
+# @link:block FnInfraToolManagerToolsDevToolsGetFunctionSignature_985e44 = Structure
 @ToolRegistry.register("get_function_signature", description="获取函数参数/返回值/文档。支持 Python（AST）与 JS/TS（正则）。", params={"path": "文件路径", "function_name": "函数名"}, risk_level="LOW", category="query")
 def get_function_signature(path: str, function_name: str) -> Dict[str, Any]:
     if not function_name: return {"error": "函数名不能为空"}
@@ -272,6 +281,7 @@ def get_function_signature(path: str, function_name: str) -> Dict[str, Any]:
 
 # ── 依赖管理 ──
 
+# @link:block FnInfraToolManagerToolsDevToolsCheckDependency_691e3a = Structure
 @ToolRegistry.register("check_dependency", description="检查 Python 依赖是否已安装。", params={"package": "包名"}, risk_level="LOW", category="query")
 def check_dependency(package: str) -> Dict[str, Any]:
     if not package: return {"error": "包名不能为空"}
@@ -282,6 +292,7 @@ def check_dependency(package: str) -> Dict[str, Any]:
     except importlib.metadata.PackageNotFoundError:
         return {"installed": False, "package": package}
 
+# @link:block FnInfraToolManagerToolsDevToolsInstallDependency_626f8e = Structure
 @ToolRegistry.register("install_dependency", description="从 PyPI 安装 Python 依赖。只允许安装 PyPI 包。", params={"package": "包名（可加版本号如 flask==2.0）", "upgrade": "可选，是否升级（默认 False）"}, risk_level="MEDIUM", category="admin", tags=["mutation"])
 def install_dependency(package: str, upgrade: bool = False) -> Dict[str, Any]:
     import re as _re
@@ -298,6 +309,7 @@ def install_dependency(package: str, upgrade: bool = False) -> Dict[str, Any]:
     except subprocess.TimeoutExpired: return {"error": "安装超时（120秒）"}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsListDependencies_2d0f01 = Structure
 @ToolRegistry.register("list_dependencies", description=(
     "列出依赖及版本。path 指向 requirements.txt / pyproject.toml 或其所在目录时，"
     "解析项目声明的依赖；path 为空时列出当前环境已安装的包。"
@@ -315,6 +327,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
         deps: List[Dict[str, Any]] = []
         seen: set = set()
 
+# @link:block FnInfraToolManagerToolsDevToolsAdd_cd6e0f = Structure
         def _add(name: str, spec: str, source: str) -> None:
             name = name.strip()
             if not name or name.lower() in seen:
@@ -380,6 +393,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
 
 # ── 测试与调试 ──
 
+# @link:block FnInfraToolManagerToolsDevToolsRunPytest_d1bf6d = Structure
 @ToolRegistry.register("run_pytest", description="运行 pytest 测试用例，返回测试结果报告。", params={"path": "可选，测试文件或目录路径", "verbose": "可选，是否详细输出（默认 True）", "args": "可选，额外参数"}, risk_level="MEDIUM", category="admin")
 def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[str] = None) -> Dict[str, Any]:
     cmd = ["pytest"]
@@ -392,6 +406,7 @@ def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[
         stderr = (r.stderr or "")[:MAX_OUTPUT]
         # pytest -q 输出没有 PASSED/FAILED 逐行标记，优先解析 summary 行：
         # "5 passed, 2 failed in 1.2s" / "3 passed" / "1 error"
+# @link:block FnInfraToolManagerToolsDevToolsCount_6b559b = Structure
         def _count(label: str) -> Optional[int]:
             m = re.search(rf"(\d+)\s+{label}\b", stdout)
             return int(m.group(1)) if m else None
@@ -413,6 +428,7 @@ def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[
     except FileNotFoundError: return {"error": "pytest 未安装"}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsRunRuff_cf2e42 = Structure
 @ToolRegistry.register("run_ruff", description="运行 Ruff 静态代码检查，返回错误和警告。", params={"path": "可选，文件或目录路径"}, risk_level="LOW", category="query")
 def run_ruff(path: Optional[str] = None) -> Dict[str, Any]:
     cmd = ["ruff", "check"]
@@ -425,6 +441,7 @@ def run_ruff(path: Optional[str] = None) -> Dict[str, Any]:
     except FileNotFoundError: return {"error": "ruff 未安装"}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsRunBlack_cbf589 = Structure
 @ToolRegistry.register("run_black", description="运行 Black 代码格式化。检查模式默认不修改文件。", params={"path": "文件或目录路径", "check": "可选，仅检查不修改（默认 True）"}, risk_level="LOW", category="query")
 def run_black(path: str, check: bool = True) -> Dict[str, Any]:
     if not path: return {"error": "路径不能为空"}
@@ -437,6 +454,7 @@ def run_black(path: str, check: bool = True) -> Dict[str, Any]:
     except FileNotFoundError: return {"error": "black 未安装"}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsDebugCode_504565 = Structure
 @ToolRegistry.register("debug_code", description="单步调试 Python 代码：逐行执行并返回变量状态。", params={"code": "要调试的 Python 代码", "max_steps": "可选，最大步数（默认20）"}, risk_level="MEDIUM", category="admin")
 def debug_code(code: str, max_steps: int = 20) -> Dict[str, Any]:
     if not code: return {"error": "代码不能为空"}
@@ -481,6 +499,7 @@ print('__DEBUG_RESULT__' + json.dumps(tracer.steps, ensure_ascii=False))
 
 # ── 代码质量 ──
 
+# @link:block FnInfraToolManagerToolsDevToolsCalculateCyclomaticComplexity_f04e3e = Structure
 @ToolRegistry.register("calculate_cyclomatic_complexity", description="计算 Python 函数的圈复杂度。", params={"path": "Python 文件路径"}, risk_level="LOW", category="query")
 def calculate_cyclomatic_complexity(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
@@ -506,6 +525,7 @@ def calculate_cyclomatic_complexity(path: str) -> Dict[str, Any]:
     except SyntaxError as e: return {"error": f"语法错误: {e}"}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsDetectCodeSmells_1ad443 = Structure
 @ToolRegistry.register("detect_code_smells", description="检测 Python 代码中的坏味道（过长函数、过多参数、重复代码等）。", params={"path": "Python 文件路径"}, risk_level="LOW", category="query")
 def detect_code_smells(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
@@ -528,6 +548,7 @@ def detect_code_smells(path: str) -> Dict[str, Any]:
         return {"success": True, "file": str(p), "total_smells": len(smells), "smells": smells}
     except Exception as e: return {"error": str(e)}
 
+# @link:block FnInfraToolManagerToolsDevToolsGenerateDocumentation_29205b = Structure
 @ToolRegistry.register("generate_documentation", description="自动生成 Python 函数和类的文档字符串。", params={"path": "Python 文件路径", "function_name": "可选，只生成指定函数的文档"}, risk_level="LOW", category="query")
 def generate_documentation(path: str, function_name: Optional[str] = None) -> Dict[str, Any]:
     p = Path(path).expanduser()
@@ -556,6 +577,7 @@ def generate_documentation(path: str, function_name: Optional[str] = None) -> Di
 
 # ── 目录探索 ──
 
+# @link:block FnInfraToolManagerToolsDevToolsDirectoryTree_eb681b = Structure
 @ToolRegistry.register(
     "directory_tree",
     description="递归列出指定目录的树形结构，快速了解项目布局。返回格式为缩进树（├── │   └──）。",
@@ -597,6 +619,7 @@ def directory_tree(path: Optional[str] = None, max_depth: int = 1, include_hidde
     lines: list[str] = []
     lines.append(str(start))
 
+# @link:block FnInfraToolManagerToolsDevToolsWalk_b243e3 = Structure
     def _walk(current: Path, prefix: str, depth: int) -> None:
         if depth > max_depth:
             return  # pragma: no cover — depth 递增仅在 depth < max_depth 时发生，永远到不了这里
@@ -630,6 +653,7 @@ def directory_tree(path: Optional[str] = None, max_depth: int = 1, include_hidde
 
 # ── MCP 文件工具的本地兜底 ──
 
+# @link:block FnInfraToolManagerToolsDevToolsListDirectory_11301c = Structure
 @ToolRegistry.register(
     "list_directory",
     description="列出指定目录的内容（文件名列表）。替代 MCP filesystem 的同名工具，更快更稳定。",
@@ -672,6 +696,7 @@ def list_directory(path: str, **kwargs) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsDevToolsReadTextFile_9390e0 = Structure
 def _read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
                    end_line: int = 0, with_line_numbers: bool = False,
                    **kwargs) -> Dict[str, Any]:
@@ -724,6 +749,7 @@ def _read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
     }
 
 
+# @link:block FnInfraToolManagerToolsDevToolsReadImageFile_13c5e9 = Structure
 async def _read_image_file(path: str, prompt: str = "",
                           max_length: int = 4000, **kwargs) -> Dict[str, Any]:
     """读取图片 → 视觉模型 → 文字描述（异步，避免阻塞事件循环）"""
@@ -821,6 +847,7 @@ async def _read_image_file(path: str, prompt: str = "",
     }
 
 
+# @link:block FnInfraToolManagerToolsDevToolsReadMultipleFiles_28f02a = Structure
 def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[str, Any]:
     """批量读取文本文件；逐文件调用 _read_text_file，错误按文件返回。"""
     if isinstance(paths, str):
@@ -855,6 +882,7 @@ def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[s
     }
 
 
+# @link:block FnInfraToolManagerToolsDevToolsRead_019d89 = Structure
 @ToolRegistry.register(
     "read",
     description=(
@@ -900,10 +928,12 @@ async def read(path: str = "", paths: Any = None, prompt: str = "",
     )
 
 
+# @link:block FnInfraToolManagerToolsDevToolsProjectRoot_626955 = Structure
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+# @link:block FnInfraToolManagerToolsDevToolsResolveCwd_bb2655 = Structure
 def _resolve_cwd(cwd: Optional[str]) -> Path:
     if not cwd:
         return _project_root()
@@ -913,6 +943,7 @@ def _resolve_cwd(cwd: Optional[str]) -> Path:
     return _project_root() / p
 
 
+# @link:block FnInfraToolManagerToolsDevToolsNpmRun_f95faa = Structure
 @ToolRegistry.register(
     "npm_run",
     description="在前端目录执行 npm run <script>（如 build/test/lint）。cwd 为空则默认项目根目录。",
@@ -944,6 +975,7 @@ def npm_run(script: str, cwd: Optional[str] = None, args: str = "") -> Dict[str,
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsDevToolsNpmInstall_7afcdd = Structure
 @ToolRegistry.register(
     "npm_install",
     description="在前端目录安装 npm 依赖（npm install <package>）。cwd 为空则默认项目根目录。",
@@ -987,6 +1019,7 @@ _DIFF_MAX_LINE_CHARS = 200
 _DIFF_MAX_CHARS = 4000
 
 
+# @link:block FnInfraToolManagerToolsDevToolsFileDiff_818d11 = Structure
 def _file_diff(path: Path, before: str, after: str) -> List[str]:
     """行级 unified diff（有界）。无差异或失败时返回空列表。"""
     if before == after:
@@ -1012,6 +1045,7 @@ def _file_diff(path: Path, before: str, after: str) -> List[str]:
     return out
 
 
+# @link:block FnInfraToolManagerToolsDevToolsWriteTextFile_76d5fa = Structure
 @ToolRegistry.register(
     "write_text_file",
     description=(

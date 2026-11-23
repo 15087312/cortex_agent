@@ -9,13 +9,14 @@ from textual.containers import Vertical
 class SessionPicker(ModalScreen):
     """会话选择弹窗"""
 
+# @link:block FnCliTuiScreensSessionPickerInit_ee4cf1 = Structure
     def __init__(self, sessions: list, on_switch, on_actions=None):
         super().__init__()
         self._sessions = sessions
         self._on_switch = on_switch
         self._on_actions = on_actions
 
-# @link:block CovCliTuiScreensSessionPickerSessionPicker = Structure
+# @link:block FnCliTuiScreensSessionPickerCompose_a6bab3 = Structure
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Static("【选择会话 — 上下键导航，Enter 操作】", id="picker-title")
@@ -31,6 +32,7 @@ class SessionPicker(ModalScreen):
                 items.append(ListItem(Label(label)))
             yield ListView(*items, id="session-list")
 
+# @link:block FnCliTuiScreensSessionPickerOnListViewSelected_8d1d21 = Structure
     def on_list_view_selected(self, event):
         idx = event.index
         if idx is None or idx < 0 or idx >= len(self._sessions):

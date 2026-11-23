@@ -9,32 +9,53 @@ def _integrator():
     return PerceptionIntegrator()
 
 
+def _real_bus(monkeypatch):
+    """真实感知事件总线：断言事件真从总线流进 integrator.pool。"""
+    from modules.perception.events.bus import PerceptionEventBus
+
+    bus = PerceptionEventBus()
+    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: bus)
+    return bus
+
+
 # ── start / stop ───────────────────────────────────────────────────────
 
 def test_start_auto_monitoring(monkeypatch):
     ps = MagicMock()
     ps._started = False
     monkeypatch.setattr("modules.perception.get_perception_system", lambda: ps)
-    bus = MagicMock()
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: bus)
+    bus = _real_bus(monkeypatch)
     intg = _integrator()
     intg.start()
     ps.setup.assert_called_once()
     ps.start.assert_called_once()
-    assert bus.subscribe.call_count >= 5
+
+    # 结论层：真发一条 SCREEN_WINDOW 事件，断言它经订阅流进了 PerceptionPool
+    assert bus.get_stats()["total_subscribers"] >= 5
+    bus.publish(PerceptionEvent(
+        event_type=PerceptionEventType.SCREEN_WINDOW,
+        payload={"app_name": "Terminal", "window_title": "bash"},
+    ))
+    assert "Terminal" in intg.pool.snapshot().content
+    bus.shutdown()
 
 
 def test_start_when_already_started(monkeypatch):
     ps = MagicMock()
     ps._started = True
     monkeypatch.setattr("modules.perception.get_perception_system", lambda: ps)
-    bus = MagicMock()
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: bus)
+    bus = _real_bus(monkeypatch)
     intg = _integrator()
     intg.start()
     ps.setup.assert_not_called()
     ps.start.assert_not_called()
-    assert bus.subscribe.call_count >= 5
+    # 已启动只跳过 setup/start，订阅仍要真建；发一条事件验证真路由仍通
+    bus.publish(PerceptionEvent(
+        event_type=PerceptionEventType.SCREEN_WINDOW,
+        payload={"app_name": "Finder", "window_title": "files"},
+    ))
+    assert "Finder" in intg.pool.snapshot().content
+    bus.shutdown()
 
 
 def test_start_auto_monitoring_disabled(monkeypatch):
@@ -64,14 +85,15 @@ def test_subscribe_events_import_error(monkeypatch):
 def test_stop(monkeypatch):
     ps = MagicMock()
     monkeypatch.setattr("modules.perception.get_perception_system", lambda: ps)
-    bus = MagicMock()
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: bus)
+    bus = _real_bus(monkeypatch)
     intg = _integrator()
-    intg._sub_id = "sub_1"
+    sub_id = bus.subscribe(PerceptionEventType.SCREEN_WINDOW, intg._on_perception_event)
+    intg._sub_id = sub_id
     intg.stop()
     ps.stop.assert_called_once()
-    bus.unsubscribe.assert_called_once_with("sub_1")
+    assert bus.get_stats()["total_subscribers"] == 0, "stop 必须真从总线注销订阅"
     assert intg._sub_id == ""
+    bus.shutdown()
 
 
 def test_stop_without_sub_id(monkeypatch):

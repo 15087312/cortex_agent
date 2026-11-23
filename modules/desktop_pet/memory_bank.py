@@ -26,13 +26,13 @@ _PET_MEMORY_ROOT = Path(
 )
 
 
-# @link:block CovModulesDesktopPetMemoryBankPetMemoryBank = Guard · Retrieve
 class PetMemoryBank:
     """按人设隔离的 EventStore + CausalGraph + EventRetrieval 缓存。"""
 
     _instance: Optional["PetMemoryBank"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetMemoryBankInit_45719c = Structure
     def __init__(self):
         self._stores: Dict[int, Any] = {}
         self._graphs: Dict[int, Any] = {}
@@ -41,6 +41,7 @@ class PetMemoryBank:
         self._tasks: Set[asyncio.Task] = set()
         self._state_lock = threading.RLock()
 
+# @link:block FnModulesDesktopPetMemoryBankGetInstance_dde17f = Structure
     @classmethod
     def get_instance(cls) -> "PetMemoryBank":
         """端口优先取桌宠事件记忆库：接管 ``pet_memory_bank`` 端口 = 换掉全部调用点。
@@ -56,6 +57,7 @@ class PetMemoryBank:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesDesktopPetMemoryBankBuiltinInstance_0b1485 = Structure
     @classmethod
     def _builtin_instance(cls) -> "PetMemoryBank":
         if cls._instance is None:
@@ -66,10 +68,12 @@ class PetMemoryBank:
 
     # ── 路径 / 实例 ──
 
+# @link:block FnModulesDesktopPetMemoryBankDir_b3376f = Structure
     @staticmethod
     def _dir(pid: int) -> Path:
         return _PET_MEMORY_ROOT / f"persona_{int(pid)}"
 
+# @link:block FnModulesDesktopPetMemoryBankPaths_187e3d = Structure
     def _paths(self, pid: int) -> Dict[str, str]:
         base = self._dir(pid)
         base.mkdir(parents=True, exist_ok=True)
@@ -80,6 +84,7 @@ class PetMemoryBank:
             "id_map": str(base / "events_id_map.json"),
         }
 
+# @link:block FnModulesDesktopPetMemoryBankStore_b1450a = Structure
     def store(self, pid: int):
         pid = int(pid)
         with self._state_lock:
@@ -93,6 +98,7 @@ class PetMemoryBank:
                 )
             return self._stores[pid]
 
+# @link:block FnModulesDesktopPetMemoryBankGraph_305996 = Structure
     def graph(self, pid: int):
         pid = int(pid)
         with self._state_lock:
@@ -101,6 +107,7 @@ class PetMemoryBank:
                 self._graphs[pid] = CausalGraph(db_path=self._paths(pid)["causal"])
             return self._graphs[pid]
 
+# @link:block FnModulesDesktopPetMemoryBankRetrieval_d25088 = Structure
     def retrieval(self, pid: int):
         pid = int(pid)
         with self._state_lock:
@@ -114,6 +121,7 @@ class PetMemoryBank:
 
     # ── 检索 ──
 
+# @link:block FnModulesDesktopPetMemoryBankRetrieve_c44259 = Structure
     async def retrieve(self, pid: int, query: str, max_results: int = 2) -> List[Any]:
         """返回该人设记忆库中与 query 最相关的事件（含因果扩散）。"""
         try:
@@ -130,6 +138,7 @@ class PetMemoryBank:
             logger.debug(f"[PetMemoryBank] 检索失败 (persona={pid}): {e}")
             return []
 
+# @link:block FnModulesDesktopPetMemoryBankCausalContext_1ff0a4 = Structure
     def causal_context(self, pid: int, query: str, limit: int = 4) -> List[str]:
         """返回该人设因果图中与 query 相关的 1 跳关系文本。"""
         try:
@@ -159,6 +168,7 @@ class PetMemoryBank:
 
     # ── 自动提炼（按对话轮次阈值触发 → 事件 + 因果图） ──
 
+# @link:block FnModulesDesktopPetMemoryBankShouldExtract_4746e0 = Structure
     def should_extract(self, pid: int) -> bool:
         """该人设累计的未提炼对话轮次是否已达阈值（复用 MEMORY_EXTRACT_THRESHOLD）。"""
         from modules.memory.threshold_extract import get_threshold
@@ -166,6 +176,7 @@ class PetMemoryBank:
         state = PetStore.get_instance().get_memory_extract_state(pid)
         return state["pending_count"] >= get_threshold()
 
+# @link:block FnModulesDesktopPetMemoryBankScheduleBatchExtract_2d0ff9 = Structure
     def schedule_batch_extract(self, pid: int, model_client=None) -> None:
         """达阈值后调度一次批量提炼：取水位线后的全部对话一起总结，成功后推进水位线。
 
@@ -185,6 +196,7 @@ class PetMemoryBank:
         task = loop.create_task(self._batch_extract(pid, model_client))
         self._tasks.add(task)
 
+# @link:block FnModulesDesktopPetMemoryBankDone_f6ff76 = Structure
         def _done(t: asyncio.Task):
             self._tasks.discard(t)
             with self._state_lock:
@@ -192,6 +204,7 @@ class PetMemoryBank:
 
         task.add_done_callback(_done)
 
+# @link:block FnModulesDesktopPetMemoryBankBatchExtract_710dbc = Structure
     async def _batch_extract(self, pid: int, model_client) -> None:
         """读取未提炼对话 → 一次 reduce → 成功后清零计数并推进水位线。"""
         from modules.desktop_pet.store import PetStore
@@ -232,6 +245,7 @@ class PetMemoryBank:
         except Exception as e:
             logger.debug(f"[PetMemoryBank] 批量提炼失败 (persona={pid}): {e}")
 
+# @link:block FnModulesDesktopPetMemoryBankScheduleExtract_8161ed = Structure
     def schedule_extract(self, pid: int, user_text: str, assistant_text: str,
                          model_client=None) -> None:
         """异步提炼一轮对话；同一人设同时只跑一个提炼任务。"""
@@ -252,6 +266,7 @@ class PetMemoryBank:
         task = loop.create_task(self._extract(pid, conversation, model_client))
         self._tasks.add(task)
 
+# @link:block FnModulesDesktopPetMemoryBankDone_807317 = Structure
         def _done(t: asyncio.Task):
             self._tasks.discard(t)
             with self._state_lock:
@@ -259,6 +274,7 @@ class PetMemoryBank:
 
         task.add_done_callback(_done)
 
+# @link:block FnModulesDesktopPetMemoryBankExtract_e8ba05 = Structure
     async def _extract(self, pid: int, conversation: str, model_client) -> None:
         try:
             from modules.memory.event_reducer import EventReducer, get_memory_model_client
@@ -282,6 +298,7 @@ class PetMemoryBank:
 
     # ── 生命周期 ──
 
+# @link:block FnModulesDesktopPetMemoryBankDeletePersona_ffeffb = Structure
     def delete_persona(self, pid: int) -> None:
         """关闭连接并删除该人设的记忆/因果图文件。"""
         pid = int(pid)
@@ -299,6 +316,7 @@ class PetMemoryBank:
                     pass
         shutil.rmtree(self._dir(pid), ignore_errors=True)
 
+# @link:block FnModulesDesktopPetMemoryBankStats_f77767 = Structure
     def stats(self, pid: int) -> Dict[str, int]:
         """返回该人设的记忆事件数 / 因果节点数 / 边数（用于 UI/诊断）。"""
         out = {"memory_events": 0, "causal_nodes": 0, "causal_edges": 0}

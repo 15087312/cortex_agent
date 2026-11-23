@@ -34,7 +34,7 @@ TORCH_OMP_REL = os.path.join("torch", "lib", "libomp.dylib")
 SKIP_DIRS = ("torch",)
 
 
-# @link:block CovScriptsFixMacosLibompSitePackages = Guard
+# @link:block FnScriptsFixMacosLibompSitePackages_eef6d2 = Structure
 def _site_packages() -> str:
     import site
     paths = site.getsitepackages()
@@ -44,6 +44,7 @@ def _site_packages() -> str:
     raise SystemExit("未找到同时含 faiss 与 torch 的 site-packages，请确认已安装")
 
 
+# @link:block FnScriptsFixMacosLibompTorchLibomp_34c121 = Structure
 def _torch_libomp(sp: str) -> str:
     p = os.path.join(sp, *TORCH_OMP_REL.split(os.sep))
     if not os.path.exists(p):
@@ -51,6 +52,7 @@ def _torch_libomp(sp: str) -> str:
     return os.path.abspath(p)
 
 
+# @link:block FnScriptsFixMacosLibompAllBinaries_9dd289 = Structure
 def _all_binaries(sp: str):
     """site-packages 下所有 .so / .dylib（排除 torch 目录自身）"""
     for dirpath, dirnames, filenames in os.walk(sp):
@@ -62,6 +64,7 @@ def _all_binaries(sp: str):
                 yield os.path.join(dirpath, f)
 
 
+# @link:block FnScriptsFixMacosLibompLibompRefs_5c367f = Structure
 def _libomp_refs(path: str):
     """返回该二进制对 libomp.dylib 的依赖引用列表"""
     out = subprocess.run(["otool", "-L", path], capture_output=True, text=True).stdout
@@ -72,6 +75,7 @@ def _libomp_refs(path: str):
     ]
 
 
+# @link:block FnScriptsFixMacosLibompScan_3887a3 = Structure
 def _scan(sp: str) -> list:
     """返回 [(binary, [refs...])] 需要修复的项"""
     target = _torch_libomp(sp)
@@ -87,6 +91,7 @@ def _scan(sp: str) -> list:
     return result
 
 
+# @link:block FnScriptsFixMacosLibompMain_dabc6c = Structure
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
@@ -142,6 +147,7 @@ def main():
     return 0
 
 
+# @link:block FnScriptsFixMacosLibompResign_68dc1d = Structure
 def _resign(path: str) -> None:
     subprocess.run(["codesign", "--force", "--sign", "-", path], check=False, capture_output=True)
 

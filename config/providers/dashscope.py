@@ -96,6 +96,7 @@ class DashScopeProvider(ProviderBase):
     def chat_url(self) -> str:
         return self.base_url
 
+# @link:block FnConfigProvidersDashscopeParseStreamLine_56624f = Structure
     def parse_stream_line(self, line: str) -> Optional[Dict[str, Any]]:
         if not line.startswith("data:"):
             return None

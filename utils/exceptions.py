@@ -23,6 +23,7 @@ T = TypeVar("T")
 
 class BackendError(Exception):
     """项目异常基类。"""
+# @link:block FnUtilsExceptionsInit_17cace = Structure
     def __init__(self, message: str = "", *, cause: Optional[Exception] = None, **context):
         super().__init__(message)
         self.message = message
@@ -56,7 +57,7 @@ class ConfigError(BackendError):
 
 # ── 安全调用工具 ──
 
-# @link:block CovUtilsExceptionsSafeCall = Emit
+# @link:block FnUtilsExceptionsSafeCall_f653a2 = Structure
 def safe_call(
     fn: Callable[[], T],
     fallback: Any = None,
@@ -71,6 +72,7 @@ def safe_call(
         return cast(T, fallback)
 
 
+# @link:block FnUtilsExceptionsSafeAcall_ec693a = Structure
 async def safe_acall(
     awaitable: Awaitable[T],
     fallback: Any = None,

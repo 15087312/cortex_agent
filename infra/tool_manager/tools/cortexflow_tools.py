@@ -36,12 +36,13 @@ _TOKEN_SKEW = 60
 _TOKEN_CACHE: Dict[str, Any] = {}
 
 
-# @link:block CovInfraToolManagerToolsCortexflowToolsSettings = Emit
+# @link:block FnInfraToolManagerToolsCortexflowToolsSettings_2dcca1 = Structure
 def _settings():
     from config.settings import settings
     return settings
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsBaseUrl_d6ca06 = Structure
 def _base_url() -> str:
     """cortexflow 服务地址（含 /api 前缀）"""
     base = (getattr(_settings(), "CORTEXFLOW_URL", "") or "").strip().rstrip("/")
@@ -53,6 +54,7 @@ def _base_url() -> str:
     return base
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsAuthHeaders_cd9a6a = Structure
 def _auth_headers() -> Dict[str, str]:
     """构造认证头。取 token 顺序：环境变量直给 → settings 直给 → 账号密码换。
 
@@ -63,6 +65,7 @@ def _auth_headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsResolveToken_bf0671 = Structure
 def _resolve_token() -> str:
     import os
     # 1) 环境变量 / settings 里直接配置的现成 token
@@ -105,6 +108,7 @@ def _resolve_token() -> str:
         return ""
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsRequest_137248 = Structure
 def _request(method: str, path: str, *, json_body: Any = None,
              timeout: int = _HTTP_TIMEOUT) -> Dict[str, Any]:
     """统一请求封装：把 HTTP/网络错误翻译成结构化结果，不抛给模型。"""
@@ -151,6 +155,7 @@ def _request(method: str, path: str, *, json_body: Any = None,
         return {"success": True, "data": {"raw": resp.text[:2000]}}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsSummarizeWorkflow_ba958e = Structure
 def _summarize_workflow(wf: Dict[str, Any]) -> Dict[str, Any]:
     """把工作流记录裁剪成模型好读的摘要（definition 可能很大）"""
     definition = wf.get("definition") or {}
@@ -165,6 +170,7 @@ def _summarize_workflow(wf: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsSummarizeRun_d879bd = Structure
 def _summarize_run(payload: Dict[str, Any]) -> Dict[str, Any]:
     """把 run/resume 的返回值整理成模型可行动的形式。
 
@@ -195,6 +201,7 @@ def _summarize_run(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsParseDefinition_783cc3 = Structure
 def _parse_definition(definition: Any) -> tuple:
     """把模型给出的工作流定义解析成 dict。
 
@@ -221,6 +228,7 @@ def _parse_definition(definition: Any) -> tuple:
     return data, ""
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsValidateDefinition_f1c839 = Structure
 def _validate_definition(defn: Dict[str, Any]) -> Dict[str, Any]:
     """调用 cortexflow 的校验端点。返回 {ok: bool, errors: [...]}"""
     res = _request("POST", "/workflows/validate", json_body=defn)
@@ -237,6 +245,7 @@ def _validate_definition(defn: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": False, "errors": [e for e in errors if e]}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsFormatValidationError_766e1c = Structure
 def _format_validation_error(errors: List[str]) -> str:
     """把校验错误压成一段模型能读懂、能据此修改的提示。"""
     joined = "；".join(errors)[:1800]
@@ -247,6 +256,7 @@ def _format_validation_error(errors: List[str]) -> str:
     )
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowListWorkflows_6a4eba = Structure
 @ToolRegistry.register(
     "cortexflow_list_workflows",
     description=(
@@ -269,6 +279,7 @@ def cortexflow_list_workflows() -> Dict[str, Any]:
     return {"success": True, "count": len(workflows), "workflows": workflows}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowGetWorkflow_770bdd = Structure
 @ToolRegistry.register(
     "cortexflow_get_workflow",
     description=(
@@ -317,6 +328,7 @@ def cortexflow_get_workflow(workflow_id: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowRun_6caca1 = Structure
 @ToolRegistry.register(
     "cortexflow_run",
     description=(
@@ -364,6 +376,7 @@ def cortexflow_run(workflow_id: str, variables: Optional[str] = None,
     return {"success": True, **_summarize_run(res.get("data") or {})}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowStatus_ef68cd = Structure
 @ToolRegistry.register(
     "cortexflow_status",
     description=(
@@ -383,6 +396,7 @@ def cortexflow_status(workflow_id: str) -> Dict[str, Any]:
     return {"success": True, **(res.get("data") or {})}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowTrace_89615e = Structure
 @ToolRegistry.register(
     "cortexflow_trace",
     description=(
@@ -417,6 +431,7 @@ def cortexflow_trace(workflow_id: str) -> Dict[str, Any]:
             "node_count": len(compact), "traces": compact}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowResume_d2cedc = Structure
 @ToolRegistry.register(
     "cortexflow_resume",
     description=(
@@ -465,6 +480,7 @@ def cortexflow_resume(workflow_id: str, event_type: Optional[str] = None,
     return {"success": True, **_summarize_run({**data, "status": data.get("status", "completed")})}
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowCancel_aeb266 = Structure
 @ToolRegistry.register(
     "cortexflow_cancel",
     description="取消某个正在运行的 cortexflow 工作流。",
@@ -487,6 +503,7 @@ def cortexflow_cancel(workflow_id: str) -> Dict[str, Any]:
 # ─────────────────────────────────────────────────────────────
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowListExamples_6345fd = Structure
 @ToolRegistry.register(
     "cortexflow_list_examples",
     description=(
@@ -510,6 +527,7 @@ def cortexflow_list_examples() -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowGetExample_240899 = Structure
 @ToolRegistry.register(
     "cortexflow_get_example",
     description=(
@@ -536,6 +554,7 @@ def cortexflow_get_example(filename: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowValidateWorkflow_4458b0 = Structure
 @ToolRegistry.register(
     "cortexflow_validate_workflow",
     description=(
@@ -570,6 +589,7 @@ def cortexflow_validate_workflow(definition: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowCreateWorkflow_c8e85f = Structure
 @ToolRegistry.register(
     "cortexflow_create_workflow",
     description=(
@@ -633,6 +653,7 @@ def cortexflow_create_workflow(workflow_id: str, name: str, definition: str,
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowUpdateWorkflow_34b59d = Structure
 @ToolRegistry.register(
     "cortexflow_update_workflow",
     description=(
@@ -714,6 +735,7 @@ def cortexflow_update_workflow(workflow_id: str, definition: Optional[str] = Non
     return out
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowDeleteWorkflow_fa4d7c = Structure
 @ToolRegistry.register(
     "cortexflow_delete_workflow",
     description=(
@@ -739,6 +761,7 @@ def cortexflow_delete_workflow(workflow_id: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowListVersions_b4987e = Structure
 @ToolRegistry.register(
     "cortexflow_list_versions",
     description=(
@@ -765,6 +788,7 @@ def cortexflow_list_versions(workflow_id: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnInfraToolManagerToolsCortexflowToolsCortexflowRollbackWorkflow_d8cee4 = Structure
 @ToolRegistry.register(
     "cortexflow_rollback_workflow",
     description=(

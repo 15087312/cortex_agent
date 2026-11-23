@@ -37,11 +37,13 @@ _PUNCT_RE = re.compile(
 )
 
 
+# @link:block FnModulesMemoryEventValidationNormalizeForMatch_9983b8 = Structure
 def normalize_for_match(text: str) -> str:
     """比对用归一化：忽略大小写、空白与标点。"""
     return _PUNCT_RE.sub("", (text or "").lower())
 
 
+# @link:block FnModulesMemoryEventValidationClip_5cbafb = Structure
 def _clip(text: str, limit: int) -> str:
     """截断到 limit 字，尽量在句读处收尾。"""
     text = (text or "").strip()

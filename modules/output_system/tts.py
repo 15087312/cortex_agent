@@ -31,7 +31,7 @@ if not DEFAULT_TTS_OUTPUT_DIR.is_absolute():
     DEFAULT_TTS_OUTPUT_DIR = _PROJECT_ROOT / DEFAULT_TTS_OUTPUT_DIR
 
 
-# @link:block CovModulesOutputSystemTtsGetTtsOutputDir = Guard
+# @link:block FnModulesOutputSystemTtsGetTtsOutputDir_d6dc57 = Structure
 def get_tts_output_dir() -> Path:
     """端口优先取TTS 输出目录：接管 ``tts_output_dir`` 端口 = 换掉全部调用点。
 
@@ -47,6 +47,7 @@ def get_tts_output_dir() -> Path:
     return factory()
 
 
+# @link:block FnModulesOutputSystemTtsDefaultTtsOutputDir_80fbe4 = Structure
 def _default_tts_output_dir() -> Path:
     """公开访问器：TTS 输出目录（api 静态挂载等外部消费者经此获取，不直接引用内部常量）。"""
     return DEFAULT_TTS_OUTPUT_DIR
@@ -63,6 +64,7 @@ class TTSEngine:
         "ko": "ko-KR-SunHiNeural",
     }
 
+# @link:block FnModulesOutputSystemTtsInit_e3614f = Structure
     def __init__(self, output_dir: Optional[str] = None):
         resolved = Path(cast(str, output_dir)) if output_dir else DEFAULT_TTS_OUTPUT_DIR
         if not resolved.is_absolute():
@@ -71,11 +73,13 @@ class TTSEngine:
         self.language = getattr(settings, "OUTPUT_TTS_LANGUAGE", "zh")
         self._available: Optional[bool] = None
 
+# @link:block FnModulesOutputSystemTtsEnabled_42b4be = Structure
     @property
     def enabled(self) -> bool:
         """TTS 总开关"""
         return bool(getattr(settings, "OUTPUT_TTS_ENABLED", False))
 
+# @link:block FnModulesOutputSystemTtsAvailable_0eec16 = Structure
     @property
     def available(self) -> bool:
         """edge-tts 依赖是否可用（惰性探测 + 缓存）"""
@@ -87,6 +91,7 @@ class TTSEngine:
                 self._available = False
         return self._available
 
+# @link:block FnModulesOutputSystemTtsSynthesizeSync_0de189 = Structure
     def synthesize_sync(self, text: str, language: Optional[str] = None) -> Optional[str]:
         """同步合成语音，返回音频文件路径；失败/禁用返回 None"""
         if not text or not text.strip():
@@ -101,6 +106,7 @@ class TTSEngine:
             return self._synthesize_api(text, language)
         return self._synthesize_edge(text, language)
 
+# @link:block FnModulesOutputSystemTtsSynthesizeEdge_7932b0 = Structure
     def _synthesize_edge(self, text: str, language: Optional[str] = None) -> Optional[str]:
         """edge-tts 合成（Microsoft，国内直连）"""
         if not self.available:
@@ -121,6 +127,7 @@ class TTSEngine:
             filename = f"tts_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.mp3"
             file_path = self.output_dir / filename
 
+# @link:block FnModulesOutputSystemTtsDo_7c0785 = Structure
             async def _do():
                 comm = edge_tts.Communicate(text, voice)
                 await comm.save(str(file_path))
@@ -144,6 +151,7 @@ class TTSEngine:
             logger.error(f"TTS 合成失败: {e}")
             return None
 
+# @link:block FnModulesOutputSystemTtsSynthesizeApi_6f3de5 = Structure
     def _synthesize_api(self, text: str, language: Optional[str] = None) -> Optional[str]:
         """云端 TTS（OpenAI 兼容 /audio/speech）——配置 Key 后使用"""
         try:
@@ -177,6 +185,7 @@ class TTSEngine:
             logger.error(f"TTS 云端合成失败: {e}")
             return None
 
+# @link:block FnModulesOutputSystemTtsSynthesize_1529d9 = Structure
     async def synthesize(self, text: str, language: Optional[str] = None) -> Optional[str]:
         """异步合成语音（在线程池执行，避免阻塞事件循环）"""
         return await asyncio.to_thread(self.synthesize_sync, text, language)

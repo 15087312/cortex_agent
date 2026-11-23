@@ -24,7 +24,7 @@ logger = setup_logger("pet_task_queue")
 class PetTask:
     """队列任务：工厂函数产出实际协程，future 绑定提交方的事件循环"""
 
-# @link:block CovModulesDesktopPetTaskQueuePetTask = Structure
+# @link:block FnModulesDesktopPetTaskQueueInit_11584a = Structure
     def __init__(self, kind: str, factory: Callable[[], Coroutine[Any, Any, Any]]):
         self.kind = kind
         self.factory = factory
@@ -35,6 +35,7 @@ class PetTask:
             self.future = None
         self._task: Optional[asyncio.Task] = None  # worker 启动后指向执行任务
 
+# @link:block FnModulesDesktopPetTaskQueueCancel_59b4be = Structure
     def cancel(self) -> None:
         """取消任务（排队中/执行中均可）"""
         if self.future is not None and not self.future.done():
@@ -42,6 +43,7 @@ class PetTask:
         if self._task is not None and not self._task.done():
             self._task.cancel()
 
+# @link:block FnModulesDesktopPetTaskQueueSetResult_eaeaae = Structure
     def _set_result(self, result: Any) -> None:
         try:
             if self.future is not None and not self.future.done():
@@ -49,6 +51,7 @@ class PetTask:
         except Exception as _swallowed_err:
             logger.debug(f"[_set_result] ignored Exception: {_swallowed_err}") # 提交方循环已关闭等场景：结果无人接收，静默丢弃
 
+# @link:block FnModulesDesktopPetTaskQueueSetException_5b08dc = Structure
     def _set_exception(self, exc: BaseException) -> None:
         try:
             if self.future is not None and not self.future.done():
@@ -56,6 +59,7 @@ class PetTask:
         except Exception as _swallowed_err:
             logger.debug(f"[_set_exception] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesDesktopPetTaskQueueExecute_800391 = Structure
     async def execute(self) -> None:
         """worker 调用：运行工厂协程并把结果/异常转写到提交方 future"""
         self._task = asyncio.current_task()
@@ -78,12 +82,14 @@ class PetTaskQueue:
     _instance: Optional["PetTaskQueue"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetTaskQueueInit_7d5010 = Structure
     def __init__(self):
         self._queue: Optional[asyncio.Queue] = None
         self._worker: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._running_kind = ""  # 当前正在执行的任务类型（诊断用）
 
+# @link:block FnModulesDesktopPetTaskQueueGetInstance_bbb149 = Structure
     @classmethod
     def get_instance(cls) -> "PetTaskQueue":
         """端口优先取桌宠任务队列：接管 ``pet_task_queue`` 端口 = 换掉全部调用点。
@@ -99,6 +105,7 @@ class PetTaskQueue:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesDesktopPetTaskQueueBuiltinInstance_87483e = Structure
     @classmethod
     def _builtin_instance(cls) -> "PetTaskQueue":
         if cls._instance is None:
@@ -109,6 +116,7 @@ class PetTaskQueue:
 
     # ── 对外接口 ──
 
+# @link:block FnModulesDesktopPetTaskQueueSubmit_f39f65 = Structure
     async def submit(self, kind: str, factory: Callable[[], Coroutine[Any, Any, Any]]) -> Optional[asyncio.Future]:
         """入队一个任务，返回绑定调用方循环的 Future（await 它拿结果）。
 
@@ -126,10 +134,12 @@ class PetTaskQueue:
             task.future._pet_task = task  # type: ignore[attr-defined]
         return task.future
 
+# @link:block FnModulesDesktopPetTaskQueueRunningKind_f71195 = Structure
     @property
     def running_kind(self) -> str:
         return self._running_kind
 
+# @link:block FnModulesDesktopPetTaskQueuePending_96c26e = Structure
     def pending(self) -> int:
         try:
             return self._queue.qsize() if self._queue else 0
@@ -138,6 +148,7 @@ class PetTaskQueue:
 
     # ── worker ──
 
+# @link:block FnModulesDesktopPetTaskQueueShutdown_eccda6 = Structure
     def shutdown(self) -> None:
         """停掉 worker、清空队列（桌宠 stop / 事件循环切换时调用）
 
@@ -166,6 +177,7 @@ class PetTaskQueue:
                 # 旧循环已关闭：cancel 无法投递，任务只能等 GC（原因见 docstring）
                 logger.debug("[Pet] worker 所在事件循环已关闭，取消未送达")
 
+# @link:block FnModulesDesktopPetTaskQueueEnsureWorker_45653e = Structure
     def _ensure_worker(self) -> None:
         """确保 worker 在当前事件循环上运行；换循环时废弃旧 worker 重建"""
         loop = asyncio.get_running_loop()
@@ -180,6 +192,7 @@ class PetTaskQueue:
         self._loop = loop
         self._worker = loop.create_task(self._run_worker())
 
+# @link:block FnModulesDesktopPetTaskQueueRunWorker_4fcb6b = Structure
     async def _run_worker(self) -> None:
         """单一消费者：FIFO 逐个执行，同一时间只跑一个任务"""
         assert self._queue is not None

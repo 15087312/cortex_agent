@@ -64,6 +64,7 @@ def load_blackboard(session_id: str, blackboard_id: str) -> Optional[Dict[str, A
         return None
 
 
+# @link:block FnModulesDatabaseBlackboardRepoLoadLatestBlackboard_2eea93 = Structure
 def load_latest_blackboard(session_id: str) -> Optional[Dict[str, Any]]:
     """读取指定会话最近更新的黑板快照（用于中断时兜底捞回 final_response）"""
     try:
@@ -83,6 +84,7 @@ def load_latest_blackboard(session_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+# @link:block FnModulesDatabaseBlackboardRepoSaveObservation_bbf360 = Structure
 def save_observation(session_id: str, obs) -> bool:
     """将一条黑板 Observation 落库（失败不阻塞，仅记录）"""
     try:

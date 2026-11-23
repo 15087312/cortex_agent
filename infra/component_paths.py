@@ -8,21 +8,24 @@ import sys
 from pathlib import Path
 
 
-# @link:block CovInfraComponentPathsCortexHome = Emit
+# @link:block FnInfraComponentPathsCortexHome_67f870 = Structure
 def cortex_home() -> Path:
     return Path.home() / ".cortex"
 
 
+# @link:block FnInfraComponentPathsComponentsDir_e51825 = Structure
 def components_dir() -> Path:
     """pip 组件安装目录（启动时注入 sys.path）。"""
     return cortex_home() / "components"
 
 
+# @link:block FnInfraComponentPathsToolsDir_119d24 = Structure
 def tools_dir() -> Path:
     """系统工具目录（ffmpeg 等）。"""
     return cortex_home() / "tools"
 
 
+# @link:block FnInfraComponentPathsEnsureComponentsOnPath_4488a4 = Structure
 def ensure_components_on_path() -> str:
     """创建组件目录并注入 sys.path，返回目录路径。幂等。"""
     d = components_dir()

@@ -1,4 +1,3 @@
-# @link:block CovModulesPerceptionDetectorsBaseModule = Structure
 """感知检测器抽象基类
 
 所有检测器（OCR、UI、Window）实现此接口。
@@ -18,11 +17,13 @@ class PerceptionDetector(ABC):
     子类实现 detect() 方法，接收 ROI 图像，产出 PerceptionEvent 列表。
     """
 
+# @link:block FnModulesPerceptionDetectorsBaseDetectorType_0100dc = Structure
     @property
     @abstractmethod
     def detector_type(self) -> str:
         """检测器类型标识: "ocr" / "ui" / "window" / "motion" """
 
+# @link:block FnModulesPerceptionDetectorsBaseDetect_7cc6ba = Structure
     @abstractmethod
     def detect(
         self,
@@ -41,10 +42,12 @@ class PerceptionDetector(ABC):
             检测到的事件列表
         """
 
+# @link:block FnModulesPerceptionDetectorsBaseIsAvailable_7d788b = Structure
     @abstractmethod
     def is_available(self) -> bool:
         """检测器是否可用（依赖是否安装）"""
 
+# @link:block FnModulesPerceptionDetectorsBaseReset_3af343 = Structure
     def reset(self) -> None:
         """重置检测器状态（清除缓存等）"""
         pass

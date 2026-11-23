@@ -37,7 +37,7 @@ class AuthoredPluginRequest(BaseModel):
     replace: bool = False
 
 
-# @link:block CovModulesSharedPluginAuthoringApiFailure = Emit
+# @link:block FnModulesSharedPluginAuthoringApiFailure_e11d0a = Structure
 def _failure(code: ErrorCode, exc: BaseException) -> JSONResponse:
     payload = pa.failure(exc)
     return JSONResponse(
@@ -54,6 +54,7 @@ _STATUS: Dict[ErrorCode, int] = {
 }
 
 
+# @link:block FnModulesSharedPluginAuthoringApiSubmitAuthoredPlugin_e6895c = Structure
 @router.post("")
 async def submit_authored_plugin(req: AuthoredPluginRequest):
     """挂载提交进来的源码，试运行通过才写盘。
@@ -87,12 +88,14 @@ async def submit_authored_plugin(req: AuthoredPluginRequest):
     }}
 
 
+# @link:block FnModulesSharedPluginAuthoringApiListAuthoredPlugins_83761a = Structure
 @router.get("")
 async def list_authored_plugins():
     """盘上的每一条 + 它现在是否在跑、正应答哪些名字（模型可见集同源）。"""
     return {"success": True, "data": {"plugins": pa.status()}}
 
 
+# @link:block FnModulesSharedPluginAuthoringApiGetAuthoredPlugin_b50cf0 = Structure
 @router.get("/{name}")
 async def get_authored_plugin(name: str):
     """单个插件的行与实时归属。"""
@@ -111,6 +114,7 @@ async def get_authored_plugin(name: str):
     }}
 
 
+# @link:block FnModulesSharedPluginAuthoringApiDeleteAuthoredPlugin_ff39d6 = Structure
 @router.delete("/{name}")
 async def delete_authored_plugin(name: str, forget: bool = True):
     """卸掉正在跑的作用域。``?forget=false`` 只卸不删，重启后仍会回来。"""

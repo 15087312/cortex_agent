@@ -52,3 +52,54 @@ def test_ordinary_atom_still_requires_evidence(tmp_path):
 
 def test_atom_rule_default_is_false():
     assert AtomRule().no_evidence is False
+
+
+def _write_project(tmp_path, src: str):
+    (tmp_path / "link.toml").write_text(
+        '[scan]\nroots = ["."]\n'
+        '[atoms.Guard]\nrequires_branch = true\n'
+        '[atoms.Retrieve]\ncalls = ["retrieve"]\n'
+        '[atoms.Structure]\nno_evidence = true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "m.py").write_text(src, encoding="utf-8")
+    return str(tmp_path)
+
+
+def test_structural_child_does_not_break_parent_composition(tmp_path):
+    root = _write_project(tmp_path, '''\
+# @link:block Parent = Guard
+def parent(x):
+    # @link:block Child = Structure
+    helper()
+    if x:
+        return 1
+''')
+    diags, code = run(root)
+    assert code == 0, [(d.code, d.message) for d in diags]
+    assert not [d for d in diags if d.code in ("E002", "E004")]
+
+
+def test_structural_block_does_not_truncate_parent_interval(tmp_path):
+    root = _write_project(tmp_path, '''\
+# @link:block Parent = Guard
+def parent(x):
+    # @link:block Child = Structure
+    helper()
+    if x:
+        return 1
+''')
+    diags, code = run(root)
+    assert code == 0, [(d.code, d.message) for d in diags]
+    assert not [d for d in diags if d.code == "E002" and "Parent" in d.message]
+
+
+def test_structural_block_does_not_emit_w010(tmp_path):
+    root = _write_project(tmp_path, '''\
+# @link:block Child = Structure
+def child():
+    retrieve()
+''')
+    diags, code = run(root)
+    assert code == 0, [(d.code, d.message) for d in diags]
+    assert not [d for d in diags if d.code == "W010"]

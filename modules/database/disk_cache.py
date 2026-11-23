@@ -10,7 +10,6 @@ from utils.logger import setup_logger
 logger = setup_logger("diskcache")
 
 
-# @link:block CovModulesDatabaseDiskCacheDiskCache = Guard · Write
 class DiskCache:
     """
     diskcache 缓存管理器
@@ -29,6 +28,7 @@ class DiskCache:
     - 性能接近 Redis
     """
     
+# @link:block FnModulesDatabaseDiskCacheInit_3fbd4f = Structure
     def __init__(self):
         self._cache = None
         self._memory_store: Dict[str, Dict] = {}
@@ -45,10 +45,12 @@ class DiskCache:
             logger.error(f"diskcache 初始化失败: {e}")
             self._cache = None
 
+# @link:block FnModulesDatabaseDiskCacheKey_99980c = Structure
     def _key(self, prefix: str, key: str) -> str:
         """生成带前缀的键"""
         return f"{prefix}:{key}"
     
+# @link:block FnModulesDatabaseDiskCacheSet_382220 = Structure
     def set(self, key: str, value: Any, prefix: str = "cache", ttl: int = 300) -> bool:
         """设置值"""
         full_key = self._key(prefix, key)
@@ -76,6 +78,7 @@ class DiskCache:
             logger.error(f"diskcache set 失败: {e}")
             return False
     
+# @link:block FnModulesDatabaseDiskCacheGet_4baeb5 = Structure
     def get(self, key: str, prefix: str = "cache", default: Any = None) -> Any:
         """获取值"""
         full_key = self._key(prefix, key)
@@ -98,6 +101,7 @@ class DiskCache:
             logger.error(f"diskcache get 失败: {e}")
             return default
     
+# @link:block FnModulesDatabaseDiskCacheDelete_80f6fa = Structure
     def delete(self, key: str, prefix: str = "cache") -> bool:
         """删除值"""
         full_key = self._key(prefix, key)
@@ -112,6 +116,7 @@ class DiskCache:
             logger.debug(f"diskcache delete: {e}")
             return True
     
+# @link:block FnModulesDatabaseDiskCacheExists_67aadf = Structure
     def exists(self, key: str, prefix: str = "cache") -> bool:
         """检查键是否存在"""
         full_key = self._key(prefix, key)
@@ -124,6 +129,7 @@ class DiskCache:
         except Exception:
             return False
     
+# @link:block FnModulesDatabaseDiskCacheLpush_13cff6 = Structure
     def lpush(self, key: str, value: Any, prefix: str = "list", max_len: int = 1000) -> int:
         """左侧推入"""
         full_key = self._key(prefix, key)
@@ -149,6 +155,7 @@ class DiskCache:
             logger.error(f"diskcache lpush 失败: {e}")
             return 0
     
+# @link:block FnModulesDatabaseDiskCacheLrange_4f0f4a = Structure
     def lrange(self, key: str, start: int = 0, end: int = -1, prefix: str = "list") -> List:
         """获取列表范围"""
         full_key = self._key(prefix, key)
@@ -169,6 +176,7 @@ class DiskCache:
             logger.error(f"diskcache lrange 失败: {e}")
             return []
     
+# @link:block FnModulesDatabaseDiskCacheHset_97a39e = Structure
     def hset(self, key: str, field: str, value: Any, prefix: str = "hash") -> bool:
         """设置哈希字段"""
         full_key = self._key(prefix, key)
@@ -189,6 +197,7 @@ class DiskCache:
             logger.error(f"diskcache hset 失败: {e}")
             return False
     
+# @link:block FnModulesDatabaseDiskCacheHget_a29623 = Structure
     def hget(self, key: str, field: str, prefix: str = "hash", default: Any = None) -> Any:
         """获取哈希字段"""
         full_key = self._key(prefix, key)
@@ -206,6 +215,7 @@ class DiskCache:
             logger.error(f"diskcache hget 失败: {e}")
             return default
     
+# @link:block FnModulesDatabaseDiskCacheHgetall_9ec353 = Structure
     def hgetall(self, key: str, prefix: str = "hash") -> Dict:
         """获取所有哈希字段"""
         full_key = self._key(prefix, key)
@@ -221,6 +231,7 @@ class DiskCache:
             logger.error(f"diskcache hgetall 失败: {e}")
             return {}
     
+# @link:block FnModulesDatabaseDiskCacheSearch_134d57 = Structure
     def search(self, pattern: str, prefix: str = "cache") -> List[str]:
         """搜索键（简单实现）"""
         try:
@@ -241,14 +252,17 @@ class DiskCache:
             logger.error(f"diskcache search 失败: {e}")
             return []
     
+# @link:block FnModulesDatabaseDiskCacheAddToRecent_bf84cd = Structure
     def add_to_recent(self, memory_id: str, ttl: int = 3600) -> int:
         """添加到最近访问"""
         return self.lpush(memory_id, time.time(), prefix="recent", max_len=1000)
     
+# @link:block FnModulesDatabaseDiskCacheGetRecent_ea1599 = Structure
     def get_recent(self, limit: int = 10) -> List[str]:
         """获取最近访问"""
         return self.lrange("recent", 0, limit - 1, prefix="recent")
     
+# @link:block FnModulesDatabaseDiskCacheFlushPrefix_676d5c = Structure
     def flush_prefix(self, prefix: str) -> bool:
         """清空指定前缀的所有键"""
         try:
@@ -269,6 +283,7 @@ class DiskCache:
             logger.error(f"diskcache flush 失败: {e}")
             return False
     
+# @link:block FnModulesDatabaseDiskCacheGetStats_763df8 = Structure
     def get_stats(self) -> dict:
         """获取缓存统计"""
         try:
@@ -290,6 +305,7 @@ class DiskCache:
         except Exception:
             return {"connected": False, "mode": "error"}
     
+# @link:block FnModulesDatabaseDiskCacheClose_e40e1d = Structure
     def close(self):
         """关闭连接"""
         if self._cache:
@@ -302,6 +318,7 @@ _disk_cache = None
 _disk_cache_lock = _threading.Lock()
 
 
+# @link:block FnModulesDatabaseDiskCacheGetDiskCache_c7734e = Structure
 def get_disk_cache() -> "DiskCache":
     """端口优先取磁盘缓存：接管 ``disk_cache`` 端口 = 换掉全部调用点。
 
@@ -317,6 +334,7 @@ def get_disk_cache() -> "DiskCache":
     return factory()
 
 
+# @link:block FnModulesDatabaseDiskCacheDefaultDiskCache_31a710 = Structure
 def _default_disk_cache() -> "DiskCache":
     """获取磁盘缓存单例"""
     global _disk_cache

@@ -14,7 +14,6 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_proactive")
 
 
-# @link:block CovModulesDesktopPetProactiveProactiveTrigger = Guard
 class ProactiveTrigger:
     """感知事件 → 视觉分析 → 感知池注入
 
@@ -26,11 +25,13 @@ class ProactiveTrigger:
     _COOLDOWN = 15.0
     _IMPORTANCE_THRESHOLD = 0.5
 
+# @link:block FnModulesDesktopPetProactiveInit_44be1a = Structure
     def __init__(self, engine):
         self._engine = engine
         self._lock = asyncio.Lock()
         self._last_done: float = 0
 
+# @link:block FnModulesDesktopPetProactiveOnEvent_22547d = Structure
     async def on_event(self, event) -> None:
         """感知事件回调入口（由 PetEngine 的事件订阅调用）"""
         event_type = getattr(event, "event_type", "") or ""
@@ -63,6 +64,7 @@ class ProactiveTrigger:
         except Exception as e:
             logger.warning(f"[Pet] 注入感知池失败: {e}")
 
+# @link:block FnModulesDesktopPetProactiveAnalyzeScreenVision_d1e726 = Structure
     async def _analyze_screen_vision(self) -> str:
         """截屏 + 视觉模型分析，返回屏幕内容描述（空串表示失败）"""
         try:

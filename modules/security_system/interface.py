@@ -7,7 +7,9 @@ from typing import Dict, Tuple, Protocol, runtime_checkable
 
 @runtime_checkable
 class SecurityPort(Protocol):
+# @link:block FnModulesSecuritySystemInterfaceValidateInput_047b07 = Structure
     def validate_input(self, user_input: str) -> Tuple[bool, str]: ...
+# @link:block FnModulesSecuritySystemInterfaceGetSecurityState_f0fb61 = Structure
     def get_security_state(self) -> Dict[str, bool]: ...
 
 
@@ -17,6 +19,7 @@ _security_port: SecurityPort | None = None
 _security_port_override: SecurityPort | None = None
 
 
+# @link:block FnModulesSecuritySystemInterfaceGetSecurityPort_229c95 = Structure
 def get_security_port() -> SecurityPort:
     """优先返回显式接管的端口，其次取端口注册，最后回退内置单例。
 
@@ -33,6 +36,7 @@ def get_security_port() -> SecurityPort:
     return factory()
 
 
+# @link:block FnModulesSecuritySystemInterfaceDefaultSecurityPort_77284c = Structure
 def _default_security_port() -> SecurityPort:
     """返回默认安全端口。"""
     global _security_port
@@ -42,6 +46,7 @@ def _default_security_port() -> SecurityPort:
     return _security_port
 
 
+# @link:block FnModulesSecuritySystemInterfaceSetSecurityPort_14b0f3 = Structure
 def set_security_port(port: SecurityPort | None) -> None:
     """覆盖安全端口（优先于端口注册），None 表示撤销接管、恢复默认。"""
     global _security_port, _security_port_override

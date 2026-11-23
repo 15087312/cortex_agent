@@ -12,7 +12,7 @@ from utils.logger import setup_logger
 logger = setup_logger("skill_tools")
 
 
-# @link:block CovInfraToolManagerToolsSkillToolsGetManager = Guard
+# @link:block FnInfraToolManagerToolsSkillToolsGetManager_88f6f7 = Structure
 def _get_manager():
     factory = get_capability("skill_manager")
     if factory is None:
@@ -23,6 +23,7 @@ def _get_manager():
     return skill_manager
 
 
+# @link:block FnInfraToolManagerToolsSkillToolsGetSkillDetail_49b386 = Structure
 @ToolRegistry.register(
     "get_skill_detail",
     description="阅读指定技能的完整说明书。阅读后你就知道该技能的要求和做法。先使用 list_skills（控制工具）获取可用技能列表。",

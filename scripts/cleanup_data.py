@@ -6,7 +6,7 @@ import shutil
 from datetime import datetime, timedelta
 
 
-# @link:block CovScriptsCleanupDataCleanupTemp = Guard
+# @link:block FnScriptsCleanupDataCleanupTemp_eed827 = Structure
 def cleanup_temp(temp_dir: str = "data/temp", max_age_days: int = 7):
     """清理临时文件"""
     print(f"Cleaning up temporary files older than {max_age_days} days...")
@@ -26,6 +26,7 @@ def cleanup_temp(temp_dir: str = "data/temp", max_age_days: int = 7):
                 print(f"Deleted: {file_path}")
 
 
+# @link:block FnScriptsCleanupDataCleanupLogs_2746b6 = Structure
 def cleanup_logs(log_dir: str = "data/logs", max_age_days: int = 30):
     """清理旧日志"""
     print(f"Cleaning up logs older than {max_age_days} days...")
@@ -46,6 +47,7 @@ def cleanup_logs(log_dir: str = "data/logs", max_age_days: int = 30):
                     print(f"Deleted: {file_path}")
 
 
+# @link:block FnScriptsCleanupDataCleanupCache_09b456 = Structure
 def cleanup_cache(cache_dir: str = "data/cache", max_age_days: int = 3):
     """清理缓存"""
     print(f"Cleaning up cache older than {max_age_days} days...")
@@ -65,6 +67,7 @@ def cleanup_cache(cache_dir: str = "data/cache", max_age_days: int = 3):
                 print(f"Deleted: {file_path}")
 
 
+# @link:block FnScriptsCleanupDataMain_a56e6e = Structure
 def main():
     """主函数"""
     print("Starting cleanup process...")

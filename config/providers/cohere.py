@@ -61,6 +61,7 @@ class CohereProvider(ProviderBase):
             payload["tools"] = self._tools_to_cohere(tools)
         return payload
 
+# @link:block FnConfigProvidersCohereToolsToCohere_701f52 = Structure
     @staticmethod
     def _tools_to_cohere(tools: List[Dict]) -> List[Dict]:
         result = []
@@ -116,6 +117,7 @@ class CohereProvider(ProviderBase):
             } if usage else None,
         }
 
+# @link:block FnConfigProvidersCohereMapFinish_c02523 = Structure
     @staticmethod
     def _map_finish(finish: str) -> str:
         f = (finish or "").upper()
@@ -125,6 +127,7 @@ class CohereProvider(ProviderBase):
             return "length"
         return "stop"
 
+# @link:block FnConfigProvidersCohereParseStreamLine_21256e = Structure
     def parse_stream_line(self, line: str) -> Optional[Dict[str, Any]]:
         if not line.startswith("data:"):
             return None

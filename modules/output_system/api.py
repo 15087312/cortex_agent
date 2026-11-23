@@ -71,6 +71,7 @@ class UIClickRequest(BaseModel):
 
 # ========== 文字/语音输出 ==========
 
+# @link:block FnModulesOutputSystemApiTextOutput_6d2587 = Structure
 @router.post("/text")
 async def text_output(text: str = Body(..., embed=True)):
     """文字输出接口"""
@@ -82,6 +83,7 @@ async def text_output(text: str = Body(..., embed=True)):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiSpeechOutput_7c1f8a = Structure
 @router.post("/speech")
 async def speech_output(text: str = Body(..., embed=True)):
     """语音输出接口 — 文本转语音（TTS）"""
@@ -101,6 +103,7 @@ async def speech_output(text: str = Body(..., embed=True)):
 
 # ========== 鼠标控制 ==========
 
+# @link:block FnModulesOutputSystemApiMouseMove_8b0de6 = Structure
 @router.post("/mouse/move")
 async def mouse_move(request: MouseMoveRequest):
     """移动鼠标到指定位置"""
@@ -114,6 +117,7 @@ async def mouse_move(request: MouseMoveRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiMouseClick_3dff76 = Structure
 @router.post("/mouse/click")
 async def mouse_click(request: MouseClickRequest):
     """点击鼠标"""
@@ -129,6 +133,7 @@ async def mouse_click(request: MouseClickRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiMouseDoubleClick_f1724b = Structure
 @router.post("/mouse/double-click")
 async def mouse_double_click(x: int = Query(None), y: int = Query(None)):
     """双击"""
@@ -139,6 +144,7 @@ async def mouse_double_click(x: int = Query(None), y: int = Query(None)):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiMouseRightClick_0e397d = Structure
 @router.post("/mouse/right-click")
 async def mouse_right_click(x: int = Query(None), y: int = Query(None)):
     """右键点击"""
@@ -149,6 +155,7 @@ async def mouse_right_click(x: int = Query(None), y: int = Query(None)):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiMouseScroll_0b2a96 = Structure
 @router.post("/mouse/scroll")
 async def mouse_scroll(
     clicks: int = Body(...),
@@ -163,6 +170,7 @@ async def mouse_scroll(
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiMouseDrag_363084 = Structure
 @router.post("/mouse/drag")
 async def mouse_drag(request: MouseDragRequest):
     """拖拽操作"""
@@ -173,6 +181,7 @@ async def mouse_drag(request: MouseDragRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiGetMousePosition_7d23e0 = Structure
 @router.get("/mouse/position")
 async def get_mouse_position():
     """获取当前鼠标位置"""
@@ -185,6 +194,7 @@ async def get_mouse_position():
 
 # ========== 键盘控制 ==========
 
+# @link:block FnModulesOutputSystemApiKeyboardPress_a89857 = Structure
 @router.post("/keyboard/press")
 async def keyboard_press(request: KeyboardPressRequest):
     """按下按键"""
@@ -195,6 +205,7 @@ async def keyboard_press(request: KeyboardPressRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiKeyboardType_f4847b = Structure
 @router.post("/keyboard/type")
 async def keyboard_type(request: KeyboardTypeRequest):
     """输入文本"""
@@ -205,6 +216,7 @@ async def keyboard_type(request: KeyboardTypeRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiKeyboardHotkey_f66871 = Structure
 @router.post("/keyboard/hotkey")
 async def keyboard_hotkey(request: HotkeyRequest):
     """组合键"""
@@ -215,6 +227,7 @@ async def keyboard_hotkey(request: HotkeyRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiKeyboardKeyDown_99f8fd = Structure
 @router.post("/keyboard/key-down")
 async def keyboard_key_down(key: str = Body(..., embed=True)):
     """按住按键"""
@@ -225,6 +238,7 @@ async def keyboard_key_down(key: str = Body(..., embed=True)):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiKeyboardKeyUp_99de92 = Structure
 @router.post("/keyboard/key-up")
 async def keyboard_key_up(key: str = Body(..., embed=True)):
     """释放按键"""
@@ -237,6 +251,7 @@ async def keyboard_key_up(key: str = Body(..., embed=True)):
 
 # ========== UI交互 ==========
 
+# @link:block FnModulesOutputSystemApiUiScreenshot_222fb8 = Structure
 @router.post("/ui/screenshot")
 async def ui_screenshot(
     x: int = Query(None),
@@ -257,6 +272,7 @@ async def ui_screenshot(
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiUiDetectElements_b1139f = Structure
 @router.post("/ui/detect")
 async def ui_detect_elements(
     element_types: str = Query(None, description="逗号分隔: button,input,icon")
@@ -286,6 +302,7 @@ async def ui_detect_elements(
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiUiClick_269212 = Structure
 @router.post("/ui/click")
 async def ui_click(request: UIClickRequest):
     """点击UI元素或指定位置"""
@@ -307,6 +324,7 @@ async def ui_click(request: UIClickRequest):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiUiHover_30dfaa = Structure
 @router.post("/ui/hover")
 async def ui_hover(x: int = Body(...), y: int = Body(...)):
     """悬停到指定位置"""
@@ -317,6 +335,7 @@ async def ui_hover(x: int = Body(...), y: int = Body(...)):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
+# @link:block FnModulesOutputSystemApiUiType_91b4d3 = Structure
 @router.post("/ui/type")
 async def ui_type(
     text: str = Body(...),
@@ -337,6 +356,7 @@ async def ui_type(
 
 # ========== 控制 ==========
 
+# @link:block FnModulesOutputSystemApiPauseController_4cf929 = Structure
 @router.post("/controller/pause")
 async def pause_controller():
     """暂停控制器"""
@@ -344,6 +364,7 @@ async def pause_controller():
     return {"success": True, "data": {"message": "控制器已暂停"}}
 
 
+# @link:block FnModulesOutputSystemApiResumeController_0bb6c6 = Structure
 @router.post("/controller/resume")
 async def resume_controller():
     """恢复控制器"""
@@ -353,6 +374,7 @@ async def resume_controller():
 
 # ========== 状态 ==========
 
+# @link:block FnModulesOutputSystemApiGetStatus_ec7049 = Structure
 @router.get("/status")
 async def get_status():
     """获取输出模块状态"""

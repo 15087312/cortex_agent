@@ -36,12 +36,14 @@ _session_dialog_history: Dict[str, str] = {}
 _session_dialog_history_lock = threading.Lock()
 
 
+# @link:block FnModulesThinkingMultiModelOrchestratorGetActiveSessions_96f86a = Structure
 def get_active_sessions() -> List[Dict[str, Any]]:
     """获取所有活跃会话信息"""
     with _session_registry_lock:
         return list(_session_registry.values())
 
 
+# @link:block FnModulesThinkingMultiModelOrchestratorSyncSessionState_f2ad0e = Structure
 def _sync_session_state(turn_context: Any, session_id: str) -> None:
     """把轮次状态同步到会话表（只读字段，任何异常不得打断回回合）。
 
@@ -62,6 +64,7 @@ def _sync_session_state(turn_context: Any, session_id: str) -> None:
         info["is_active"] = bool(getattr(turn_context, "is_active", False))
 
 
+# @link:block FnModulesThinkingMultiModelOrchestratorAdvanceTurnState_e5162b = Structure
 def _advance_turn_state(turn_context: Any, state: Any, session_id: str = "") -> None:
     """推进轮次状态机（idle → planning → executing → integrating → complete/error）。
 
@@ -78,6 +81,7 @@ def _advance_turn_state(turn_context: Any, state: Any, session_id: str = "") -> 
     _sync_session_state(turn_context, session_id)
 
 
+# @link:block FnModulesThinkingMultiModelOrchestratorResolveActiveLargeRole_bbce20 = Structure
 def resolve_active_large_role() -> str:
     """解析当前激活的总指挥角色 key
 
@@ -97,6 +101,7 @@ def resolve_active_large_role() -> str:
     return "orchestrator"
 
 
+# @link:block FnModulesThinkingMultiModelOrchestratorPushMentalActivity_5c494f = Structure
 async def _push_mental_activity(session_id: str, inner_thoughts: str) -> None:
     """把良知内心独白作为 mental 事件推送到前端并持久化（生产唯一入口）。
 
@@ -121,6 +126,7 @@ async def _push_mental_activity(session_id: str, inner_thoughts: str) -> None:
 class MultiModelOrchestrator:
     """多模型编排器"""
 
+# @link:block FnModulesThinkingMultiModelOrchestratorInit_fab4b4 = Structure
     def __init__(
         self,
         gcm_pool=None,
@@ -138,6 +144,7 @@ class MultiModelOrchestrator:
         self._request_queues: Dict[str, asyncio.Queue] = {}
         self._queue_consumers: Dict[str, asyncio.Task] = {}
 
+# @link:block FnModulesThinkingMultiModelOrchestratorGetActivityNotifier_d66d15 = Structure
     def _get_activity_notifier(self) -> ActivityNotifierPort:
         if self._activity_notifier is None:
             from modules.thinking.adapters import DifferenceDetectorActivityNotifier
@@ -145,6 +152,7 @@ class MultiModelOrchestrator:
             self._activity_notifier = DifferenceDetectorActivityNotifier()
         return self._activity_notifier
 
+# @link:block FnModulesThinkingMultiModelOrchestratorGetSecurity_bb1ddc = Structure
     def _get_security(self) -> SecurityPort:
         if self._security is None:
             from modules.thinking.adapters import SecurityApiAdapter
@@ -152,6 +160,7 @@ class MultiModelOrchestrator:
             self._security = SecurityApiAdapter()
         return self._security
 
+# @link:block FnModulesThinkingMultiModelOrchestratorGetGuidanceService_8ca3e5 = Structure
     def _get_guidance_service(self) -> GuidancePort:
         if self._guidance_service is None:
             from modules.thinking.adapters import PreGenExpertGuidanceAdapter
@@ -159,6 +168,7 @@ class MultiModelOrchestrator:
             self._guidance_service = PreGenExpertGuidanceAdapter()
         return self._guidance_service
 
+# @link:block FnModulesThinkingMultiModelOrchestratorGetOutputReviewer_5a13f9 = Structure
     def _get_output_reviewer(self) -> OutputReviewPort:
         if self._output_reviewer is None:
             from modules.thinking.adapters import OutputSystemReviewAdapter
@@ -170,6 +180,7 @@ class MultiModelOrchestrator:
     # S7: WebSocket 消息队列 (per-session 串行处理)
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingMultiModelOrchestratorGetOrCreateQueue_f0e602 = Structure
     def _get_or_create_queue(self, session_id: str) -> asyncio.Queue:
         """获取或创建会话的请求队列，并启动消费者（若未运行）"""
         if session_id not in self._request_queues:
@@ -180,6 +191,7 @@ class MultiModelOrchestrator:
             logger.info(f"[Orchestrator] 启动会话消费者: {session_id[:12]}")
         return self._request_queues[session_id]
 
+# @link:block FnModulesThinkingMultiModelOrchestratorSessionConsumer_d55d20 = Structure
     async def _session_consumer(self, session_id: str) -> None:
         """串行处理队列中的请求，一次只处理一条，防止并发导致消息丢失"""
         queue = self._request_queues[session_id]
@@ -219,6 +231,7 @@ class MultiModelOrchestrator:
                 self._queue_consumers.pop(session_id, None)
                 break
 
+# @link:block FnModulesThinkingMultiModelOrchestratorProcessAsync_78739a = Structure
     async def process_async(
         self,
         user_input: str,
@@ -417,9 +430,11 @@ class MultiModelOrchestrator:
     # 1. 安全验证
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingMultiModelOrchestratorValidateSecurity_7da413 = Structure
     async def _validate_security(self, user_input: str):
         return self._get_security().validate_input(user_input)
 
+# @link:block FnModulesThinkingMultiModelOrchestratorBuildSecurityError_e8ff6c = Structure
     @staticmethod
     def _build_security_error(error: str, start_time: float) -> dict:
         return {
@@ -439,6 +454,7 @@ class MultiModelOrchestrator:
     # 3. 专家引导
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingMultiModelOrchestratorRunExpertPipeline_d3d319 = Structure
     async def _run_expert_pipeline(self, user_input: str, owner_id: str = "large_primary") -> dict:
         return await self._get_guidance_service().run(user_input, owner_id=owner_id)
 
@@ -446,6 +462,7 @@ class MultiModelOrchestrator:
     # 3.5 技能匹配
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingMultiModelOrchestratorMatchSkill_92696f = Structure
     def _match_skill(self, user_input: str) -> str:
         """根据用户输入自动匹配技能，返回 skill_id 或空字符串
 
@@ -473,6 +490,7 @@ class MultiModelOrchestrator:
     # 5. 多模型思考 (核心)
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingMultiModelOrchestratorBuildProbeStartedContent_2ff199 = Structure
     def _build_probe_started_content(
         self, user_input: str, session_id: str, skill_id: str = ""
     ) -> dict:
@@ -495,6 +513,7 @@ class MultiModelOrchestrator:
             "skill_id": skill_id,
         }
 
+# @link:block FnModulesThinkingMultiModelOrchestratorExecuteMultiModelThinking_e0185f = Structure
     async def _execute_multi_model_thinking(
         self,
         user_input: str,
@@ -692,6 +711,7 @@ class MultiModelOrchestrator:
             orch_channel = _orch_channel(session_id or "")
             logger.info(f"[编排器] 等待 thinking_complete: channel={orch_channel} session={session_id}")
 
+# @link:block FnModulesThinkingMultiModelOrchestratorOnOrchestratorMsg_49f7a5 = Structure
             async def _on_orchestrator_msg(_msg):
                 try:
                     msgs = await bus.peek(orch_channel, limit=5)
@@ -708,6 +728,7 @@ class MultiModelOrchestrator:
                 except Exception as e:
                     logger.warning(f"[编排器] 消息回调异常: {e}")
 
+# @link:block FnModulesThinkingMultiModelOrchestratorHasPendingDelegations_26f710 = Structure
             def _has_pending_delegations() -> bool:
                 """检查大模型是否有【仍在 pending 状态】的委托（说明仍在工作中）
 
@@ -881,6 +902,7 @@ class MultiModelOrchestrator:
             except Exception as e:
                 logger.debug(f"[编排器] runner_manager 清理失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingMultiModelOrchestratorIsUserVisibleResponse_ce66f4 = Structure
     @staticmethod
     def _is_user_visible_response(entry: Dict[str, Any]) -> bool:
         """判断 CognitiveBlackboard 条目是否适合作为最终用户回复。"""
@@ -904,6 +926,7 @@ class MultiModelOrchestrator:
     # 6. 输出审查
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingMultiModelOrchestratorReviewOutput_fbec75 = Structure
     async def _review_output(self, raw_response: str, user_input: str = "", expert_guidance: dict = None, blackboard=None) -> str:
         """输出清洗 + 安全信号检查"""
         # 先做输出清洗

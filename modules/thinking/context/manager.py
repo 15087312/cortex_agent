@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 class ContextManager:
     """上下文格式化（静态方法集合）"""
 
+# @link:block FnModulesThinkingContextManagerBuildExternalGuidance_179fcf = Structure
     @staticmethod
     def build_external_guidance(
         persistent_prompts: List[str],
@@ -55,6 +56,7 @@ class ContextManager:
                     or d.get("target_model_id") == scope_model_id
                 }
                 # 追加这些委托的下级（子委托），形成完整下属链
+# @link:block FnModulesThinkingContextManagerCollectChildren_ea4580 = Structure
                 def _collect_children(did):
                     for cid, d in all_d.items():
                         if d.get("parent_delegation_id") == did and cid not in scope_ids:

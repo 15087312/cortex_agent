@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from typing import Dict, Optional
 
 
-# @link:block CovInfraToolManagerContextBudgetContextBudget = Guard
 @dataclass
 class ContextBudget:
     """上下文预算配置"""
@@ -31,6 +30,7 @@ class ContextBudget:
     conversation_history_percent: int = 50  # 对话历史占比 %
     memory_retrieval_percent: int = 10  # 记忆检索占比 %
 
+# @link:block FnInfraToolManagerContextBudgetAllocate_5c2a49 = Structure
     def allocate(self, actual_tool_count: int = None) -> Dict[str, int]:
         """根据实际工具数量动态分配预算
 
@@ -74,10 +74,12 @@ class ContextBudget:
 class ContextBudgetManager:
     """上下文预算管理器 - 监控和优化上下文使用"""
 
+# @link:block FnInfraToolManagerContextBudgetInit_31d222 = Structure
     def __init__(self, budget_config: Optional[ContextBudget] = None):
         self.budget = budget_config or ContextBudget()
         self._token_cache: Dict[str, int] = {}  # {key: estimated_tokens}
 
+# @link:block FnInfraToolManagerContextBudgetEstimateTokens_10d3de = Structure
     def estimate_tokens(self, text: str) -> int:
         """精确 token 计数（统一委托 ContextController / tiktoken）。
 
@@ -91,6 +93,7 @@ class ContextBudgetManager:
             return (len(text) + len(text.encode("utf-8")) // 3) // 4 + 1
         return factory().count_tokens(text)
 
+# @link:block FnInfraToolManagerContextBudgetEstimateToolDescriptionsTokens_85a24d = Structure
     def estimate_tool_descriptions_tokens(self, tool_count: int) -> int:
         """估计工具描述占用的 token 数
 
@@ -109,6 +112,7 @@ class ContextBudgetManager:
         else:
             return 4000
 
+# @link:block FnInfraToolManagerContextBudgetShouldSimplifyToolDescriptions_b9a5fe = Structure
     def should_simplify_tool_descriptions(
         self,
         tool_count: int,
@@ -124,6 +128,7 @@ class ContextBudgetManager:
         # 如果工具描述超出预算 20% 以上，建议简化
         return estimated_tool_tokens > tool_desc_budget * 1.2
 
+# @link:block FnInfraToolManagerContextBudgetRecommendMemorySearchCount_67dbea = Structure
     def recommend_memory_search_count(self, budget_allocation: Dict[str, int]) -> int:
         """根据预算推荐记忆搜索结果数量
 
@@ -133,6 +138,7 @@ class ContextBudgetManager:
         avg_memory_tokens = 250
         return max(1, memory_budget // avg_memory_tokens)
 
+# @link:block FnInfraToolManagerContextBudgetRecommendConversationTurns_a7470f = Structure
     def recommend_conversation_turns(
         self,
         avg_turn_tokens: int,
@@ -152,6 +158,7 @@ class ContextBudgetManager:
             return 5  # 默认保留 5 轮
         return max(1, conv_budget // avg_turn_tokens)
 
+# @link:block FnInfraToolManagerContextBudgetCreateBudgetForRole_3fde78 = Structure
     def create_budget_for_role(self, role: str, tool_count: int) -> Dict[str, int]:
         """为特定角色创建预算分配
 
@@ -187,6 +194,7 @@ _budget_manager = None
 _budget_manager_lock = threading.Lock()
 
 
+# @link:block FnInfraToolManagerContextBudgetGetContextBudgetManager_9b0efd = Structure
 def get_context_budget_manager() -> ContextBudgetManager:
     """获取全局上下文预算管理器实例"""
     global _budget_manager

@@ -43,6 +43,7 @@ class CausalNode:
     version: int = 0             # 版本号（用于缓存失效）
     updated_at: str = ""         # 更新时间（ISO）
 
+# @link:block FnModulesMemoryCausalGraphToDict_f2686d = Structure
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -59,6 +60,7 @@ class CausalNode:
             "updated_at": self.updated_at,
         }
 
+# @link:block FnModulesMemoryCausalGraphFromDict_afc8ab = Structure
     @classmethod
     def from_dict(cls, d: dict) -> "CausalNode":
         return cls(
@@ -94,6 +96,7 @@ class CausalEdge:
     confidence_daily_count: int = 0
     confidence_last_reset: str = ""
 
+# @link:block FnModulesMemoryCausalGraphToDict_d73a20 = Structure
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -109,6 +112,7 @@ class CausalEdge:
             "confidence_last_reset": self.confidence_last_reset,
         }
 
+# @link:block FnModulesMemoryCausalGraphFromDict_746f69 = Structure
     @classmethod
     def from_dict(cls, d: dict) -> "CausalEdge":
         return cls(
@@ -132,6 +136,7 @@ class CausalGraph:
     _instance: Optional["CausalGraph"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesMemoryCausalGraphInit_1f99c1 = Structure
     def __init__(self, db_path: str = None):
         db_path = db_path or cast(str, getattr(settings, "CAUSAL_DB_PATH", "data/causal.db"))
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
@@ -147,6 +152,7 @@ class CausalGraph:
             "query_time_samples": [],
         }
 
+# @link:block FnModulesMemoryCausalGraphGetInstance_fe36f7 = Structure
     @classmethod
     def get_instance(cls, **kwargs) -> "CausalGraph":
         """端口优先取因果图：接管 ``causal_graph`` 端口 = 换掉全部调用点。
@@ -163,6 +169,7 @@ class CausalGraph:
             return factory()
         return cls._builtin_instance(**kwargs)
 
+# @link:block FnModulesMemoryCausalGraphBuiltinInstance_450ba2 = Structure
     @classmethod
     def _builtin_instance(cls, **kwargs) -> "CausalGraph":
         if cls._instance is None:
@@ -173,6 +180,7 @@ class CausalGraph:
 
     # ── DB ──
 
+# @link:block FnModulesMemoryCausalGraphGetConn_95c343 = Structure
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
             # 工具/异步任务会在共享线程池的不同线程里操作同一单例（如 memory_manage、
@@ -184,6 +192,7 @@ class CausalGraph:
             self._init_db()
         return self._conn
 
+# @link:block FnModulesMemoryCausalGraphInitDb_daba04 = Structure
     def _init_db(self):
         conn = self._get_conn()
         conn.executescript("""
@@ -223,6 +232,7 @@ class CausalGraph:
         conn.commit()
         self._migrate_schema(conn)
 
+# @link:block FnModulesMemoryCausalGraphUpdateMetrics_deca55 = Structure
     def _update_metrics(self):
         """更新监控指标"""
         try:
@@ -234,6 +244,7 @@ class CausalGraph:
         except Exception as _swallowed_err:
             logger.debug(f"[_update_metrics] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesMemoryCausalGraphGetMetrics_d19cc2 = Structure
     def get_metrics(self) -> Dict[str, Any]:
         """获取 Prometheus 风格的监控指标
 
@@ -253,6 +264,7 @@ class CausalGraph:
             "causal_graph_last_query_time_seconds": self._metrics["last_query_time"],
         }
 
+# @link:block FnModulesMemoryCausalGraphRecordQueryTime_784781 = Structure
     def record_query_time(self, query_time: float):
         """记录查询时间"""
         self._metrics["query_count"] += 1
@@ -265,6 +277,7 @@ class CausalGraph:
 
     # ── 置信度增量调整（带每日上限，防御膨胀） ──
 
+# @link:block FnModulesMemoryCausalGraphBoostConfidence_5ce66d = Structure
     def boost_confidence(self, node_id: str, delta: float,
                          daily_cap: float = 0.2) -> float:
         """带「每日累计上限」的置信度增量调整（防御长期膨胀）。
@@ -299,6 +312,7 @@ class CausalGraph:
         return node.confidence
 
 
+# @link:block FnModulesMemoryCausalGraphGetMetricsPrometheus_0d305c = Structure
     def get_metrics_prometheus(self) -> str:
         """获取 Prometheus 格式的指标输出"""
         metrics = self.get_metrics()
@@ -306,6 +320,7 @@ class CausalGraph:
             f"{k} {v}" for k, v in metrics.items()
         )
 
+# @link:block FnModulesMemoryCausalGraphMigrateSchema_71845c = Structure
     def _migrate_schema(self, conn):
         """增量迁移：为旧表添加新字段"""
         existing = {row[1] for row in conn.execute("PRAGMA table_info(edges)").fetchall()}
@@ -336,6 +351,7 @@ class CausalGraph:
 
     # ── DAG 环路检测 ──
 
+# @link:block FnModulesMemoryCausalGraphHasCycle_9d2bd8 = Structure
     def _has_cycle(self, from_id: str, to_id: str) -> bool:
         """检查添加 from_id→to_id 边后是否形成环路（DFS）"""
         if from_id == to_id:
@@ -359,6 +375,7 @@ class CausalGraph:
 
     # ── Node CRUD ──
 
+# @link:block FnModulesMemoryCausalGraphSaveNode_326ded = Structure
     def save_node(self, node: CausalNode) -> str:
         with self._write_lock:
             if not node.id:
@@ -378,12 +395,14 @@ class CausalGraph:
         conn.commit()
         return node.id
 
+# @link:block FnModulesMemoryCausalGraphGetNode_b948ba = Structure
     def get_node(self, node_id: str) -> Optional[CausalNode]:
         row = self._get_conn().execute(
             "SELECT * FROM nodes WHERE id = ?", (node_id,)
         ).fetchone()
         return CausalNode.from_dict(dict(row)) if row else None
 
+# @link:block FnModulesMemoryCausalGraphDeleteNode_f51b3d = Structure
     def delete_node(self, node_id: str) -> bool:
         conn = self._get_conn()
         conn.execute("DELETE FROM edges WHERE from_id=? OR to_id=?", (node_id, node_id))
@@ -391,6 +410,7 @@ class CausalGraph:
         conn.commit()
         return cur.rowcount > 0
 
+# @link:block FnModulesMemoryCausalGraphFindNodesByLabel_f8723f = Structure
     def find_nodes_by_label(self, label: str) -> List[CausalNode]:
         rows = self._get_conn().execute(
             "SELECT * FROM nodes WHERE label LIKE ? ORDER BY importance DESC",
@@ -398,6 +418,7 @@ class CausalGraph:
         ).fetchall()
         return [CausalNode.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryCausalGraphListNodes_e1c602 = Structure
     def list_nodes(self, limit: int = 100, offset: int = 0) -> List[CausalNode]:
         rows = self._get_conn().execute(
             "SELECT * FROM nodes ORDER BY importance DESC LIMIT ? OFFSET ?",
@@ -405,6 +426,7 @@ class CausalGraph:
         ).fetchall()
         return [CausalNode.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryCausalGraphAddNode_693ac4 = Structure
     def add_node(self, *, label: str, node_type: str = "cause", description: str = "",
                  keywords: Optional[List[str]] = None, importance: float = 0.5,
                  confidence: float = 0.5) -> str:
@@ -418,6 +440,7 @@ class CausalGraph:
             confidence=confidence,
         ))
 
+# @link:block FnModulesMemoryCausalGraphEnsureNode_da2ea0 = Structure
     def ensure_node(self, *, label: str, node_type: str = "cause",
                     confidence: float = 0.5) -> str:
         """按标签复用已有节点，没有则新建（精确匹配优先，避免模糊匹配串节点）。"""
@@ -428,6 +451,7 @@ class CausalGraph:
         return self.add_node(label=label, node_type=node_type, confidence=confidence,
                              keywords=[label])
 
+# @link:block FnModulesMemoryCausalGraphAddEdge_46aaf0 = Structure
     def add_edge(self, *, from_id: str, to_id: str, relation: str = "causes",
                  edge_type: str = "causal", confidence: float = 0.5,
                  label: str = "") -> Optional[str]:
@@ -473,12 +497,14 @@ class CausalGraph:
         conn.commit()
         return edge.id
 
+# @link:block FnModulesMemoryCausalGraphGetEdge_ad97a8 = Structure
     def get_edge(self, edge_id: str) -> Optional[CausalEdge]:
         row = self._get_conn().execute(
             "SELECT * FROM edges WHERE id = ?", (edge_id,)
         ).fetchone()
         return CausalEdge.from_dict(dict(row)) if row else None
 
+# @link:block FnModulesMemoryCausalGraphDeleteEdge_00ff9f = Structure
     def delete_edge(self, edge_id: str) -> bool:
         cur = self._get_conn().execute("DELETE FROM edges WHERE id=?", (edge_id,))
         self._get_conn().commit()
@@ -549,6 +575,7 @@ class CausalGraph:
         self.record_query_time(time.time() - _start)
         return results
 
+# @link:block FnModulesMemoryCausalGraphGetPredecessors_162c5b = Structure
     def get_predecessors(self, node_id: str, min_confidence: float = 0.0) -> List[CausalNode]:
         """获取前驱因节点（溯源用）"""
         _start = time.time()
@@ -562,6 +589,7 @@ class CausalGraph:
         self.record_query_time(time.time() - _start)
         return [CausalNode.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryCausalGraphGetSuccessors_7e007f = Structure
     def get_successors(self, node_id: str, min_confidence: float = 0.0) -> List[CausalNode]:
         """获取后继果节点（预测用）"""
         _start = time.time()
@@ -575,6 +603,7 @@ class CausalGraph:
         self.record_query_time(time.time() - _start)
         return [CausalNode.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryCausalGraphFindAnchorNodes_21acc6 = Structure
     def find_anchor_nodes(self, query: str, top_k: int = 5) -> List[Tuple[CausalNode, float]]:
         """根据关键词和语义相似度找到锚点节点（用于深度回忆入口定位）
 
@@ -682,6 +711,7 @@ class CausalGraph:
         sorted_nodes = sorted(final_scores.values(), key=lambda x: x[1], reverse=True)
         return sorted_nodes[:top_k]
 
+# @link:block FnModulesMemoryCausalGraphExtractKeywords_e13ad3 = Structure
     @staticmethod
     def _extract_keywords(text: str) -> List[str]:
         import re
@@ -696,6 +726,7 @@ class CausalGraph:
 
     # ── 共现统计（自动发现因果关系）──
 
+# @link:block FnModulesMemoryCausalGraphUpdateCooccurrence_9563a2 = Structure
     def update_cooccurrence(self, event_ids: List[str] = None, min_cooccur: int = 2, store=None):
         """从事件的 causal_node_ids 中统计共现，用 P(B|A)-P(B|¬A) 区分因果/相关
 
@@ -785,6 +816,7 @@ class CausalGraph:
         logger.info(f"[因果图] 共现统计: {edges_created} 条新边, {edges_boosted} 条增强")
         return edges_created + edges_boosted
 
+# @link:block FnModulesMemoryCausalGraphGetRelatedEvents_24be24 = Structure
     def get_related_events(self, node_id: str, limit: int = 20, store=None) -> list:
         """获取关联到指定节点的事件（反向查询）"""
         if store is None:
@@ -793,6 +825,7 @@ class CausalGraph:
         events = store.list_events(limit=500)
         return [e for e in events if node_id in (e.causal_node_ids or [])][:limit]
 
+# @link:block FnModulesMemoryCausalGraphListAllEdges_b61896 = Structure
     def list_all_edges(self, node_ids: Optional[List[str]] = None, time_window: Optional[str] = None) -> List[CausalEdge]:
         """高效获取边列表（O(1) 索引查询，非 O(N²)）
         
@@ -834,6 +867,7 @@ class CausalGraph:
         rows = conn.execute(query, params).fetchall()
         return [CausalEdge.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryCausalGraphGetEdgeStats_b2f843 = Structure
     def get_edge_stats(self) -> Dict[str, Any]:
         """获取边统计信息（O(1) 聚合查询）"""
         conn = self._get_conn()
@@ -859,17 +893,20 @@ class CausalGraph:
 
     # ── 清理 ──
 
+# @link:block FnModulesMemoryCausalGraphClearAll_9ebff9 = Structure
     def clear_all(self):
         conn = self._get_conn()
         conn.execute("DELETE FROM edges")
         conn.execute("DELETE FROM nodes")
         conn.commit()
 
+# @link:block FnModulesMemoryCausalGraphClose_8ae437 = Structure
     def close(self):
         if self._conn:
             self._conn.close()
             self._conn = None
 
+# @link:block FnModulesMemoryCausalGraphDel_87c25e = Structure
     def __del__(self):
         # 解释器关闭/GC 期 builtins 可能已被清空（见 §37 教训），跳过并吞异常
         if sys.is_finalizing():

@@ -27,6 +27,7 @@ class SmallModelClient(BaseModelClient):
         - temperature: 0.3
     """
 
+# @link:block FnInfraModelSmallModelClientInit_5a3cbd = Structure
     def __init__(
         self,
         model_name: str = None,
@@ -62,6 +63,7 @@ class SmallModelClient(BaseModelClient):
         self._provider.openrouter_supplier = settings.SMALL_MODEL_OPENROUTER_SUPPLIER
         self._chat_url = self._provider.chat_url()
 
+# @link:block FnInfraModelSmallModelClientFromConfig_7a72be = Structure
     @classmethod
     def from_config(cls) -> 'SmallModelClient':
         """从配置创建实例"""
@@ -254,6 +256,7 @@ class SmallModelClient(BaseModelClient):
 
         raise last_error or Exception("Small model request failed after all retries")
 
+# @link:block FnInfraModelSmallModelClientHealthCheck_768e1e = Structure
     async def health_check(self) -> bool:
         """健康检查"""
         try:
@@ -267,6 +270,7 @@ class SmallModelClient(BaseModelClient):
             logger.warning(f"小模型健康检查失败: {e}")
             return False
 
+# @link:block FnInfraModelSmallModelClientClose_239393 = Structure
     async def close(self):
         """关闭客户端"""
         await super().close()

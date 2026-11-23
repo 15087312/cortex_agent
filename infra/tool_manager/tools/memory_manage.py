@@ -31,11 +31,12 @@ _VALID_NODE_TYPES = ("root", "cause", "effect", "condition", "counterfactual")
 _VALID_RELATIONS = ("causes", "prevents", "requires", "alternatives")
 
 
-# @link:block CovInfraToolManagerToolsMemoryManageOut = Emit
+# @link:block FnInfraToolManagerToolsMemoryManageOut_d26319 = Structure
 def _out(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsMemoryManageNum_ffa821 = Structure
 def _num(value: Any, default: float = 0.5, lo: float = 0.0, hi: float = 1.0) -> float:
     try:
         return max(lo, min(hi, float(value)))
@@ -43,6 +44,7 @@ def _num(value: Any, default: float = 0.5, lo: float = 0.0, hi: float = 1.0) -> 
         return default
 
 
+# @link:block FnInfraToolManagerToolsMemoryManageWords_bbedcf = Structure
 def _words(value: Any) -> List[str]:
     """关键词：接受逗号/分号/空白分隔字符串或 JSON 数组，最多 6 个。"""
     if isinstance(value, (list, tuple)):
@@ -62,6 +64,7 @@ def _words(value: Any) -> List[str]:
     return [str(x).strip() for x in items if str(x).strip()][:6]
 
 
+# @link:block FnInfraToolManagerToolsMemoryManageBackends_5758ac = Structure
 def _backends(scope: str, owner_id: str) -> Tuple[Any, Any, str]:
     """返回 (event_store, causal_graph, owner_id)；能力缺失返回 (None, None, "")。"""
     if scope == "pet":
@@ -84,6 +87,7 @@ def _backends(scope: str, owner_id: str) -> Tuple[Any, Any, str]:
     return store_factory(), graph_factory(), str(owner_id or "").strip() or "shared"
 
 
+# @link:block FnInfraToolManagerToolsMemoryManageResolveNode_f6d1b2 = Structure
 def _resolve_node(graph: Any, node_id: str, label: str) -> Optional[Any]:
     """按 id 或标签定位节点（精确匹配优先）。"""
     if node_id:
@@ -98,6 +102,7 @@ def _resolve_node(graph: Any, node_id: str, label: str) -> Optional[Any]:
     return matches[0] if matches else None
 
 
+# @link:block FnInfraToolManagerToolsMemoryManageMemoryManage_53a862 = Structure
 @ToolRegistry.register(
     name="memory_manage",
     description=(

@@ -20,7 +20,7 @@ import subprocess
 _memory_scheduler = None
 
 
-# @link:block CovScriptsStartAllGracefulShutdown = Guard
+# @link:block FnScriptsStartAllGracefulShutdown_31cc53 = Structure
 def _graceful_shutdown(signum, frame):
     """优雅退出：停止记忆调度器"""
     global _memory_scheduler
@@ -31,6 +31,7 @@ def _graceful_shutdown(signum, frame):
     sys.exit(0)
 
 
+# @link:block FnScriptsStartAllMain_7d987d = Structure
 def main():
     """启动服务"""
     global _memory_scheduler

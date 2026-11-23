@@ -39,9 +39,11 @@ class ErrorReport:
 class ErrorReporter:
     """结构化错误报告器 — 仅写入日志，不涉及 ErrorBus/WS。"""
 
+# @link:block FnUtilsErrorReporterInit_abbbf0 = Structure
     def __init__(self):
         self.logger = logger
 
+# @link:block FnUtilsErrorReporterReport_a3729a = Structure
     def report(self, report: ErrorReport) -> None:
         payload = asdict(report)
         try:
@@ -57,7 +59,7 @@ class ErrorReporter:
 _reporter = ErrorReporter()
 
 
-# @link:block CovUtilsErrorReporterBuildReport = Emit
+# @link:block FnUtilsErrorReporterBuildReport_bb1f42 = Structure
 def _build_report(
     error: Exception,
     *,
@@ -82,6 +84,7 @@ def _build_report(
     )
 
 
+# @link:block FnUtilsErrorReporterReportError_2b4690 = Structure
 def report_error(
     error: Exception,
     *,
@@ -105,6 +108,7 @@ def report_error(
     )
 
 
+# @link:block FnUtilsErrorReporterReportException_fdcac9 = Structure
 def report_exception(
     error: Exception,
     module: str,
@@ -125,6 +129,7 @@ def report_exception(
     )
 
 
+# @link:block FnUtilsErrorReporterReportApiError_cf84e8 = Structure
 def report_api_error(
     error: Exception,
     module: str,

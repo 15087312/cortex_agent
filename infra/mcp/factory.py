@@ -36,6 +36,7 @@ def get_server_manager() -> MCPServerManager:
     return factory()
 
 
+# @link:block FnInfraMcpFactoryDefaultServerManager_c59f0c = Structure
 def _default_server_manager() -> MCPServerManager:
     """获取全局 MCPServerManager 单例"""
     global _manager
@@ -64,6 +65,7 @@ def get_mcp_tool_service() -> MCPToolService:
     return factory()
 
 
+# @link:block FnInfraMcpFactoryDefaultMcpToolService_6eebdc = Structure
 def _default_mcp_tool_service() -> MCPToolService:
     """获取全局 MCPToolService 单例（连接本地 ToolRegistry + 远程 MCP server）"""
     global _service
@@ -90,6 +92,7 @@ def _default_mcp_tool_service() -> MCPToolService:
     return _service
 
 
+# @link:block FnInfraMcpFactoryShutdownMcp_21ce33 = Structure
 def shutdown_mcp():
     """关闭所有 MCP 连接（服务关闭时调用）"""
     global _service, _manager
@@ -104,6 +107,7 @@ def shutdown_mcp():
     _manager = None
 
 
+# @link:block FnInfraMcpFactoryResetMcpToolService_d753bc = Structure
 def reset_mcp_tool_service() -> None:
     """测试用：重置单例"""
     global _service

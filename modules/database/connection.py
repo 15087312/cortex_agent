@@ -21,11 +21,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 class DatabaseConfig:
     """数据库配置"""
     
+# @link:block FnModulesDatabaseConnectionInit_f3ceaf = Structure
     def __init__(self):
         self.sqlite_path = os.environ.get("SQLITE_PATH")
         if not self.sqlite_path:
             self.sqlite_path = str(PROJECT_ROOT / "data" / "memory.db")
     
+# @link:block FnModulesDatabaseConnectionGetUrl_87aa33 = Structure
     def get_url(self) -> str:
         """获取数据库 URL"""
         db_dir = os.path.dirname(self.sqlite_path)
@@ -42,6 +44,7 @@ config = DatabaseConfig()
 class DatabaseManager:
     """数据库管理器"""
 
+# @link:block FnModulesDatabaseConnectionInit_083d11 = Structure
     def __init__(self) -> None:
         self._engine = None
         self._session_factory: Any = None
@@ -63,6 +66,7 @@ class DatabaseManager:
         )
         
         # 启用 WAL 模式：支持并发读写，不锁库
+# @link:block FnModulesDatabaseConnectionSetSqlitePragma_71e73b = Structure
         @event.listens_for(self._engine, "connect")
         def set_sqlite_pragma(dbapi_conn, connection_record):
             cursor = dbapi_conn.cursor()
@@ -80,6 +84,7 @@ class DatabaseManager:
         
         self.create_tables()
     
+# @link:block FnModulesDatabaseConnectionCreateTables_6c823d = Structure
     def create_tables(self):
         """创建表（幂等：重复调用自动跳过）"""
         if self._tables_created:
@@ -89,6 +94,7 @@ class DatabaseManager:
         self._tables_created = True
         logger.info("数据库表创建完成")
 
+# @link:block FnModulesDatabaseConnectionMigrate_b96126 = Structure
     def _migrate(self):
         """增量迁移：为已有数据库添加新列和索引"""
         migrations = [
@@ -140,12 +146,14 @@ class DatabaseManager:
         finally:
             session.close()
     
+# @link:block FnModulesDatabaseConnectionGetSessionWithoutCommit_56b0de = Structure
     def get_session_without_commit(self) -> Session:
         """获取数据库会话（不自动提交）"""
         if self._session_factory is None:
             self.initialize()
         return self._session_factory()  # type: ignore[misc]  # initialize() 已确保非 None
     
+# @link:block FnModulesDatabaseConnectionClose_610cef = Structure
     def close(self):
         """关闭数据库"""
         if self._engine:
@@ -161,6 +169,7 @@ _db_manager = None
 _db_manager_lock = _threading.Lock()
 
 
+# @link:block FnModulesDatabaseConnectionGetDbManager_b36c79 = Structure
 def get_db_manager() -> DatabaseManager:
     """端口优先取数据库管理器：接管 ``db_manager`` 端口 = 换掉全部调用点。
 
@@ -176,6 +185,7 @@ def get_db_manager() -> DatabaseManager:
     return factory()
 
 
+# @link:block FnModulesDatabaseConnectionDefaultDbManager_0e49d2 = Structure
 def _default_db_manager() -> DatabaseManager:
     """获取数据库管理器单例"""
     global _db_manager

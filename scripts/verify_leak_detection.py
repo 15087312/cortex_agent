@@ -53,7 +53,7 @@ ENV_DELIBERATE = {"LEAK_INTERVAL": "1", "LEAK_RATE_THRESHOLD": "50"}
 ENV_SAFETY = {"LEAK_INTERVAL": "1", "LEAK_RATE_THRESHOLD": "500"}
 
 
-# @link:block CovScriptsVerifyLeakDetectionRunSingle = Guard
+# @link:block FnScriptsVerifyLeakDetectionRunSingle_80cdd4 = Structure
 def run_single(test_file: str) -> str:
     env = dict(os.environ)
     env.update(ENV_SAFETY if os.path.basename(test_file) in SAFETY_ONLY else ENV_DELIBERATE)
@@ -69,6 +69,7 @@ def run_single(test_file: str) -> str:
     return out
 
 
+# @link:block FnScriptsVerifyLeakDetectionMain_44e1c9 = Structure
 def main() -> int:
     files = sorted(glob.glob(os.path.join(ROOT, "tests", "leak", "test_leak_*.py")))
     if not files:

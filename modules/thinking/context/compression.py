@@ -20,19 +20,23 @@ import threading as _threading
 class CompressionEngine:
     """Token 计数器 — 单例（兼容旧调用方，实际委托 ContextController）。"""
 
+# @link:block FnModulesThinkingContextCompressionInit_07efcb = Structure
     def __init__(self):
         # 延迟获取，避免 import 期循环依赖（controller 不依赖本模块）
         from modules.thinking.context.controller import get_context_controller
         self._ctrl = get_context_controller()
 
+# @link:block FnModulesThinkingContextCompressionEstimateTokens_ecc469 = Structure
     def estimate_tokens(self, text: str) -> int:
         """精确 token 计数（tiktoken，无粗估回退）。等价于 count_tokens(text)。"""
         return self._ctrl.count_tokens(text)
 
     # 透传 ContextController 的精确能力，供需要区分模型的调用方使用
+# @link:block FnModulesThinkingContextCompressionCountTokens_eb4152 = Structure
     def count_tokens(self, text: str, model: str = "") -> int:
         return self._ctrl.count_tokens(text, model=model)
 
+# @link:block FnModulesThinkingContextCompressionCountMessagesTokens_c6d364 = Structure
     def count_messages_tokens(self, messages, model: str = "") -> int:
         return self._ctrl.count_messages_tokens(messages, model=model)
 
@@ -42,7 +46,7 @@ _instance = None
 _init_lock = _threading.Lock()
 
 
-# @link:block CovModulesThinkingContextCompressionCompressionEngine = Guard
+# @link:block FnModulesThinkingContextCompressionGetCompressionEngine_e3f761 = Structure
 def get_compression_engine() -> CompressionEngine:
     """端口优先取压缩引擎：接管 ``compression_engine`` 端口 = 换掉全部调用点。
 
@@ -58,6 +62,7 @@ def get_compression_engine() -> CompressionEngine:
     return factory()
 
 
+# @link:block FnModulesThinkingContextCompressionDefaultCompressionEngine_390a0f = Structure
 def _default_compression_engine() -> CompressionEngine:
     global _instance
     if _instance is None:

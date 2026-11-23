@@ -15,6 +15,7 @@ from typing import Optional
 class StderrDrain:
     """排空一个子进程的 stderr，把每行按 WARNING 落日志（内容去重 + 限频）。"""
 
+# @link:block FnModulesPerceptionDifferenceSourcesStderrDrainInit_06a964 = Structure
     def __init__(self, logger, label: str):
         self._logger = logger
         self._label = label
@@ -24,6 +25,7 @@ class StderrDrain:
         self._last_msg = ""
         self._interval = 5.0  # 同一类消息最小重报间隔（秒）
 
+# @link:block FnModulesPerceptionDifferenceSourcesStderrDrainStart_4e667d = Structure
     def start(self, proc):
         self._running = True
         self._thread = threading.Thread(
@@ -32,13 +34,14 @@ class StderrDrain:
         )
         self._thread.start()
 
-# @link:block CovModulesPerceptionDifferenceSourcesStderrDrainStderrDrain = Guard
+# @link:block FnModulesPerceptionDifferenceSourcesStderrDrainStop_1254c8 = Structure
     def stop(self, join_timeout: float = 3.0):
         self._running = False
         if self._thread:
             self._thread.join(timeout=join_timeout)
             self._thread = None
 
+# @link:block FnModulesPerceptionDifferenceSourcesStderrDrainLoop_d8786a = Structure
     def _loop(self, proc):
         stderr = getattr(proc, "stderr", None)
         if not stderr:
@@ -65,6 +68,7 @@ class StderrDrain:
         "known incorrect sRGB profile",
     )
 
+# @link:block FnModulesPerceptionDifferenceSourcesStderrDrainLog_ef05d9 = Structure
     def _log(self, msg: str):
         # 排空是主要目的；日志做去重 + 限频，避免高频 warn 刷屏。
         if any(s in msg for s in self._IGNORE_SUBSTRINGS):

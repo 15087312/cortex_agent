@@ -39,6 +39,7 @@ class ImageAnalyzer:
 
     _instance: Optional['ImageAnalyzer'] = None  # 单例实例
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerNew_21f750 = Structure
     def __new__(cls, model_type: str = "auto", local_model: str = None):
         """单例工厂 — 返回已有实例，参数不匹配时记录警告"""
         if cls._instance is None:
@@ -52,6 +53,7 @@ class ImageAnalyzer:
                 )
         return cls._instance
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerInit_efb095 = Structure
     def __init__(
         self,
         model_type: str = "auto",
@@ -196,6 +198,7 @@ class ImageAnalyzer:
         logger.error("无可用视觉后端（未安装 mlx-vlm / transformers / 无 API Key）")
         return "unavailable"
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerLoadMlxVlm_482423 = Structure
     async def _load_mlx_vlm(self):
         """加载 MLX-VLM 模型（Apple Silicon 优化，4-bit 量化）- 使用全局缓存"""
         global _MODEL_CACHE
@@ -282,6 +285,7 @@ class ImageAnalyzer:
             logger.error(f"MLX-VLM 加载失败: {e}")
             self.model_type = "unavailable"
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeMlxVlm_4d2e48 = Structure
     async def _analyze_mlx_vlm(
         self,
         image_data: bytes,
@@ -362,6 +366,7 @@ class ImageAnalyzer:
             import os
             os.unlink(temp_path)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerLoadQwenVl_e32ab9 = Structure
     async def _load_qwen_vl(self):
         """加载Qwen-VL模型"""
         try:
@@ -401,6 +406,7 @@ class ImageAnalyzer:
 
 
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerInitOpenai_60ca36 = Structure
     async def _init_openai(self):
         """初始化云端视觉 API"""
         from config.settings import settings
@@ -413,6 +419,7 @@ class ImageAnalyzer:
             return
         logger.info(f"视觉 API 初始化: model={model}, url={api_url}")
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerAnalyze_f4a2ab = Structure
     async def analyze(
         self,
         image_data: bytes,
@@ -446,6 +453,7 @@ class ImageAnalyzer:
         else:
             return await self._analyze_mock(image_data, prompt)  # type: ignore[attr-defined]
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeQwenVl_f63dc3 = Structure
     async def _analyze_qwen_vl(
         self,
         image_data: bytes,
@@ -519,6 +527,7 @@ class ImageAnalyzer:
 
 
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeOpenai_115bcb = Structure
     async def _analyze_openai(
         self,
         image_data: bytes,
@@ -597,6 +606,7 @@ class ImageAnalyzer:
 
 
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDetectObjects_d893bd = Structure
     async def _detect_objects(self, image_data: bytes) -> List[Dict[str, Any]]:
         """目标检测（简化版）"""
         try:
@@ -607,6 +617,7 @@ class ImageAnalyzer:
         except Exception:
             return []
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerClassifyScene_4c765a = Structure
     async def _classify_scene(self, image_data: bytes) -> str:
         """场景分类"""
         try:
@@ -615,6 +626,7 @@ class ImageAnalyzer:
         except Exception:
             return "unknown"
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeBase64_0fbe4d = Structure
     async def analyze_base64(
         self,
         image_b64: str,
@@ -624,6 +636,7 @@ class ImageAnalyzer:
         image_data = base64.b64decode(image_b64)
         return await self.analyze(image_data, prompt)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerClose_0a3779 = Structure
     async def close(self):
         """关闭模型"""
         if self.model is not None:
@@ -635,6 +648,7 @@ class ImageAnalyzer:
         self._initialized = False
         self.model_type = self._init_model_type
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerEnsureModelType_6591c9 = Structure
     async def ensure_model_type(self, model_type: str) -> None:
         """确保使用指定后端，必要时重新初始化
 
@@ -649,6 +663,7 @@ class ImageAnalyzer:
         self.model_type = model_type
         await self.initialize()
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDetectUiElements_5f95e7 = Structure
     async def detect_ui_elements(
         self,
         image_data: bytes,
@@ -691,6 +706,7 @@ class ImageAnalyzer:
         else:
             return await self._detect_ui_mock(image_data, element_types or [])
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDetectUiQwenVl_0c15d0 = Structure
     async def _detect_ui_qwen_vl(
         self,
         image_data: bytes,
@@ -717,6 +733,7 @@ class ImageAnalyzer:
         except Exception:
             return await self._detect_ui_mock(image_data, element_types)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDetectUiMock_733158 = Structure
     async def _detect_ui_mock(
         self,
         image_data: bytes,
@@ -729,6 +746,7 @@ class ImageAnalyzer:
         """
         return {"elements": [], "layout": {}, "mock": True, "error": "视觉后端不可用"}
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDetectUiOpenai_78b8a9 = Structure
     async def _detect_ui_openai(
         self,
         image_data: bytes,
@@ -798,12 +816,14 @@ class ImageAnalyzer:
 
 
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerEstimateGrid_01607c = Structure
     def _estimate_grid(self, width: int, height: int) -> str:
         """估算布局网格"""
         cols = max(1, round(width / 400))
         rows = max(1, round(height / 300))
         return f"{cols}x{rows}"
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDrawElements_d549cc = Structure
     def draw_elements(
         self,
         image_data: bytes,
@@ -861,6 +881,7 @@ class ImageAnalyzer:
             logger.error(f"绘制UI元素失败: {e}")
             return image_data
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerGetClickPoint_47467a = Structure
     @staticmethod
     def get_click_point(
         element: Dict[str, Any],
@@ -890,6 +911,7 @@ class ImageAnalyzer:
         
         return (cx + offset_x, cy + offset_y)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerFindElementByText_766d7a = Structure
     @staticmethod
     def find_element_by_text(
         elements: List[Dict],
@@ -915,6 +937,7 @@ class ImageAnalyzer:
                 return elem
         return None
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerFindElementByColor_e027b4 = Structure
     @staticmethod
     def find_element_by_color(
         elements: List[Dict],
@@ -943,11 +966,13 @@ class UIClickHelper:
     封装查找元素 + 计算坐标 + 生成点击指令
     """
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerInit_1efc17 = Structure
     def __init__(self, analyzer: ImageAnalyzer = None):
         self.analyzer = analyzer or ImageAnalyzer()
         self._elements: List[Dict] = []
         self._image_data: Optional[bytes] = None
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerDetectFromImage_6cfebf = Structure
     async def detect_from_image(self, image_data: bytes) -> List[Dict]:
         """从图像检测UI元素"""
         self._image_data = image_data
@@ -955,18 +980,22 @@ class UIClickHelper:
         self._elements = result.get("elements", [])
         return self._elements
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerSetElements_67d9e7 = Structure
     def set_elements(self, elements: List[Dict]):
         """直接设置UI元素列表"""
         self._elements = elements
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerFindByText_658e86 = Structure
     def find_by_text(self, text: str, elem_type: str = None) -> Optional[Dict]:
         """根据文字查找"""
         return ImageAnalyzer.find_element_by_text(self._elements, text, elem_type)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerFindByColor_c62926 = Structure
     def find_by_color(self, color: str) -> Optional[Dict]:
         """根据颜色查找"""
         return ImageAnalyzer.find_element_by_color(self._elements, color)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerGetClickPoint_3d1bea = Structure
     def get_click_point(
         self,
         element: Dict,
@@ -975,6 +1004,7 @@ class UIClickHelper:
         """获取随机点击坐标"""
         return ImageAnalyzer.get_click_point(element, offset_range)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerClick_d327de = Structure
     def click(
         self,
         text: str = None,
@@ -1006,6 +1036,7 @@ class UIClickHelper:
         
         return self.get_click_point(element, offset_range)
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeWithCoordinates_4470b4 = Structure
     async def analyze_with_coordinates(
         self,
         image_data: bytes,
@@ -1054,6 +1085,7 @@ class UIClickHelper:
 _default_analyzer: Optional[ImageAnalyzer] = None
 
 
+# @link:block FnInfraDataProcessCoreImageAnalyzerGetDefaultAnalyzer_f9284a = Structure
 async def get_default_analyzer() -> ImageAnalyzer:
     """获取默认分析器单例"""
     global _default_analyzer

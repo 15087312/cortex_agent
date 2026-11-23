@@ -23,7 +23,7 @@ PROJECTION_KEYS = ("todos", "runners", "tokenUsage", "contextPressure", "workflo
 
 # ── 发射 ──────────────────────────────────────────────────────────────
 
-# @link:block CovModulesThinkingProjectionsEmitProjection = Guard
+# @link:block FnModulesThinkingProjectionsEmitProjection_624143 = Structure
 def emit_projection(session_id: str, key: str, value: Any) -> Optional[Dict[str, Any]]:
     """覆盖写一个投影并推送整值快照帧；失败返回 None（不抛）。"""
     if not session_id or not key:
@@ -38,6 +38,7 @@ def emit_projection(session_id: str, key: str, value: Any) -> Optional[Dict[str,
     return frame
 
 
+# @link:block FnModulesThinkingProjectionsPushFrame_fabcf2 = Structure
 def _push_frame(session_id: str, frame: Dict[str, Any]) -> None:
     """推送 `session_projection` 帧（无连接时静默跳过）。"""
     try:
@@ -56,6 +57,7 @@ def _push_frame(session_id: str, frame: Dict[str, Any]) -> None:
         logger.debug(f"[Projection] 推送失败: {e}")
 
 
+# @link:block FnModulesThinkingProjectionsPushCurrent_39322d = Structure
 def push_current(session_id: str) -> int:
     """把当前全部投影补发给该会话（WS 连上时调用），返回补发条数。"""
     sent = 0
@@ -65,6 +67,7 @@ def push_current(session_id: str) -> int:
     return sent
 
 
+# @link:block FnModulesThinkingProjectionsCurrentProjections_6c819b = Structure
 def current_projections(session_id: str) -> List[Dict[str, Any]]:
     """当前投影帧列表（按 seq 升序）；仓储不可用返回空列表。"""
     if not session_id:
@@ -77,6 +80,7 @@ def current_projections(session_id: str) -> List[Dict[str, Any]]:
         return []
 
 
+# @link:block FnModulesThinkingProjectionsClearProjections_b086ac = Structure
 def clear_projections(session_id: str) -> None:
     """会话删除时清理投影。"""
     try:
@@ -88,6 +92,7 @@ def clear_projections(session_id: str) -> None:
 
 # ── 构建：todos ────────────────────────────────────────────────────────
 
+# @link:block FnModulesThinkingProjectionsBuildTodos_da2d13 = Structure
 def build_todos(session_id: str) -> Dict[str, Any]:
     """todo 列表整值快照（与 `/management/todos` 同源，前端不再需要额外拉取）。"""
     todos: List[Any] = []
@@ -104,6 +109,7 @@ def build_todos(session_id: str) -> Dict[str, Any]:
 
 # ── 构建：runners / contextPressure ───────────────────────────────────
 
+# @link:block FnModulesThinkingProjectionsBuildRunners_c87d38 = Structure
 def build_runners(session_id: str) -> Dict[str, Any]:
     """在线模型状态整值快照（含每模型上下文占用）。
 
@@ -151,6 +157,7 @@ def build_runners(session_id: str) -> Dict[str, Any]:
     return snapshot
 
 
+# @link:block FnModulesThinkingProjectionsBuildContextPressure_1735f0 = Structure
 def build_context_pressure(runners: Dict[str, Any]) -> Dict[str, Any]:
     """上下文占用投影：`{tokens, window, ratio}`，`window` 未知时 ratio 记 0。
 
@@ -166,6 +173,7 @@ def build_context_pressure(runners: Dict[str, Any]) -> Dict[str, Any]:
     return {"tokens": tokens, "window": window, "ratio": round(ratio, 4)}
 
 
+# @link:block FnModulesThinkingProjectionsEmitRunnerState_587b11 = Structure
 def emit_runner_state(session_id: str) -> Dict[str, Any]:
     """回合末发射 `runners` + `contextPressure`（一次收集，两次写入）。"""
     runners = build_runners(session_id)
@@ -176,6 +184,7 @@ def emit_runner_state(session_id: str) -> Dict[str, Any]:
 
 # ── 构建：tokenUsage ──────────────────────────────────────────────────
 
+# @link:block FnModulesThinkingProjectionsRecordTokenUsage_7fd361 = Structure
 def record_token_usage(session_id: str, tier: str,
                        usage: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """累加一次模型响应的 token 用量并发射 `tokenUsage` 投影。
@@ -202,6 +211,7 @@ def record_token_usage(session_id: str, tier: str,
     return frame["value"] if frame else value
 
 
+# @link:block FnModulesThinkingProjectionsReadValue_f2cce1 = Structure
 def _read_value(session_id: str, key: str) -> Any:
     try:
         from modules.database.session_projections import get_projection_repo
@@ -212,6 +222,7 @@ def _read_value(session_id: str, key: str) -> Any:
         return None
 
 
+# @link:block FnModulesThinkingProjectionsUsageValue_01bd04 = Structure
 def _usage_value(raw: Any) -> Dict[str, Any]:
     value: Dict[str, Any] = {"prompt": 0, "completion": 0, "total": 0, "by_tier": {}}
     if not isinstance(raw, dict):
@@ -231,6 +242,7 @@ def _usage_value(raw: Any) -> Dict[str, Any]:
     return value
 
 
+# @link:block FnModulesThinkingProjectionsInt_d85447 = Structure
 def _int(raw: Any) -> int:
     try:
         return int(raw or 0)

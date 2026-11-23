@@ -33,14 +33,16 @@ class _Factory:
 
     __slots__ = ("_fn",)
 
+# @link:block FnInfraPortsInit_df872b = Structure
     def __init__(self, fn: Callable[[], Any]) -> None:
         self._fn = fn
 
+# @link:block FnInfraPortsBuild_8fd3b4 = Structure
     def build(self) -> Any:
         return self._fn()
 
 
-# @link:block CovInfraPortsFactory = Guard
+# @link:block FnInfraPortsRegister_144806 = Structure
 def register(name: str, provider: Any) -> None:
     """登记端口提供方；重复登记以最后一次为准。"""
     if not name:
@@ -49,11 +51,13 @@ def register(name: str, provider: Any) -> None:
         _PROVIDERS[name] = provider
 
 
+# @link:block FnInfraPortsUnregister_1b51b7 = Structure
 def unregister(name: str) -> None:
     with _LOCK:
         _PROVIDERS.pop(name, None)
 
 
+# @link:block FnInfraPortsProvide_860c97 = Structure
 def provide(name: str, provider: Any) -> Callable[[], None]:
     """接管一个端口，返回把自己放回去的操作。
 
@@ -69,6 +73,7 @@ def provide(name: str, provider: Any) -> Callable[[], None]:
         previous = _PROVIDERS.get(name)
         _PROVIDERS[name] = provider
 
+# @link:block FnInfraPortsUndo_297120 = Structure
     def undo() -> None:
         with _LOCK:
             if _PROVIDERS.get(name) is not provider:
@@ -81,11 +86,13 @@ def provide(name: str, provider: Any) -> Callable[[], None]:
     return undo
 
 
+# @link:block FnInfraPortsAsFactory_f8f205 = Structure
 def as_factory(fn: Callable[[], Any]) -> _Factory:
     """把零参工厂包成可登记的值（延迟构造，保留提供方的单例时机）。"""
     return _Factory(fn)
 
 
+# @link:block FnInfraPortsResolve_69cb86 = Structure
 def resolve(name: str, default: Any = None) -> Any:
     """查询端口；登记的是工厂就调用它。未登记返回 default。"""
     with _LOCK:
@@ -97,16 +104,19 @@ def resolve(name: str, default: Any = None) -> Any:
     return provider
 
 
+# @link:block FnInfraPortsRegistered_5f4f7b = Structure
 def registered(name: str) -> bool:
     return resolve(name) is not None
 
 
+# @link:block FnInfraPortsClear_02b5ca = Structure
 def clear() -> None:
     """清空全部端口（仅供测试）。"""
     with _LOCK:
         _PROVIDERS.clear()
 
 
+# @link:block FnInfraPortsSnapshot_ade0d1 = Structure
 def snapshot() -> Dict[str, Any]:
     """当前已登记端口（调试/诊断用）。"""
     with _LOCK:

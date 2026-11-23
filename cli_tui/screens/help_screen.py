@@ -36,7 +36,6 @@ HELP_TEXT = """
 """
 
 
-# @link:block CovCliTuiScreensHelpScreenHelpScreen = Guard
 class HelpScreen(ModalScreen[None]):
     """帮助弹窗 — ModalScreen"""
 
@@ -55,14 +54,17 @@ class HelpScreen(ModalScreen[None]):
     }
     """
 
+# @link:block FnCliTuiScreensHelpScreenCompose_f3416a = Structure
     def compose(self) -> ComposeResult:
         with Vertical(id="help-dialog"):
             yield Static(HELP_TEXT)
             yield Button("关闭 [Esc]", variant="primary", id="close")
 
+# @link:block FnCliTuiScreensHelpScreenOnButtonPressed_4c0e43 = Structure
     def on_button_pressed(self, event: Button.Pressed):
         self.dismiss(None)
 
+# @link:block FnCliTuiScreensHelpScreenOnKey_d2055d = Structure
     def on_key(self, event):
         if event.key == "escape":
             self.dismiss(None)

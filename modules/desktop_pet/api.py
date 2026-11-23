@@ -61,7 +61,7 @@ _pet_move_queues: set = set()  # SSE 推送连接（Qt 长连接收位移，替�
 
 router = APIRouter(prefix="/stream/pet", tags=["桌宠"])
 
-# @link:block CovModulesDesktopPetApiPetLastReply = Emit
+# @link:block FnModulesDesktopPetApiPetLastReply_14a3ae = Structure
 @router.get("/last-reply")
 async def pet_last_reply():
     """桌宠最近一条回复（桌宠窗口轮询）"""
@@ -71,12 +71,14 @@ async def pet_last_reply():
     except Exception:
         return {"success": True, "data": None}
 
+# @link:block FnModulesDesktopPetApiPetActions_603510 = Structure
 @router.get("/actions")
 async def pet_actions():
     """桌宠互动动作模板（圆环菜单 + Chat 图标检测统一数据源）"""
     from modules.desktop_pet.actions import CATEGORIES, public_actions
     return {"success": True, "data": {"categories": CATEGORIES, "actions": public_actions()}}
 
+# @link:block FnModulesDesktopPetApiPetMove_0c4a69 = Structure
 @router.post("/move")
 async def pet_move(body: PetMoveRequest):
     """桌宠拖动位移累积，并实时推送 SSE 给 Qt（规避 QWebChannel 段错误，无需轮询）"""
@@ -95,6 +97,7 @@ async def pet_move(body: PetMoveRequest):
                 logger.debug(f"[pet_move] ignored Exception: {_swallowed_err}")
     return {"success": True}
 
+# @link:block FnModulesDesktopPetApiPetMoveStream_4f6e01 = Structure
 @router.get("/move/stream")
 async def pet_move_stream():
     """SSE 长连接：Qt 收桌宠拖动位移推送（替代 GET /pet/move 轮询）"""
@@ -102,6 +105,7 @@ async def pet_move_stream():
     queue: "asyncio.Queue" = asyncio.Queue()
     _pet_move_queues.add(queue)
 
+# @link:block FnModulesDesktopPetApiGen_bf7edd = Structure
     async def gen():
         try:
             while True:
@@ -114,6 +118,7 @@ async def pet_move_stream():
 
     return EventSourceResponse(gen())
 
+# @link:block FnModulesDesktopPetApiPetChatStream_8dab52 = Structure
 @router.post("/chat")
 async def pet_chat_stream(body: PetChatRequest):
     """互动对话（SSE 流式）：互动提示词 → 独立 ReAct 循环 → 保存独立历史"""
@@ -124,6 +129,7 @@ async def pet_chat_stream(body: PetChatRequest):
     if not PetEngine.get_instance().enabled:
         raise HTTPException(status_code=409, detail="desktop pet disabled")
 
+# @link:block FnModulesDesktopPetApiGen_2fddc1 = Structure
     async def gen():
         try:
             from modules.desktop_pet.actions import get_action
@@ -162,6 +168,7 @@ async def pet_chat_stream(body: PetChatRequest):
             token_q: asyncio.Queue = asyncio.Queue()
             reply_parts: list = []  # 累积流式 token，供语音合成完整回复文本
 
+# @link:block FnModulesDesktopPetApiOnReasoning_99ca1d = Structure
             def _on_reasoning(chunk: str):
                 try:
                     reason_q.put_nowait(chunk)
@@ -175,6 +182,7 @@ async def pet_chat_stream(body: PetChatRequest):
 
             # 独立 pump 任务消费流式生成器：避免 wait_for(anext) 取消注入
             # CancelledError 触发 stream_chat 的 task.cancel() 误杀正在跑模型的 run()
+# @link:block FnModulesDesktopPetApiPump_e1fa17 = Structure
             async def _pump():
                 try:
                     async for t in stream_gen:
@@ -245,6 +253,7 @@ async def pet_chat_stream(body: PetChatRequest):
 
 # ── 桌宠独立配置（人设 / API / 循环类型） ──
 
+# @link:block FnModulesDesktopPetApiPetGetConfig_d83e05 = Structure
 @router.get("/config")
 async def pet_get_config():
     """桌宠独立配置（人设、API、循环类型、记忆开关）"""
@@ -256,6 +265,7 @@ async def pet_get_config():
     out.pop("api_key", None)
     return {"success": True, "data": out}
 
+# @link:block FnModulesDesktopPetApiPetUpdateConfig_6d03d1 = Structure
 @router.put("/config")
 async def pet_update_config(body: PetConfigRequest):
     """更新桌宠独立配置（仅更新传入字段）"""
@@ -283,6 +293,7 @@ async def pet_update_config(body: PetConfigRequest):
 
 # ── 桌宠人设（每个人设独立会话） ──
 
+# @link:block FnModulesDesktopPetApiPetPersonas_4f0e41 = Structure
 @router.get("/personas")
 async def pet_personas():
     """人设列表 + 当前人设 id"""
@@ -293,6 +304,7 @@ async def pet_personas():
         "data": {"items": store.list_personas(), "active_id": store.get_active_persona_id()},
     }
 
+# @link:block FnModulesDesktopPetApiPetPersonaCreate_e311ce = Structure
 @router.post("/personas")
 async def pet_persona_create(body: PetPersonaRequest):
     """新建人设（名称重复返回失败）"""
@@ -302,6 +314,7 @@ async def pet_persona_create(body: PetPersonaRequest):
         return {"success": False, "error": "duplicate name"}
     return {"success": True, "data": item}
 
+# @link:block FnModulesDesktopPetApiPetPersonaUpdate_b50657 = Structure
 @router.put("/personas/{pid}")
 async def pet_persona_update(pid: int, body: PetPersonaRequest):
     """更新人设名称/提示词"""
@@ -312,6 +325,7 @@ async def pet_persona_update(pid: int, body: PetPersonaRequest):
         return {"success": False, "error": "persona not found or duplicate name"}
     return {"success": True, "data": item}
 
+# @link:block FnModulesDesktopPetApiPetPersonaDelete_b9d21f = Structure
 @router.delete("/personas/{pid}")
 async def pet_persona_delete(pid: int):
     """删除人设及其专属会话/记忆库/因果图（禁止删除最后一个人设）"""
@@ -326,6 +340,7 @@ async def pet_persona_delete(pid: int):
         logger.debug(f"[pet] 清理人设记忆文件失败: {e}")
     return {"success": True}
 
+# @link:block FnModulesDesktopPetApiPetPersonaActivate_d1da9f = Structure
 @router.post("/personas/{pid}/activate")
 async def pet_persona_activate(pid: int):
     """切换当前人设；后续对话/历史都切到该人设"""
@@ -335,6 +350,7 @@ async def pet_persona_activate(pid: int):
         return {"success": False, "error": "persona not found"}
     return {"success": True, "data": item}
 
+# @link:block FnModulesDesktopPetApiPetMemoryEvents_c6a8f4 = Structure
 @router.get("/memory/events")
 async def pet_memory_events(limit: int = 50):
     """当前人设的自动记忆事件（按人设隔离）"""
@@ -364,6 +380,7 @@ async def pet_memory_events(limit: int = 50):
     ]
     return {"success": True, "data": {"items": items, "persona_id": pid}}
 
+# @link:block FnModulesDesktopPetApiPetMemoryStats_9e5055 = Structure
 @router.get("/memory/stats")
 async def pet_memory_stats():
     """当前人设的自动记忆事件数 / 因果节点数 / 边数"""
@@ -374,6 +391,7 @@ async def pet_memory_stats():
 
 # ── 桌宠独立对话历史 ──
 
+# @link:block FnModulesDesktopPetApiPetHistory_79fc51 = Structure
 @router.get("/history")
 async def pet_history(limit: int = 50, persona_id: Optional[int] = None):
     """桌宠独立对话历史（默认当前人设，按 persona_id 隔离）"""
@@ -383,6 +401,7 @@ async def pet_history(limit: int = 50, persona_id: Optional[int] = None):
     )
     return {"success": True, "data": {"items": rows}}
 
+# @link:block FnModulesDesktopPetApiPetHistoryDelete_043c02 = Structure
 @router.delete("/history/{mid}")
 async def pet_history_delete(mid: int):
     """删除桌宠对话中的一条消息（pet_history.id）"""
@@ -392,6 +411,7 @@ async def pet_history_delete(mid: int):
         return {"success": False, "error": "not found"}
     return {"success": True}
 
+# @link:block FnModulesDesktopPetApiPetHistoryClear_0cc515 = Structure
 @router.delete("/history")
 async def pet_history_clear(persona_id: Optional[int] = None):
     """清空指定人设（默认当前人设）的对话历史"""
@@ -401,6 +421,7 @@ async def pet_history_clear(persona_id: Optional[int] = None):
 
 # ── 桌宠独立记忆库 ──
 
+# @link:block FnModulesDesktopPetApiPetMemoryList_8d711c = Structure
 @router.get("/memory")
 async def pet_memory_list(limit: int = 50):
     """桌宠独立记忆列表"""
@@ -408,6 +429,7 @@ async def pet_memory_list(limit: int = 50):
     rows = PetStore.get_instance().list_memory(limit=max(1, min(200, limit)))
     return {"success": True, "data": {"items": rows}}
 
+# @link:block FnModulesDesktopPetApiPetMemoryAdd_47b10d = Structure
 @router.post("/memory")
 async def pet_memory_add(body: PetMemoryRequest):
     """新增桌宠独立记忆"""
@@ -418,6 +440,7 @@ async def pet_memory_add(body: PetMemoryRequest):
     item = PetStore.get_instance().add_memory(body.kind, text)
     return {"success": True, "data": item}
 
+# @link:block FnModulesDesktopPetApiPetMemoryDelete_836eb9 = Structure
 @router.delete("/memory/{mid}")
 async def pet_memory_delete(mid: int):
     """删除一条桌宠独立记忆"""
@@ -429,12 +452,14 @@ async def pet_memory_delete(mid: int):
 
 # ── 桌宠窗口进程（Qt 展示进程的拉起/停止/状态/崩溃看护）──
 
+# @link:block FnModulesDesktopPetApiPetWindowStatus_a78b03 = Structure
 @router.get("/window")
 async def pet_window_status():
     """桌宠窗口进程状态（运行中/pid/重启次数/退出码）"""
     from modules.desktop_pet.window_supervisor import get_pet_window_supervisor
     return {"success": True, "data": get_pet_window_supervisor().status()}
 
+# @link:block FnModulesDesktopPetApiPetWindowStart_4b1dbe = Structure
 @router.post("/window/start")
 async def pet_window_start():
     """拉起桌宠窗口进程（已在跑则直接返回；崩溃后自动重启看护同步生效）"""
@@ -444,6 +469,7 @@ async def pet_window_start():
         return {"success": False, "error": r.get("reason", "start failed")}
     return {"success": True, "data": r}
 
+# @link:block FnModulesDesktopPetApiPetWindowStop_0c4fae = Structure
 @router.post("/window/stop")
 async def pet_window_stop():
     """停止桌宠窗口进程（用户主动关闭，不再自动重启）"""
@@ -453,6 +479,7 @@ async def pet_window_stop():
 
 # ── 实时语音（后端麦克风常驻监听） ──
 
+# @link:block FnModulesDesktopPetApiPetVoiceStatus_f6af42 = Structure
 @router.get("/voice/status")
 async def pet_voice_status():
     """实时语音状态：麦克风是否在听、待唤醒段数、冷却、TTS 后端"""
@@ -477,6 +504,7 @@ async def pet_voice_status():
 
 # ── 实时语音（全双工 WebSocket，浏览器麦克风备用通道） ──
 
+# @link:block FnModulesDesktopPetApiPetVoiceWebsocket_bc71ac = Structure
 @router.websocket("/voice")
 async def pet_voice_websocket(websocket: WebSocket):
     """实时语音 WebSocket — 前端麦克风 PCM 音频流 → VAD → ASR → PetEngine → TTS

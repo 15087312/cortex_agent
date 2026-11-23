@@ -396,6 +396,7 @@ class Settings(BaseSettings):
     storage_path: str = ""
     WORKSPACE_DIR: str = ""                      # 工作区目录（空字符串 = 不限制；非空 = 限定目录绝对路径）
 
+# @link:block FnConfigSettingsValidateWorkspaceDir_d7ec46 = Structure
     @field_validator("WORKSPACE_DIR")
     @classmethod
     def validate_workspace_dir(cls, v: str) -> str:
@@ -409,6 +410,7 @@ class Settings(BaseSettings):
             raise ValueError(f"工作区路径必须是文件夹，不能是文件: {p}")
         return str(p)
 
+# @link:block FnConfigSettingsEffectiveWorkspaceDir_2e48c2 = Structure
     @property
     def effective_workspace_dir(self) -> str:
         """生效的工作区目录绝对路径；空字符串表示不限制工作区。"""
@@ -417,11 +419,13 @@ class Settings(BaseSettings):
             return ""
         return str(Path(raw).expanduser().resolve(strict=False))
 
+# @link:block FnConfigSettingsEffectiveExecutionMode_4f38a7 = Structure
     @property
     def effective_execution_mode(self) -> str:
         """实际执行模式"""
         return self.EXECUTION_MODE
 
+# @link:block FnConfigSettingsIsDelegationAvailable_30a610 = Structure
     @property
     def is_delegation_available(self) -> bool:
         """委托是否可用（始终可用，由 Skill ToolRules 控制可见性）"""
@@ -449,6 +453,7 @@ class Settings(BaseSettings):
     def set_persona(self, role: str, prompt: str) -> str:
         """设置指定角色的自定义人设（prompt 为空则清除），写入 ~/.cortex/personas.yaml"""
         prompt = (prompt or "").strip()
+# @link:block FnConfigSettingsM_350ac0 = Structure
         def _m(data):
             personas = data.setdefault("personas", {})
             if prompt:
@@ -458,6 +463,7 @@ class Settings(BaseSettings):
             return personas.get(role, "")
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsComposePersona_fbfdbf = Structure
     @staticmethod
     def _compose_persona(personality: str, speaking_style: str = "",
                          expertise=None) -> str:
@@ -498,6 +504,7 @@ class Settings(BaseSettings):
                 return text
         return self._roles_yaml_persona(role)
 
+# @link:block FnConfigSettingsRolesYamlPersona_6f6878 = Structure
     def _roles_yaml_persona(self, role: str) -> str:
         """roles.yaml 内置角色人设（兜底）"""
         try:
@@ -520,9 +527,11 @@ class Settings(BaseSettings):
         data = self._load_personas_yaml()
         return (data.get("system_overrides", {}).get(role) or "").strip()
 
+# @link:block FnConfigSettingsSetPersonaAndOverride_a62dfc = Structure
     def set_persona_and_override(self, role: str, prompt: str, system_override: str = None) -> dict:
         """原子写入 persona + system_override（同一请求内避免两次独立写入的竞态）"""
         prompt = (prompt or "").strip()
+# @link:block FnConfigSettingsM_e1c5e7 = Structure
         def _m(data):
             personas = data.setdefault("personas", {})
             if prompt:
@@ -546,6 +555,7 @@ class Settings(BaseSettings):
     def set_system_override(self, role: str, prompt: str) -> str:
         """设置指定角色的完整系统提示词覆盖（prompt 为空则清除），写入 yaml"""
         prompt = (prompt or "").strip()
+# @link:block FnConfigSettingsM_3f0736 = Structure
         def _m(data):
             overrides = data.setdefault("system_overrides", {})
             if prompt:
@@ -555,14 +565,17 @@ class Settings(BaseSettings):
             return overrides.get(role, "")
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsGetRoleTools_871fa3 = Structure
     def get_role_tools(self, role: str) -> dict:
         """获取角色工具权限覆盖 {whitelist: [], blacklist: []}（未配置返回 {}）"""
         data = self._load_personas_yaml()
         rt = data.get("role_tools", {}).get(role)
         return rt if isinstance(rt, dict) else {}
 
+# @link:block FnConfigSettingsSetRoleTools_dd59bd = Structure
     def set_role_tools(self, role: str, cfg: dict) -> dict:
         """设置角色工具权限覆盖 {whitelist: [], blacklist: []}（空则清除），写入 yaml"""
+# @link:block FnConfigSettingsM_5562d8 = Structure
         def _m(data):
             rt = data.setdefault("role_tools", {})
             if cfg and isinstance(cfg, dict) and (cfg.get("whitelist") or cfg.get("blacklist")):
@@ -575,14 +588,17 @@ class Settings(BaseSettings):
             return rt.get(role, {})
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsGetModelParams_02f8a5 = Structure
     def get_model_params(self, role: str) -> dict:
         """获取角色模型参数覆盖 {temperature, max_tokens}（未配置返回 {}）"""
         data = self._load_personas_yaml()
         mp = data.get("model_params", {}).get(role)
         return mp if isinstance(mp, dict) else {}
 
+# @link:block FnConfigSettingsSetModelParams_49ed9a = Structure
     def set_model_params(self, role: str, cfg: dict) -> dict:
         """设置角色模型参数覆盖（空则清除），写入 yaml"""
+# @link:block FnConfigSettingsM_a69547 = Structure
         def _m(data):
             mp = data.setdefault("model_params", {})
             if cfg and isinstance(cfg, dict):
@@ -596,6 +612,7 @@ class Settings(BaseSettings):
             return mp.get(role, {})
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsGetRoleSkills_b37e1b = Structure
     def get_role_skills(self, role: str) -> List[str]:
         """获取角色可见技能白名单（[]=全部；["*"]=全部；其他=仅列出的技能 id）"""
         data = self._load_personas_yaml()
@@ -604,9 +621,11 @@ class Settings(BaseSettings):
             return []
         return list(rs) if isinstance(rs, list) else []
 
+# @link:block FnConfigSettingsSetRoleSkills_fadfae = Structure
     def set_role_skills(self, role: str, skill_ids: List[str]) -> List[str]:
         """设置角色可见技能白名单（空/含 * 表示全部）"""
         ids = list(skill_ids or [])
+# @link:block FnConfigSettingsM_d2e9fa = Structure
         def _m(data):
             rs = data.setdefault("role_skills", {})
             if ids:
@@ -616,14 +635,17 @@ class Settings(BaseSettings):
             return list(rs.get(role, []))
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsGetForcedSkill_5d51be = Structure
     def get_forced_skill(self) -> str:
         """获取全局强制技能 id（非空时所有对话必须使用该技能，不可切换/停用）"""
         data = self._load_personas_yaml()
         return str(data.get("forced_skill") or "").strip()
 
+# @link:block FnConfigSettingsSetForcedSkill_335a9d = Structure
     def set_forced_skill(self, skill_id: str) -> str:
         """设置全局强制技能 id（空串清除）。返回当前生效值。"""
         skill_id = (skill_id or "").strip()
+# @link:block FnConfigSettingsM_05f98c = Structure
         def _m(data):
             if skill_id:
                 data["forced_skill"] = skill_id
@@ -643,6 +665,7 @@ class Settings(BaseSettings):
             return list(agents.values())
         return []
 
+# @link:block FnConfigSettingsGetCustomAgent_6a18a6 = Structure
     def get_custom_agent(self, role: str) -> Optional[dict]:
         """获取指定自定义 agent"""
         data = self._load_personas_yaml()
@@ -653,6 +676,7 @@ class Settings(BaseSettings):
     def set_custom_agent(self, role: str, agent_data: dict) -> dict:
         """新增或更新自定义 agent"""
         agent_data["role"] = role
+# @link:block FnConfigSettingsM_695597 = Structure
         def _m(data):
             custom = data.setdefault("custom_agents", {})
             custom[role] = agent_data
@@ -661,8 +685,10 @@ class Settings(BaseSettings):
         self._invalidate_identity_cache()
         return result
 
+# @link:block FnConfigSettingsDeleteCustomAgent_cbc7ae = Structure
     def delete_custom_agent(self, role: str) -> bool:
         """删除自定义 agent（内置 agent 不可删），同时清理该角色的 persona/override/tools/params"""
+# @link:block FnConfigSettingsM_fb33e2 = Structure
         def _m(data):
             custom = data.get("custom_agents", {})
             if role not in custom:
@@ -677,6 +703,7 @@ class Settings(BaseSettings):
         self._invalidate_identity_cache()
         return result
 
+# @link:block FnConfigSettingsInvalidateIdentityCache_fe0f44 = Structure
     @staticmethod
     def _invalidate_identity_cache():
         """身份表缓存失效（自定义 agent 变更后 get_identities 需反映最新合并）"""
@@ -686,16 +713,20 @@ class Settings(BaseSettings):
         except Exception as _swallowed_err:
             logger.debug(f"[_invalidate_identity_cache] ignored Exception: {_swallowed_err}")
 
+# @link:block FnConfigSettingsSetAgentActive_86c624 = Structure
     def set_agent_active(self, role: str, active: bool) -> None:
         """设置 agent 启用/禁用状态"""
+# @link:block FnConfigSettingsM_9d552b = Structure
         def _m(data):
             active_map = data.setdefault("agent_active", {})
             active_map[role] = active
         self._modify_personas_yaml(_m)
         self._invalidate_identity_cache()
 
+# @link:block FnConfigSettingsDeactivateSameTier_5286ed = Structure
     def deactivate_same_tier(self, role: str, tier: str, builtin_roles: dict) -> None:
         """同层只保留一个激活：停用同层其他 agent（总指挥层专用）"""
+# @link:block FnConfigSettingsM_97e529 = Structure
         def _m(data):
             active_map = data.setdefault("agent_active", {})
             for key, info in builtin_roles.items():
@@ -708,8 +739,10 @@ class Settings(BaseSettings):
         self._modify_personas_yaml(_m)
         self._invalidate_identity_cache()
 
+# @link:block FnConfigSettingsDeactivateAndSetActive_9c156a = Structure
     def deactivate_and_set_active(self, role: str, tier: str, builtin_roles: dict, active: bool) -> None:
         """原子操作：停用同层其他 + 设置当前 agent 启用状态"""
+# @link:block FnConfigSettingsM_a7081c = Structure
         def _m(data):
             active_map = data.setdefault("agent_active", {})
             if active and tier == "large":
@@ -732,6 +765,7 @@ class Settings(BaseSettings):
 
     # ── 人设预设管理（保存/加载/删除预设）──
 
+# @link:block FnConfigSettingsGetPersonaPresets_56d8aa = Structure
     def get_persona_presets(self) -> list:
         """获取所有人设预设列表"""
         data = self._load_personas_yaml()
@@ -741,23 +775,28 @@ class Settings(BaseSettings):
             return [{"id": pid, **preset} for pid, preset in presets.items()] if presets else []
         return []
 
+# @link:block FnConfigSettingsGetPersonaPreset_acebf9 = Structure
     def get_persona_preset(self, preset_id: str) -> Optional[dict]:
         """获取指定人设预设"""
         data = self._load_personas_yaml()
         preset = data.get("persona_presets", {}).get(preset_id)
         return preset if isinstance(preset, dict) else None
 
+# @link:block FnConfigSettingsSavePersonaPreset_b37cbc = Structure
     def save_persona_preset(self, preset_id: str, name: str, personas: dict) -> dict:
         """保存人设预设（覆盖同 id）"""
         preset_data = {"id": preset_id, "name": name, "personas": personas}
+# @link:block FnConfigSettingsM_bbd163 = Structure
         def _m(data):
             presets = data.setdefault("persona_presets", {})
             presets[preset_id] = preset_data
             return preset_data
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsDeletePersonaPreset_aadd87 = Structure
     def delete_persona_preset(self, preset_id: str) -> bool:
         """删除人设预设"""
+# @link:block FnConfigSettingsM_1a83da = Structure
         def _m(data):
             presets = data.get("persona_presets", {})
             if preset_id in presets:
@@ -766,8 +805,10 @@ class Settings(BaseSettings):
             return False
         return self._modify_personas_yaml(_m)
 
+# @link:block FnConfigSettingsApplyPersonaPreset_909406 = Structure
     def apply_persona_preset(self, preset_id: str) -> bool:
         """应用人设预设（将预设中的所有人设写入 personas）"""
+# @link:block FnConfigSettingsM_5c0e53 = Structure
         def _m(data):
             preset = (data.get("persona_presets", {}) or {}).get(preset_id)
             if not isinstance(preset, dict):
@@ -782,10 +823,12 @@ class Settings(BaseSettings):
         return self._modify_personas_yaml(_m)
 
 
+# @link:block FnConfigSettingsPersonasYamlPath_91ac7a = Structure
     @property
     def _personas_yaml_path(self):
         return Path.home() / ".cortex" / "personas.yaml"
 
+# @link:block FnConfigSettingsLoadPersonasYaml_de2b27 = Structure
     def _load_personas_yaml(self) -> dict:
         """读取 ~/.cortex/personas.yaml
 
@@ -818,6 +861,7 @@ class Settings(BaseSettings):
             f"personas.yaml 存在但无法读取（可能并发写半写或 YAML 损坏）: {path}"
         ) from last_err
 
+# @link:block FnConfigSettingsModifyPersonasYaml_acbd80 = Structure
     def _modify_personas_yaml(self, mutator: Callable[[dict], _T]) -> _T:
         """原子 read-modify-write: 锁覆盖整个周期，防止并发覆盖
 
@@ -843,6 +887,7 @@ class Settings(BaseSettings):
                 self._save_personas_yaml(data)
                 return result
 
+# @link:block FnConfigSettingsSavePersonasYaml_a5f818 = Structure
     def _save_personas_yaml(self, data: dict) -> bool:
         """写入 ~/.cortex/personas.yaml（原子写，调用方需持有 _PERSONAS_YAML_LOCK）"""
         import yaml
@@ -863,16 +908,19 @@ class Settings(BaseSettings):
             raise
         return True
 
+# @link:block FnConfigSettingsEffectiveVisionApiUrl_17d3c5 = Structure
     @property
     def effective_vision_api_url(self) -> str:
         """视觉 API 地址（VISION_API_URL → OPENAI_API_BASE_URL）"""
         return self.VISION_API_URL or self.OPENAI_API_BASE_URL
 
+# @link:block FnConfigSettingsEffectiveVisionApiKey_f1459b = Structure
     @property
     def effective_vision_api_key(self) -> str:
         """视觉 API Key（VISION_API_KEY → OPENAI_API_KEY）"""
         return self.VISION_API_KEY or self.OPENAI_API_KEY
 
+# @link:block FnConfigSettingsEffectiveVisionApiModel_d63ca8 = Structure
     @property
     def effective_vision_api_model(self) -> str:
         """视觉 API 模型名（VISION_API_MODEL → IMAGE_MODEL_NAME）
@@ -897,16 +945,19 @@ class Settings(BaseSettings):
         # 不可达：elif 条件是恒真式（A or A'），保留作防御
         return self.IMAGE_MODEL_NAME  # pragma: no cover
 
+# @link:block FnConfigSettingsEffectiveVisionLocalModel_b04f16 = Structure
     @property
     def effective_vision_local_model(self) -> str:
         """本地 transformers 模型名（VISION_LOCAL_MODEL → QWEN_VL_MODEL_NAME）"""
         return self.VISION_LOCAL_MODEL or self.QWEN_VL_MODEL_NAME
 
+# @link:block FnConfigSettingsEffectiveVisionMlxModel_b8cd3d = Structure
     @property
     def effective_vision_mlx_model(self) -> str:
         """MLX 模型名（VISION_MLX_MODEL → QWEN_VL_MLX_MODEL_NAME）"""
         return self.VISION_MLX_MODEL or self.QWEN_VL_MLX_MODEL_NAME
 
+# @link:block FnConfigSettingsValidateServerPort_793d8c = Structure
     @field_validator("SERVER_PORT")
     @classmethod
     def validate_server_port(cls, v: int) -> int:
@@ -914,6 +965,7 @@ class Settings(BaseSettings):
             raise ValueError(f"SERVER_PORT must be between 1024 and 65535, got {v}")
         return v
 
+# @link:block FnConfigSettingsValidateCompressRatio_c1f877 = Structure
     @field_validator("CONTEXT_COMPRESS_RATIO")
     @classmethod
     def validate_compress_ratio(cls, v: float) -> float:
@@ -921,6 +973,7 @@ class Settings(BaseSettings):
             raise ValueError(f"CONTEXT_COMPRESS_RATIO must be between 0.05 and 0.95, got {v}")
         return v
 
+# @link:block FnConfigSettingsValidateContextLimitMode_5c2449 = Structure
     @field_validator("CONTEXT_LIMIT_MODE")
     @classmethod
     def validate_context_limit_mode(cls, v: str) -> str:
@@ -929,6 +982,7 @@ class Settings(BaseSettings):
             raise ValueError(f"CONTEXT_LIMIT_MODE must be one of ratio/messages/tokens, got '{v}'")
         return str(v).lower()
 
+# @link:block FnConfigSettingsValidateContextLimitNonNegative_65d7e6 = Structure
     @field_validator("CHAT_CONTEXT_MAX_MESSAGES", "CHAT_CONTEXT_MAX_TOKENS")
     @classmethod
     def validate_context_limit_non_negative(cls, v: int) -> int:
@@ -936,6 +990,7 @@ class Settings(BaseSettings):
             raise ValueError(f"context limit must be >= 0 (0 = unlimited), got {v}")
         return v
 
+# @link:block FnConfigSettingsValidateExecutionMode_524ad0 = Structure
     @field_validator("EXECUTION_MODE")
     @classmethod
     def validate_execution_mode(cls, v: str) -> str:
@@ -1161,6 +1216,7 @@ class Settings(BaseSettings):
         "SMALL_MODEL_OPENROUTER_SUPPLIER": "",
     }
 
+# @link:block FnConfigSettingsEnsureUserConfig_f8a1a1 = Structure
     def _ensure_user_config(self) -> None:
         """确保 ~/.cortex/settings.json 存在，不存在则自动创建模板"""
         import json
@@ -1176,6 +1232,7 @@ class Settings(BaseSettings):
             print(f"[INFO] 已创建用户配置模板: {self._USER_CONFIG_PATH}", file=sys.stderr)
             print("[INFO] 可编辑此文件覆盖 .env 中的模型配置", file=sys.stderr)
 
+# @link:block FnConfigSettingsModelPostInit_6b44ba = Structure
     def model_post_init(self, __context) -> None:
         """创建必要的数据目录，并加载用户级配置覆盖"""
         db_dir = os.path.dirname(self.SQLITE_PATH)
@@ -1186,6 +1243,7 @@ class Settings(BaseSettings):
         self._load_user_config()
         self._apply_current_memory_lib()
 
+# @link:block FnConfigSettingsApplyCurrentMemoryLib_47a03a = Structure
     def _apply_current_memory_lib(self) -> None:
         """启动时应用 memory_libs.json 的 current 库到运行时路径。
 
@@ -1210,6 +1268,7 @@ class Settings(BaseSettings):
         except Exception as _swallowed_err:
             logger.debug(f"[_apply_current_memory_lib] ignored Exception: {_swallowed_err}")
 
+# @link:block FnConfigSettingsLoadUserConfig_3963a3 = Structure
     def _load_user_config(self):
         """加载 ~/.cortex/settings.json，覆盖 .env 中的同名配置
 
@@ -1306,10 +1365,12 @@ class Settings(BaseSettings):
     #   {"current": "默认", "libs": {"默认": {"db": "...", "faiss": "...", "id_map": "..."}, ...}}
     # ------------------------------------------------------------------
 
+# @link:block FnConfigSettingsMemoryLibsPath_64401e = Structure
     @property
     def _memory_libs_path(self):
         return Path.home() / ".cortex" / "memory_libs.json"
 
+# @link:block FnConfigSettingsCausalDbPathFor_97e4d0 = Structure
     @staticmethod
     def _causal_db_path_for(name: str, base_dir: str) -> str:
         """派生某记忆库对应的因果图路径（data/causal_{safe}.db），与事件库同目录"""
@@ -1317,6 +1378,7 @@ class Settings(BaseSettings):
         safe = re.sub(r'[^0-9A-Za-z_\-\u4e00-\u9fff]', '', name) or "lib"
         return str(Path(base_dir) / f"causal_{safe}.db")
 
+# @link:block FnConfigSettingsGetMemoryLibs_dced43 = Structure
     def get_memory_libs(self) -> dict:
         """读取记忆库配置；无配置/读取失败时返回默认记忆库（当前 settings 的路径）。
 
@@ -1347,6 +1409,7 @@ class Settings(BaseSettings):
             },
         }
 
+# @link:block FnConfigSettingsSaveMemoryLibs_26e658 = Structure
     def _save_memory_libs(self, data: dict) -> None:
         import json
         import os
@@ -1357,6 +1420,7 @@ class Settings(BaseSettings):
             json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
 
+# @link:block FnConfigSettingsResetMemorySingletons_652b97 = Structure
     def _reset_memory_singletons(self) -> None:
         """切换记忆库后重置事件记忆相关单例，使其按新路径重新加载"""
         try:
@@ -1386,6 +1450,7 @@ class Settings(BaseSettings):
         except Exception as _swallowed_err:
             logger.debug(f"[_reset_memory_singletons] ignored Exception: {_swallowed_err}")
 
+# @link:block FnConfigSettingsSwitchMemoryLib_57f78c = Structure
     def switch_memory_lib(self, name: str) -> bool:
         """切换到指定记忆库（更新运行时路径 + 重置记忆单例，原子化）
 
@@ -1410,6 +1475,7 @@ class Settings(BaseSettings):
             self._reset_memory_singletons()
         return True
 
+# @link:block FnConfigSettingsCreateMemoryLib_cbaf3a = Structure
     def create_memory_lib(self, name: str) -> Optional[dict]:
         """创建并命名一个新记忆库（默认路径 data/memory_{safe}.*），并切换过去"""
         import re
@@ -1430,6 +1496,7 @@ class Settings(BaseSettings):
         self.switch_memory_lib(name)
         return lib
 
+# @link:block FnConfigSettingsRenameMemoryLib_d296e7 = Structure
     def rename_memory_lib(self, old_name: str, new_name: str) -> bool:
         """重命名记忆库"""
         data = self.get_memory_libs()
@@ -1442,6 +1509,7 @@ class Settings(BaseSettings):
         self._save_memory_libs(data)
         return True
 
+# @link:block FnConfigSettingsDeleteMemoryLib_65be5e = Structure
     def delete_memory_lib(self, name: str, physical: bool = True) -> bool:
         """删除记忆库（允许删除任意库，包括默认库）。
 
@@ -1490,6 +1558,7 @@ class Settings(BaseSettings):
         self.switch_memory_lib(data["current"])
         return True
 
+# @link:block FnConfigSettingsMemoryLibEventCount_0183f5 = Structure
     def memory_lib_event_count(self, name: str) -> int:
         """返回指定记忆库的事件数量（用于列表展示）"""
         import os
@@ -1511,6 +1580,7 @@ class Settings(BaseSettings):
         except Exception:
             return 0
 
+# @link:block FnConfigSettingsSqliteUrl_373cb7 = Structure
     @property
     def sqlite_url(self) -> str:
         """获取 SQLite 连接 URL"""

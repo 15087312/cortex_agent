@@ -15,15 +15,17 @@ _turn_images: contextvars.ContextVar = contextvars.ContextVar(
 )
 
 
+# @link:block FnModulesThinkingTurnImagesSetTurnImages_e2087f = Structure
 def set_turn_images(images: Optional[List[str]]) -> None:
     """设置当前回合的图片 dataURL 列表；无图片传 None/[] 以清除。"""
     _turn_images.set(images)
 
 
-# @link:block CovModulesThinkingTurnImagesGetTurnImages = Emit
+# @link:block FnModulesThinkingTurnImagesGetTurnImages_4a7093 = Structure
 def get_turn_images() -> Optional[List[str]]:
     return _turn_images.get()
 
 
+# @link:block FnModulesThinkingTurnImagesClearTurnImages_93e41f = Structure
 def clear_turn_images() -> None:
     _turn_images.set(None)

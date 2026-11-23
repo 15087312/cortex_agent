@@ -18,7 +18,6 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_streaming_asr")
 
 
-# @link:block CovModulesDesktopPetVoiceStreamingAsrStreamingASR = Guard
 class StreamingASR:
     """流式语音转写
 
@@ -28,6 +27,7 @@ class StreamingASR:
 
     SEGMENT_INTERVAL = 3.0  # 每 3 秒做一次 partial 转写
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrInit_ce085b = Structure
     def __init__(
         self,
         sample_rate: int = 16000,
@@ -45,20 +45,24 @@ class StreamingASR:
         self._last_partial_time = 0.0
         self._running = False
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrStart_f24c4a = Structure
     def start(self):
         self._running = True
         with self._lock:
             self._buffer.clear()
             self._last_partial_time = time.time()
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrStop_add853 = Structure
     def stop(self):
         self._running = False
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrReset_d95035 = Structure
     def reset(self):
         with self._lock:
             self._buffer.clear()
             self._last_partial_time = time.time()
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrFeed_e9c04c = Structure
     def feed(self, audio_chunk: bytes):
         """接收一段 PCM 音频（16kHz 16bit mono）"""
         if not self._running:
@@ -70,6 +74,7 @@ class StreamingASR:
         if elapsed >= self.SEGMENT_INTERVAL:
             self._do_partial()
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrFinalize_caf792 = Structure
     def finalize(self) -> Optional[str]:
         """用户停止说话，做最终转写"""
         text = self._transcribe_chunk(self._get_buffered())
@@ -79,6 +84,7 @@ class StreamingASR:
             return text
         return None
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrDoPartial_bad076 = Structure
     def _do_partial(self):
         with self._lock:
             self._last_partial_time = time.time()
@@ -87,13 +93,16 @@ class StreamingASR:
         if text and self._on_partial:
             self._on_partial(text)
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrGetBuffered_82b560 = Structure
     def _get_buffered(self) -> bytes:
         with self._lock:
             return self._get_buffered_locked()
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrGetBufferedLocked_c2e13f = Structure
     def _get_buffered_locked(self) -> bytes:
         return b"".join(self._buffer)
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrTranscribeChunk_e75ce3 = Structure
     def _transcribe_chunk(self, audio_data: bytes) -> Optional[str]:
         if not audio_data:
             return None
@@ -104,6 +113,7 @@ class StreamingASR:
             logger.debug(f"ASR 转写失败: {e}")
             return None
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrTranscribeWav_64c5f4 = Structure
     def _transcribe_wav(self, wav_data: bytes) -> Optional[str]:
         """WAV → 文本（复用带缓存的 ASR，避免每次重新 load_model）"""
         try:
@@ -117,6 +127,7 @@ class StreamingASR:
             logger.debug(f"WAV 转写失败: {e}")
             return None
 
+# @link:block FnModulesDesktopPetVoiceStreamingAsrPcmToWav_6f3874 = Structure
     @staticmethod
     def _pcm_to_wav(pcm_data: bytes, sample_rate: int = 16000) -> bytes:
         buf = io.BytesIO()

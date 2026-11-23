@@ -30,6 +30,7 @@ from utils.logger import setup_logger
 logger = setup_logger("chat_gateway")
 
 
+# @link:block FnModulesThinkingChatGatewayLargeIdentityName_aed7c2 = Structure
 def _large_identity_name() -> str:
     """当前激活的大模型显示名（与 agent 路线共用解析逻辑）。"""
     try:
@@ -49,6 +50,7 @@ router = APIRouter(prefix="/stream", tags=["流式思考"])
 # 模式解析 — 每条对话开始时判断一次
 # ---------------------------------------------------------------------------
 
+# @link:block FnModulesThinkingChatGatewayResolveMode_037da0 = Structure
 def _resolve_mode() -> str:
     """读取当前对话路线模式（每个会话 / 每次请求开始时调用）
 
@@ -69,6 +71,7 @@ _schema_checked = False
 _schema_lock = threading.Lock()
 
 
+# @link:block FnModulesThinkingChatGatewayEnsureSharedSchema_313ac0 = Structure
 def ensure_shared_schema() -> None:
     """幂等对齐共享 SQLite 的 chat_sessions / chat_messages 表。
 
@@ -100,6 +103,7 @@ def ensure_shared_schema() -> None:
                 if "chat_sessions" not in tables or "chat_messages" not in tables:
                     return  # 表尚未创建，由各 DB 初始化负责（不置 flag，下次重试）
 
+# @link:block FnModulesThinkingChatGatewayColumns_25a3ca = Structure
                 def _columns(table):
                     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
                     return {r[1] for r in rows}
@@ -138,6 +142,7 @@ _chat_thinker: Optional[Any] = None
 _chat_thinker_lock = threading.Lock()
 
 
+# @link:block FnModulesThinkingChatGatewayGetChatThinker_a2b4f3 = Structure
 def _get_chat_thinker():
     """懒加载 chat_light 的 ContinuousThinker 单例"""
     global _chat_thinker
@@ -149,11 +154,13 @@ def _get_chat_thinker():
     return _chat_thinker
 
 
+# @link:block FnModulesThinkingChatGatewayGetChatSessionRepo_a9eb8d = Structure
 def _get_chat_session_repo():
     from modules.database.session_repo import get_session_repo
     return get_session_repo()
 
 
+# @link:block FnModulesThinkingChatGatewayClearSessionEvents_87f8e1 = Structure
 def _clear_session_events(session_id: str) -> None:
     """删除会话的事件日志（会话/消息被清空时同步清理，避免旧轨迹被回放）。"""
     try:
@@ -163,6 +170,7 @@ def _clear_session_events(session_id: str) -> None:
         logger.debug(f"[EventLog] 清理会话事件失败 (非致命): {e}")
 
 
+# @link:block FnModulesThinkingChatGatewayClearSessionProjections_3235f5 = Structure
 def _clear_session_projections(session_id: str) -> None:
     """删除会话的投影快照与待办请求（Phase 4/4.b）——与事件日志同生命周期。
 
@@ -181,6 +189,7 @@ def _clear_session_projections(session_id: str) -> None:
         logger.debug(f"[Pending] 清理会话待办失败 (非致命): {e}")
 
 
+# @link:block FnModulesThinkingChatGatewayRecordUserMessage_2977fa = Structure
 def _record_user_message(session_id: str, message_id: Optional[str]) -> None:
     """用户消息入事件表（durable，只存 id）——与 api_stream 同一语义。
 
@@ -206,6 +215,7 @@ def _record_user_message(session_id: str, message_id: Optional[str]) -> None:
         logger.debug(f"[EventLog] 记录用户消息失败 (非致命): {e}")
 
 
+# @link:block FnModulesThinkingChatGatewayEnvelope_1ce329 = Structure
 def _envelope(
     session_id: str,
     msg_type: str,
@@ -226,6 +236,7 @@ def _envelope(
     }
 
 
+# @link:block FnModulesThinkingChatGatewaySafeWsSend_b89dad = Structure
 async def _safe_ws_send(websocket: WebSocket, data: dict) -> bool:
     """发送 WS 消息；连接已断开（如 voice 瞬时连接）返回 False，不抛异常"""
     try:
@@ -282,6 +293,7 @@ async def _consume_turn(
     last_event = turn_start      # 最后一次收到队列事件的时间（判断真超时）
     flush_buf: list = []         # token 聚合缓冲，避免逐 token 刷屏
 
+# @link:block FnModulesThinkingChatGatewayFlushReplyChunk_b8e02a = Structure
     async def _flush_reply_chunk() -> None:
         """把回复缓冲推成一帧 `chunk`（流式正文预览，前端边收边渲染）。
 
@@ -629,6 +641,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
 # chatonly SSE — 简单路线
 # ---------------------------------------------------------------------------
 
+# @link:block FnModulesThinkingChatGatewayChatonlySse_ccb723 = Structure
 async def _chatonly_sse(session_id: str, question: str):
     ensure_shared_schema()
     repo = _get_chat_session_repo()
@@ -648,6 +661,7 @@ async def _chatonly_sse(session_id: str, question: str):
     # 回放锚点：与 WS 分支一致，在计时基线之后、事件循环之前记录
     _record_user_message(session_id, user_msg_id)
 
+# @link:block FnModulesThinkingChatGatewayTakeChunk_79c88d = Structure
     def _take_chunk() -> Optional[Dict[str, Any]]:
         """聚合缓冲 → 一帧 `chunk`（流式正文预览）。
 
@@ -782,6 +796,7 @@ async def _chatonly_sse(session_id: str, question: str):
 # /stream/* 路由 — 每条请求判断模式，分流
 # ---------------------------------------------------------------------------
 
+# @link:block FnModulesThinkingChatGatewayCreateSession_9a5186 = Structure
 @router.post("/session")
 async def create_session():
     if _resolve_mode() == "chatonly":
@@ -793,6 +808,7 @@ async def create_session():
     return await api_stream.create_session()
 
 
+# @link:block FnModulesThinkingChatGatewayWebsocketChat_a0e171 = Structure
 @router.websocket("/ws/{session_id}")
 async def websocket_chat(websocket: WebSocket, session_id: str):
     # WS 鉴权（与 HTTP 中间件一致）：X-API-Key header 或 ?api_key= 查询参数。
@@ -808,6 +824,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
     await api_stream.websocket_chat(websocket, session_id)
 
 
+# @link:block FnModulesThinkingChatGatewaySseSessionGet_532e11 = Structure
 @router.get("/sse/{session_id}")
 async def sse_session_get(session_id: str, question: str = ""):
     if _resolve_mode() == "chatonly":
@@ -820,6 +837,7 @@ async def sse_session_get(session_id: str, question: str = ""):
     return await api_stream.sse_session_get(session_id, question)
 
 
+# @link:block FnModulesThinkingChatGatewayGetContext_c4d637 = Structure
 @router.get("/context/{session_id}")
 async def get_context(session_id: str):
     # ── chatonly 模式：DB 为唯一真源直读（与 agent 模式共用公共层） ───────
@@ -864,6 +882,7 @@ async def get_context(session_id: str):
     }
 
 
+# @link:block FnModulesThinkingChatGatewayCloseSession_4e2f38 = Structure
 @router.delete("/session/{session_id}")
 async def close_session(session_id: str):
     # 1️⃣ 统一从 DB 删除会话及消息（事件日志一并清理）
@@ -886,6 +905,7 @@ async def close_session(session_id: str):
     return await api_stream.close_session(session_id)
 
 
+# @link:block FnModulesThinkingChatGatewayBatchDeleteSessions_5c65a9 = Structure
 @router.post("/sessions/batch-delete")
 async def batch_delete_sessions(body: dict = None):
     """批量删除会话（agent/chatonly 同一套，同步清理会话记忆内存）"""
@@ -908,6 +928,7 @@ async def batch_delete_sessions(body: dict = None):
     return {"success": True, "data": {"deleted": deleted, "count": len(deleted)}}
 
 
+# @link:block FnModulesThinkingChatGatewayClearSessionMessages_560302 = Structure
 @router.delete("/session/{session_id}/messages")
 async def clear_session_messages(session_id: str):
     """清空会话全部消息（保留会话本身），前端「清空对话」真实生效"""
@@ -927,6 +948,7 @@ async def clear_session_messages(session_id: str):
     return {"success": True, "data": {"session_id": session_id}}
 
 
+# @link:block FnModulesThinkingChatGatewayGetSessionGraph_7cdf6b = Structure
 @router.get("/session/{session_id}/graph")
 async def get_session_graph(session_id: str):
     """会话执行图谱：谁呼唤谁 / 谁回复谁（节点按 tier 标注总指挥/主管/专家，边标注呼唤/回复）"""
@@ -954,6 +976,7 @@ async def get_session_graph(session_id: str):
     return {"success": True, "data": {"session_id": session_id, "graph": g}}
 
 
+# @link:block FnModulesThinkingChatGatewayGetTasks_297cfe = Structure
 @router.get("/session/{session_id}/tasks")
 async def get_tasks(session_id: str):
     """读取会话的定时任务配置（每会话独立）"""
@@ -961,6 +984,7 @@ async def get_tasks(session_id: str):
     return {"success": True, "data": {"session_id": session_id, "tasks": cfg}}
 
 
+# @link:block FnModulesThinkingChatGatewaySetTasks_263640 = Structure
 @router.put("/session/{session_id}/tasks")
 async def set_tasks(session_id: str, body: dict = None):
     """写入会话的定时任务配置 {"tasks": [{"id","time","enabled","action","prompt"}]}"""
@@ -973,6 +997,7 @@ async def set_tasks(session_id: str, body: dict = None):
     return {"success": True, "data": {"session_id": session_id, "tasks": cfg}}
 
 
+# @link:block FnModulesThinkingChatGatewayUpdateSessionTitle_6bde5d = Structure
 @router.put("/session/{session_id}/title")
 async def update_session_title(session_id: str, body: dict = None):
     title = ((body or {}).get("title") or "").strip()
@@ -986,6 +1011,7 @@ async def update_session_title(session_id: str, body: dict = None):
     return await api_stream.update_session_title(session_id, body)
 
 
+# @link:block FnModulesThinkingChatGatewayDeleteMessage_9ee080 = Structure
 @router.delete("/sessions/{session_id}/messages/{message_id}")
 async def delete_message(session_id: str, message_id: str):
     if _resolve_mode() == "chatonly":
@@ -997,6 +1023,7 @@ async def delete_message(session_id: str, message_id: str):
     return await api_stream.delete_message(session_id, message_id)
 
 
+# @link:block FnModulesThinkingChatGatewayUpdateMessage_906510 = Structure
 @router.put("/sessions/{session_id}/messages/{message_id}")
 async def update_message(session_id: str, message_id: str, body: dict = None):
     content = ((body or {}).get("content") or "").strip()
@@ -1011,6 +1038,7 @@ async def update_message(session_id: str, message_id: str, body: dict = None):
     return await api_stream.update_message(session_id, message_id, body)
 
 
+# @link:block FnModulesThinkingChatGatewayGetStatus_b76600 = Structure
 @router.get("/status")
 async def get_status():
     if _resolve_mode() == "chatonly":
@@ -1019,6 +1047,7 @@ async def get_status():
     return await api_stream.get_status()
 
 
+# @link:block FnModulesThinkingChatGatewayGetSessions_87a49d = Structure
 @router.get("/sessions")
 async def get_sessions():
     if _resolve_mode() == "chatonly":
@@ -1039,6 +1068,7 @@ async def get_sessions():
     return await api_stream.get_sessions()
 
 
+# @link:block FnModulesThinkingChatGatewayGetSessionMessages_5be8c5 = Structure
 @router.get("/sessions/{session_id}/messages")
 async def get_session_messages(session_id: str, limit: int = 100, before_id: str = ""):
     """会话消息：默认最近 limit 条；before_id 用于上滑分页加载更早一页。"""
@@ -1052,6 +1082,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
     return await api_stream.get_session_messages(session_id, limit, before_id or None)
 
 
+# @link:block FnModulesThinkingChatGatewayGetSessionEvents_829a6c = Structure
 @router.get("/sessions/{session_id}/events")
 async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 500):
     """会话事件日志（Phase 1）— 刷新/重开会话时按 seq 回放过程视图。
@@ -1070,6 +1101,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         return {"success": True, "data": {"events": [], "last_seq": 0}}
 
 
+# @link:block FnModulesThinkingChatGatewayGetSessionProjections_d040a1 = Structure
 @router.get("/sessions/{session_id}/projections")
 async def get_session_projections(session_id: str):
     """会话投影（Phase 4）— 一次读回派生状态整值快照。
@@ -1085,6 +1117,7 @@ async def get_session_projections(session_id: str):
         return {"success": True, "data": {"projections": []}}
 
 
+# @link:block FnModulesThinkingChatGatewayStopThinking_15f323 = Structure
 @router.post("/stop")
 async def stop_thinking(body: dict = None, session_id: str = ""):
     if _resolve_mode() == "chatonly":

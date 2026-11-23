@@ -27,6 +27,7 @@ class PetEngine:
     _instance: Optional["PetEngine"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetPetEngineInit_5fbe41 = Structure
     def __init__(self, event_bus=None):
         self._event_bus = event_bus
         self._sub_id = ""
@@ -48,6 +49,7 @@ class PetEngine:
         self._mic = None
         self._player = _AudioPlayer()
 
+# @link:block FnModulesDesktopPetPetEngineGetInstance_6ca107 = Structure
     @classmethod
     def get_instance(cls, event_bus=None):
         """端口优先取桌宠引擎：接管 ``pet_engine`` 端口 = 换掉全部调用点。
@@ -64,6 +66,7 @@ class PetEngine:
             return factory()
         return cls._builtin_instance(event_bus)
 
+# @link:block FnModulesDesktopPetPetEngineBuiltinInstance_040e93 = Structure
     @classmethod
     def _builtin_instance(cls, event_bus=None):
         if cls._instance is None:
@@ -72,15 +75,18 @@ class PetEngine:
                     cls._instance = cls(event_bus)
         return cls._instance
 
+# @link:block FnModulesDesktopPetPetEngineEnabled_0075bd = Structure
     @property
     def enabled(self) -> bool:
         return bool(getattr(settings, "DESKTOP_PET_ENABLED", True))
 
+# @link:block FnModulesDesktopPetPetEngineConfig_a1c0a8 = Structure
     @property
     def config(self) -> dict:
         from modules.desktop_pet.store import PetStore
         return PetStore.get_instance().get_config()
 
+# @link:block FnModulesDesktopPetPetEngineLoop_416a09 = Structure
     @property
     def loop(self):
         """当前 ReAct 循环（随配置懒实例化；循环本体由用户亲自设计）"""
@@ -94,6 +100,7 @@ class PetEngine:
 
     # ── 生命周期 ──
 
+# @link:block FnModulesDesktopPetPetEngineStart_cbc17e = Structure
     def start(self) -> None:
         if self._running or not self.enabled:
             return
@@ -114,6 +121,7 @@ class PetEngine:
         else:
             logger.warning("[Pet] 无事件总线，语音触发不可用")
 
+# @link:block FnModulesDesktopPetPetEngineStop_440421 = Structure
     def stop(self) -> None:
         if not self._running:
             return
@@ -162,6 +170,7 @@ class PetEngine:
 
     # ── 独立 LLM client（PetConfig 的 API 配置，未配置时回退全局） ──
 
+# @link:block FnModulesDesktopPetPetEngineClient_ef2054 = Structure
     @property
     def client(self):
         """桌宠独立模型客户端：按 PetConfig 的 api_url/key/model/format 构建。
@@ -189,6 +198,7 @@ class PetEngine:
             close_client_session(old)
         return self._client
 
+# @link:block FnModulesDesktopPetPetEngineBuildClient_a4cf74 = Structure
     @staticmethod
     def _build_client(cfg: dict):
         from infra.model.large_model_client import LargeModelClient
@@ -204,6 +214,7 @@ class PetEngine:
 
     # ── 实时语音（后端麦克风）：转写累积 + 冷却唤醒 ──
 
+# @link:block FnModulesDesktopPetPetEngineSubmitUtterance_438fac = Structure
     def submit_utterance(self, text: str, source: str = "mic") -> None:
         """接收一段转写文字：入缓冲，等冷却后合并唤醒（线程安全）
 
@@ -229,16 +240,19 @@ class PetEngine:
         except RuntimeError as e:
             logger.debug(f"[Pet] 转写入队失败（循环已关闭）: {e}")
 
+# @link:block FnModulesDesktopPetPetEngineQueueUtterance_69f805 = Structure
     def _queue_utterance(self, text: str) -> None:
         self._pending_voice.append(text)
         self._reschedule_wake()
 
+# @link:block FnModulesDesktopPetPetEngineCooldownSeconds_aaacfd = Structure
     def _cooldown_seconds(self) -> float:
         try:
             return max(0.0, float(self.config.get("min_think_interval") or 0))
         except (TypeError, ValueError):
             return 5.0
 
+# @link:block FnModulesDesktopPetPetEngineRescheduleWake_7f0492 = Structure
     def _reschedule_wake(self) -> None:
         if not getattr(self, "_pending_voice", None):
             return
@@ -248,6 +262,7 @@ class PetEngine:
         delay = self._cooldown_seconds()
         self._wake_task = asyncio.create_task(self._wake_after(delay))
 
+# @link:block FnModulesDesktopPetPetEngineWakeAfter_5b6d4a = Structure
     async def _wake_after(self, delay: float) -> None:
         """冷却到期：把缓冲里所有转写合并注入上下文，唤醒一轮
 
@@ -275,6 +290,7 @@ class PetEngine:
         except Exception as e:
             logger.error(f"[Pet] 语音唤醒失败: {e}")
 
+# @link:block FnModulesDesktopPetPetEngineInterruptSpeech_ed4fd1 = Structure
     def interrupt_speech(self) -> None:
         """打断当前 TTS 播放（麦克风检测到用户开口时调用）"""
         player = getattr(self, "_player", None)
@@ -284,6 +300,7 @@ class PetEngine:
             except Exception:
                 pass
 
+# @link:block FnModulesDesktopPetPetEngineRefreshVoice_e00159 = Structure
     def refresh_voice(self) -> None:
         """按 realtime_voice 开关启停麦克风（配置变更 / 启动时调用）"""
         if not self._running:
@@ -307,6 +324,7 @@ class PetEngine:
         elif mic is not None and mic.running:
             mic.stop()
 
+# @link:block FnModulesDesktopPetPetEngineVoiceStatus_eed62d = Structure
     def voice_status(self) -> dict:
         """实时语音状态（给前端显示“正在听/识别中”）"""
         mic_obj = getattr(self, "_mic", None)
@@ -322,6 +340,7 @@ class PetEngine:
 
     # ── 语音触发 ──
 
+# @link:block FnModulesDesktopPetPetEngineOnSpeech_1fa161 = Structure
     async def _on_speech(self, event) -> None:
         """语音事件 → 入队桌宠对话（串行队列统一消费）"""
         if not self.enabled:
@@ -339,6 +358,7 @@ class PetEngine:
 
     # ── 串行任务队列（所有触发源统一入队，同一时间只跑一个模型任务） ──
 
+# @link:block FnModulesDesktopPetPetEngineTaskQueue_300389 = Structure
     @property
     def task_queue(self):
         from modules.desktop_pet.task_queue import PetTaskQueue
@@ -367,6 +387,7 @@ class PetEngine:
             logger.error(f"[Pet] 对话失败: {e}")
             return ""
 
+# @link:block FnModulesDesktopPetPetEngineStreamChat_3b7d61 = Structure
     async def stream_chat(self, text: str, extra_system: str = "", on_reasoning: Optional[Callable[[str], None]] = None):
         """流式对话：独立 ReAct 循环，逐 token 产出，思考过程逐段回调，结束后保存历史"""
         if not self.enabled:
@@ -377,6 +398,7 @@ class PetEngine:
         queue: "asyncio.Queue" = asyncio.Queue()
         collected: list = []
 
+# @link:block FnModulesDesktopPetPetEngineOnToken_dc30dc = Structure
         def on_token(t: str):
             try:
                 queue.put_nowait(t)
@@ -385,6 +407,7 @@ class PetEngine:
             except Exception as _swallowed_err:
                 logger.debug(f"[on_token] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesDesktopPetPetEngineOnTool_8eacd3 = Structure
         def on_tool(kind: str, info: dict):
             """ReAct 工具事件 → 哨兵 token，让 SSE 层按标准 tool 帧推送给前端。"""
             try:
@@ -417,6 +440,7 @@ class PetEngine:
         if fut is None:
             return
 
+# @link:block FnModulesDesktopPetPetEngineRunner_0358e1 = Structure
         async def _runner() -> None:
             await fut  # 任务内异常在此抛出
 
@@ -447,6 +471,7 @@ class PetEngine:
                     pt.cancel()
                 task.cancel()
 
+# @link:block FnModulesDesktopPetPetEngineIsAuthOrBalanceError_c60560 = Structure
     @staticmethod
     def _is_auth_or_balance_error(exc: Exception) -> bool:
         """独立 API 的鉴权/余额类错误：可回退主模型重试一次。"""
@@ -458,6 +483,7 @@ class PetEngine:
             "unauthorized",
         ))
 
+# @link:block FnModulesDesktopPetPetEngineHasIndependentApi_7d7470 = Structure
     def _has_independent_api(self) -> bool:
         """是否配置了与主模型不同的独立 API（否则回退没有意义）。"""
         try:
@@ -466,6 +492,7 @@ class PetEngine:
         except Exception:
             return False
 
+# @link:block FnModulesDesktopPetPetEngineStreamTask_075c7f = Structure
     async def _stream_task(self, text: str, on_token: Callable[[str], None], extra_system: str = "", on_reasoning: Optional[Callable[[str], None]] = None, on_tool: Optional[Callable[[str, dict], None]] = None) -> None:
         # 持续思考循环：每轮完整文本产出即持久化（首次连同 user 落库），
         # 不等到循环结束 —— 无限循环可能永不自然结束（由用户停止/上下文上限终止）
@@ -476,12 +503,14 @@ class PetEngine:
         self._client_override = None
         self.last_fallback_reason = ""
 
+# @link:block FnModulesDesktopPetPetEngineOnToken_ae583f = Structure
         def _on_token(t: str) -> None:
             nonlocal emitted
             if t != "\x00ROUND_DONE\x00":
                 emitted = True
             on_token(t)
 
+# @link:block FnModulesDesktopPetPetEngineOnMessage_440824 = Structure
         def on_message(m: str, is_tool: bool = False) -> None:
             nonlocal user_saved, persisted, memory_scheduled
             try:
@@ -532,6 +561,7 @@ class PetEngine:
             except Exception as ex:
                 logger.error(f"[Pet] 持久化失败: {ex}")
 
+# @link:block FnModulesDesktopPetPetEngineRunOnce_4a7c08 = Structure
         async def _run_once():
             # 桌宠独立页面形态：SSE 请求即连接存在，不做 WS 握手检查
             loop = self.loop
@@ -588,6 +618,7 @@ class PetEngine:
                 except Exception as ex:
                     logger.error(f"[Pet] 用户消息持久化失败: {ex}")
 
+# @link:block FnModulesDesktopPetPetEngineGetMemoryModelClient_d7afba = Structure
     def _get_memory_model_client(self):
         """记忆提炼使用的模型：统一走主模型，避免桌宠独立 key 失效导致记忆不落库。"""
         if getattr(self, "_memory_client", None) is None:
@@ -600,6 +631,7 @@ class PetEngine:
 
     # ── 循环可用的能力（供 PetReactLoop 实现调用） ──
 
+# @link:block FnModulesDesktopPetPetEngineBuildContext_a423dd = Structure
     async def build_context(self, query: str = "") -> str:
         """上下文：时间/用户身份 + 感知环境 + 桌宠独立记忆（不再用全局事件库）"""
         extras = []
@@ -686,6 +718,7 @@ class PetEngine:
     _VISION_CACHE_TTL = 8.0      # 命中窗口：连续问答在窗口内复用，避免重复花钱
     _VISION_FAIL_COOLDOWN = 60.0  # 失败后静默期：坏后端不拖慢每次回复
 
+# @link:block FnModulesDesktopPetPetEngineCaptureScreenVision_223371 = Structure
     async def _capture_screen_vision(self) -> str:
         """截屏 + VLM 概括屏幕，返回描述（失败/超时/冷却期返回空串）。"""
         now = time.time()
@@ -698,6 +731,7 @@ class PetEngine:
         try:
             import asyncio as _asyncio
 
+# @link:block FnModulesDesktopPetPetEngineDo_351f7e = Structure
             async def _do():
                 from utils.screen_capture import capture_screen_bytes
                 from infra.data_process.core.image_analyzer import ImageAnalyzer
@@ -725,6 +759,7 @@ class PetEngine:
             logger.warning(f"[Pet] 输出前视觉采集失败 (非致命，{self._VISION_FAIL_COOLDOWN:.0f}s 内跳过): {e}")
             return ""
 
+# @link:block FnModulesDesktopPetPetEngineBuildMessages_d7f109 = Structure
     def build_messages(self, text: str, extra_system: str = ""):
         """独立历史（最近 max_history 条，默认 8）+ 配置化桌宠人设 + 用户消息。
         text 为空时 = 主动思考模式：不加 user 消息，让模型自己决定说什么。"""
@@ -777,6 +812,7 @@ class PetEngine:
             ))
         return msgs
 
+# @link:block FnModulesDesktopPetPetEngineSavePair_777b9e = Structure
     def save_pair(self, text: str, reply: str) -> None:
         """写入桌宠独立历史（pet.db，不再写 sessions 表）"""
         try:
@@ -787,6 +823,7 @@ class PetEngine:
         except Exception as _swallowed_err:
             logger.debug(f"[save_pair] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesDesktopPetPetEngineEmitReply_5140bb = Structure
     async def emit_reply(self, reply: str) -> None:
         """广播回复（统一推送出口；历史已由 save_pair 持久化，不重复落库）"""
         try:
@@ -803,6 +840,7 @@ class PetEngine:
         except Exception as e:
             logger.debug(f"[Pet] 广播回复失败: {e}")
 
+# @link:block FnModulesDesktopPetPetEngineAfterReply_0aef08 = Structure
     async def _after_reply(self, reply: str, user_turn: bool = True) -> None:
         """回复后：只朗读 <say> 内容 + 广播完整文本（气泡显示全部）
 
@@ -828,9 +866,11 @@ class PetEngine:
                 logger.debug(f"[Pet] TTS 失败: {e}")
         await self.emit_reply(visible or reply)
 
+# @link:block FnModulesDesktopPetPetEngineIsActive_71f960 = Structure
     def is_active(self) -> bool:
         return self._running
 
+# @link:block FnModulesDesktopPetPetEngineLastAssistantSameAs_6f3911 = Structure
     @staticmethod
     def _last_assistant_same_as(engine_self, message: str, store) -> bool:
         """主动思考防重轴缘：库内最近一条 assistant 是否与 message 内容一致
@@ -849,6 +889,7 @@ class PetEngine:
         except Exception:
             return False
 
+# @link:block FnModulesDesktopPetPetEngineLastAssistantSameAsRaw_799b69 = Structure
     @staticmethod
     def _last_assistant_same_as_raw(engine_self, message: str, store) -> Optional[str]:
         """供测试审计：与防重轴缘一致的最新 assistant 内容（命中时返回该内容，否则 None）
@@ -876,16 +917,19 @@ class _AudioPlayer:
     Windows/其他平台退回到系统默认播放器（不可打断）。
     """
 
+# @link:block FnModulesDesktopPetPetEngineInit_7968af = Structure
     def __init__(self):
         self._proc = None
         self._lock = threading.Lock()
         self._thread = None
 
+# @link:block FnModulesDesktopPetPetEnginePlaying_58aa73 = Structure
     @property
     def playing(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
+# @link:block FnModulesDesktopPetPetEnginePlayAsync_d23267 = Structure
     def play_async(self, path: str) -> None:
         if not path or not os.path.exists(path):
             return
@@ -893,6 +937,7 @@ class _AudioPlayer:
         self._thread = threading.Thread(target=self._play, args=(path,), name="pet-tts-play", daemon=True)
         self._thread.start()
 
+# @link:block FnModulesDesktopPetPetEnginePlay_c1dc59 = Structure
     def _play(self, path: str) -> None:
         try:
             if os.name == "nt":
@@ -912,6 +957,7 @@ class _AudioPlayer:
             with self._lock:
                 self._proc = None
 
+# @link:block FnModulesDesktopPetPetEngineStop_ebdf68 = Structure
     def stop(self) -> None:
         with self._lock:
             proc = self._proc
@@ -921,6 +967,7 @@ class _AudioPlayer:
             except Exception as e:
                 logger.debug(f"[Pet] 停止播放失败: {e}")
 
+# @link:block FnModulesDesktopPetPetEngineGetRunningPetEngine_d68325 = Structure
 def get_running_pet_engine() -> Optional[PetEngine]:
     """已经在跑的桌宠引擎；没启动就返回 None —— **不**顺手创建一个。
 
@@ -936,6 +983,7 @@ def get_running_pet_engine() -> Optional[PetEngine]:
         return factory()
     return PetEngine._instance
 
+# @link:block FnModulesDesktopPetPetEnginePlayAudio_ecc495 = Structure
 def _play_audio(path: str) -> None:
     """播放音频（macOS afplay / 通用）"""
     import subprocess

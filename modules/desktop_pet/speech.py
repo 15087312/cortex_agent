@@ -20,12 +20,13 @@ _MARKUP_RE = re.compile(r"[*_#>~|]+")
 _URL_RE = re.compile(r"https?://\S+")
 
 
-# @link:block CovModulesDesktopPetSpeechHasSay = Emit
+# @link:block FnModulesDesktopPetSpeechHasSay_62c436 = Structure
 def has_say(text: str) -> bool:
     """文本里是否出现 <say> 标记（无论是否闭合）"""
     return bool(_SAY_TAG_RE.search(text or ""))
 
 
+# @link:block FnModulesDesktopPetSpeechSplitSpeech_f77db3 = Structure
 def split_speech(text: str) -> Tuple[str, str]:
     """拆分文本 → (可见/入库文本, 要朗读的文本)
 
@@ -43,6 +44,7 @@ def split_speech(text: str) -> Tuple[str, str]:
     return visible, spoken
 
 
+# @link:block FnModulesDesktopPetSpeechCleanForTts_ab8ec2 = Structure
 def clean_for_tts(text: str) -> str:
     """朗读前清洗：去代码/URL/Markdown 符号与多余空白"""
     s = text or ""

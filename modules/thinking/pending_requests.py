@@ -31,10 +31,12 @@ _QUESTION_ACTION = "user_intent_request"
 class PendingRequestRegistry:
     """会话级待处理请求（审批 / 提问）。线程安全：思考循环登记、WS 线程 resolve。"""
 
+# @link:block FnModulesThinkingPendingRequestsInit_ba3e5a = Structure
     def __init__(self):
         self._lock = threading.Lock()
         self._by_session: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
+# @link:block FnModulesThinkingPendingRequestsRegister_d1a5cf = Structure
     def register(self, session_id: str, request_id: str, kind: str,
                  **fields: Any) -> Dict[str, Any]:
         """登记一个待处理请求（同 request_id 幂等，重复登记只刷新字段）。"""
@@ -55,6 +57,7 @@ class PendingRequestRegistry:
             bucket[request_id] = record
         return dict(record)
 
+# @link:block FnModulesThinkingPendingRequestsResolve_2853f4 = Structure
     def resolve(self, session_id: str, request_id: str,
                 outcome: Optional[Dict[str, Any]] = None) -> bool:
         """从待办表移除（返回是否真的存在过）。"""
@@ -68,6 +71,7 @@ class PendingRequestRegistry:
         logger.debug(f"[Pending] 请求已结束: {session_id[:8]} {request_id} {outcome or {}}")
         return True
 
+# @link:block FnModulesThinkingPendingRequestsSnapshot_619462 = Structure
     def snapshot(self, session_id: str) -> List[Dict[str, Any]]:
         """当前待处理请求列表（按登记时间升序）。"""
         with self._lock:
@@ -76,15 +80,18 @@ class PendingRequestRegistry:
         records.sort(key=lambda r: r.get("created_at") or 0)
         return records
 
+# @link:block FnModulesThinkingPendingRequestsHas_db392d = Structure
     def has(self, session_id: str, request_id: str) -> bool:
         with self._lock:
             return request_id in (self._by_session.get(session_id) or {})
 
+# @link:block FnModulesThinkingPendingRequestsClear_882478 = Structure
     def clear(self, session_id: str) -> int:
         """清空会话的待办（断线 / 停止 / 会话删除）。"""
         with self._lock:
             return len(self._by_session.pop(session_id, {}) or {})
 
+# @link:block FnModulesThinkingPendingRequestsReset_907dcc = Structure
     def reset(self) -> None:
         """测试用：清空全部会话"""
         with self._lock:
@@ -95,7 +102,7 @@ _registry: Optional[PendingRequestRegistry] = None
 _registry_lock = threading.Lock()
 
 
-# @link:block CovModulesThinkingPendingRequestsPendingRequestRegistry = Guard
+# @link:block FnModulesThinkingPendingRequestsGetRegistry_07a1c6 = Structure
 def get_registry() -> PendingRequestRegistry:
     global _registry
     if _registry is None:
@@ -105,6 +112,7 @@ def get_registry() -> PendingRequestRegistry:
     return _registry
 
 
+# @link:block FnModulesThinkingPendingRequestsResetRegistry_e9c79d = Structure
 def reset_registry() -> None:
     """测试用：重置单例"""
     global _registry
@@ -114,6 +122,7 @@ def reset_registry() -> None:
 
 # ── 与事件流对接 ──────────────────────────────────────────────────────
 
+# @link:block FnModulesThinkingPendingRequestsRegisterFromStageEvent_74f02a = Structure
 def register_from_stage_event(session_id: str, formatted: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """从 `_format_scheduler_event` 的结果里识别可应答请求并登记。
 
@@ -149,6 +158,7 @@ def register_from_stage_event(session_id: str, formatted: Dict[str, Any]) -> Opt
     return record
 
 
+# @link:block FnModulesThinkingPendingRequestsResolveAndBroadcast_e7c7e1 = Structure
 def resolve_and_broadcast(session_id: str, request_id: str,
                           outcome: Optional[Dict[str, Any]] = None) -> bool:
     """结束一个待办并推快照（WS 收到响应后调用）。"""
@@ -160,6 +170,7 @@ def resolve_and_broadcast(session_id: str, request_id: str,
     return changed
 
 
+# @link:block FnModulesThinkingPendingRequestsBroadcast_d935d1 = Structure
 def broadcast(session_id: str) -> List[Dict[str, Any]]:
     """把当前待办整快照推给前端（`session_request` 帧，无 seq：幂等快照）。"""
     requests = get_registry().snapshot(session_id)
@@ -179,6 +190,7 @@ def broadcast(session_id: str) -> List[Dict[str, Any]]:
     return requests
 
 
+# @link:block FnModulesThinkingPendingRequestsClear_78f7ab = Structure
 def clear(session_id: str) -> int:
     """清空会话待办（断线、停止、会话清理）"""
     return get_registry().clear(session_id)

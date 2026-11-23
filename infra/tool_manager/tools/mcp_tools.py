@@ -12,6 +12,7 @@ from utils.logger import setup_logger
 logger = setup_logger("mcp_tools")
 
 
+# @link:block FnInfraToolManagerToolsMcpToolsMcpDiscover_c51a85 = Structure
 @ToolRegistry.register("mcp_discover", description="发现所有可用的 MCP 服务器和其提供的工具。返回已连接的外部 MCP 服务器列表及各服务器的工具。", params={}, risk_level="LOW", category="query")
 def mcp_discover() -> Dict[str, Any]:
     """发现已连接的 MCP 服务器"""
@@ -42,6 +43,7 @@ def mcp_discover() -> Dict[str, Any]:
         return {"success": True, "servers": [], "total_servers": 0, "total_tools": 0}
 
 
+# @link:block FnInfraToolManagerToolsMcpToolsMcpCallTool_043888 = Structure
 @ToolRegistry.register("mcp_call_tool", description="调用 MCP 服务器提供的远程工具。需要先通过 mcp_discover 查看可用的 MCP 服务器和工具列表。", params={
     "tool": "要调用的工具名",
     "params": "可选，工具参数（JSON 格式字符串）",
@@ -84,6 +86,7 @@ def mcp_call_tool(tool: str, params: Optional[str] = None) -> Dict[str, Any]:
         return {"success": False, "error": f"MCP 调用失败: {e}"}
 
 
+# @link:block FnInfraToolManagerToolsMcpToolsMcpServerStatus_31c673 = Structure
 @ToolRegistry.register("mcp_server_status", description="查看所有已配置的 MCP 服务器连接状态。", params={}, risk_level="LOW", category="query")
 def mcp_server_status() -> Dict[str, Any]:
     """查看 MCP 服务器连接状态"""
@@ -100,6 +103,7 @@ def mcp_server_status() -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsMcpToolsMcpRegisterServer_24eddb = Structure
 @ToolRegistry.register("mcp_register_server", description="动态安装并启动一个新的 MCP 服务器。输入命令后自动安装（如 npx 下载 npm 包）并连接，连接后工具立即可用。需要指定服务器名和启动命令。", params={
     "name": "服务器名称，如 filesystem、sqlite",
     "command": "启动命令，如 npx -y @modelcontextprotocol/server-filesystem ./",

@@ -17,7 +17,6 @@ from infra.tool_manager.tool_registry import ToolRegistry
 logger = setup_logger("memory_matcher")
 
 
-# @link:block CovInfraToolManagerToolsMemoryMatcherMemoryMatchEngine = Guard
 class MemoryMatchEngine:
     """多维度记忆匹配引擎"""
     
@@ -27,6 +26,7 @@ class MemoryMatchEngine:
     TIME_DECAY_WEIGHT = 0.2  # 时间衰减权重
     IMPORTANCE_WEIGHT = 0.2  # 重要性权重
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherInit_1020c1 = Structure
     def __init__(self):
         """初始化匹配引擎"""
         self._embedding_model = None
@@ -34,6 +34,7 @@ class MemoryMatchEngine:
         self._model_load_attempted = False
         self.logger = setup_logger("memory_match_engine")
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherLoadEmbeddingModel_4f8f2b = Structure
     def _load_embedding_model(self) -> bool:
         """延迟加载 embedding 模型"""
         if self._model_load_attempted:
@@ -76,6 +77,7 @@ class MemoryMatchEngine:
             self._model_loaded = False
             return False
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherGetEmbedding_dbe9ee = Structure
     def get_embedding(self, text: str) -> Optional[Any]:
         """
         获取文本的 embedding 向量
@@ -96,6 +98,7 @@ class MemoryMatchEngine:
             self.logger.error(f"生成 embedding 失败: {e}")
             return None
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherSemanticSimilarity_8c306a = Structure
     def _semantic_similarity(self, query_embedding: Any, memory_embedding: Any) -> float:
         """
         计算语义相似度（余弦相似度）
@@ -136,6 +139,7 @@ class MemoryMatchEngine:
             self.logger.error(f"计算语义相似度失败: {e}")
             return 0.0
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherKeywordOverlap_cfd490 = Structure
     def _keyword_overlap(self, query: str, memory_content: str) -> float:
         """
         计算关键词重叠率（Jaccard 系数）
@@ -178,6 +182,7 @@ class MemoryMatchEngine:
         
         return len(intersection) / len(union)
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherTimeDecay_da150f = Structure
     def _time_decay(self, memory_timestamp: str, half_life_hours: float = 24.0) -> float:
         """
         计算时间衰减分数
@@ -224,6 +229,7 @@ class MemoryMatchEngine:
             self.logger.debug(f"时间衰减计算失败: {e}")
             return 0.5  # 失败时返回中等分数
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherImportanceScore_868d9a = Structure
     def _importance_score(self, importance: float) -> float:
         """
         获取重要性分数
@@ -243,6 +249,7 @@ class MemoryMatchEngine:
         except (TypeError, ValueError):
             return 0.5
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherScoreSingle_0e243f = Structure
     def score_single(
         self, 
         query: str, 
@@ -305,6 +312,7 @@ class MemoryMatchEngine:
             "memory": memory
         }
     
+# @link:block FnInfraToolManagerToolsMemoryMatcherScoreBatch_00035f = Structure
     def score_batch(
         self, 
         query: str, 
@@ -349,6 +357,7 @@ class MemoryMatchEngine:
 _engine = MemoryMatchEngine()
 
 
+# @link:block FnInfraToolManagerToolsMemoryMatcherMemoryMatch_9e2891 = Structure
 @ToolRegistry.register(
     name="memory_match",
     description="对记忆列表进行多维度匹配评分（语义+关键词+时间+重要性），返回最相关的记忆",
@@ -404,6 +413,7 @@ def memory_match(query: str, memory_items: str, top_k: str = "5") -> str:
         return json.dumps({"error": f"匹配失败: {str(e)}"}, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsMemoryMatcherMemoryScore_6db97a = Structure
 @ToolRegistry.register(
     name="memory_score",
     description="对单条记忆进行多维度匹配评分",
@@ -456,6 +466,7 @@ def memory_score(
         return json.dumps({"error": f"评分失败: {str(e)}"}, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsMemoryMatcherMemoryBatchFilter_e54cbc = Structure
 @ToolRegistry.register(
     name="memory_batch_filter",
     description="批量过滤记忆，只保留匹配分数超过阈值的记忆",

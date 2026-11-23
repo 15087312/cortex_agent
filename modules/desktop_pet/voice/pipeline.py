@@ -21,7 +21,6 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_voice_pipeline")
 
 
-# @link:block CovModulesDesktopPetVoicePipelineRealtimeVoicePipeline = Guard
 class RealtimeVoicePipeline:
     """实时语音管线
 
@@ -29,6 +28,7 @@ class RealtimeVoicePipeline:
     内部发布 SPEECH_DETECTED 事件，PetEngine 无需改动。
     """
 
+# @link:block FnModulesDesktopPetVoicePipelineInit_de1ff9 = Structure
     def __init__(
         self,
         sample_rate: int = 16000,
@@ -58,6 +58,7 @@ class RealtimeVoicePipeline:
         self._event_bus: Optional[Any] = None
         self._lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetVoicePipelineStart_b781b8 = Structure
     def start(self, ws_send: Optional[Callable[..., Any]] = None):
         """启动管线
 
@@ -80,12 +81,14 @@ class RealtimeVoicePipeline:
             f"silence={self._turn_manager._silence_duration}s"
         )
 
+# @link:block FnModulesDesktopPetVoicePipelineStop_2eaa02 = Structure
     def stop(self):
         self._running = False
         self._asr.stop()
         self._turn_manager.reset()
         logger.info("实时语音管线已停止")
 
+# @link:block FnModulesDesktopPetVoicePipelineFeedAudio_97dd05 = Structure
     def feed_audio(self, pcm_chunk: bytes):
         """接收前端发来的 PCM 音频（16kHz 16bit mono）
 
@@ -109,6 +112,7 @@ class RealtimeVoicePipeline:
                     self._speech_active = False
                     self._asr.finalize()
 
+# @link:block FnModulesDesktopPetVoicePipelineOnStateChange_e22091 = Structure
     def _on_state_change(self, state: VoiceState):
         """轮次状态变化 → 通知前端"""
         if self._ws_send:
@@ -117,6 +121,7 @@ class RealtimeVoicePipeline:
             except Exception as e:
                 logger.debug(f"WS 状态推送失败: {e}")
 
+# @link:block FnModulesDesktopPetVoicePipelineOnInterrupt_75d593 = Structure
     def _on_interrupt(self):
         """用户打断 TTS → 通知前端停止播放"""
         if self._ws_send:
@@ -125,6 +130,7 @@ class RealtimeVoicePipeline:
             except Exception as e:
                 logger.debug(f"WS 打断推送失败: {e}")
 
+# @link:block FnModulesDesktopPetVoicePipelineOnPartial_2b4bb6 = Structure
     def _on_partial(self, text: str):
         """ASR 中间转写 → 通知前端实时显示"""
         if self._ws_send:
@@ -133,6 +139,7 @@ class RealtimeVoicePipeline:
             except Exception as e:
                 logger.debug(f"WS partial 推送失败: {e}")
 
+# @link:block FnModulesDesktopPetVoicePipelineOnFinal_af8a24 = Structure
     def _on_final(self, text: str):
         """ASR 最终转写 → 发布 SPEECH_DETECTED 事件（与 VoiceDetector 兼容）"""
         logger.info(f"实时语音转写: {text[:80]}")
@@ -160,6 +167,7 @@ class RealtimeVoicePipeline:
 
         self._turn_manager.on_thinking_start()
 
+# @link:block FnModulesDesktopPetVoicePipelineNotifyTtsReady_0adcd9 = Structure
     def notify_tts_ready(self, audio_url: str):
         """TTS 合成完成 → 通知前端播放"""
         if self._ws_send:
@@ -168,10 +176,12 @@ class RealtimeVoicePipeline:
             except Exception as e:
                 logger.debug(f"WS TTS 推送失败: {e}")
 
+# @link:block FnModulesDesktopPetVoicePipelineNotifyTtsFinished_b7698b = Structure
     def notify_tts_finished(self):
         """TTS 播放完成 → 回到 IDLE"""
         self._turn_manager.on_speaking_end()
 
+# @link:block FnModulesDesktopPetVoicePipelineState_0b6891 = Structure
     @property
     def state(self) -> VoiceState:
         return self._turn_manager.state

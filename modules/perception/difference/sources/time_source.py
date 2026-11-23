@@ -19,6 +19,7 @@ IDLE_CRITICAL_SECONDS = 30 * 60
 IDLE_TTL = 60 * 60
 
 
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceGetIdleAlertSeconds_254376 = Structure
 def _get_idle_alert_seconds() -> float:
     """从配置读取空闲提醒阈值（秒）
 
@@ -34,16 +35,19 @@ def _get_idle_alert_seconds() -> float:
 
 
 class TimeDifferenceSource(DifferenceSource):
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceInit_8f1bf3 = Structure
     def __init__(self):
         super().__init__()
         self._last_activity: float = time.time()
         self._last_hour_check: int = -1
         self._last_reported_category: str | None = None
 
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceSourceType_b2d8a6 = Structure
     @property
     def source_type(self) -> str:
         return "time"
 
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceIdleLevel_1ef6ea = Structure
     def _idle_level(self, idle_duration: float) -> str | None:
         """判断当前空闲级别
 
@@ -58,11 +62,13 @@ class TimeDifferenceSource(DifferenceSource):
             return "idle_warning"
         return None
 
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceNotifyActivity_6cf4c6 = Structure
     def notify_activity(self) -> None:
         """用户有活动时重置，避免重复触发同级别空闲事件"""
         self._last_activity = time.time()
         self._last_reported_category = None
 
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceDetect_9ab94f = Structure
     def detect(self) -> List[Difference]:
         # @link:block TimeSource_Guard = Guard
         """检测空闲状态变化，只在级别变化时才产生差异
@@ -103,6 +109,7 @@ class TimeDifferenceSource(DifferenceSource):
 
         return differences
 
+# @link:block FnModulesPerceptionDifferenceSourcesTimeSourceIdleSeconds_c9c00a = Structure
     @property
     def idle_seconds(self) -> float:
         return time.time() - self._last_activity

@@ -19,6 +19,7 @@ class EmbeddingEngine:
     _instance: Optional["EmbeddingEngine"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesMemoryEmbeddingInit_caff42 = Structure
     def __init__(self):
         self._model = None
         self._loaded = False
@@ -31,6 +32,7 @@ class EmbeddingEngine:
         self._infer_lock = threading.Lock()
         self.dim = 768  # paraphrase-multilingual-MiniLM-L12-v2
 
+# @link:block FnModulesMemoryEmbeddingGetInstance_336080 = Structure
     @classmethod
     def get_instance(cls) -> "EmbeddingEngine":
         """端口优先取向量化引擎：接管 ``embedding_engine`` 端口 = 换掉全部调用点。
@@ -46,6 +48,7 @@ class EmbeddingEngine:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesMemoryEmbeddingBuiltinInstance_700d4c = Structure
     @classmethod
     def _builtin_instance(cls) -> "EmbeddingEngine":
         if cls._instance is None:
@@ -112,6 +115,7 @@ class EmbeddingEngine:
                 logger.warning(f"[Embedding] 模型加载失败: {e}")
                 return False
 
+# @link:block FnModulesMemoryEmbeddingRebuildFaissIfNeeded_3e519c = Structure
     def _rebuild_faiss_if_needed(self):
         """检查 FAISS 索引维度，不一致时重建（新记忆库切换后索引不存在也会触发）"""
         import os, json
@@ -214,6 +218,7 @@ class EmbeddingEngine:
             return [None] * len(texts)
 
 
+# @link:block FnModulesMemoryEmbeddingGetEmbeddingEngine_752c2a = Structure
 def get_embedding_engine() -> "EmbeddingEngine":
     """端口优先取向量化引擎：接管 ``embedding_engine`` 端口 = 换掉全部调用点。
 

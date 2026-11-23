@@ -59,10 +59,10 @@ class UnknownServiceError(KeyError):
     """整条作用域链上没有任何一层提供这个服务。"""
 
 
-# @link:block CovModulesSharedPluginApiCtx = Guard
 class Ctx:
     """具名服务槽 + LIFO 撤销栈 + 子作用域。"""
 
+# @link:block FnModulesSharedPluginApiInit_2a13ab = Structure
     def __init__(self, name: str = "root", parent: "Optional[Ctx]" = None, *,
                  takeover: bool = False) -> None:
         self.name = name
@@ -76,14 +76,17 @@ class Ctx:
         self._effects: List[Callable[[], Any]] = []
         self._closed = False
 
+# @link:block FnModulesSharedPluginApiRepr_f30b6c = Structure
     def __repr__(self) -> str:
         chain = self.name if self.parent is None else f"{self.parent!r} > {self.name}"
         return f"<Ctx {chain} services={sorted(self.visible())}{' closed' if self._closed else ''}>"
 
+# @link:block FnModulesSharedPluginApiClosed_7c6746 = Structure
     @property
     def closed(self) -> bool:
         return self._closed
 
+# @link:block FnModulesSharedPluginApiPath_9a958d = Structure
     @property
     def path(self) -> str:
         """``root/plugin/sub`` —— 槽地址里稳定的那一段，日志和报错都用它。"""
@@ -91,6 +94,7 @@ class Ctx:
 
     # ── 服务槽 ──────────────────────────────────────────────────────────
 
+# @link:block FnModulesSharedPluginApiProvide_e18721 = Structure
     def provide(self, key: str, value: Any) -> None:
         """在*本*作用域占一个槽。遮蔽父层可以，同一层占两次不行。"""
         self._check_open()
@@ -100,6 +104,7 @@ class Ctx:
             )
         self._services[key] = value
 
+# @link:block FnModulesSharedPluginApiGet_e00043 = Structure
     def get(self, key: str, default: Any = _MISSING) -> Any:
         """由内向外沿父链解析。"""
         scope: Optional[Ctx] = self
@@ -113,6 +118,7 @@ class Ctx:
             )
         return default
 
+# @link:block FnModulesSharedPluginApiContains_12b1d7 = Structure
     def __contains__(self, key: str) -> bool:
         scope: Optional[Ctx] = self
         while scope is not None:
@@ -121,6 +127,7 @@ class Ctx:
             scope = scope.parent
         return False
 
+# @link:block FnModulesSharedPluginApiVisible_91c970 = Structure
     def visible(self) -> set:
         """从这里能解析到的所有槽名。"""
         names: set = set()
@@ -132,6 +139,7 @@ class Ctx:
 
     # ── 效应栈 ──────────────────────────────────────────────────────────
 
+# @link:block FnModulesSharedPluginApiEffect_dffec8 = Structure
     def effect(self, disposer: Callable[[], Any]) -> Callable[[], Any]:
         """压入一个撤销操作，关闭时后进先出地执行。
 
@@ -143,6 +151,7 @@ class Ctx:
         self._effects.append(disposer)
         return disposer
 
+# @link:block FnModulesSharedPluginApiChild_908485 = Structure
     def child(self, name: str, *, takeover: bool = False) -> "Ctx":
         """开一个嵌套作用域，随本作用域一起关闭。"""
         self._check_open()
@@ -154,6 +163,7 @@ class Ctx:
         self._effects.append(scope.aclose)
         return scope
 
+# @link:block FnModulesSharedPluginApiAclose_6f9d87 = Structure
     async def aclose(self) -> None:
         """后进先出地撤销本作用域的一切，然后从父层摘掉。
 
@@ -188,12 +198,14 @@ class Ctx:
         if first_error is not None:
             raise first_error
 
+# @link:block FnModulesSharedPluginApiCheckOpen_e376f3 = Structure
     def _check_open(self) -> None:
         if self._closed:
             raise RuntimeError(f"作用域 {self.path!r} 已关闭")
 
     # ── 插件真正需要的两种绑定 ──────────────────────────────────────────
 
+# @link:block FnModulesSharedPluginApiProvideTool_f31132 = Structure
     def provide_tool(self, name: str, func: Callable[..., Any], **meta: Any) -> None:
         """占一个工具，随本作用域生灭。
 
@@ -213,6 +225,7 @@ class Ctx:
             )
         )
 
+# @link:block FnModulesSharedPluginApiProvideCapability_bb1e1a = Structure
     def provide_capability(self, name: str, provider: Callable[..., Any]) -> None:
         """换一个业务能力的实现，随本作用域生灭。
 
@@ -224,6 +237,7 @@ class Ctx:
         logger.info(f"[plugin] {self.path}: 接管能力 {name}")
         self.effect(service_registry.provide_capability(name, provider))
 
+# @link:block FnModulesSharedPluginApiProvidePort_ea0f2a = Structure
     def provide_port(self, name: str, provider: Any) -> None:
         """接管一个横切端口（``security.tool_gate`` 这种点号名），随本作用域生灭。
 
@@ -251,6 +265,7 @@ class Plugin:
     name: ClassVar[str] = ""
     version: ClassVar[str] = "0.0.0"
 
+# @link:block FnModulesSharedPluginApiApply_3f01d7 = Structure
     def apply(self, ctx: Ctx) -> Any:
         """把本插件提供的一切都装上。同步或异步都行。
 
@@ -262,6 +277,7 @@ class Plugin:
 ROOT = Ctx("root")
 
 
+# @link:block FnModulesSharedPluginApiInstall_4c71a2 = Structure
 async def install(plugin: Plugin, *, root: Optional[Ctx] = None, name: Optional[str] = None,
                   takeover: bool = False) -> Ctx:
     """装上 *plugin*，返回它的作用域——卸载要用这个把手。
@@ -284,10 +300,12 @@ async def install(plugin: Plugin, *, root: Optional[Ctx] = None, name: Optional[
     return ctx
 
 
+# @link:block FnModulesSharedPluginApiUnmount_a0e2a3 = Structure
 async def unmount(ctx: Ctx) -> None:
     await ctx.aclose()
 
 
+# @link:block FnModulesSharedPluginApiMounted_08e2b5 = Structure
 @asynccontextmanager
 async def mounted(plugin: Plugin, *, root: Optional[Ctx] = None, name: Optional[str] = None):
     """在一个代码块期间装上插件，出块必卸。
@@ -302,6 +320,7 @@ async def mounted(plugin: Plugin, *, root: Optional[Ctx] = None, name: Optional[
         await unmount(ctx)
 
 
+# @link:block FnModulesSharedPluginApiAddNote_9982b9 = Structure
 def _add_note(exc: BaseException, note: str) -> None:
     """``BaseException.add_note`` 是 3.11+，本仓可跑的 3.9 环境上要降级。
 

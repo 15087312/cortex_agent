@@ -24,7 +24,6 @@ from utils.suspension import Suspension
 logger = setup_logger(__name__)
 
 
-# @link:block CovUtilsActivityActivityClock = Guard
 class ActivityClock:
     """线程安全的活动时钟：``idle()`` 返回距上次活动的“有效静默秒数”。
 
@@ -33,6 +32,7 @@ class ActivityClock:
     - ``idle()``: 当前有效静默秒数（已扣除暂停与审批挂起时间）
     """
 
+# @link:block FnUtilsActivityInit_679b5d = Structure
     def __init__(self, key: str = "") -> None:
         self.key = key or ""
         self._lock = threading.RLock()
@@ -43,6 +43,7 @@ class ActivityClock:
 
     # ── 活动 ──
 
+# @link:block FnUtilsActivityTouch_530007 = Structure
     def touch(self, reason: str = "") -> None:
         """记录一次活动：静默倒计时归零。"""
         now = time.monotonic()
@@ -54,12 +55,14 @@ class ActivityClock:
 
     # ── 暂停（工具执行，不计入 AI 静默时间）──
 
+# @link:block FnUtilsActivityPause_5cde5c = Structure
     def pause(self) -> None:
         with self._lock:
             if self._paused_depth == 0:
                 self._paused_at = time.monotonic()
             self._paused_depth += 1
 
+# @link:block FnUtilsActivityResume_7efbc8 = Structure
     def resume(self) -> None:
         with self._lock:
             if self._paused_depth <= 0:
@@ -73,6 +76,7 @@ class ActivityClock:
 
     # ── 查询 ──
 
+# @link:block FnUtilsActivityIdle_75f12e = Structure
     def idle(self) -> float:
         """距上次活动的有效静默秒数（>=0，已扣除暂停/挂起时间）。"""
         with self._lock:
@@ -82,6 +86,7 @@ class ActivityClock:
             suspended = Suspension.suspended_duration() - self._suspended_base
             return max(0.0, reference - self._last - suspended)
 
+# @link:block FnUtilsActivityReset_45074b = Structure
     def reset(self) -> None:
         """完全复位（新一轮思考开始时）"""
         with self._lock:
@@ -94,6 +99,7 @@ _clocks: Dict[str, ActivityClock] = {}
 _clocks_lock = threading.Lock()
 
 
+# @link:block FnUtilsActivityGetActivityClock_398aae = Structure
 def get_activity_clock(key: str) -> ActivityClock:
     """按 session（或任意 key）取共享的活动时钟，不存在则创建。"""
     if not key:
@@ -106,6 +112,7 @@ def get_activity_clock(key: str) -> ActivityClock:
         return clock
 
 
+# @link:block FnUtilsActivityDropActivityClock_5c9a2c = Structure
 def drop_activity_clock(key: str) -> None:
     """会话结束时清理，防止无界增长。"""
     if not key:

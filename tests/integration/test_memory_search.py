@@ -544,12 +544,17 @@ class TestKeywordPathRemoved:
         self.store, self.tmpdir = _make_store()
         self.store._embedding_dim = 64
         self.embedder = _BOWEmbedder(dim=64)
-        # 隔离全局 EmbeddingEngine：禁用 save_event 自动向量化
+        # 隔离全局 EmbeddingEngine：禁用 save_event 自动向量化。
+        # 必须 patch get_embedding_engine（见 TestVectorSearch.setup_method 的说明）：
+        # save_event 运行时从 embedding 模块取该函数，且它走端口优先接线，
+        # patch EmbeddingEngine.get_instance 是打空的。
         from modules.memory.embedding import EmbeddingEngine
         _em = EmbeddingEngine()
         _em._loaded = False
         _em._attempted = True
-        self._emb_patch = patch.object(EmbeddingEngine, "get_instance", return_value=_em)
+        self._emb_patch = patch(
+            "modules.memory.embedding.get_embedding_engine", return_value=_em
+        )
         self._emb_patch.start()
         self.retrieval = EventRetrieval()
         self.retrieval._store = self.store
@@ -863,11 +868,15 @@ class TestTimeSearch:
     def setup_method(self):
         self.store, self.tmpdir = _make_store()
         self.store._embedding_dim = 16
+        # 同 TestVectorSearch / TestKeywordPathRemoved：patch 真实取值路径
+        # get_embedding_engine，EmbeddingEngine.get_instance 会被端口接线绕过。
         from modules.memory.embedding import EmbeddingEngine
         _em = EmbeddingEngine()  # 真实新实例（不加载模型），仅禁自动向量化
         _em._loaded = False
         _em._attempted = True
-        self._emb_patch = patch.object(EmbeddingEngine, "get_instance", return_value=_em)
+        self._emb_patch = patch(
+            "modules.memory.embedding.get_embedding_engine", return_value=_em
+        )
         self._emb_patch.start()
 
     def teardown_method(self):

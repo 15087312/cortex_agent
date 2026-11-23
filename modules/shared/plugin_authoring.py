@@ -97,6 +97,7 @@ class Mount:
     capabilities: set = field(default_factory=set)
     ports: set = field(default_factory=set)
 
+# @link:block FnModulesSharedPluginAuthoringUndo_a4cfc9 = Structure
     async def undo(self) -> None:
         """卸载，并且不再应答任何东西。
 
@@ -107,18 +108,19 @@ class Mount:
         await unmount(self.ctx)
 
 
-# @link:block CovModulesSharedPluginAuthoringSourcePlugin = Guard
 class SourcePlugin(Plugin):
     """源码本身就是插件主体，而不是磁盘上的一个模块。"""
 
     version: ClassVar[str] = "authored"
 
+# @link:block FnModulesSharedPluginAuthoringInit_464140 = Structure
     def __init__(self, *, name: str, source: str) -> None:
         self.name = _check_name(name)  # type: ignore[misc]
         if not (source or "").strip():
             raise PluginSourceError(f"插件 {self.name!r} 没有带源码来")
         self.source = source
 
+# @link:block FnModulesSharedPluginAuthoringApply_e4527f = Structure
     def apply(self, ctx: Ctx) -> Any:
         module = _compile(self.name, self.source)
         entry = getattr(module, "apply", None)
@@ -130,6 +132,7 @@ class SourcePlugin(Plugin):
         return entry(ctx)
 
 
+# @link:block FnModulesSharedPluginAuthoringVisible_10088a = Structure
 def _visible() -> Dict[str, Any]:
     """当前模型可见的一切 → 它的实现身份。
 
@@ -154,6 +157,7 @@ def _visible() -> Dict[str, Any]:
     return seen
 
 
+# @link:block FnModulesSharedPluginAuthoringOwners_f1c593 = Structure
 def _owners() -> Dict[str, str]:
     """现在每个被占的名字由哪个自制插件应答（以观察到的挂载记录为准）。"""
     out: Dict[str, str] = {}
@@ -167,12 +171,14 @@ def _owners() -> Dict[str, str]:
     return out
 
 
+# @link:block FnModulesSharedPluginAuthoringNames_0826e9 = Structure
 def _names(claims: Dict[str, Any], kind: str) -> set:
     """从差集里取出某一类（``tool`` / ``cap`` / ``port``）的名字。"""
     prefix = f"{kind}:"
     return {key[len(prefix):] for key in claims if key.startswith(prefix)}
 
 
+# @link:block FnModulesSharedPluginAuthoringOwnerByScope_a6c501 = Structure
 def _owner_by_scope(scope_path: str) -> Optional[str]:
     """作用域路径（``root/name#3``）→ 插件名；不是自制挂载就认不出。"""
     for mount in MOUNTED.values():
@@ -181,6 +187,7 @@ def _owner_by_scope(scope_path: str) -> Optional[str]:
     return None
 
 
+# @link:block FnModulesSharedPluginAuthoringConflictText_bfb033 = Structure
 def _conflict_text(name: str, clash: Dict[str, str]) -> str:
     listed = ", ".join(f"{key}（由 {who} 应答）" for key, who in sorted(clash.items()))
     return (
@@ -189,6 +196,7 @@ def _conflict_text(name: str, clash: Dict[str, str]) -> str:
     )
 
 
+# @link:block FnModulesSharedPluginAuthoringRestore_d62b7a = Structure
 async def _restore(mount: Mount) -> None:
     """把刚撤下的那一版重新装回去（同名重提交失败时的兜底）。
 
@@ -209,6 +217,7 @@ async def _restore(mount: Mount) -> None:
     logger.warning(f"[plugin] 同名重提交未成功，已把 {mount.name} 的旧版装回去")
 
 
+# @link:block FnModulesSharedPluginAuthoringMountSource_dec9fc = Structure
 async def mount_source(*, name: str, source: str, replace: bool = False) -> Mount:
     """编译并应用 *source*；只有在观察到的接管干净时才留下这次挂载。
 
@@ -280,6 +289,7 @@ async def mount_source(*, name: str, source: str, replace: bool = False) -> Moun
     return mount
 
 
+# @link:block FnModulesSharedPluginAuthoringAuthor_3a6173 = Structure
 async def author(
     *,
     name: str,
@@ -314,6 +324,7 @@ async def author(
     return mount
 
 
+# @link:block FnModulesSharedPluginAuthoringRunTrial_8a164a = Structure
 async def run_trial(trial: Dict[str, Any]) -> Any:
     """跑一次试运行：``{"tool": 名字, "args": {...}}``。同步异步都收。"""
     if not isinstance(trial, dict):
@@ -333,6 +344,7 @@ async def run_trial(trial: Dict[str, Any]) -> Any:
     return result
 
 
+# @link:block FnModulesSharedPluginAuthoringLoadAuthored_f78848 = Structure
 async def load_authored(store: "AuthoredPluginStore") -> List[Mount]:
     """启动时挂上盘上的每一条，最老的声明先装。
 
@@ -353,6 +365,7 @@ async def load_authored(store: "AuthoredPluginStore") -> List[Mount]:
     return mounts
 
 
+# @link:block FnModulesSharedPluginAuthoringUnloadAuthored_01062b = Structure
 async def unload_authored() -> int:
     """卸掉全部活着的自制插件。lifespan 收尾用——挂载和卸载对称是这套东西的前提。"""
     count = len(MOUNTED)
@@ -361,6 +374,7 @@ async def unload_authored() -> int:
     return count
 
 
+# @link:block FnModulesSharedPluginAuthoringDrop_ff25d2 = Structure
 async def drop(name: str) -> bool:
     """*name* 在跑就卸掉；返回是否真卸了。盘上的行不动——卸掉不等于删掉。"""
     mount = MOUNTED.get(name)
@@ -371,6 +385,7 @@ async def drop(name: str) -> bool:
     return True
 
 
+# @link:block FnModulesSharedPluginAuthoringFailure_57b451 = Structure
 def failure(exc: BaseException) -> Dict[str, Any]:
     """把提交失败该还给提交人的东西组好。
 
@@ -383,6 +398,7 @@ def failure(exc: BaseException) -> Dict[str, Any]:
     }
 
 
+# @link:block FnModulesSharedPluginAuthoringCheckName_7b3e06 = Structure
 def _check_name(name: str) -> str:
     key = str(name or "").strip()
     if not _NAME_RE.fullmatch(key):
@@ -393,6 +409,7 @@ def _check_name(name: str) -> str:
     return key
 
 
+# @link:block FnModulesSharedPluginAuthoringCompile_2908e0 = Structure
 def _compile(name: str, source: str) -> types.ModuleType:
     """把 *source* 当模块主体执行，交出它的命名空间。
 
@@ -417,15 +434,18 @@ class AuthoredPluginStore:
     ``load_authored`` 决定，失败也只是写在行上。
     """
 
+# @link:block FnModulesSharedPluginAuthoringInit_7091d6 = Structure
     def __init__(self, path: Optional[Path] = None) -> None:
         raw = path or os.environ.get("CORTEX_AUTHORED_PLUGINS_FILE") or _DEFAULT_STORE_FILE
         self._path = Path(raw)
         self._lock = threading.Lock()
 
+# @link:block FnModulesSharedPluginAuthoringPath_7eeb2b = Structure
     @property
     def path(self) -> Path:
         return self._path
 
+# @link:block FnModulesSharedPluginAuthoringRead_40e470 = Structure
     def _read(self) -> Dict[str, Any]:
         if not self._path.exists():
             return {}
@@ -437,6 +457,7 @@ class AuthoredPluginStore:
             return {}
         return data if isinstance(data, dict) else {}
 
+# @link:block FnModulesSharedPluginAuthoringWrite_3b5163 = Structure
     def _write(self, rows: Dict[str, Any]) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -447,6 +468,7 @@ class AuthoredPluginStore:
         except Exception as e:
             logger.warning(f"[plugin] 自制插件存储写入失败: {e}")
 
+# @link:block FnModulesSharedPluginAuthoringUpsert_bf296e = Structure
     def upsert(self, name: str, source: str) -> None:
         rows = self._read()
         old = rows.get(name) or {}
@@ -460,13 +482,16 @@ class AuthoredPluginStore:
         }
         self._write(rows)
 
+# @link:block FnModulesSharedPluginAuthoringGet_ab2eb2 = Structure
     def get(self, name: str) -> Optional[Dict[str, Any]]:
         row = self._read().get(name)
         return None if row is None else {"name": name, **row}
 
+# @link:block FnModulesSharedPluginAuthoringList_0ca771 = Structure
     def list(self) -> List[Dict[str, Any]]:
         return [{"name": n, **r} for n, r in self._read().items()]
 
+# @link:block FnModulesSharedPluginAuthoringSetState_39dbb1 = Structure
     def set_state(self, name: str, *, status: str, error: str = "") -> None:
         rows = self._read()
         if name not in rows:
@@ -474,6 +499,7 @@ class AuthoredPluginStore:
         rows[name] = {**rows[name], "status": status, "error": error, "updated": _now()}
         self._write(rows)
 
+# @link:block FnModulesSharedPluginAuthoringRemove_957ce1 = Structure
     def remove(self, name: str) -> bool:
         rows = self._read()
         if name not in rows:
@@ -483,6 +509,7 @@ class AuthoredPluginStore:
         return True
 
 
+# @link:block FnModulesSharedPluginAuthoringNow_c5f4ba = Structure
 def _now() -> str:
     import datetime
 
@@ -492,6 +519,7 @@ def _now() -> str:
 _default_store: Optional[AuthoredPluginStore] = None
 
 
+# @link:block FnModulesSharedPluginAuthoringGetDefaultStore_aa224f = Structure
 def get_default_store() -> AuthoredPluginStore:
     """端口优先取自制插件存储：接管 ``authored_plugin_store`` 端口 = 换掉全部调用点。
 
@@ -507,6 +535,7 @@ def get_default_store() -> AuthoredPluginStore:
     return factory()
 
 
+# @link:block FnModulesSharedPluginAuthoringDefaultPluginStore_197958 = Structure
 def _default_plugin_store() -> AuthoredPluginStore:
     """装配层与工具面共用的那一个存储（路径可用环境变量挪走）。"""
     global _default_store
@@ -515,6 +544,7 @@ def _default_plugin_store() -> AuthoredPluginStore:
     return _default_store
 
 
+# @link:block FnModulesSharedPluginAuthoringStatus_396352 = Structure
 def status() -> List[Dict[str, Any]]:
     """盘上的每一条现在跑没在跑。日志与模型看到的必须是同一份，这里就是那份。"""
     rows = get_default_store().list()

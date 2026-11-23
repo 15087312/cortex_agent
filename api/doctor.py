@@ -24,7 +24,7 @@ from utils.logger import setup_logger
 logger = setup_logger("doctor")
 
 
-# @link:block CovApiDoctorCheckFfmpeg = Guard · Tool
+# @link:block FnApiDoctorCheckFfmpeg_9523b2 = Structure
 def _check_ffmpeg() -> Dict[str, Any]:
     from infra.data_process.core.video_analyzer import find_ffmpeg_tool
 
@@ -48,6 +48,7 @@ def _check_ffmpeg() -> Dict[str, Any]:
     }
 
 
+# @link:block FnApiDoctorCheckImport_9f153a = Structure
 def _check_import(import_name: str, pkg_name: str, capability: str) -> Dict[str, Any]:
     try:
         mod = __import__(import_name)
@@ -63,6 +64,7 @@ def _check_import(import_name: str, pkg_name: str, capability: str) -> Dict[str,
         }
 
 
+# @link:block FnApiDoctorCheckFlac_fbbcc6 = Structure
 def _check_flac() -> Dict[str, Any]:
     """SpeechRecognition 识别非 wav 音频依赖系统 flac 二进制。"""
     if shutil.which("flac"):
@@ -75,6 +77,7 @@ def _check_flac() -> Dict[str, Any]:
     }
 
 
+# @link:block FnApiDoctorCheckLlmKeys_8f5148 = Structure
 def _check_llm_keys() -> Dict[str, Any]:
     from config.settings import settings
 
@@ -88,6 +91,7 @@ def _check_llm_keys() -> Dict[str, Any]:
     }
 
 
+# @link:block FnApiDoctorCheckVisionKeys_337696 = Structure
 def _check_vision_keys() -> Dict[str, Any]:
     from config.settings import settings
 
@@ -101,6 +105,7 @@ def _check_vision_keys() -> Dict[str, Any]:
     }
 
 
+# @link:block FnApiDoctorCheckWhisperWeights_b63c35 = Structure
 def _check_whisper_weights() -> Dict[str, Any]:
     d = Path.home() / ".cache" / "whisper"
     has_weights = d.is_dir() and any(d.glob("*.pt"))
@@ -114,6 +119,7 @@ def _check_whisper_weights() -> Dict[str, Any]:
     }
 
 
+# @link:block FnApiDoctorEmbeddingRoots_07a830 = Structure
 def _embedding_roots() -> List[Path]:
     """Embedding 模型的候选根目录：打包态用 _MEIPASS，开发态用项目根。"""
     meipass = os.environ.get("_MEIPASS") or ""
@@ -122,6 +128,7 @@ def _embedding_roots() -> List[Path]:
     return [Path(__file__).resolve().parents[1]]
 
 
+# @link:block FnApiDoctorCheckEmbeddingModels_5704d9 = Structure
 def _check_embedding_models() -> Dict[str, Any]:
     for base in _embedding_roots():
         d = base / "data" / "memory" / "embeddings" / "models"
@@ -135,10 +142,12 @@ def _check_embedding_models() -> Dict[str, Any]:
     }
 
 
+# @link:block FnApiDoctorRunDoctor_500fb1 = Structure
 def run_doctor() -> Dict[str, Any]:
     """执行全部体检，永不抛异常。"""
     checks: List[Dict[str, Any]] = []
 
+# @link:block FnApiDoctorAdd_8bb835 = Structure
     def _add(name: str, fn, **kwargs):
         try:
             item = fn(**kwargs)

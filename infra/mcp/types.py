@@ -28,7 +28,6 @@ class MCPServerConfig:
     disabled_tools: List[str] = field(default_factory=list)  # 禁用的工具名（其余全启用）
 
 
-# @link:block CovInfraMcpTypesToolSpec = Emit
 @dataclass(frozen=True)
 class ToolSpec:
     """Normalized tool definition independent of a concrete backend."""
@@ -44,6 +43,7 @@ class ToolSpec:
     category: str = "query"
     registered_at: str = ""
 
+# @link:block FnInfraMcpTypesToApiTool_812a4f = Structure
     def to_api_tool(self) -> Dict[str, Any]:
         """Return OpenAI/Qwen-compatible function tool schema."""
         return {
@@ -55,6 +55,7 @@ class ToolSpec:
             },
         }
 
+# @link:block FnInfraMcpTypesToListing_7cb1ed = Structure
     def to_listing(self) -> Dict[str, Any]:
         """Return ToolManager-compatible listing metadata."""
         return {
@@ -94,6 +95,7 @@ class ToolCallResult:
     latency_ms: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+# @link:block FnInfraMcpTypesToLegacyDict_93a882 = Structure
     def to_legacy_dict(self) -> Dict[str, Any]:
         """Return the existing ToolManager result shape."""
         return {

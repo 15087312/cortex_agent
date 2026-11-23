@@ -24,7 +24,6 @@ class VoiceState(enum.Enum):
     SPEAKING = "speaking"
 
 
-# @link:block CovModulesDesktopPetVoiceTurnManagerTurnManager = Guard
 class TurnManager:
     """语音轮次管理器
 
@@ -32,6 +31,7 @@ class TurnManager:
     on_interrupt: 用户打断 TTS 播放时的回调
     """
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerInit_15ae5d = Structure
     def __init__(
         self,
         silence_duration: float = 1.5,
@@ -47,11 +47,13 @@ class TurnManager:
         self._speech_start_time = 0.0
         self._last_speech_time = 0.0
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerState_687e77 = Structure
     @property
     def state(self) -> VoiceState:
         with self._lock:
             return self._state
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerSetState_0c8301 = Structure
     def _set_state(self, new_state: VoiceState):
         with self._lock:
             old = self._state
@@ -65,6 +67,7 @@ class TurnManager:
             except Exception as e:
                 logger.debug(f"状态回调失败: {e}")
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerOnSpeechStart_fe563a = Structure
     def on_speech_start(self):
         """VAD 检测到语音开始"""
         with self._lock:
@@ -79,11 +82,13 @@ class TurnManager:
 
         self._set_state(VoiceState.LISTENING)
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerOnSpeechChunk_b47b30 = Structure
     def on_speech_chunk(self):
         """持续收到语音 chunk（更新最后语音时间）"""
         with self._lock:
             self._last_speech_time = time.time()
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerCheckSilence_2a9426 = Structure
     def check_silence(self) -> bool:
         """检查是否已静音超过 silence_duration
 
@@ -95,18 +100,22 @@ class TurnManager:
             elapsed = time.time() - self._last_speech_time
         return elapsed >= self._silence_duration
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerOnThinkingStart_9edb20 = Structure
     def on_thinking_start(self):
         """开始调用 PetEngine"""
         self._set_state(VoiceState.THINKING)
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerOnThinkingEnd_8da5f4 = Structure
     def on_thinking_end(self):
         """PetEngine 回复完成，开始 TTS"""
         self._set_state(VoiceState.SPEAKING)
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerOnSpeakingEnd_729940 = Structure
     def on_speaking_end(self):
         """TTS 播放完成"""
         self._set_state(VoiceState.IDLE)
 
+# @link:block FnModulesDesktopPetVoiceTurnManagerReset_9471be = Structure
     def reset(self):
         """重置为 IDLE"""
         self._set_state(VoiceState.IDLE)

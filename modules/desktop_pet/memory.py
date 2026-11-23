@@ -20,16 +20,17 @@ logger = setup_logger("pet_memory")
 MIN_SIM = 0.35
 
 
-# @link:block CovModulesDesktopPetMemoryPetMemory = Guard · Retrieve
 class PetMemory:
     """桌宠独立记忆检索（单例，线程安全）"""
 
     _instance: Optional["PetMemory"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetMemoryInit_93bbd4 = Structure
     def __init__(self, store: Optional[PetStore] = None):
         self._store = store or PetStore.get_instance()
 
+# @link:block FnModulesDesktopPetMemoryGetInstance_fc4d66 = Structure
     @classmethod
     def get_instance(cls) -> "PetMemory":
         """端口优先取桌宠记忆：接管 ``pet_memory`` 端口 = 换掉全部调用点。
@@ -45,6 +46,7 @@ class PetMemory:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesDesktopPetMemoryBuiltinInstance_695994 = Structure
     @classmethod
     def _builtin_instance(cls) -> "PetMemory":
         if cls._instance is None:
@@ -55,6 +57,7 @@ class PetMemory:
 
     # ── 检索 ──
 
+# @link:block FnModulesDesktopPetMemoryRetrieve_9dddc1 = Structure
     async def retrieve(self, query: str = "", max_results: int = 3) -> List[Dict[str, Any]]:
         """按语义相似度返回桌宠记忆（默认给最近记忆）"""
         try:
@@ -92,6 +95,7 @@ class PetMemory:
 
     # ── 向量排序 ──
 
+# @link:block FnModulesDesktopPetMemoryRankByVector_c90a19 = Structure
     def _rank_by_vector(self, pool: List[Dict[str, Any]], qv: List[float]) -> List[Dict[str, Any]]:
         scored = []
         for m in pool:
@@ -111,6 +115,7 @@ class PetMemory:
         scored.sort(key=lambda x: x[0], reverse=True)
         return [m for _, m in scored]
 
+# @link:block FnModulesDesktopPetMemoryCosine_9ee84c = Structure
     @staticmethod
     def _cosine(a: List[float], b: List[float]) -> float:
         if not a or not b or len(a) != len(b):

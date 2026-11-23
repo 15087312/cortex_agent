@@ -10,11 +10,12 @@ from ..state import AppState
 
 
 class DebugPanel(Static):
+# @link:block FnCliTuiWidgetsDebugPanelInit_fbb921 = Structure
     def __init__(self, state: AppState):
         super().__init__("")
         self._state = state
 
-# @link:block CovCliTuiWidgetsDebugPanelDebugPanel = Guard
+# @link:block FnCliTuiWidgetsDebugPanelRender_582f70 = Structure
     def render(self) -> Panel:
         s = self._state
         if not s.debug_enabled:

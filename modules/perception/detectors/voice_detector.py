@@ -24,6 +24,7 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_voice_detector")
 
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorExtractInstruction_4ae97f = Structure
 def extract_instruction(
     text: str,
     wake_word: str = "",
@@ -58,6 +59,7 @@ class VoiceDetector(PerceptionDetector):
 
     _all_instances: "weakref.WeakSet[VoiceDetector]" = weakref.WeakSet()
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorInit_45b1c5 = Structure
     def __init__(
         self,
         device_index: Optional[int] = None,
@@ -90,6 +92,7 @@ class VoiceDetector(PerceptionDetector):
 
         self._available = self._check_availability()
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorCheckAvailability_d30300 = Structure
     def _check_availability(self) -> bool:
         try:
             import speech_recognition  # noqa: F401
@@ -100,13 +103,16 @@ class VoiceDetector(PerceptionDetector):
             logger.debug(f"语音依赖不可用: {e}")
             return False
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorIsAvailable_166ee4 = Structure
     def is_available(self) -> bool:
         return self._available
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorDetectorType_6d79f3 = Structure
     @property
     def detector_type(self) -> str:
         return "voice"
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorStart_629ff1 = Structure
     def start(self) -> None:
         # @link:block Voice_Guard = Guard
         if not self._available or self._running:
@@ -136,6 +142,7 @@ class VoiceDetector(PerceptionDetector):
             logger.error(f"语音检测器启动失败: {e}")
             self._running = False
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorStop_07a2ab = Structure
     def stop(self) -> None:
         self._running = False
         if self._thread:
@@ -145,6 +152,7 @@ class VoiceDetector(PerceptionDetector):
         VoiceDetector._all_instances.discard(self)
         logger.info("语音检测器已停止")
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorDetect_96b745 = Structure
     def detect(
         self,
         roi_image: np.ndarray,
@@ -157,6 +165,7 @@ class VoiceDetector(PerceptionDetector):
             self._events.clear()
         return events
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorListenLoop_49dcb3 = Structure
     def _listen_loop(self):
         """后台语音监听循环
 
@@ -230,6 +239,7 @@ class VoiceDetector(PerceptionDetector):
                 logger.warning(f"语音监听异常: {e}")
                 time.sleep(1)
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorRecognize_141a48 = Structure
     def _recognize(self, audio) -> Optional[str]:
         """语音识别：云端 API（配置后）或本地 Whisper"""
         from config.settings import settings
@@ -259,6 +269,7 @@ class VoiceDetector(PerceptionDetector):
         # 不降级到 Google STT（避免将用户音频发送到外部服务器）
         return None
 
+# @link:block FnModulesPerceptionDetectorsVoiceDetectorReset_759d89 = Structure
     def reset(self) -> None:
         """清空事件缓存"""
         with self._events_lock:

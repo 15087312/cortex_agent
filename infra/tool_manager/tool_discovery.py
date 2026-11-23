@@ -41,17 +41,20 @@ _INDEX_CACHE_TTL = 300  # 5 分钟
 class ToolDiscoveryEngine:
     """工具发现引擎 - 帮助模型找到合适的工具"""
 
+# @link:block FnInfraToolManagerToolDiscoveryInit_aa3b7d = Structure
     def __init__(self):
         self._tool_keywords_cache = {}  # {tool_name: [keywords]}
         self._tag_index = {}  # {tag: [tool_names]}
         self._last_build_time = 0.0
         self._build_indexes()
 
+# @link:block FnInfraToolManagerToolDiscoveryMaybeRebuildIndexes_4b33c2 = Structure
     def _maybe_rebuild_indexes(self):
         """如果缓存过期则重建索引"""
         if time.time() - self._last_build_time > _INDEX_CACHE_TTL:
             self._build_indexes()
 
+# @link:block FnInfraToolManagerToolDiscoveryBuildIndexes_d74d9a = Structure
     def _build_indexes(self):
         """构建工具索引（关键词、标签等）"""
         self._tool_keywords_cache.clear()
@@ -68,6 +71,7 @@ class ToolDiscoveryEngine:
                 self._tag_index[tag].append(name)
         self._last_build_time = time.time()
 
+# @link:block FnInfraToolManagerToolDiscoveryExtractKeywords_cb4b59 = Structure
     def _extract_keywords(self, tool_name: str, tool_info: ToolInfo) -> List[str]:
         """从工具名和描述提取关键词"""
         keywords = set()
@@ -88,6 +92,7 @@ class ToolDiscoveryEngine:
 
         return list(keywords)
 
+# @link:block FnInfraToolManagerToolDiscoverySearch_b9b25e = Structure
     def search(
         self,
         query: str,
@@ -133,6 +138,7 @@ class ToolDiscoveryEngine:
 
         return results[:limit]
 
+# @link:block FnInfraToolManagerToolDiscoveryCalculateRelevance_69baf4 = Structure
     def _calculate_relevance(
         self,
         query_lower: str,
@@ -177,6 +183,7 @@ class ToolDiscoveryEngine:
 
         return score, reason
 
+# @link:block FnInfraToolManagerToolDiscoveryGetToolsByCategory_bcfa17 = Structure
     def get_tools_by_category(self, category: str) -> List[str]:
         """按分类获取工具列表
 
@@ -187,10 +194,12 @@ class ToolDiscoveryEngine:
             if tool.category == category
         ]
 
+# @link:block FnInfraToolManagerToolDiscoveryGetToolsByTag_9e22d2 = Structure
     def get_tools_by_tag(self, tag: str) -> List[str]:
         """按标签获取工具列表"""
         return self._tag_index.get(tag, [])
 
+# @link:block FnInfraToolManagerToolDiscoveryRecommendToolsForTask_a264f3 = Structure
     def recommend_tools_for_task(
         self,
         task_description: str,
@@ -215,7 +224,7 @@ _discovery_engine = None
 _discovery_engine_lock = threading.Lock()
 
 
-# @link:block CovInfraToolManagerToolDiscoveryToolDiscoveryEngine = Guard
+# @link:block FnInfraToolManagerToolDiscoveryGetToolDiscoveryEngine_87770e = Structure
 def get_tool_discovery_engine() -> ToolDiscoveryEngine:
     """获取全局工具发现引擎"""
     global _discovery_engine

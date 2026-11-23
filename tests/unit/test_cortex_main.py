@@ -1,5 +1,6 @@
 """cortex/main.py — CLI 入口测试（mock 网络/子进程/execvp，绝不真实启动）"""
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -77,20 +78,21 @@ def test_wait_for_server_timeout(monkeypatch):
 
 # ── _port_in_use ──
 
-def test_port_in_use_true(monkeypatch):
-    sock = MagicMock()
-    sock.connect_ex.return_value = 0
-    sock.__enter__.return_value = sock  # with 上下文返回自身
-    monkeypatch.setattr(cm.socket, "socket", lambda *a, **k: sock)
-    assert cm._port_in_use(8080) is True
+def test_port_in_use_true():
+    # 真监听一个本地端口，不用假 socket：结论是"占用中的端口真被识别"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        assert cm._port_in_use(port) is True
 
 
-def test_port_in_use_false(monkeypatch):
-    sock = MagicMock()
-    sock.connect_ex.return_value = 1
-    sock.__enter__.return_value = sock
-    monkeypatch.setattr(cm.socket, "socket", lambda *a, **k: sock)
-    assert cm._port_in_use(8080) is False
+def test_port_in_use_false():
+    # 绑定后立刻关闭：该临时端口不再监听，判定应为未占用
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tmp:
+        tmp.bind(("127.0.0.1", 0))
+        port = tmp.getsockname()[1]
+    assert cm._port_in_use(port) is False
 
 
 # ── _get_project_root ──

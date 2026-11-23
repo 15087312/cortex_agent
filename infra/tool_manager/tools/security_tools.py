@@ -60,6 +60,7 @@ def scan_secrets(path: str) -> Dict[str, Any]:
     return {"success": True, "total": len(findings), "findings": findings[:50]}
 
 
+# @link:block FnInfraToolManagerToolsSecurityToolsScanSast_587b94 = Structure
 @ToolRegistry.register("scan_sast", description="静态应用安全测试：检测 SQL 注入、XSS、命令注入等漏洞模式。", params={"path": "文件或目录路径"}, risk_level="LOW", category="query")
 def scan_sast(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
@@ -87,6 +88,7 @@ def scan_sast(path: str) -> Dict[str, Any]:
     return {"success": True, "total": len(vulnerabilities), "vulnerabilities": vulnerabilities[:50]}
 
 
+# @link:block FnInfraToolManagerToolsSecurityToolsScanDangerousCode_5cf268 = Structure
 @ToolRegistry.register("scan_dangerous_code", description="扫描检测危险代码模式（eval、exec、system 调用等）。", params={"path": "文件或目录路径"}, risk_level="LOW", category="query")
 def scan_dangerous_code(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
@@ -104,6 +106,7 @@ def scan_dangerous_code(path: str) -> Dict[str, Any]:
     return {"success": True, "total": len(findings), "findings": findings[:50]}
 
 
+# @link:block FnInfraToolManagerToolsSecurityToolsScanDependencies_304d88 = Structure
 @ToolRegistry.register("scan_dependencies", description="扫描已安装依赖的安全漏洞（使用 pip-audit 或 safety）。", params={}, risk_level="LOW", category="query")
 def scan_dependencies() -> Dict[str, Any]:
     # 尝试 pip-audit

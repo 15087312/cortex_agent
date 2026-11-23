@@ -37,7 +37,6 @@ CATEGORY_MODIFIERS = {
 }
 
 
-# @link:block CovModulesPerceptionDifferenceIntensityIntensityAssigner = Guard
 class IntensityAssigner:
     """强度分配器
 
@@ -45,6 +44,7 @@ class IntensityAssigner:
     为每个差异计算 0-100 的强度值。
     """
 
+# @link:block FnModulesPerceptionDifferenceIntensityAssign_8f4431 = Structure
     def assign(self, diff: Difference) -> float:
         """为单个差异分配强度值
 
@@ -63,6 +63,7 @@ class IntensityAssigner:
         intensity = base + category_mod + payload_mod
         return max(0.0, min(100.0, round(intensity, 1)))
 
+# @link:block FnModulesPerceptionDifferenceIntensityPayloadModifier_4e79d3 = Structure
     def _payload_modifier(self, diff: Difference) -> float:
         """根据 payload 内容调整强度
 
@@ -95,6 +96,7 @@ class IntensityAssigner:
                 mod += min((count - 5000) / 200, 20.0) if count > 5000 else 0.0
         return mod
 
+# @link:block FnModulesPerceptionDifferenceIntensityAssignBatch_eb39e0 = Structure
     def assign_batch(self, differences: List[Difference]) -> List[Difference]:
         """批量分配强度并按强度降序排列"""
         for diff in differences:

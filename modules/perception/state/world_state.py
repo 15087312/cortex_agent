@@ -9,7 +9,6 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_world_state")
 
 
-# @link:block CovModulesPerceptionStateWorldStateWorldState = Guard
 @dataclass
 class WorldState:
     """当前世界状态快照"""
@@ -21,6 +20,7 @@ class WorldState:
     recent_events: List[Dict[str, Any]] = field(default_factory=list)  # 最近事件（保留 20 条）
     last_update: float = 0.0
 
+# @link:block FnModulesPerceptionStateWorldStateToDict_0fad87 = Structure
     def to_dict(self) -> Dict[str, Any]:
         return {
             "active_window": self.active_window,
@@ -32,6 +32,7 @@ class WorldState:
             "last_update": self.last_update,
         }
 
+# @link:block FnModulesPerceptionStateWorldStateGetSummary_67c40c = Structure
     def get_summary(self) -> str:
         """获取状态摘要（供 LLM 使用）"""
         parts = []
@@ -57,11 +58,13 @@ class WorldStateManager:
     _MAX_RECENT_EVENTS = 20
     _MAX_UI_ELEMENTS = 50
 
+# @link:block FnModulesPerceptionStateWorldStateInit_4ec3f8 = Structure
     def __init__(self):
         self._state = WorldState()
         self._lock = threading.Lock()
         self._sub_ids: List[str] = []
 
+# @link:block FnModulesPerceptionStateWorldStateStart_36604c = Structure
     def start(self, event_bus) -> None:
         """订阅事件总线（窗口、OCR、UI 三类事件）"""
         self._sub_ids.append(
@@ -75,12 +78,14 @@ class WorldStateManager:
         )
         logger.info("WorldStateManager 已订阅事件总线")
 
+# @link:block FnModulesPerceptionStateWorldStateStop_be7428 = Structure
     def stop(self, event_bus) -> None:
         """取消订阅"""
         for sub_id in self._sub_ids:
             event_bus.unsubscribe(sub_id)
         self._sub_ids.clear()
 
+# @link:block FnModulesPerceptionStateWorldStateGetState_7b8b54 = Structure
     def get_state(self) -> WorldState:
         """获取当前状态快照（深拷贝，防止外部修改内部状态）"""
         import copy
@@ -95,6 +100,7 @@ class WorldStateManager:
                 last_update=self._state.last_update,
             )
 
+# @link:block FnModulesPerceptionStateWorldStateOnWindow_e48dfb = Structure
     def _on_window(self, event: PerceptionEvent):
         """窗口事件回调 — 更新当前窗口/应用名"""
         with self._lock:
@@ -103,6 +109,7 @@ class WorldStateManager:
             self._state.last_update = event.timestamp
             self._add_event(event)
 
+# @link:block FnModulesPerceptionStateWorldStateOnOcr_62774e = Structure
     def _on_ocr(self, event: PerceptionEvent):
         """OCR 事件回调 — 追加新文本到 recent_ocr"""
         with self._lock:
@@ -115,6 +122,7 @@ class WorldStateManager:
             self._state.last_update = event.timestamp
             self._add_event(event)
 
+# @link:block FnModulesPerceptionStateWorldStateOnUi_9b87d1 = Structure
     def _on_ui(self, event: PerceptionEvent):
         """UI 事件回调 — 追加 UI 元素列表"""
         with self._lock:
@@ -124,6 +132,7 @@ class WorldStateManager:
             self._state.last_update = event.timestamp
             self._add_event(event)
 
+# @link:block FnModulesPerceptionStateWorldStateAddEvent_9b74cb = Structure
     def _add_event(self, event: PerceptionEvent):
         """将事件加入 recent_events 环形缓冲区"""
 
@@ -140,6 +149,7 @@ _world_state_manager: Optional[WorldStateManager] = None
 _world_state_lock = threading.Lock()
 
 
+# @link:block FnModulesPerceptionStateWorldStateGetWorldStateManager_6aaefb = Structure
 def get_world_state_manager() -> WorldStateManager:
     """获取世界状态管理器全局单例"""
     global _world_state_manager
@@ -150,6 +160,7 @@ def get_world_state_manager() -> WorldStateManager:
     return _world_state_manager
 
 
+# @link:block FnModulesPerceptionStateWorldStateGetWorldState_1435ed = Structure
 def get_world_state() -> WorldState:
     """获取当前世界状态快照（便捷函数）"""
     return get_world_state_manager().get_state()

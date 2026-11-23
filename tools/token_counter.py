@@ -28,25 +28,29 @@ import sys
 from typing import Any, Dict, List
 
 
-# @link:block CovToolsTokenCounterGetController = Emit
+# @link:block FnToolsTokenCounterGetController_3e9a42 = Structure
 def _get_controller():
     from modules.thinking.context.controller import get_context_controller
     return get_context_controller()
 
 
+# @link:block FnToolsTokenCounterCountText_4abb5a = Structure
 def count_text(text: str, model: str = "") -> int:
     return _get_controller().count_tokens(text, model=model)
 
 
+# @link:block FnToolsTokenCounterCountFile_265962 = Structure
 def count_file(path: str, model: str = "") -> int:
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         return count_text(f.read(), model=model)
 
 
+# @link:block FnToolsTokenCounterCountMessages_f63a2a = Structure
 def count_messages(messages: List[Dict[str, Any]], model: str = "") -> int:
     return _get_controller().count_messages_tokens(messages, model=model)
 
 
+# @link:block FnToolsTokenCounterLoadMessages_42bbce = Structure
 def _load_messages(path: str) -> List[Dict[str, Any]]:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -57,6 +61,7 @@ def _load_messages(path: str) -> List[Dict[str, Any]]:
     raise ValueError("messages 文件需为 [{'role','content'}, ...] 或 {'messages': [...]}")
 
 
+# @link:block FnToolsTokenCounterBuildArgparser_cd21f8 = Structure
 def _build_argparser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Token 计数工具（tiktoken 精确计数，无字符粗估）",
@@ -70,6 +75,7 @@ def _build_argparser() -> argparse.ArgumentParser:
     return p
 
 
+# @link:block FnToolsTokenCounterMain_74ad1f = Structure
 def main(argv: List[str] | None = None) -> int:
     args = _build_argparser().parse_args(argv)
 

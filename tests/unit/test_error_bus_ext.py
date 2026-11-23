@@ -1,4 +1,5 @@
 """modules/management/core/error_bus 补充测试：publish/subscribe/失败降级/钩子"""
+import asyncio
 import sys
 import threading
 from types import SimpleNamespace
@@ -61,12 +62,20 @@ def test_push_to_ws_callback_raises():
 
 def test_asyncio_handler_setup_and_restore():
     bus = GlobalErrorBus()
-    loop = MagicMock()
-    bus.setup_asyncio_handler(loop)
-    loop.get_exception_handler.assert_called_once()
-    loop.set_exception_handler.assert_called_once()
-    bus.restore_asyncio_handler(loop)
-    loop.set_exception_handler.assert_called_with(bus._original_loop_exception_handler)
+    loop = asyncio.new_event_loop()
+    try:
+        def original_handler(loop, context):
+            pass
+
+        loop.set_exception_handler(original_handler)
+        bus.setup_asyncio_handler(loop)
+        installed = loop.get_exception_handler()
+        assert installed == bus._handle_asyncio_exception  # bound method 每次取都是新对象
+        assert installed is not original_handler
+        bus.restore_asyncio_handler(loop)
+        assert loop.get_exception_handler() is original_handler, "必须真把原 handler 装回去"
+    finally:
+        loop.close()
 
 
 def test_restore_asyncio_handler_no_original():

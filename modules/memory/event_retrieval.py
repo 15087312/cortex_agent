@@ -65,6 +65,7 @@ class EventRetrieval:
     _instance: Optional["EventRetrieval"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesMemoryEventRetrievalInit_784256 = Structure
     def __init__(self, store=None, embedder=None, graph=None):
         # 允许注入独立存储/因果图（桌宠按人设隔离时使用）；默认仍走全局单例
         self._store: Optional[EventStore] = store
@@ -72,6 +73,7 @@ class EventRetrieval:
         self._graph = graph
         self.logger = logger
 
+# @link:block FnModulesMemoryEventRetrievalGetInstance_a54922 = Structure
     @classmethod
     def get_instance(cls) -> "EventRetrieval":
         """端口优先取事件检索：接管 ``event_retrieval`` 端口 = 换掉全部调用点。
@@ -87,6 +89,7 @@ class EventRetrieval:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesMemoryEventRetrievalBuiltinInstance_f784f1 = Structure
     @classmethod
     def _builtin_instance(cls) -> "EventRetrieval":
         if cls._instance is None:
@@ -177,6 +180,7 @@ class EventRetrieval:
 
         return top_events
 
+# @link:block FnModulesMemoryEventRetrievalRetrieveMixed_3bc9e2 = Structure
     async def retrieve_mixed(
         self,
         mix: Dict[str, float],
@@ -229,6 +233,7 @@ class EventRetrieval:
     # 评分引擎
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventRetrievalCalculateAllScores_6abf85 = Structure
     def _calculate_all_scores(
         self,
         candidates: List[Tuple[MemoryEvent, float]],
@@ -272,6 +277,7 @@ class EventRetrieval:
 
         return scored
 
+# @link:block FnModulesMemoryEventRetrievalRankAndFilter_0c0a0b = Structure
     def _rank_and_filter(
         self,
         scored: List[Tuple[MemoryEvent, float]],
@@ -301,6 +307,7 @@ class EventRetrieval:
     # 各维度检索
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventRetrievalVectorSearch_d09792 = Structure
     async def _vector_search(self, query_embedding: List[float], top_k: int = 15) -> List[Tuple[MemoryEvent, float]]:
         """向量语义搜索（唯一召回通路）"""
         store = self._get_store()
@@ -314,6 +321,7 @@ class EventRetrieval:
                 output.append((event, score))
         return output
 
+# @link:block FnModulesMemoryEventRetrievalComputeSimilarities_e8e651 = Structure
     def _compute_similarities(
         self, query_embedding: List[float], events: List[MemoryEvent]
     ) -> List[Tuple[MemoryEvent, float]]:
@@ -334,6 +342,7 @@ class EventRetrieval:
                 results.append((ev, sim))
         return results
 
+# @link:block FnModulesMemoryEventRetrievalCausalSearch_6755e1 = Structure
     def _causal_search(self, query: str) -> List[MemoryEvent]:
         """因果关系检索：通过因果图的边关系找候选事件（仅召回，仍需过语义门槛）"""
         try:
@@ -369,6 +378,7 @@ class EventRetrieval:
     # 工具
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventRetrievalParseDt_0da49f = Structure
     @staticmethod
     def _parse_dt(s: str) -> Optional[datetime]:
         """解析 ISO 时间串为 aware datetime；纯日期视为当天 00:00 UTC。"""
@@ -385,6 +395,7 @@ class EventRetrieval:
         except (ValueError, TypeError):
             return None
 
+# @link:block FnModulesMemoryEventRetrievalInTimeRange_08fe2c = Structure
     @classmethod
     def _in_time_range(cls, iso_time: str, start: str, end: str) -> bool:
         """判断事件时间是否在 [start, end] 闭区间；空边界表示不限。"""
@@ -404,6 +415,7 @@ class EventRetrieval:
                 return False
         return True
 
+# @link:block FnModulesMemoryEventRetrievalDaysSince_548eca = Structure
     @staticmethod
     def _days_since(iso_time: str, now: datetime) -> float:
         try:
@@ -420,16 +432,19 @@ class EventRetrieval:
         except (ValueError, TypeError):
             return 0.0
 
+# @link:block FnModulesMemoryEventRetrievalGetStore_e2f067 = Structure
     def _get_store(self) -> EventStore:
         if self._store is None:
             self._store = EventStore.get_instance()
         return self._store
 
+# @link:block FnModulesMemoryEventRetrievalGetEmbedder_795e79 = Structure
     def _get_embedder(self) -> EmbeddingEngine:
         if self._embedder is None:
             self._embedder = get_embedding_engine()
         return self._embedder
 
+# @link:block FnModulesMemoryEventRetrievalGetGraph_ba8214 = Structure
     def _get_graph(self):
         if getattr(self, "_graph", None) is None:
             from modules.memory.causal_graph import CausalGraph
@@ -438,6 +453,7 @@ class EventRetrieval:
 
 
 # 模块级快捷函数
+# @link:block FnModulesMemoryEventRetrievalGetEventRetrieval_5a1587 = Structure
 def get_event_retrieval() -> EventRetrieval:
     """端口优先取事件检索：接管 ``event_retrieval`` 端口 = 换掉全部调用点。
 
@@ -453,6 +469,7 @@ def get_event_retrieval() -> EventRetrieval:
     return factory()
 
 
+# @link:block FnModulesMemoryEventRetrievalDefaultEventRetrieval_9f7c4f = Structure
 def _default_event_retrieval() -> EventRetrieval:
     """内置检索单例——就是类那份 ``_builtin_instance``。
 

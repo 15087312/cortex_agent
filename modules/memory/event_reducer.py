@@ -24,6 +24,7 @@ _memory_client_key = None
 _memory_client_lock = threading.Lock()
 
 
+# @link:block FnModulesMemoryEventReducerResetMemoryModelClient_1c8ff3 = Structure
 def reset_memory_model_client() -> None:
     """清空记忆模型客户端缓存（配置变更/测试用）。"""
     global _memory_client, _memory_client_key
@@ -32,7 +33,7 @@ def reset_memory_model_client() -> None:
         _memory_client_key = None
 
 
-# @link:block CovModulesMemoryEventReducerGetMemoryModelClient = Guard
+# @link:block FnModulesMemoryEventReducerGetMemoryModelClient_65a559 = Structure
 def get_memory_model_client():
     """返回记忆提取专用客户端；未配置时返回 None，由调用方回退主模型。
 
@@ -105,6 +106,7 @@ FEEDBACK_CONTRADICTED_DELTA: float = -0.1
 MAX_EXISTING_NODES: int = 12  # 单次总结最多带上多少条已有经验供模型判断
 
 
+# @link:block FnModulesMemoryEventReducerParseImportance_e07df1 = Structure
 def _parse_importance(value) -> float:
     """解析 importance 字段：兼容离散等级和旧浮点数"""
     if isinstance(value, str):
@@ -114,10 +116,12 @@ def _parse_importance(value) -> float:
     return 0.40
 
 
+# @link:block FnModulesMemoryEventReducerEmptyFeedback_beab88 = Structure
 def _empty_feedback() -> dict:
     return {"confirmed_nodes": [], "contradicted_nodes": []}
 
 
+# @link:block FnModulesMemoryEventReducerFormatExistingNodes_b7a12a = Structure
 def _format_existing_nodes(nodes: List[dict]) -> str:
     """把已有经验节点格式化进 prompt（只带 id/label，控制 token）。"""
     lines = []
@@ -186,6 +190,7 @@ REDUCE_PROMPT_TEMPLATE = """你是一个记忆分析专家。请分析以下对�
 class EventReducer:
     """会话 → 事件提炼器"""
 
+# @link:block FnModulesMemoryEventReducerInit_5f9c48 = Structure
     def __init__(self, model_client=None, store: EventStore = None,
                  embedder: EmbeddingEngine = None, graph=None,
                  max_tokens: int = 4096):
@@ -203,6 +208,7 @@ class EventReducer:
         self._graph = graph
         self._max_tokens = max(512, int(max_tokens or 4096))
 
+# @link:block FnModulesMemoryEventReducerSetModel_947d0a = Structure
     def set_model(self, client):
         """注入 LLM 客户端（兼容旧 API）"""
         self._model_client = client
@@ -211,6 +217,7 @@ class EventReducer:
     # 核心方法
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventReducerReduce_2ccfd2 = Structure
     async def reduce(self, session_id: str, conversation_text: str, owner_id: str = None,
                      existing_nodes: Optional[List[dict]] = None) -> List[MemoryEvent]:
         """分析对话并生成记忆事件 + 因果图，同时判断已有经验是否被确认/反驳。
@@ -350,6 +357,7 @@ class EventReducer:
     # 内部方法
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventReducerEmptyResult_c0abdb = Structure
     @staticmethod
     def _empty_result() -> dict:
         return {
@@ -357,6 +365,7 @@ class EventReducer:
             "feedback": _empty_feedback(),
         }
 
+# @link:block FnModulesMemoryEventReducerSanitizeFeedback_01d43e = Structure
     @staticmethod
     def _sanitize_feedback(feedback, allowed_ids: List[str]) -> dict:
         """只保留本次提供给模型的节点 id，并去掉同时出现在两组的 id。"""
@@ -378,6 +387,7 @@ class EventReducer:
         ]
         return result
 
+# @link:block FnModulesMemoryEventReducerSelectExistingNodes_9ade4c = Structure
     def _select_existing_nodes(self, conversation_text: str) -> List[dict]:
         """从因果图挑出与本次对话最相关的已有经验（原心理活动节点快照的替代）。"""
         try:
@@ -402,6 +412,7 @@ class EventReducer:
             for _, node in scored[:MAX_EXISTING_NODES]
         ]
 
+# @link:block FnModulesMemoryEventReducerCallLlm_f6bda1 = Structure
     async def _call_llm(self, conversation_text: str, existing_nodes: Optional[List[dict]] = None) -> dict:
         """调用 LLM 生成事件、因果关系，以及对已有经验的确认/反驳。"""
         if not self._model_client:
@@ -433,6 +444,7 @@ class EventReducer:
             if has_thinking_attr and orig_thinking is not None:
                 self._model_client.enable_thinking = orig_thinking
 
+# @link:block FnModulesMemoryEventReducerParseResponse_b0b796 = Structure
     def _parse_response(self, text: str) -> dict:
         """解析 LLM 返回的 JSON（包含 events + causal_nodes + causal_edges）"""
         # 清理可能的 markdown 包裹
@@ -486,6 +498,7 @@ class EventReducer:
         })
         return result
 
+# @link:block FnModulesMemoryEventReducerParseEventsList_1660d5 = Structure
     def _parse_events_list(self, items: list) -> List[MemoryEvent]:
         """解析事件列表"""
         events = []
@@ -506,6 +519,7 @@ class EventReducer:
             events.append(ev)
         return events
 
+# @link:block FnModulesMemoryEventReducerApplyExperienceFeedback_6f0ae4 = Structure
     def _apply_experience_feedback(self, graph, feedback: dict,
                                    allowed_ids: Optional[List[str]]) -> set:
         """对已有经验节点应用确认/反驳调整，返回已调整的节点 id 集合。
@@ -516,6 +530,7 @@ class EventReducer:
         adjusted = set()
         allowed = set(allowed_ids or [])
 
+# @link:block FnModulesMemoryEventReducerValid_624583 = Structure
         def _valid(ids):
             out = []
             for raw in ids or []:
@@ -559,6 +574,7 @@ class EventReducer:
             )
         return adjusted
 
+# @link:block FnModulesMemoryEventReducerSaveCausalGraph_ed19bc = Structure
     def _save_causal_graph(self, nodes_data: list, edges_data: list,
                            feedback: Optional[dict] = None,
                            allowed_ids: Optional[List[str]] = None):
@@ -666,6 +682,7 @@ class EventReducer:
             logger.warning(f"[EventReducer] 因果图保存失败 (非致命): {e}")
             return {}
 
+# @link:block FnModulesMemoryEventReducerFallbackSummary_69dcdb = Structure
     def _fallback_summary(self, conversation_text: str) -> List[MemoryEvent]:
         """无 LLM 时的降级策略：规则引擎提取结构化事件"""
         events = []
@@ -719,16 +736,19 @@ class EventReducer:
     # 工具
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventReducerGetStore_4b2368 = Structure
     def _get_store(self) -> EventStore:
         if self._store is None:
             self._store = EventStore.get_instance()
         return self._store
 
+# @link:block FnModulesMemoryEventReducerGetEmbedder_a173e0 = Structure
     def _get_embedder(self) -> EmbeddingEngine:
         if self._embedder is None:
             self._embedder = get_embedding_engine()
         return self._embedder
 
+# @link:block FnModulesMemoryEventReducerGetGraph_ad8912 = Structure
     def _get_graph(self):
         if getattr(self, "_graph", None) is None:
             from modules.memory.causal_graph import CausalGraph
@@ -741,6 +761,7 @@ _reducer_instance: Optional[EventReducer] = None
 _reducer_lock = threading.Lock()
 
 
+# @link:block FnModulesMemoryEventReducerGetReducer_f0de85 = Structure
 def get_reducer() -> EventReducer:
     """端口优先取事件归并器：接管 ``event_reducer`` 端口 = 换掉全部调用点。
 
@@ -756,6 +777,7 @@ def get_reducer() -> EventReducer:
     return factory()
 
 
+# @link:block FnModulesMemoryEventReducerDefaultReducer_ae7129 = Structure
 def _default_reducer() -> EventReducer:
     global _reducer_instance
     if _reducer_instance is None:

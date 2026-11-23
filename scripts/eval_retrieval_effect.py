@@ -36,6 +36,7 @@ _TMP = tempfile.mkdtemp(prefix="eval_retrieval_")
 print(f"[setup] 隔离临时目录: {_TMP}")
 
 
+# @link:block FnScriptsEvalRetrievalEffectPatchSetting_d2af55 = Structure
 def _patch_setting(name, value):
     object.__setattr__(settings, name, value)
 
@@ -64,18 +65,20 @@ except Exception:  # pragma: no cover
 # 2. 嵌入引擎 — 真实模型优先，失败降级到确定性嵌入器
 # ════════════════════════════════════════════════════════════════════
 
-# @link:block CovScriptsEvalRetrievalEffectFallbackEmbedder = Guard
 class _FallbackEmbedder:
     """确定性中文 bigram / 英文词 嵌入器（真实模型不可用时兜底，结果可复现）"""
 
+# @link:block FnScriptsEvalRetrievalEffectInit_dafb93 = Structure
     def __init__(self, dim=256):
         self.dim = dim
         self._loaded = True
         self._attempted = True
 
+# @link:block FnScriptsEvalRetrievalEffectLoadModel_1d4af1 = Structure
     def _load_model(self):
         return True
 
+# @link:block FnScriptsEvalRetrievalEffectEmbed_e9a79c = Structure
     def embed(self, text):
         import hashlib
         import re
@@ -89,10 +92,12 @@ class _FallbackEmbedder:
         norm = math.sqrt(sum(x * x for x in vec))
         return [x / norm for x in vec]
 
+# @link:block FnScriptsEvalRetrievalEffectEmbedBatch_5da67e = Structure
     def embed_batch(self, texts):
         return [self.embed(t) for t in texts]
 
 
+# @link:block FnScriptsEvalRetrievalEffectSelectEmbedder_6ab5e1 = Structure
 def _select_embedder() -> tuple:
     """返回 (embedder, 描述)。优先真实模型。"""
     real = EmbeddingEngine.get_instance()
@@ -224,6 +229,7 @@ _QUERIES = [
 # 4. 构建隔离环境
 # ════════════════════════════════════════════════════════════════════
 
+# @link:block FnScriptsEvalRetrievalEffectBuildEnv_b38daa = Structure
 def build_env():
     from modules.memory.event_store import MemoryEvent
 
@@ -264,11 +270,13 @@ def build_env():
 # 5. 评测工具
 # ════════════════════════════════════════════════════════════════════
 
+# @link:block FnScriptsEvalRetrievalEffectRawMaxScore_29a3e6 = Structure
 def raw_max_score():
     from modules.memory.event_retrieval import SCORE_WEIGHTS
     return sum(SCORE_WEIGHTS.values()) * 1.15
 
 
+# @link:block FnScriptsEvalRetrievalEffectShallowWithScores_c7f6f2 = Structure
 async def shallow_with_scores(retrieval, query, max_results=5, **kwargs):
     """浅层检索完整管线 + 归一化分数（等价于 event_query 的检索路径）"""
     qv = retrieval._get_embedder().embed(query)
@@ -289,11 +297,13 @@ async def shallow_with_scores(retrieval, query, max_results=5, **kwargs):
     return [(ev, score_map[ev.id]) for ev in ranked]
 
 
+# @link:block FnScriptsEvalRetrievalEffectFmtChain_035d5c = Structure
 def _fmt_chain(chain):
     labels = [n.label for n in chain.nodes]
     return f"{' → '.join(labels)} ({chain.confidence:.0%})"
 
 
+# @link:block FnScriptsEvalRetrievalEffectRunQuery_2bbab8 = Structure
 def run_query(idx, q, store, retrieval, scheduler):
     query = q["q"]
     print(f"\n{'─' * 62}")
@@ -368,6 +378,7 @@ def run_query(idx, q, store, retrieval, scheduler):
     }
 
 
+# @link:block FnScriptsEvalRetrievalEffectRunTimeDemo_65b80a = Structure
 def run_time_demo(retrieval, store):
     print(f"\n{'─' * 62}")
     print("[时间维度] 时间范围过滤 + 时间衰减")
@@ -384,6 +395,7 @@ def run_time_demo(retrieval, store):
     print(f"  是否含 6 月事件(ev_delay_launch/ev_quality_drop): {any(e.id in ('ev_delay_launch', 'ev_quality_drop') for e in r)}")
 
 
+# @link:block FnScriptsEvalRetrievalEffectRunTimeHypothesis_99631d = Structure
 def run_time_hypothesis(store, retrieval):
     """验证：时间(recency) 是否会导致无关事件被召回？
     做法：把与天气无关的事件 ev_server_down 的 time 改为"现在"（recency 最大化，importance 85%），
@@ -417,6 +429,7 @@ def run_time_hypothesis(store, retrieval):
             print(f"    → ev_server_down 排位 #{i} (归一化 {s:.2f})  ← recency 拉满后靠前")
 
 
+# @link:block FnScriptsEvalRetrievalEffectRunTimeCausalMatrix_008046 = Structure
 def run_time_causal_matrix(store, graph, retrieval, scheduler):
     """时间×因果 误检测矩阵
     ① 时间不同但有因果 → 应召回佐证（防漏检）
@@ -501,6 +514,7 @@ def run_time_causal_matrix(store, graph, retrieval, scheduler):
             print("  → 时间因素未误导因果判定：有因果的(哪怕时间错开)被召回，无因果的(哪怕时间相同)被排除")
 
 
+# @link:block FnScriptsEvalRetrievalEffectRunCausalEditDemo_57761f = Structure
 def run_causal_edit_demo(graph, retrieval, scheduler):
     """因果图编辑工具演示：删除一条错误因果边，深度回忆随即不再输出该链路"""
     print(f"\n{'=' * 62}")
@@ -531,6 +545,7 @@ def run_causal_edit_demo(graph, retrieval, scheduler):
     print(f"  → 「评审返工多」链路已从深度回忆中消除: {'✓' if removed else '✗'}")
 
 
+# @link:block FnScriptsEvalRetrievalEffectMain_bd3966 = Structure
 def main():
     store, graph, retrieval, scheduler = build_env()
     print(f"[setup] 种子数据: {store.count_events()} 事件, "

@@ -87,7 +87,7 @@ _DANGEROUS_REGEX = [
 ]
 
 
-# @link:block CovInfraToolManagerToolsExecCommandDetectDangerousCommand = Guard
+# @link:block FnInfraToolManagerToolsExecCommandDetectDangerousCommand_812f66 = Structure
 def _detect_dangerous_command(command: str) -> List[str]:
     """检测命令中的危险模式，返回匹配的警告列表"""
     warnings = []
@@ -113,6 +113,7 @@ def _detect_dangerous_command(command: str) -> List[str]:
     return warnings
 
 
+# @link:block FnInfraToolManagerToolsExecCommandCheckExtremeDanger_a3289b = Structure
 def _check_extreme_danger(command: str) -> Optional[str]:
     """检查极端危险命令，返回拒绝原因或 None"""
     for pattern in _EXTREME_DANGER_RE:
@@ -125,6 +126,7 @@ def _check_extreme_danger(command: str) -> Optional[str]:
 # 命令执行前快照 — 记录 git 状态 + 备份受影响文件，以便回滚
 # ---------------------------------------------------------------------------
 
+# @link:block FnInfraToolManagerToolsExecCommandRunGitSafe_04b9fd = Structure
 def _run_git_safe(args: List[str], cwd: Optional[str] = None) -> Tuple[bool, str]:
     """安全运行 git 命令，返回 (success, stdout)"""
     try:
@@ -137,6 +139,7 @@ def _run_git_safe(args: List[str], cwd: Optional[str] = None) -> Tuple[bool, str
         return False, ""
 
 
+# @link:block FnInfraToolManagerToolsExecCommandGetGitSnapshot_f25399 = Structure
 def _get_git_snapshot(workdir: Optional[str]) -> Dict[str, Any]:
     """获取当前 git 仓库状态快照"""
     cwd = workdir or os.getcwd()
@@ -161,6 +164,7 @@ def _get_git_snapshot(workdir: Optional[str]) -> Dict[str, Any]:
     return snapshot
 
 
+# @link:block FnInfraToolManagerToolsExecCommandParseTargetFiles_7ecd61 = Structure
 def _parse_target_files(command: str, workdir: Optional[str]) -> List[Path]:
     """从命令中解析出可能被影响的文件/目录路径（已存在的）"""
     targets: List[Path] = []
@@ -219,6 +223,7 @@ def _parse_target_files(command: str, workdir: Optional[str]) -> List[Path]:
     return targets
 
 
+# @link:block FnInfraToolManagerToolsExecCommandCreateSnapshot_62e5d5 = Structure
 def _create_snapshot(command: str, workdir: Optional[str]) -> Optional[Dict[str, Any]]:
     """在执行危险命令前创建快照（git 状态 + 文件备份）。
 
@@ -294,6 +299,7 @@ def _create_snapshot(command: str, workdir: Optional[str]) -> Optional[Dict[str,
         return None
 
 
+# @link:block FnInfraToolManagerToolsExecCommandPruneOldSnapshots_fddefb = Structure
 def _prune_old_snapshots():
     """清理超出上限的旧快照（FIFO）"""
     try:
@@ -313,12 +319,14 @@ class _CommandResult:
 
     __slots__ = ("stdout", "stderr", "returncode")
 
+# @link:block FnInfraToolManagerToolsExecCommandInit_0a4d7a = Structure
     def __init__(self, stdout: str, stderr: str, returncode: int):
         self.stdout = stdout
         self.stderr = stderr
         self.returncode = returncode
 
 
+# @link:block FnInfraToolManagerToolsExecCommandKillProcessGroup_3860ae = Structure
 def _kill_process_group(proc) -> None:
     """杀死子进程的整个进程组（含 shell 派生的孙进程），避免残留孤儿进程。"""
     try:
@@ -334,6 +342,7 @@ def _kill_process_group(proc) -> None:
         logger.debug(f"[_kill_process_group] ignored Exception: {_swallowed_err}")
 
 
+# @link:block FnInfraToolManagerToolsExecCommandRunSubprocess_591d92 = Structure
 def _run_subprocess(command, *, shell: bool = False, cwd=None, timeout: int = DEFAULT_TIMEOUT):
     """运行命令并确保超时时杀死整个进程组。
 
@@ -360,6 +369,7 @@ def _run_subprocess(command, *, shell: bool = False, cwd=None, timeout: int = DE
     return _CommandResult(stdout or "", stderr or "", proc.returncode)
 
 
+# @link:block FnInfraToolManagerToolsExecCommandExecCommand_fb3426 = Structure
 @ToolRegistry.register(
     "exec_command",
     description=(
@@ -445,6 +455,7 @@ def exec_command(command: str, timeout: Optional[int] = None, workdir: Optional[
         return {"error": f"执行失败: {e}", "exit_code": -1}
 
 
+# @link:block FnInfraToolManagerToolsExecCommandRunCommand_6448a1 = Structure
 @ToolRegistry.register(
     "run_command",
     description=(
@@ -482,6 +493,7 @@ def run_command(command: str, timeout: Optional[int] = None, workdir: Optional[s
     return exec_command(command, timeout, workdir)
 
 
+# @link:block FnInfraToolManagerToolsExecCommandRunScript_9aacaf = Structure
 @ToolRegistry.register(
     "run_script",
     description=(
@@ -576,6 +588,7 @@ def run_script(code: str, language: str = "python", timeout: Optional[int] = 30)
 
 
 
+# @link:block FnInfraToolManagerToolsExecCommandKillProcess_934fbb = Structure
 @ToolRegistry.register(
     "kill_process",
     description=(
@@ -620,6 +633,7 @@ def kill_process(pid: int, force: bool = False) -> Dict[str, Any]:
         return {"error": f"杀死进程失败: {e}"}
 
 
+# @link:block FnInfraToolManagerToolsExecCommandRollbackSnapshot_9e4f6b = Structure
 @ToolRegistry.register(
     "rollback_snapshot",
     description=(
@@ -732,6 +746,7 @@ def rollback_snapshot(snapshot_id: str, dry_run: bool = False) -> Dict[str, Any]
     return result
 
 
+# @link:block FnInfraToolManagerToolsExecCommandListCommandSnapshots_e6ad6e = Structure
 @ToolRegistry.register(
     "list_command_snapshots",
     description=(

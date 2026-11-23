@@ -4,7 +4,7 @@ import argparse
 import os
 
 
-# @link:block CovCliTuiMainParseArgs = Emit
+# @link:block FnCliTuiMainParseArgs_137e68 = Structure
 def parse_args():
     parser = argparse.ArgumentParser(
         description="AI CLI — 多模型协作 TUI",
@@ -40,6 +40,7 @@ def parse_args():
     return parser.parse_args()
 
 
+# @link:block FnCliTuiMainGetVersionInfo_c20497 = Structure
 def _get_version_info() -> str:
     """获取版本信息"""
     try:
@@ -49,6 +50,7 @@ def _get_version_info() -> str:
         return "unknown"
 
 
+# @link:block FnCliTuiMainMain_fffb10 = Structure
 def main():
     args = parse_args()
 

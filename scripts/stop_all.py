@@ -10,7 +10,7 @@ import time
 IS_WIN = sys.platform == "win32"
 
 
-# @link:block CovScriptsStopAllFindPidsOnPort = Guard
+# @link:block FnScriptsStopAllFindPidsOnPort_64bc81 = Structure
 def _find_pids_on_port(port: int) -> list:
     """查找占用指定端口的进程 PID 列表"""
     pids = []
@@ -35,6 +35,7 @@ def _find_pids_on_port(port: int) -> list:
     return pids
 
 
+# @link:block FnScriptsStopAllKillPid_884720 = Structure
 def _kill_pid(pid: str, force: bool = False) -> bool:
     """杀死指定 PID 的进程（跨平台）"""
     try:
@@ -50,6 +51,7 @@ def _kill_pid(pid: str, force: bool = False) -> bool:
         return False
 
 
+# @link:block FnScriptsStopAllPidAlive_38006c = Structure
 def _pid_alive(pid: str) -> bool:
     """检查进程是否还活着"""
     try:
@@ -66,6 +68,7 @@ def _pid_alive(pid: str) -> bool:
         return False
 
 
+# @link:block FnScriptsStopAllMain_b86747 = Structure
 def main():
     """停止服务"""
     port = int(os.environ.get("SERVER_PORT", "8080"))

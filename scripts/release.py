@@ -23,12 +23,13 @@ VERSION_FILE = os.path.join(ROOT, "VERSION")
 PKG_JSON = os.path.join(ROOT, "frontend", "package.json")
 
 
-# @link:block CovScriptsReleaseReadVersion = Emit
+# @link:block FnScriptsReleaseReadVersion_5a1292 = Structure
 def read_version() -> str:
     with open(VERSION_FILE, "r", encoding="utf-8") as f:
         return f.read().strip()
 
 
+# @link:block FnScriptsReleaseWriteVersion_ffb005 = Structure
 def write_version(v: str) -> None:
     with open(VERSION_FILE, "w", encoding="utf-8") as f:
         f.write(v + "\n")
@@ -40,6 +41,7 @@ def write_version(v: str) -> None:
         f.write("\n")
 
 
+# @link:block FnScriptsReleaseBump_9edaa1 = Structure
 def bump(current: str, kind: str) -> str:
     parts = [int(x) for x in current.split(".")]
     while len(parts) < 3:
@@ -55,6 +57,7 @@ def bump(current: str, kind: str) -> str:
     return ".".join(str(x) for x in parts[:3])
 
 
+# @link:block FnScriptsReleaseMain_6fbc1c = Structure
 def main() -> int:
     ap = argparse.ArgumentParser(description="统一升级版本号并打 tag")
     ap.add_argument("version_or_kind", nargs="?",

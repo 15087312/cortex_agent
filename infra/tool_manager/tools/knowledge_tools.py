@@ -30,7 +30,7 @@ _HIT_META_KEYS = (
 )
 
 
-# @link:block CovInfraToolManagerToolsKnowledgeToolsEncode = Guard
+# @link:block FnInfraToolManagerToolsKnowledgeToolsEncode_f5bfff = Structure
 def _encode(payload: Dict[str, Any], limit: int = _MAX_JSON_CHARS) -> str:
     """序列化为不超过 limit 的**合法** JSON。
 
@@ -74,11 +74,13 @@ def _encode(payload: Dict[str, Any], limit: int = _MAX_JSON_CHARS) -> str:
     return text
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsService_2dda03 = Structure
 def _service():
     factory = get_capability("knowledge_base")
     return factory() if factory else None
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsUnavailable_00822a = Structure
 def _unavailable() -> str:
     return json.dumps({
         "error": "知识库能力未注册（bootstrap 未加载）",
@@ -86,6 +88,7 @@ def _unavailable() -> str:
     }, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsKnowledgeSearch_8b2148 = Structure
 @ToolRegistry.register(
     name="knowledge_search",
     description=(
@@ -128,6 +131,7 @@ def knowledge_search(query: str, top_k: str = "5", path_prefix: str = "") -> str
         return json.dumps({"error": str(e), "hits": [], "count": 0}, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsKnowledgeList_31f09f = Structure
 @ToolRegistry.register(
     name="knowledge_list",
     description="列出知识库已入库的文档（标题/路径/块数/更新时间），用于确认某份文档是否已摄取。",
@@ -156,6 +160,7 @@ def knowledge_list(limit: str = "50") -> str:
         return json.dumps({"error": str(e), "documents": [], "count": 0}, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsKnowledgeIngest_f09bf4 = Structure
 @ToolRegistry.register(
     name="knowledge_ingest",
     description=(
@@ -183,6 +188,7 @@ def knowledge_ingest(path: str = "") -> str:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsKnowledgeDelete_695b93 = Structure
 @ToolRegistry.register(
     name="knowledge_delete",
     description="从知识库删除一份文档（连同其片段与向量）。doc_id 可先用 knowledge_list 查询。",
@@ -207,6 +213,7 @@ def knowledge_delete(doc_id: str) -> str:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
+# @link:block FnInfraToolManagerToolsKnowledgeToolsKnowledgeReindex_9f7c23 = Structure
 @ToolRegistry.register(
     name="knowledge_reindex",
     description=(

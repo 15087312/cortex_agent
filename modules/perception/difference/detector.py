@@ -31,6 +31,7 @@ class DifferenceDetector:
     通过 get_detector() 获取全局单例。
     """
 
+# @link:block FnModulesPerceptionDifferenceDetectorInit_fc9563 = Structure
     def __init__(self):
         self.registry = DifferenceSourceRegistry()
         self.intensity_assigner = IntensityAssigner()
@@ -45,6 +46,7 @@ class DifferenceDetector:
         logger.info(f"已注册 {len(self.registry.registered_types)} 个差异源: {self.registry.registered_types}")
         logger.info("差异检测器初始化完成 (Stage 1: continuous perception)")
 
+# @link:block FnModulesPerceptionDifferenceDetectorScan_d5706c = Structure
     def scan(self) -> List[Difference]:
         """执行一次完整差异扫描
 
@@ -96,9 +98,11 @@ class DifferenceDetector:
 
         return all_differences
 
+# @link:block FnModulesPerceptionDifferenceDetectorLogToGcm_95525b = Structure
     def _log_to_gcm(self, differences: List[Difference]) -> None:
         pass
 
+# @link:block FnModulesPerceptionDifferenceDetectorGetActive_bdb7aa = Structure
     def get_active(self, source_type: str = None, min_intensity: float = 0.0, limit: int = 50) -> List[dict]:
         """获取活跃差异列表（用于 API / 查询）"""
         return self.repository.get_active(
@@ -107,14 +111,17 @@ class DifferenceDetector:
             limit=limit,
         )
 
+# @link:block FnModulesPerceptionDifferenceDetectorGetActiveDifferences_1f9c54 = Structure
     def get_active_differences(self, source_type: str = None, min_intensity: float = 0.0, limit: int = 50) -> List[Difference]:
         """获取活跃差异，以 Difference 对象（而非 dict）形式返回"""
         return [Difference(**d) for d in self.get_active(source_type=source_type, min_intensity=min_intensity, limit=limit)]
 
+# @link:block FnModulesPerceptionDifferenceDetectorGetHistory_ae778f = Structure
     def get_history(self, limit: int = 100) -> List[dict]:
         """获取历史差异记录"""
         return self.repository.get_history(limit=limit)
 
+# @link:block FnModulesPerceptionDifferenceDetectorGetStatus_367267 = Structure
     def get_status(self) -> dict:
         stats = self.repository.get_stats()
         return {
@@ -126,6 +133,7 @@ class DifferenceDetector:
             "sources": self.registry.list_sources(),
         }
 
+# @link:block FnModulesPerceptionDifferenceDetectorNotifyActivity_fe6e93 = Structure
     def notify_activity(self) -> None:
         """通知用户有活动（重置空闲计时）"""
         time_source = self.registry.get("time")
@@ -142,6 +150,7 @@ class DifferenceDetector:
         ("screen", "changed"): ("screen_changed", 30.0),
     }
 
+# @link:block FnModulesPerceptionDifferenceDetectorIngest_fa042c = Structure
     def ingest(self, target_type: str, change_type: str,
                target: str = "", details: Optional[dict] = None,
                urgency: float = 0.5) -> Optional[Difference]:
@@ -194,11 +203,13 @@ class DifferenceDetector:
 
         return diff
 
+# @link:block FnModulesPerceptionDifferenceDetectorOnHighIntensity_0602ba = Structure
     def on_high_intensity(self, callback: Callable[[List[Difference]], None]) -> None:
         """注册高强度差异回调（如触发主动思考）"""
         self._high_intensity_callbacks.append(callback)
         logger.debug(f"已注册高强度差异回调 (共 {len(self._high_intensity_callbacks)} 个)")
 
+# @link:block FnModulesPerceptionDifferenceDetectorFireHighIntensityCallbacks_230288 = Structure
     def _fire_high_intensity_callbacks(self, differences: List[Difference]) -> None:
         # @link:block DifferenceDetector_Emit = Emit
         high_intensity = [d for d in differences if d.intensity >= HIGH_INTENSITY_THRESHOLD]
@@ -215,6 +226,7 @@ _detector_instance = None
 _detector_lock = threading.Lock()
 
 
+# @link:block FnModulesPerceptionDifferenceDetectorGetDetector_4d6fc4 = Structure
 def get_detector() -> DifferenceDetector:
     """端口优先取差异检测器：接管 ``difference_detector`` 端口 = 换掉全部调用点。
 
@@ -229,6 +241,7 @@ def get_detector() -> DifferenceDetector:
     return factory()
 
 
+# @link:block FnModulesPerceptionDifferenceDetectorDefaultDetector_d9282f = Structure
 def _default_detector() -> DifferenceDetector:
     global _detector_instance
     if _detector_instance is None:

@@ -21,9 +21,11 @@ logger = setup_logger("cdp_scanner")
 class CDPScanner:
     """Chrome DevTools Protocol UI 元素扫描器"""
 
+# @link:block FnInfraDataProcessCoreCdpScannerInit_89a764 = Structure
     def __init__(self):
         self._connections: Dict[int, Any] = {}
 
+# @link:block FnInfraDataProcessCoreCdpScannerFindChromiumPorts_7d6b3c = Structure
     def find_chromium_ports(self) -> List[Dict[str, Any]]:
         """扫描本地运行的 Chromium 应用的 CDP 端口"""
         results = []
@@ -50,6 +52,7 @@ class CDPScanner:
                 continue
         return results
 
+# @link:block FnInfraDataProcessCoreCdpScannerScan_3b3d31 = Structure
     def scan(self, port: int, page_id: Optional[str] = None, max_depth: int = 3) -> List[Dict[str, Any]]:
         """通过 CDP 扫描页面 DOM 元素"""
         try:
@@ -87,6 +90,7 @@ class CDPScanner:
             logger.error(f"CDP 扫描失败: {e}")
             return []
 
+# @link:block FnInfraDataProcessCoreCdpScannerScanViaHttp_e95e57 = Structure
     def _scan_via_http(self, port: int, page_id: str) -> List[Dict[str, Any]]:
         """通过 HTTP 降级扫描（功能有限）"""
         try:
@@ -115,6 +119,7 @@ class CDPScanner:
         except Exception:
             return []
 
+# @link:block FnInfraDataProcessCoreCdpScannerScanViaWs_5450fe = Structure
     def _scan_via_ws(self, ws_url: str, max_depth: int) -> List[Dict[str, Any]]:
         """通过 WebSocket 扫描（需要 websocket-client）"""
         try:
@@ -147,6 +152,7 @@ class CDPScanner:
 
         return elements
 
+# @link:block FnInfraDataProcessCoreCdpScannerParseDomNode_3e6507 = Structure
     def _parse_dom_node(self, node: Dict, depth: int, max_depth: int, parent_bbox: Optional[List] = None) -> List[Dict]:
         """递归解析 DOM 节点"""
         elements: List[Dict] = []
@@ -244,6 +250,7 @@ class CDPScanner:
 _scanner: Optional[CDPScanner] = None
 
 
+# @link:block FnInfraDataProcessCoreCdpScannerGetCdpScanner_19349f = Structure
 def get_cdp_scanner() -> CDPScanner:
     """端口优先取 CDP 扫描器：接管 ``cdp_scanner`` 端口 = 换掉全部调用点。
 
@@ -259,6 +266,7 @@ def get_cdp_scanner() -> CDPScanner:
     return factory()
 
 
+# @link:block FnInfraDataProcessCoreCdpScannerDefaultCdpScanner_ccfffc = Structure
 def _default_cdp_scanner() -> CDPScanner:
     global _scanner
     if _scanner is None:

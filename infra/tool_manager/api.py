@@ -37,6 +37,7 @@ async def _security_gate_check(tool_name: str, params: Dict[str, Any], caller_ro
         raise HTTPException(status_code=403, detail=f"安全门控拦截: {reason}")
 
 
+# @link:block FnInfraToolManagerApiRequireToolAuth_0773d7 = Structure
 def require_tool_auth(x_api_key: str = Header(None), caller_role: str = Header(default="expert")) -> str:
     """统一认证 + 提取调用者角色"""
     require_api_key(x_api_key)
@@ -70,6 +71,7 @@ async def list_tools(source: str = Query(None, description="来源过滤: builti
     }
 
 
+# @link:block FnInfraToolManagerApiGetToolStatus_98d1c8 = Structure
 @router.get("/status")
 async def get_tool_status():
     """获取工具管理器状态"""
@@ -79,6 +81,7 @@ async def get_tool_status():
     }
 
 
+# @link:block FnInfraToolManagerApiCallTool_92691b = Structure
 @router.post("/call", dependencies=[Depends(require_tool_auth)])
 async def call_tool(
     tool_name: str = Body(..., description="工具名称"),
@@ -91,6 +94,7 @@ async def call_tool(
     return {"success": True, "data": result}
 
 
+# @link:block FnInfraToolManagerApiCallToolSync_7a8cde = Structure
 @router.post("/call-sync", dependencies=[Depends(require_tool_auth)])
 async def call_tool_sync(
     tool_name: str = Body(..., description="工具名称"),
@@ -103,6 +107,7 @@ async def call_tool_sync(
     return {"success": True, "data": result}
 
 
+# @link:block FnInfraToolManagerApiCallFromJson_c359bd = Structure
 @router.post("/call-json", dependencies=[Depends(require_tool_auth)])
 async def call_from_json(json_str: str = Body(..., description="JSON格式的工具调用")):
     """从JSON调用工具（经过安全门检查）"""
@@ -119,6 +124,7 @@ async def call_from_json(json_str: str = Body(..., description="JSON格式的工
     return {"success": True, "data": result}
 
 
+# @link:block FnInfraToolManagerApiGetToolEvents_3571e7 = Structure
 @router.get("/events")
 async def get_tool_events(
     limit: int = Query(50, ge=1, le=1000, description="返回数量"),
@@ -142,6 +148,7 @@ async def get_tool_events(
     }
 
 
+# @link:block FnInfraToolManagerApiGetToolEventStats_c800da = Structure
 @router.get("/events/stats")
 async def get_tool_event_stats():
     """获取工具调用统计"""
@@ -151,6 +158,7 @@ async def get_tool_event_stats():
     }
 
 
+# @link:block FnInfraToolManagerApiClearToolEvents_91ecc2 = Structure
 @router.delete("/events", dependencies=[Depends(require_tool_auth)])
 async def clear_tool_events():
     """清空工具调用历史"""
@@ -162,6 +170,7 @@ async def clear_tool_events():
     }
 
 
+# @link:block FnInfraToolManagerApiSetToolEnabled_8bb62b = Structure
 @router.put("/enabled/{tool_name}")
 async def set_tool_enabled(tool_name: str, body: dict = None):
     """运行时启用/禁用工具（持久化）。安全工具不可禁用。"""
@@ -173,6 +182,7 @@ async def set_tool_enabled(tool_name: str, body: dict = None):
     return {"success": True, "data": {"name": tool_name, "enabled": enabled}}
 
 
+# @link:block FnInfraToolManagerApiGetToolSource_5800be = Structure
 @router.get("/source/{tool_name}")
 async def get_tool_source(tool_name: str):
     """返回工具源码（内置只读；AI 自创工具 editable 可改）"""
@@ -188,6 +198,7 @@ async def get_tool_source(tool_name: str):
     return {"success": True, "data": {"name": tool_name, "source": src, "editable": editable}    }
 
 
+# @link:block FnInfraToolManagerApiListAiTools_39b796 = Structure
 @router.get("/ai")
 async def list_ai_tools():
     """列出所有 AI 自创工具（dynamic + ai_tool 标签），含源码 code 供编辑回填"""
@@ -212,6 +223,7 @@ async def list_ai_tools():
     return {"success": True, "data": {"tools": ai_tools, "count": len(ai_tools)}}
 
 
+# @link:block FnInfraToolManagerApiCreateAiTool_19e744 = Structure
 @router.post("/ai")
 async def create_ai_tool(body: dict):
     """创建 AI 自定义工具（提交 Python 函数代码动态注册）"""
@@ -227,6 +239,7 @@ async def create_ai_tool(body: dict):
     return {"success": True, "data": {"message": result}}
 
 
+# @link:block FnInfraToolManagerApiEditAiTool_263270 = Structure
 @router.put("/ai/{tool_name}")
 async def edit_ai_tool(tool_name: str, body: dict):
     """编辑 AI 自定义工具"""
@@ -242,6 +255,7 @@ async def edit_ai_tool(tool_name: str, body: dict):
     return {"success": True, "data": {"message": result}}
 
 
+# @link:block FnInfraToolManagerApiDeleteAiTool_25260f = Structure
 @router.delete("/ai/{tool_name}")
 async def delete_ai_tool(tool_name: str):
     """删除 AI 自定义工具"""
@@ -252,6 +266,7 @@ async def delete_ai_tool(tool_name: str):
     return {"success": True, "data": {"message": result}}
 
 
+# @link:block FnInfraToolManagerApiRegisterTool_2efb71 = Structure
 @router.post("/register", dependencies=[Depends(require_tool_auth)])
 async def register_tool(
     name: str = Body(...),
@@ -263,6 +278,7 @@ async def register_tool(
 
 
 
+# @link:block FnInfraToolManagerApiGetLoadedPlugins_27ec4b = Structure
 @router.get("/plugins/loaded")
 async def get_loaded_plugins():
     """获取已加载工具的插件列表"""
@@ -270,6 +286,7 @@ async def get_loaded_plugins():
     return {"success": True, "data": {"plugins": plugins, "count": len(plugins)}}
 
 
+# @link:block FnInfraToolManagerApiGetToolInfo_1400d5 = Structure
 @router.get("/info/{tool_name}")
 async def get_tool_info(tool_name: str = Path(description="工具名称")):
     """获取工具详情"""

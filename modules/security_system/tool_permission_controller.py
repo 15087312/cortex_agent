@@ -44,17 +44,20 @@ _EXPERT_HIGH_RISK_ALLOWED: Dict[str, frozenset] = {
 }
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerNarrowScopeKey_5add3d = Structure
 def _narrow_scope_key(model_id: str, session_id: str = "", task_id: str = "") -> str:
     # §130 制作经验：隔离键必须用完整 session_id。真实会话名前缀高度相似
     # （deltest_1795...），截断到 8 位仍会碰撞 → 跨会话自限互相覆盖（fail-open）。
     return f"{model_id}::{session_id or ''}::{task_id or ''}"
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerSessionScopeKey_0c6198 = Structure
 def _session_scope_key(model_id: str, session_id: str) -> str:
     """执行门控用的会话级 key（门控拿不到 task_id，故按会话维度存一份）。"""
     return f"{model_id}::{session_id or ''}::"
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerSetAiNarrowedTools_dda4fe = Structure
 def set_ai_narrowed_tools(model_id: str, tools: set | None,
                           session_id: str = "", task_id: str = "") -> None:
     """登记/清除某任务的自限范围（None=恢复默认）。
@@ -82,6 +85,7 @@ def set_ai_narrowed_tools(model_id: str, tools: set | None,
                 _AI_NARROWED[model_id] = set(tools)
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerGetAiNarrowedTools_acfdbb = Structure
 def get_ai_narrowed_tools(model_id: str, session_id: str = "",
                           task_id: str = "") -> set | None:
     with _AI_NARROWED_LOCK:
@@ -96,6 +100,7 @@ def get_ai_narrowed_tools(model_id: str, session_id: str = "",
         return set(legacy) if legacy is not None else None
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerClearAiNarrowedTools_14c3 = Structure
 def clear_ai_narrowed_tools(model_id: str, session_id: str = "",
                             task_id: str = "") -> None:
     """任务结束时清除自限（会话隔离，防止串台）。"""
@@ -124,12 +129,15 @@ class _FallbackPermissions:
 
     __slots__ = ("allowed_tool_categories",)
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerInit_1333bb = Structure
     def __init__(self, allowed_tool_categories=None):
         self.allowed_tool_categories = list(allowed_tool_categories or [])
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerCanUseToolCategory_8a638c = Structure
     def can_use_tool_category(self, category: str) -> bool:
         return category in self.allowed_tool_categories
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerRepr_a4284c = Structure
     def __repr__(self) -> str:
         return f"_FallbackPermissions(allowed_tool_categories={self.allowed_tool_categories!r})"
 
@@ -142,14 +150,17 @@ class _NullModelFactory:
     外层误判为查询失败。
     """
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerGet_ebc1e5 = Structure
     @staticmethod
     def get(_model_id):
         return None
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerListByTier_8867ab = Structure
     @staticmethod
     def list_by_tier(_tier):
         return []
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerListAll_591a00 = Structure
     @staticmethod
     def list_all():
         return []
@@ -158,6 +169,7 @@ class _NullModelFactory:
 class ToolPermissionController:
     """工具权限控制器 — 单例"""
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerInit_3ca867 = Structure
     def __init__(self):
         self._lock = threading.Lock()
         logger.info("ToolPermissionController 初始化")
@@ -195,6 +207,7 @@ class ToolPermissionController:
         #    这类工具模型即使调用也必然失败，直接不显示，避免误调用
         return [t for t in tier_filtered if ToolRegistry.is_tool_available(t)]
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerGetBaseWhitelist_798f5f = Structure
     def _get_base_whitelist(self, tier: str, role: str = "") -> List[str]:
         """获取基础白名单
 
@@ -229,6 +242,7 @@ class ToolPermissionController:
 
         return self._identity_whitelist(tier, role, DEFAULT_TOOL_WHITELISTS)
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerIdentityWhitelist_f1764b = Structure
     @staticmethod
     def _identity_whitelist(tier: str, role: str, default_whitelists) -> List[str]:
         """从 YAML identity 获取白名单，回退 DEFAULT_TOOL_WHITELISTS"""
@@ -255,6 +269,7 @@ class ToolPermissionController:
             return list(default_whitelists[role])
         return []
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerExpandTags_ca5969 = Structure
     def _expand_tags(self, whitelist: List[str]) -> List[str]:
         """展开 tag: 前缀"""
         from infra.tool_manager.tool_registry import ToolRegistry
@@ -268,6 +283,7 @@ class ToolPermissionController:
                 result.append(item)
         return result
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerApplyTierFilter_c34138 = Structure
     def _apply_tier_filter(self, tools: List[str], tier: str,
                            registry, role: str = "") -> List[str]:
         """按 tier 过滤（专家默认不能看 HIGH 风险工具；白名单角色例外）
@@ -287,6 +303,7 @@ class ToolPermissionController:
                 result.append(t)
         return result
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerApplySkillRules_86dd54 = Structure
     def _apply_skill_rules(self, tools: List[str], rules, registry) -> List[str]:
         """应用技能工具规则（重排 + 排除 + 限制模式）"""
         # 兼容 dict 与 dataclass：Skill.tool_rules 当前是 raw dict
@@ -389,6 +406,7 @@ class ToolPermissionController:
 
         return True, ""
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerGetCallerPermissions_f7db = Structure
     @staticmethod
     def _get_caller_permissions(caller_model_id: str, caller_tier: str,
                                  caller_role: str = ""):
@@ -489,6 +507,7 @@ class ToolPermissionController:
 
     # ── 控制工具可见性 ──────────────────────────────────────────────────
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerGetControlTools_9c79cc = Structure
     def get_control_tools(self, tier: str, mode: str,
                           delegation_available: bool) -> List[Dict[str, Any]]:
         """返回该 tier+mode 可用的控制工具名列表
@@ -550,6 +569,7 @@ _instance = None
 _init_lock = threading.Lock()
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerGetToolPermissionControll = Structure
 def get_tool_permission_controller() -> ToolPermissionController:
     """端口优先取工具权限裁决器：接管 ``tool_permission_controller`` 端口 = 换掉全部调用点。
 
@@ -565,6 +585,7 @@ def get_tool_permission_controller() -> ToolPermissionController:
     return factory()
 
 
+# @link:block FnModulesSecuritySystemToolPermissionControllerDefaultToolPermissionCont = Structure
 def _default_tool_permission_controller() -> ToolPermissionController:
     global _instance
     if _instance is None:

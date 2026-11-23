@@ -16,7 +16,7 @@ from utils.logger import setup_logger
 logger = setup_logger("perception_tools")
 
 
-# @link:block CovInfraToolManagerToolsPerceptionToolsTranscribeAudio = Guard · Tool
+# @link:block FnInfraToolManagerToolsPerceptionToolsTranscribeAudio_11457b = Structure
 @ToolRegistry.register(
     "transcribe_audio",
     description="将音频文件转为文字。支持 WAV/MP3/FLAC/OGG/WebM。用本地 Whisper，可指定模型与大小上限。",
@@ -73,6 +73,7 @@ async def transcribe_audio(
         return {"error": f"语音识别失败: {e}"}
 
 
+# @link:block FnInfraToolManagerToolsPerceptionToolsUnderstandScreen_dff69d = Structure
 @ToolRegistry.register(
     "understand_screen",
     description=(
@@ -114,12 +115,14 @@ async def understand_screen(focus: str = "") -> Dict[str, Any]:
         return {"error": f"屏幕理解失败: {e}"}
 
 
+# @link:block FnInfraToolManagerToolsPerceptionToolsCaptureScreen_3289a9 = Structure
 def _capture_screen() -> str:
     """截取屏幕，返回 base64 编码的 PNG"""
     from utils.screen_capture import capture_screen
     return capture_screen() or ""
 
 
+# @link:block FnInfraToolManagerToolsPerceptionToolsGetActiveWindow_fd6e96 = Structure
 def _get_active_window() -> str:
     """获取当前活动窗口信息（跨平台）"""
     import sys
@@ -168,6 +171,7 @@ def _get_active_window() -> str:
     return "未知"
 
 
+# @link:block FnInfraToolManagerToolsPerceptionToolsVisionUnderstand_8b7b71 = Structure
 async def _vision_understand(
     screenshot_b64: str,
     window_info: str,
@@ -208,6 +212,7 @@ async def _vision_understand(
         return {"error": f"视觉理解失败: {e}"}
 
 
+# @link:block FnInfraToolManagerToolsPerceptionToolsDetectUiElements_008d41 = Structure
 @ToolRegistry.register(
     "detect_ui_elements",
     description=(

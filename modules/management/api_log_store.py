@@ -24,6 +24,7 @@ _MAX_REQ_BODY = 4000
 _MAX_RESP_BODY = 8000
 
 
+# @link:block FnModulesManagementApiLogStoreDbPath_ea4237 = Structure
 def _db_path() -> str:
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return os.path.join(root, "data", "api_log.db")
@@ -33,6 +34,7 @@ class ApiLogStore:
     _instance: Optional["ApiLogStore"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesManagementApiLogStoreInit_89fd75 = Structure
     def __init__(self, path: str = ""):
         self._path = path or _db_path()
         os.makedirs(os.path.dirname(self._path), exist_ok=True)
@@ -65,6 +67,7 @@ class ApiLogStore:
         self._thread = t
         t.start()
 
+# @link:block FnModulesManagementApiLogStoreStop_72271b = Structure
     def stop(self) -> None:
         """停止后台 flush 线程并关闭连接（测试 teardown / 关闭时清理资源，防线程泄漏）"""
         self._stop.set()
@@ -82,6 +85,7 @@ class ApiLogStore:
             logger.debug(f"[stop] ignored Exception: {_swallowed_err}")
         self._conn = None  # type: ignore[assignment]
 
+# @link:block FnModulesManagementApiLogStoreGetInstance_c19da0 = Structure
     @classmethod
     def get_instance(cls) -> "ApiLogStore":
         """端口优先取API 调用日志存储：接管 ``api_log_store`` 端口 = 换掉全部调用点。
@@ -97,6 +101,7 @@ class ApiLogStore:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesManagementApiLogStoreBuiltinInstance_78a81e = Structure
     @classmethod
     def _builtin_instance(cls) -> "ApiLogStore":
         if cls._instance is None:
@@ -119,6 +124,7 @@ class ApiLogStore:
             if len(self._queue) >= _BATCH_SIZE:
                 self._flush_locked()
 
+# @link:block FnModulesManagementApiLogStoreFlushLoop_deb7e2 = Structure
     def _flush_loop(self):
         while not self._stop.is_set():
             time.sleep(_FLUSH_INTERVAL)
@@ -127,12 +133,14 @@ class ApiLogStore:
             except Exception as _swallowed_err:
                 logger.debug(f"[_flush_loop] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesManagementApiLogStoreFlush_522a43 = Structure
     def flush(self) -> None:
         with self._qlock:
             if not self._queue:
                 return
             self._flush_locked()
 
+# @link:block FnModulesManagementApiLogStoreFlushLocked_4b36c4 = Structure
     def _flush_locked(self) -> None:
         if not self._queue:
             return
@@ -185,6 +193,7 @@ class ApiLogStore:
             out.append(item)
         return out
 
+# @link:block FnModulesManagementApiLogStoreCount_ad2400 = Structure
     def count(self, method: str = "", path: str = "", status: int = 0, since_hours: float = 0.0) -> int:
         where = []
         params: list = []
@@ -205,6 +214,7 @@ class ApiLogStore:
         finally:
             conn.close()
 
+# @link:block FnModulesManagementApiLogStoreStats_00e127 = Structure
     def stats(self, since_hours: float = 0.0) -> dict:
         conn = sqlite3.connect(self._path, timeout=3)
         try:

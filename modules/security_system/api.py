@@ -22,6 +22,7 @@ router = APIRouter(prefix="/security", tags=["安全系统"])
 
 
 class SecurityAPI:
+# @link:block FnModulesSecuritySystemApiInit_4cd6d8 = Structure
     def __init__(self):
         self.switch_manager = SecuritySwitchManager()
         self.audit_logger = SecurityAuditLogger()
@@ -31,6 +32,7 @@ class SecurityAPI:
 
         logger.info("安全系统API初始化完成")
 
+# @link:block FnModulesSecuritySystemApiValidateInput_5ae610 = Structure
     def validate_input(self, user_input: str) -> Tuple[bool, str]:
         passed, result = self.core_validator.validate_all(user_input)
         self.audit_logger.log("输入校验", "L0", user_input, passed)
@@ -45,21 +47,25 @@ class SecurityAPI:
 
         return True, user_input
 
+# @link:block FnModulesSecuritySystemApiSetSecuritySwitch_342128 = Structure
     def set_security_switch(self, level: SecurityLevel, enable: bool, user_auth: bool = False) -> bool:
         result = self.switch_manager.set_switch(level, enable, user_auth)
         if result:
             self.audit_logger.log("开关修改", level.value, f"设置为{enable}", True)
         return result
 
+# @link:block FnModulesSecuritySystemApiGetSecurityState_8a2b05 = Structure
     def get_security_state(self) -> Dict[str, bool]:
         return self.switch_manager.get_all_state()
 
+# @link:block FnModulesSecuritySystemApiGetAuditLogs_1453ee = Structure
     def get_audit_logs(self, limit: int = 50) -> list:
         return self.audit_logger.get_recent_logs(limit)
 
 
 # ========== HTTP 路由 ==========
 
+# @link:block FnModulesSecuritySystemApiGetSecurityStatus_aa5a34 = Structure
 @router.get("/status")
 async def get_security_status():
     """获取安全系统状态"""
@@ -70,6 +76,7 @@ async def get_security_status():
     }}
 
 
+# @link:block FnModulesSecuritySystemApiGetAuditLogs_4026b9 = Structure
 @router.get("/audit")
 async def get_audit_logs(limit: int = 50):
     """获取审计日志"""
@@ -78,6 +85,7 @@ async def get_audit_logs(limit: int = 50):
     return {"success": True, "data": {"logs": logs, "count": len(logs)}}
 
 
+# @link:block FnModulesSecuritySystemApiSetSecuritySwitch_eb9a3b = Structure
 @router.post("/switch", dependencies=[Depends(require_api_key)])
 async def set_security_switch(
     level: str,
@@ -93,6 +101,7 @@ async def set_security_switch(
         raise AppError(ErrorCode.BAD_REQUEST, f"无效的安全级别: {level}")
 
 
+# @link:block FnModulesSecuritySystemApiValidateInput_a64608 = Structure
 @router.post("/validate/input", dependencies=[Depends(require_api_key)])
 async def validate_input(content: str = Body(..., description="要校验的输入内容")):
     """校验输入 - SEC-13: Use request body instead of query parameters"""
@@ -107,6 +116,7 @@ _security_api = None
 _security_api_lock = _threading.Lock()
 
 
+# @link:block FnModulesSecuritySystemApiGetSecurityApi_6bfa69 = Structure
 def get_security_api() -> SecurityAPI:
     """端口优先取安全系统 API：接管 ``security_api`` 端口 = 换掉全部调用点。
 
@@ -122,6 +132,7 @@ def get_security_api() -> SecurityAPI:
     return factory()
 
 
+# @link:block FnModulesSecuritySystemApiDefaultSecurityApi_3e5d06 = Structure
 def _default_security_api() -> SecurityAPI:
     """获取安全系统 API 单例"""
     global _security_api

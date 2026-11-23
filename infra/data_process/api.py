@@ -123,6 +123,7 @@ async def recognize_speech_base64(
 
 # ── 声纹识别 / 说话人分类 ──────────────────────────────────
 
+# @link:block FnInfraDataProcessApiIdentifySpeaker_53c65c = Structure
 @router.post("/speaker/identify")
 async def identify_speaker(
     audio_file: UploadFile = File(...),
@@ -171,6 +172,7 @@ async def identify_speaker(
         raise AppError(ErrorCode.INTERNAL_ERROR, "声纹识别失败，请稍后重试")
 
 
+# @link:block FnInfraDataProcessApiRegisterSpeaker_586d7f = Structure
 @router.post("/speaker/register")
 async def register_speaker(
     audio_file: UploadFile = File(...),
@@ -196,6 +198,7 @@ async def register_speaker(
         raise AppError(ErrorCode.INTERNAL_ERROR, "说话人注册失败")
 
 
+# @link:block FnInfraDataProcessApiListSpeakers_9d8d37 = Structure
 @router.get("/speaker/list")
 async def list_speakers():
     """列出所有已注册的说话人"""
@@ -204,6 +207,7 @@ async def list_speakers():
     return {"success": True, "data": {"speakers": speakers, "count": len(speakers)}}
 
 
+# @link:block FnInfraDataProcessApiDeleteSpeaker_aee568 = Structure
 @router.delete("/speaker/{name}")
 async def delete_speaker(name: str):
     """删除指定说话人"""
@@ -212,6 +216,7 @@ async def delete_speaker(name: str):
     return JSONResponse(content=result)
 
 
+# @link:block FnInfraDataProcessApiRecognizeSpeechWithSpeaker_f5469a = Structure
 @router.post("/speech/recognize-with-speaker")
 async def recognize_speech_with_speaker(
     audio_file: UploadFile = File(...),
@@ -375,6 +380,7 @@ async def analyze_video(
         )
 
 
+# @link:block FnInfraDataProcessApiGetStatus_75c8ac = Structure
 @router.get("/status")
 async def get_status():
     """获取信息处理模块状态"""
@@ -410,6 +416,7 @@ async def get_status():
     }
 
 
+# @link:block FnInfraDataProcessApiDetectUiElements_0e7290 = Structure
 @router.post("/image/detect-ui")
 async def detect_ui_elements(
     image_file: UploadFile = File(...),
@@ -456,6 +463,7 @@ async def detect_ui_elements(
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")
 
 
+# @link:block FnInfraDataProcessApiAnalyzeWithQuery_bb82a4 = Structure
 @router.post("/image/analyze-query")
 async def analyze_with_query(
     image_file: UploadFile = File(...),

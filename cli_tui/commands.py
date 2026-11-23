@@ -6,6 +6,7 @@ from typing import List, Optional
 class Command:
     """单个命令定义"""
 
+# @link:block FnCliTuiCommandsInit_ce30b5 = Structure
     def __init__(
         self,
         name: str,
@@ -28,7 +29,7 @@ class Command:
 _default_commands: List[Command] = []
 
 
-# @link:block CovCliTuiCommandsRegister = Emit
+# @link:block FnCliTuiCommandsRegister_6d1013 = Structure
 def register(name: str, aliases: List[str], description: str, action: str = "action",
              handler=None, is_visible: bool = True):
     """注册一个命令"""
@@ -37,6 +38,7 @@ def register(name: str, aliases: List[str], description: str, action: str = "act
     return cmd
 
 
+# @link:block FnCliTuiCommandsGetAll_1eddd1 = Structure
 def get_all() -> List[Command]:
     return list(_default_commands)
 
@@ -57,6 +59,7 @@ register("/mode", ["/m"], "切换执行模式 (/mode plan/edit/yolo)", "mode")
 register("/config", ["/cfg"], "查看或修改配置 (用法: /config 或 /config KEY VALUE)", "config")
 
 
+# @link:block FnCliTuiCommandsFindCommand_1917a9 = Structure
 def find_command(text: str) -> Optional[Command]:
     """根据输入文本查找匹配的命令，支持 / 和 ! 前缀，支持命令后跟参数"""
     text = text.strip()
@@ -75,6 +78,7 @@ def find_command(text: str) -> Optional[Command]:
     return None
 
 
+# @link:block FnCliTuiCommandsIsCommand_2011b4 = Structure
 def is_command(text: str) -> bool:
     """判断输入是否为命令"""
     text = text.strip()

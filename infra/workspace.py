@@ -57,12 +57,13 @@ _current_workdir: contextvars.ContextVar = contextvars.ContextVar(
 )
 
 
-# @link:block CovInfraWorkspaceSetCurrentWorkdir = Emit
+# @link:block FnInfraWorkspaceSetCurrentWorkdir_94b4da = Structure
 def set_current_workdir(path: str):
     """设置当前执行上下文的工作区（返回 token，供 reset_current_workdir）。"""
     return _current_workdir.set((path or "").strip())
 
 
+# @link:block FnInfraWorkspaceResetCurrentWorkdir_8e9081 = Structure
 def reset_current_workdir(token) -> None:
     """恢复上一个工作区上下文。"""
     try:
@@ -71,11 +72,13 @@ def reset_current_workdir(token) -> None:
         pass
 
 
+# @link:block FnInfraWorkspaceGetCurrentWorkdir_cdaf52 = Structure
 def get_current_workdir() -> str:
     """读取当前执行上下文的工作区（未设置返回空串）。"""
     return _current_workdir.get() or ""
 
 
+# @link:block FnInfraWorkspaceGetWorkspaceDir_731509 = Structure
 def get_workspace_dir() -> str:
     """读取当前生效的工作区绝对路径：优先 per-runner 上下文，其次全局设置；未限制时返回空字符串 ''。"""
     ctx = _current_workdir.get()
@@ -88,11 +91,13 @@ def get_workspace_dir() -> str:
         return ""
 
 
+# @link:block FnInfraWorkspaceIsUrl_e6b850 = Structure
 def _is_url(value: str) -> bool:
     low = value.strip().lower()
     return low.startswith(("http://", "https://", "ftp://", "ws://", "wss://", "data:"))
 
 
+# @link:block FnInfraWorkspaceIterPathValues_8d76fc = Structure
 def _iter_path_values(params: Dict[str, Any]) -> Iterable[Tuple[str, str]]:
     for key, val in (params or {}).items():
         if key not in _PATH_PARAM_KEYS:
@@ -105,6 +110,7 @@ def _iter_path_values(params: Dict[str, Any]) -> Iterable[Tuple[str, str]]:
                     yield key, item.strip()
 
 
+# @link:block FnInfraWorkspaceResolveUnder_50634d = Structure
 def _resolve_under(raw_path: str, base: Path) -> Path:
     p = Path(raw_path).expanduser()
     if not p.is_absolute():
@@ -112,6 +118,7 @@ def _resolve_under(raw_path: str, base: Path) -> Path:
     return p.resolve(strict=False)
 
 
+# @link:block FnInfraWorkspaceIsWithin_2ffcb4 = Structure
 def _is_within(target: Path, base: Path) -> bool:
     try:
         target.relative_to(base)
@@ -120,6 +127,7 @@ def _is_within(target: Path, base: Path) -> bool:
         return False
 
 
+# @link:block FnInfraWorkspaceCheckWorkspaceBoundary_0bde08 = Structure
 def check_workspace_boundary(
     tool_name: str,
     params: Optional[Dict[str, Any]],
@@ -153,6 +161,7 @@ def check_workspace_boundary(
     return True, ""
 
 
+# @link:block FnInfraWorkspaceApplyWorkspaceDefaults_2c5d71 = Structure
 def apply_workspace_defaults(
     tool_name: str,
     params: Optional[Dict[str, Any]],

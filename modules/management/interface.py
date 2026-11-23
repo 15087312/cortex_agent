@@ -7,11 +7,12 @@ from typing import Protocol
 class ErrorReporterPort(Protocol):
     """错误报告接口 - 统一上报结构化错误"""
 
+# @link:block FnModulesManagementInterfaceReport_35d61f = Structure
     def report(self, error: Exception, **kwargs) -> None:
         ...
 
 
-# @link:block CovModulesManagementInterfaceGetErrorReporter = Emit
+# @link:block FnModulesManagementInterfaceGetErrorReporter_941f0f = Structure
 def get_error_reporter() -> ErrorReporterPort:
     """工厂函数 - 获取统一错误报告器"""
     from .core.error_reporter import _reporter

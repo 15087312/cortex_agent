@@ -47,18 +47,24 @@ def test_delegate_sends_full_task(monkeypatch):
     ppm.validate_probe_start.return_value = None
     monkeypatch.setattr(pp, "get_probe_permission_manager", lambda: ppm)
     monkeypatch.setattr(ident_mod, "get_identities", lambda: {"code_writer": {"tier": "expert"}})
-    bus = MagicMock()
-    bus.send = AsyncMock()
+    # 真 MessageBus：断言"2000 字任务全量发出"要看真送达的消息，
+    # 而不是假 bus 的 send.call_args（它只能证明消息对象被构造）。
+    from modules.thinking.communication.message_bus import ModelMessageBus
+    from modules.thinking.communication.addressing import runner_manager_channel
+    bus = ModelMessageBus()
     monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
 
     task = "z" * 2000
+    sid = "s12345678"
     req = DelegationRequest(
-        role="code_writer", task=task, session_id="s12345678",
+        role="code_writer", task=task, session_id=sid,
         caller_tier="large", task_id="t1", wait_seconds=60,
     )
     result = asyncio.run(ProbeDelegationAdapter().delegate(req))
     assert result.success is True
-    content = bus.send.call_args.args[0].content
+    got = asyncio.run(bus.receive(runner_manager_channel(sid)))
+    assert len(got) == 1
+    content = got[0].content
     assert content["task_description"] == task
     assert content["task_full_length"] == 2000
 

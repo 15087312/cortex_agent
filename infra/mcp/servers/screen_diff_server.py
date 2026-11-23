@@ -36,6 +36,7 @@ _MAX_ANALYZE_WIDTH = 1280
 _SLOW_STAGE_THRESHOLD = 2.0
 
 
+# @link:block FnInfraMcpServersScreenDiffServerLogWarn_8493e0 = Structure
 def _log_warn(msg: str):
     sys.stderr.write(f"[screen_diff_server] {msg}\n")
     sys.stderr.flush()
@@ -47,6 +48,7 @@ except ImportError:
     _available = False
 
 
+# @link:block FnInfraMcpServersScreenDiffServerSend_a766fc = Structure
 def _send(msg: dict):
     line = json.dumps(msg, ensure_ascii=False)
     sys.stdout.write(line + "\n")
@@ -59,6 +61,7 @@ _prev_frame: np.ndarray | None = None
 _frame_count: int = 0
 
 
+# @link:block FnInfraMcpServersScreenDiffServerCaptureScreen_afbc96 = Structure
 def _capture_screen() -> np.ndarray | None:
     """截图并返回 numpy array (BGR)
 
@@ -107,6 +110,7 @@ def _capture_screen() -> np.ndarray | None:
     return None
 
 
+# @link:block FnInfraMcpServersScreenDiffServerComputeFrameDiff_ec1a44 = Structure
 def _compute_frame_diff(current: np.ndarray, prev: np.ndarray) -> dict:
     """计算两帧之间的像素差异
 
@@ -196,6 +200,7 @@ def _compute_frame_diff(current: np.ndarray, prev: np.ndarray) -> dict:
 # ── MCP handler ──
 
 
+# @link:block FnInfraMcpServersScreenDiffServerHandleInitialize_4f76c2 = Structure
 def _handle_initialize(req: dict):
     _send({
         "jsonrpc": "2.0",
@@ -208,6 +213,7 @@ def _handle_initialize(req: dict):
     })
 
 
+# @link:block FnInfraMcpServersScreenDiffServerHandleListTools_69c791 = Structure
 def _handle_list_tools(req: dict):
     tools = [
         {
@@ -283,6 +289,7 @@ def _handle_check_screen_changes(_params: dict) -> dict:
 
 
 
+# @link:block FnInfraMcpServersScreenDiffServerHandleCaptureScreenshot_be4943 = Structure
 def _handle_capture_screenshot(_params: dict) -> dict:
     frame = _capture_screen()
     if frame is None:
@@ -313,6 +320,7 @@ def _handle_capture_screenshot(_params: dict) -> dict:
     }
 
 
+# @link:block FnInfraMcpServersScreenDiffServerHandleGetStats_9467e3 = Structure
 def _handle_get_stats(_params: dict) -> dict:
     global _frame_count, _prev_frame
     return {
@@ -333,6 +341,7 @@ _TOOL_HANDLERS = {
 }
 
 
+# @link:block FnInfraMcpServersScreenDiffServerHandleCallTool_912751 = Structure
 def _handle_call_tool(req: dict):
     params = req.get("params", {})
     name = params.get("name", "")
@@ -360,6 +369,7 @@ def _handle_call_tool(req: dict):
     })
 
 
+# @link:block FnInfraMcpServersScreenDiffServerMain_9721c6 = Structure
 def main():
     # 防残留: 绑定后端进程（env > ~/.cortex/backend_pid.json），后端退出则自动退出。
     # 正常路径靠 stdin EOF 退出，此处兜底 stdin 被重定向/未关闭的场景。

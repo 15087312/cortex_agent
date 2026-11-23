@@ -20,6 +20,7 @@ DEFAULT_SIMILARITY_THRESHOLD = 0.75
 class SpeakerClassifier:
     """声纹分类器：提取说话人嵌入、注册/识别说话人"""
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierInit_db75a6 = Structure
     def __init__(self, data_dir: str = "data/speaker_profiles"):
         self.data_dir = data_dir
         self.encoder = None
@@ -28,6 +29,7 @@ class SpeakerClassifier:
         self._speaker_meta: Dict[str, dict] = {}
         self._lock = asyncio.Lock()
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierInitialize_4332e9 = Structure
     async def initialize(self):
         if self._initialized:
             return
@@ -36,6 +38,7 @@ class SpeakerClassifier:
         self._initialized = True
         logger.info(f"声纹分类器初始化完成 (已加载 {len(self._speakers)} 个说话人)")
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierLoadEncoder_b4aa82 = Structure
     async def _load_encoder(self):
         try:
             from resemblyzer import VoiceEncoder
@@ -46,12 +49,15 @@ class SpeakerClassifier:
                 "Resemblyzer 未安装。请运行 'pip install resemblyzer' 安装声纹识别依赖"
             )
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierProfilesPath_93c88d = Structure
     def _profiles_path(self) -> str:
         return os.path.join(self.data_dir, "speaker_profiles.json")
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierEmbeddingsPath_e26061 = Structure
     def _embeddings_path(self) -> str:
         return os.path.join(self.data_dir, "speaker_embeddings.npz")
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierLoadProfiles_01b0c5 = Structure
     def _load_profiles(self):
         pp = self._profiles_path()
         if os.path.exists(pp):
@@ -72,6 +78,7 @@ class SpeakerClassifier:
                 logger.warning(f"加载说话人嵌入失败: {e}")
                 self._speakers = {}
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierSaveProfiles_1c7d9a = Structure
     def _save_profiles(self):
         os.makedirs(self.data_dir, exist_ok=True)
         try:
@@ -86,6 +93,7 @@ class SpeakerClassifier:
         except Exception as e:
             logger.error(f"保存说话人档案失败: {e}")
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierExtractEmbedding_1e0aea = Structure
     async def extract_embedding(self, audio_bytes: bytes, sample_rate: int = 16000) -> Optional[np.ndarray]:
         """从音频字节提取说话人嵌入向量 (256-dim)"""
         if not self._initialized:
@@ -125,6 +133,7 @@ class SpeakerClassifier:
             logger.error(f"声纹提取失败: {e}")
             return None
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierIdentifySpeaker_e290c7 = Structure
     async def identify_speaker(
         self,
         audio_bytes: bytes,
@@ -163,6 +172,7 @@ class SpeakerClassifier:
                 "embedding": embedding.tolist(),
             }
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierRegisterSpeaker_500716 = Structure
     async def register_speaker(self, name: str, audio_bytes: bytes) -> Dict[str, Any]:
         """注册说话人：从音频提取声纹并存储"""
         embedding = await self.extract_embedding(audio_bytes)
@@ -182,6 +192,7 @@ class SpeakerClassifier:
         logger.info(f"说话人注册成功: {name}")
         return {"success": True, "speaker": name, "embedding_dim": len(embedding)}
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierRegisterSpeakerFromEmbedding_14ab = Structure
     async def register_speaker_from_embedding(self, name: str, embedding_list: List[float]) -> Dict[str, Any]:
         """从已有嵌入向量注册说话人（前端识别后直接标记）"""
         async with self._lock:
@@ -198,6 +209,7 @@ class SpeakerClassifier:
         logger.info(f"说话人注册成功 (from embedding): {name}")
         return {"success": True, "speaker": name}
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierListSpeakers_d6b38e = Structure
     async def list_speakers(self) -> List[Dict[str, Any]]:
         async with self._lock:
             result = []
@@ -209,6 +221,7 @@ class SpeakerClassifier:
                 })
             return result
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierDeleteSpeaker_f09117 = Structure
     async def delete_speaker(self, name: str) -> Dict[str, Any]:
         async with self._lock:
             if name not in self._speakers:
@@ -219,6 +232,7 @@ class SpeakerClassifier:
         logger.info(f"说话人删除: {name}")
         return {"success": True, "speaker": name}
 
+# @link:block FnInfraDataProcessCoreSpeakerClassifierCompareEmbeddings_a99011 = Structure
     async def compare_embeddings(
         self, emb1: List[float], emb2: List[float]
     ) -> float:
@@ -231,7 +245,7 @@ class SpeakerClassifier:
 _default_classifier: Optional[SpeakerClassifier] = None
 
 
-# @link:block CovInfraDataProcessCoreSpeakerClassifierSpeakerClassifier = Guard
+# @link:block FnInfraDataProcessCoreSpeakerClassifierGetDefaultClassifier_02b856 = Structure
 async def get_default_classifier() -> SpeakerClassifier:
     global _default_classifier
     if _default_classifier is None:

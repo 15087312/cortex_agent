@@ -45,7 +45,7 @@ STATUS_INVALID = "invalid"
 STATUS_INTERRUPTED = "interrupted"
 
 
-# @link:block CovModulesThinkingToolEventsPreview = Guard
+# @link:block FnModulesThinkingToolEventsPreview_d87450 = Structure
 def preview(value: Any, limit: int = _MAX_RESULT_PREVIEW) -> str:
     """转成单行预览并截断，超长显式标注，避免前端拿到整段输出。"""
     if value is None:
@@ -57,6 +57,7 @@ def preview(value: Any, limit: int = _MAX_RESULT_PREVIEW) -> str:
     return text[:limit] + f"…(+{len(text) - limit} chars)"
 
 
+# @link:block FnModulesThinkingToolEventsSanitizeValue_736581 = Structure
 def _sanitize_value(value: Any, depth: int = 0) -> Any:
     if depth > _MAX_DEPTH:
         return preview(value, _MAX_ARG_VALUE_CHARS)
@@ -81,6 +82,7 @@ def _sanitize_value(value: Any, depth: int = 0) -> Any:
     return preview(value, _MAX_ARG_VALUE_CHARS)
 
 
+# @link:block FnModulesThinkingToolEventsSanitizeArgs_1b53a2 = Structure
 def sanitize_args(args: Any) -> Any:
     """参数脱敏：凭据置掩码、字符串截断、容器限深限量。
 
@@ -101,6 +103,7 @@ def sanitize_args(args: Any) -> Any:
     return cleaned
 
 
+# @link:block FnModulesThinkingToolEventsEventData_ee5ae0 = Structure
 def _event_data(call_id: str, name: str, *, tier: str, model_id: str, identity_name: str) -> Dict[str, Any]:
     return {
         "call_id": str(call_id or name or ""),
@@ -111,6 +114,7 @@ def _event_data(call_id: str, name: str, *, tier: str, model_id: str, identity_n
     }
 
 
+# @link:block FnModulesThinkingToolEventsBuildCallPayload_aefc5e = Structure
 def build_call_payload(
     call_id: str,
     name: str,
@@ -135,6 +139,7 @@ def build_call_payload(
     return data
 
 
+# @link:block FnModulesThinkingToolEventsBuildResultPayload_24a7f8 = Structure
 def build_result_payload(
     call_id: str,
     name: str,

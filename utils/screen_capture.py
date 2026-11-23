@@ -68,6 +68,7 @@ _daemon_lock = threading.Lock()
 _daemon_checked = False
 
 
+# @link:block FnUtilsScreenCaptureEnsureDaemonRunning_8f9c2b = Structure
 def ensure_daemon_running() -> bool:
     """确保常驻截图 daemon 在运行。
 
@@ -105,6 +106,7 @@ def ensure_daemon_running() -> bool:
 _ensure_daemon_running = ensure_daemon_running
 
 
+# @link:block FnUtilsScreenCaptureCaptureScreenBytes_1ea4e1 = Structure
 def capture_screen_bytes(max_width: int = 1280, region: tuple = None) -> Optional[bytes]:
     """截取屏幕返回 PNG bytes（支持 region=(x,y,w,h) 裁剪）
 
@@ -157,6 +159,7 @@ def capture_screen(max_width: int = 1280) -> Optional[str]:
     return base64.b64encode(raw).decode()
 
 
+# @link:block FnUtilsScreenCaptureGrabImage_e91cf0 = Structure
 def _grab_image(max_width: int, region: tuple = None):
     """抓取并处理图像（缩放/裁剪）。macOS 跳过 ImageGrab。"""
     if sys.platform == "darwin":
@@ -192,6 +195,7 @@ def _grab_image(max_width: int, region: tuple = None):
 capture_screen_base64 = capture_screen
 
 
+# @link:block FnUtilsScreenCaptureTryImagegrab_469ce0 = Structure
 def _try_imagegrab():
     try:
         from PIL import ImageGrab
@@ -200,6 +204,7 @@ def _try_imagegrab():
         return None
 
 
+# @link:block FnUtilsScreenCaptureTryScreencapture_570c39 = Structure
 def _try_screencapture():
     try:
         import subprocess

@@ -12,12 +12,14 @@ from typing import Any, Dict, List
 class TaskNotebook:
     """任务记事本 — 轻量内存中的任务状态追踪，追加模式跨循环保留"""
 
+# @link:block FnModulesMemoryUtilsTaskNotebookInit_4d573f = Structure
     def __init__(self, session_id: str = ""):
         self._session_id = session_id
         self._entries: List[str] = []
         self.is_finished = False
         self._updated_at = time.time()
 
+# @link:block FnModulesMemoryUtilsTaskNotebookContent_970c32 = Structure
     @property
     def content(self) -> str:
         """返回编号的记事本内容，最新在最上"""
@@ -28,6 +30,7 @@ class TaskNotebook:
             lines.append(f"{i}. {entry}")
         return "\n".join(lines)
 
+# @link:block FnModulesMemoryUtilsTaskNotebookClear_0283e8 = Structure
     def clear(self):
         """清空记事本"""
         self._entries.clear()
@@ -58,6 +61,7 @@ class TaskNotebook:
         self.is_finished = is_finished
         self._updated_at = time.time()
 
+# @link:block FnModulesMemoryUtilsTaskNotebookGetStatus_be75b2 = Structure
     def get_status(self) -> Dict[str, Any]:
         return {
             "content": self.content,

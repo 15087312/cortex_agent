@@ -27,7 +27,6 @@ class TurnState(str, Enum):
     ERROR = "error"
 
 
-# @link:block CovModulesThinkingContextPoolTurnContext = Guard
 class TurnContext:
     """单轮上下文池 + 生命周期
 
@@ -40,6 +39,7 @@ class TurnContext:
     - 统计：elapsed_seconds, round_count
     """
 
+# @link:block FnModulesThinkingContextPoolInit_861d47 = Structure
     def __init__(self, session_id: str = "", user_input: str = ""):
         self.fragments: Dict[str, ContextFragment] = {}
         self._hashes: set = set()
@@ -55,20 +55,24 @@ class TurnContext:
         self.round_count: int = 0
         self.last_user_message_time: float = 0.0
 
+# @link:block FnModulesThinkingContextPoolIsActive_93d82a = Structure
     @property
     def is_active(self) -> bool:
         return self.state in (TurnState.PLANNING, TurnState.EXECUTING, TurnState.INTEGRATING)
 
+# @link:block FnModulesThinkingContextPoolIsComplete_cf06a4 = Structure
     @property
     def is_complete(self) -> bool:
         return self.state in (TurnState.COMPLETE, TurnState.ERROR)
 
+# @link:block FnModulesThinkingContextPoolTransitionTo_29489a = Structure
     def transition_to(self, new_state: TurnState) -> None:
         self.state = new_state
         if new_state in (TurnState.COMPLETE, TurnState.ERROR):
             self.end_ts = time.time()
             self.elapsed_seconds = self.end_ts - self.start_ts
 
+# @link:block FnModulesThinkingContextPoolToDict_df423c = Structure
     def to_dict(self) -> dict:
         return {
             "turn_id": self.turn_id,
@@ -81,6 +85,7 @@ class TurnContext:
             "round_count": self.round_count,
         }
 
+# @link:block FnModulesThinkingContextPoolAdd_10c432 = Structure
     def add(self, fragment: ContextFragment) -> None:
         """添加 context fragment。
 
@@ -106,6 +111,7 @@ class TurnContext:
             key = f"{fragment.source}#{n}"
         self.fragments[key] = fragment
 
+# @link:block FnModulesThinkingContextPoolView_02248f = Structure
     def view(self, role: str, max_tokens: int = 0) -> str:
         parts = []
         sorted_frags = sorted(self.fragments.values(), key=lambda f: f.priority)
@@ -124,6 +130,7 @@ class TurnContext:
         combined = "\n\n".join(parts)
         return self._compact(combined, max_tokens)
 
+# @link:block FnModulesThinkingContextPoolCompact_08b301 = Structure
     def _compact(self, text: str, max_tokens: int) -> str:
         """超限时不硬裁剪（不做 30/70 截断）
 

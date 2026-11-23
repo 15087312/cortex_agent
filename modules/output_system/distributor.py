@@ -17,11 +17,13 @@ ALLOWED_OUTPUT_DIRS = [
 
 
 class OutputDistributor:
+# @link:block FnModulesOutputSystemDistributorInit_b881d0 = Structure
     def __init__(self):
         self.supported_channels = ["console", "file", "api", "voice"]
         self.streaming_speed = 0.01
         self.callbacks: list[Callable] = []
 
+# @link:block FnModulesOutputSystemDistributorValidateFilePath_4e2a60 = Structure
     def _validate_file_path(self, target: str) -> bool:
         """Q-2: Validate file path is within allowed directories"""
         try:
@@ -39,9 +41,11 @@ class OutputDistributor:
             logger.error(f"[路径验证失败] 无效的文件路径: {target} - {e}")
             return False
 
+# @link:block FnModulesOutputSystemDistributorRegisterCallback_9fbe11 = Structure
     def register_callback(self, callback: Callable[[str], None]) -> None:
         self.callbacks.append(callback)
 
+# @link:block FnModulesOutputSystemDistributorStreamOutput_19e57a = Structure
     def stream_output(self, content: str, channel: str = "console") -> Generator[str, None, None]:
         if channel == "console":
             for char in content:
@@ -84,6 +88,7 @@ class OutputDistributor:
             logger.error(f"分发失败: {e}")
             return False
 
+# @link:block FnModulesOutputSystemDistributorDistributeStream_a07e0f = Structure
     def distribute_stream(self, generator: Generator[str, None, None]) -> None:
         collected = []
         for chunk in generator:

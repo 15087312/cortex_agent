@@ -44,6 +44,7 @@ class ScreenContext:
     # 视觉理解（当使用视觉模型时）
     visual_description: str = ""
 
+# @link:block FnModulesPerceptionScreenContextToDict_895553 = Structure
     def to_dict(self) -> Dict[str, Any]:
         # @link:block ScreenContext_Emit = Emit
         return {
@@ -67,6 +68,7 @@ class ScreenContext:
             "visual_description": self.visual_description[:500] if self.visual_description else "",
         }
 
+# @link:block FnModulesPerceptionScreenContextGetSummary_3b0cb6 = Structure
     def get_summary(self) -> str:
         """获取简洁摘要，用于注入 LLM 上下文"""
         parts = [f"当前应用: {self.app_name}"]

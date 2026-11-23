@@ -15,11 +15,13 @@ PROMPTS_DIR = Path(__file__).parent
 class PromptComposer:
     """Builds system prompts from base rules + identity + memory context."""
 
+# @link:block FnModulesThinkingChatLightPromptComposerInit_5b10c6 = Structure
     def __init__(self):
         self._identity = ""
         self._base_mtime = None
         self._load_prompts()
 
+# @link:block FnModulesThinkingChatLightPromptComposerLoadPrompts_2a7d9f = Structure
     def _load_prompts(self):
         try:
             base_path = PROMPTS_DIR / "base.yaml"
@@ -32,7 +34,7 @@ class PromptComposer:
             logger.warning(f"Failed to load prompts: {e}, using defaults")
             self._identity = ""
 
-# @link:block CovModulesThinkingChatLightPromptComposerPromptComposer = Guard
+# @link:block FnModulesThinkingChatLightPromptComposerEnsureFreshIdentity_90bc46 = Structure
     def _ensure_fresh_identity(self):
         """检测 base.yaml 是否被修改（mtime 变化），变化则重读——改提示词实时生效，无需重启"""
         try:
@@ -47,6 +49,7 @@ class PromptComposer:
         except Exception as _swallowed_err:
             logger.debug(f"[_ensure_fresh_identity] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingChatLightPromptComposerBuildSystem_c6079c = Structure
     def build_system(self, memory_context: str = "") -> str:
         """Assemble full system prompt.
 
@@ -119,6 +122,7 @@ class PromptComposer:
 
         return "\n\n".join(parts)
 
+# @link:block FnModulesThinkingChatLightPromptComposerBuildPerceptionSection_084d59 = Structure
     def _build_perception_section(self) -> str:
         """感知说明（来自主 config/prompts/base.yaml 的 perception section）"""
         import yaml

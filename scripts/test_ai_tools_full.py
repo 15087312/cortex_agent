@@ -21,7 +21,7 @@ PASS = 0
 FAIL = 0
 
 
-# @link:block CovScriptsTestAiToolsFullCheck = Guard
+# @link:block FnScriptsTestAiToolsFullCheck_a4166f = Structure
 def check(name: str, condition: bool, detail: str = ""):
     global PASS, FAIL
     if condition:
@@ -34,6 +34,7 @@ def check(name: str, condition: bool, detail: str = ""):
             print(f"     {detail}")
 
 
+# @link:block FnScriptsTestAiToolsFullSection_c3ee2a = Structure
 def section(title: str):
     print(f"\n{'='*60}")
     print(f"  {title}")

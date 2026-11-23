@@ -53,6 +53,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
     _all_instances: "weakref.WeakSet[HotkeyVoiceDetector]" = weakref.WeakSet()
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorInit_ff5968 = Structure
     def __init__(
         self,
         hotkey: str = "f8",
@@ -95,6 +96,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
         self._available = self._check_availability()
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorCheckAvailability_6288c3 = Structure
     def _check_availability(self) -> bool:
         try:
             import pynput  # noqa: F401
@@ -106,15 +108,18 @@ class HotkeyVoiceDetector(PerceptionDetector):
             logger.debug(f"热键语音依赖不可用: {e}")
             return False
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorIsAvailable_274151 = Structure
     def is_available(self) -> bool:
         return self._available
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorDetectorType_45e8d2 = Structure
     @property
     def detector_type(self) -> str:
         return "voice_hotkey"
 
     # ── 生命周期 ────────────────────────────────────────────
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorStart_d142ec = Structure
     def start(self) -> None:
         # @link:block HotkeyVoice_Guard = Guard
         if not self._available or self._running:
@@ -122,6 +127,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
         try:
             from pynput import keyboard
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorOnHotkey_353ab1 = Structure
             def _on_hotkey() -> None:
                 self._toggle_recording()
 
@@ -136,6 +142,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
             logger.error(f"热键语音检测器启动失败: {e}")
             self._running = False
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorStop_5554a4 = Structure
     def stop(self) -> None:
         self._running = False
         # 先复位录音状态，避免收尾处理陈旧音频
@@ -156,6 +163,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
     # ── 热键切换录音 ────────────────────────────────────────
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorToggleRecording_f3330c = Structure
     def _toggle_recording(self) -> None:
         if not self._running:
             return
@@ -166,6 +174,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
         else:
             self._begin_recording()
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorBeginRecording_be0980 = Structure
     def _begin_recording(self) -> None:
         self._record_generation += 1
         self._frames = []
@@ -187,6 +196,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
     # ── 录音线程（唯一 finalize 线程）───────────────────────
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorRecordLoop_652bcc = Structure
     def _record_loop(self) -> None:
         import pyaudio
 
@@ -221,6 +231,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
             # 只有录音线程自己收尾：处理音频并发布事件（幂等，由锁保证）
             self._finalize_recording()
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorFinalizeRecording_5413fd = Structure
     def _finalize_recording(self) -> None:
         """收尾：复位状态并处理音频。仅在录音线程中调用。"""
         with self._finish_lock:
@@ -232,6 +243,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
     # ── 结束词自动停止 ──────────────────────────────────────
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorEndWordCheckLoop_b1fe38 = Structure
     def _end_word_check_loop(self) -> None:
         """录音期间周期性转写最近音频，检测到结束词即请求停止录音"""
         if not self._end_stop or not self._end_word:
@@ -266,6 +278,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
     # ── 转写与事件发布 ──────────────────────────────────────
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorTranscribeRaw_cc003e = Structure
     def _transcribe_raw(self, audio_bytes: bytes) -> str:
         """转写原始 PCM 音频（云端 API 或本地 Whisper），返回文本（失败返回空串）"""
         from config.settings import settings
@@ -289,6 +302,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
             logger.debug(f"Whisper 识别失败: {e}")
             return ""
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorProcessFrames_e8c7c6 = Structure
     def _process_frames(self) -> None:
         # @link:block HotkeyVoice_Emit = Emit
         with self._frames_lock:
@@ -328,6 +342,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
 
     # ── PerceptionDetector 接口 ─────────────────────────────
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorDetect_69a399 = Structure
     def detect(
         self,
         roi_image: np.ndarray,
@@ -340,6 +355,7 @@ class HotkeyVoiceDetector(PerceptionDetector):
             self._events.clear()
         return events
 
+# @link:block FnModulesPerceptionDetectorsHotkeyVoiceDetectorReset_ccdd9f = Structure
     def reset(self) -> None:
         with self._events_lock:
             self._events.clear()

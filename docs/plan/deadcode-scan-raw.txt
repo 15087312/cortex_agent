@@ -1,0 +1,622 @@
+# prod files=332 test files=423 defs=3533
+# candidates=311
+TOTALLY_UNREFERENCED     api/main.py:590 https_redirect [dec=middleware]
+TOTALLY_UNREFERENCED     api/main.py:655 api_key_middleware [dec=middleware]
+TOTALLY_UNREFERENCED     api/main.py:683 request_id_middleware [dec=middleware]
+TOTALLY_UNREFERENCED     api/main.py:696 logging_middleware [dec=middleware]
+TOTALLY_UNREFERENCED     api/main.py:783 api_request_log_middleware [dec=middleware]
+TOTALLY_UNREFERENCED     api/main.py:846 rate_limit_middleware [dec=middleware]
+TOTALLY_UNREFERENCED     api/main.py:901 app_error_handler [dec=exception_handler]
+TOTALLY_UNREFERENCED     api/main.py:910 http_exception_handler [dec=exception_handler]
+TOTALLY_UNREFERENCED     api/main.py:932 validation_exception_handler [dec=exception_handler]
+TOTALLY_UNREFERENCED     cli_tui/app.py:27 AICLIApp.on_mount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/app.py:34 AICLIApp.action_quit [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/help_screen.py:58 HelpScreen.compose [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/help_screen.py:63 HelpScreen.on_button_pressed [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/help_screen.py:66 HelpScreen.on_key [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/history_editor.py:18 HistoryEditor.compose [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/history_editor.py:27 HistoryEditor.on_button_pressed [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/history_editor.py:33 HistoryEditor.on_key [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:140 REPL.compose [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:180 REPL.on_mount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:187 REPL.on_unmount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:201 REPL.on_text_area_changed [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:486 REPL.action_history_back [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:498 REPL.action_history_forward [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:513 REPL.action_app_quit [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:516 REPL.action_retry_last [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:568 REPL.action_approve_security [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:572 REPL.action_reject_security [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:626 REPL.action_cancel_and_reset [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:659 REPL.on_key [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:1237 REPL._rollback_file_changes [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:1292 REPL._fork_session [dec=work]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:1330 REPL.action_stop_thinking [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/repl.py:1427 REPL.action_cycle_execution_mode [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/session_action_menu.py:45 SessionActionMenu.compose [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/session_action_menu.py:59 SessionActionMenu.on_button_pressed [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/session_action_menu.py:70 SessionActionMenu.on_key [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/session_picker.py:19 SessionPicker.compose [dec=]
+TOTALLY_UNREFERENCED     cli_tui/screens/session_picker.py:34 SessionPicker.on_list_view_selected [dec=]
+TOTALLY_UNREFERENCED     cli_tui/services/api_client.py:71 APIClient.get_memory [dec=]
+TOTALLY_UNREFERENCED     cli_tui/services/cordex_store.py:24 write_debug_log [dec=]
+TOTALLY_UNREFERENCED     cli_tui/services/cordex_store.py:46 read_todo [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/approval_select.py:30 ApprovalOption.render [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/approval_select.py:119 ApprovalSelect.compose [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/approval_select.py:142 ApprovalSelect.on_mount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/approval_select.py:178 ApprovalSelect.watch_focus_index [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/approval_select.py:229 ApprovalSelect._on_custom_input [dec=on]
+TOTALLY_UNREFERENCED     cli_tui/widgets/approval_select.py:236 ApprovalSelect.on_key [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/command_suggestions.py:84 CommandSuggestions.on_mount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/command_suggestions.py:179 CommandSuggestions.action_dismiss [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/debug_panel.py:18 DebugPanel.render [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/header.py:27 Header.render [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/message_list.py:27 MessageList.on_mount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/prompt_input.py:31 PromptInput.on_mount [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/prompt_input.py:52 PromptInput.set_approval_mode [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/status_line.py:25 StatusLine.render [dec=]
+TOTALLY_UNREFERENCED     cli_tui/widgets/tool_panel.py:24 ToolPanel.render [dec=]
+TEST_ONLY(ref=1)         config/providers/bedrock.py:88 BedrockProvider.sign [dec=]
+TEST_ONLY(ref=1)         config/providers/gemini.py:127 GeminiProvider.stream_url [dec=]
+TOTALLY_UNREFERENCED     config/providers/registry.py:52 _spec_format [dec=]
+TOTALLY_UNREFERENCED     config/providers/registry.py:61 ProviderRegistry.resolve_spec [dec=]
+TEST_ONLY(ref=4)         config/providers/registry.py:76 ProviderRegistry.get_provider_class_by_name [dec=]
+TEST_ONLY(ref=5)         config/settings.py:401 Settings.validate_workspace_dir [dec=field_validator,classmethod]
+TEST_ONLY(ref=6)         config/settings.py:449 Settings.set_persona [dec=]
+TEST_ONLY(ref=3)         config/settings.py:546 Settings.set_system_override [dec=]
+TEST_ONLY(ref=1)         config/settings.py:697 Settings.deactivate_same_tier [dec=]
+TEST_ONLY(ref=2)         config/settings.py:744 Settings.get_persona_preset [dec=]
+TOTALLY_UNREFERENCED     config/settings.py:912 Settings.validate_server_port [dec=field_validator,classmethod]
+TOTALLY_UNREFERENCED     config/settings.py:919 Settings.validate_compress_ratio [dec=field_validator,classmethod]
+TOTALLY_UNREFERENCED     config/settings.py:926 Settings.validate_context_limit_mode [dec=field_validator,classmethod]
+TOTALLY_UNREFERENCED     config/settings.py:934 Settings.validate_context_limit_non_negative [dec=field_validator,classmethod]
+TOTALLY_UNREFERENCED     config/settings.py:941 Settings.validate_execution_mode [dec=field_validator,classmethod]
+TOTALLY_UNREFERENCED     config/settings.py:1179 Settings.model_post_init [dec=]
+TEST_ONLY(ref=1)         config/settings.py:1515 Settings.sqlite_url [dec=property]
+TEST_ONLY(ref=1)         cortex/version.py:53 get_version_info [dec=]
+TEST_ONLY(ref=3)         cortex/version.py:65 update_version [dec=]
+TEST_ONLY(ref=3)         infra/data_process/core/cdp_scanner.py:216 CDPScanner.scan_active_chromium [dec=]
+TEST_ONLY(ref=3)         infra/data_process/core/image_analyzer.py:638 ImageAnalyzer.ensure_model_type [dec=]
+TEST_ONLY(ref=2)         infra/data_process/core/image_analyzer.py:801 ImageAnalyzer._estimate_grid [dec=]
+TEST_ONLY(ref=1)         infra/data_process/core/image_analyzer.py:951 UIClickHelper.detect_from_image [dec=]
+TEST_ONLY(ref=5)         infra/data_process/core/image_analyzer.py:958 UIClickHelper.set_elements [dec=]
+TEST_ONLY(ref=2)         infra/data_process/core/speaker_classifier.py:222 SpeakerClassifier.compare_embeddings [dec=]
+TEST_ONLY(ref=2)         infra/data_process/core/speech_recognizer.py:155 SpeechRecognizer.recognize_base64 [dec=]
+TEST_ONLY(ref=2)         infra/data_process/core/speech_recognizer.py:165 SpeechRecognizer.recognize_stream [dec=]
+TEST_ONLY(ref=3)         infra/error_bus.py:116 GlobalErrorBus._format_error [dec=]
+TEST_ONLY(ref=6)         infra/mcp/factory.py:93 shutdown_mcp [dec=]
+TEST_ONLY(ref=2)         infra/mcp/server_manager.py:287 MCPServerManager.replace_server [dec=]
+TEST_ONLY(ref=11)        infra/model/base_model.py:214 BaseModelClient.health_check [dec=abstractmethod]
+TEST_ONLY(ref=2)         infra/model/base_model.py:317 BaseModelClient._build_headers [dec=]
+TEST_ONLY(ref=5)         infra/model/base_model.py:330 BaseModelClient._messages_to_anthropic [dec=]
+TEST_ONLY(ref=4)         infra/model/base_model.py:369 BaseModelClient._parse_anthropic_response [dec=staticmethod]
+TEST_ONLY(ref=3)         infra/model/base_model.py:420 BaseModelClient._update_usage_stats [dec=]
+TEST_ONLY(ref=1)         infra/model/base_model.py:465 BaseModelClient._log_response [dec=]
+TEST_ONLY(ref=3)         infra/model/base_model.py:471 BaseModelClient.get_usage_stats [dec=]
+TEST_ONLY(ref=1)         infra/model/base_model.py:483 BaseModelClient.reset_usage_stats [dec=]
+TEST_ONLY(ref=4)         infra/model/large_model_client.py:918 LargeModelClient.generate_stream [dec=]
+TEST_ONLY(ref=11)        infra/model/large_model_client.py:975 LargeModelClient.health_check [dec=]
+TEST_ONLY(ref=11)        infra/model/medium_model_client.py:229 MediumModelClient.health_check [dec=]
+TEST_ONLY(ref=11)        infra/model/small_model_client.py:257 SmallModelClient.health_check [dec=]
+TOTALLY_UNREFERENCED     infra/security_gate.py:93 register_event_callback_installer [dec=]
+TEST_ONLY(ref=3)         infra/security_gate.py:112 register_gate [dec=]
+TEST_ONLY(ref=2)         infra/security_gate.py:116 register_permission_controller [dec=]
+TEST_ONLY(ref=2)         infra/security_gate.py:120 register_api [dec=]
+TEST_ONLY(ref=2)         infra/security_gate.py:124 register_event_emitter [dec=]
+TEST_ONLY(ref=7)         infra/security_gate.py:131 register_identities [dec=]
+TEST_ONLY(ref=6)         infra/security_gate.py:135 register_provider [dec=]
+TEST_ONLY(ref=5)         infra/security_gate.py:140 register_model_factory [dec=]
+TEST_ONLY(ref=3)         infra/security_gate.py:155 get_tool_security_gate_cls [dec=]
+TEST_ONLY(ref=10)        infra/security_gate.py:319 emit_security_event [dec=]
+TEST_ONLY(ref=5)         infra/security_gate.py:393 clear_security_event_subscribers [dec=]
+TEST_ONLY(ref=2)         infra/security_gate.py:406 get_event_subscribers [dec=]
+TEST_ONLY(ref=2)         infra/security_gate.py:544 get_model_permissions_cls [dec=]
+TEST_ONLY(ref=2)         infra/tool_manager/context_budget.py:112 ContextBudgetManager.should_simplify_tool_descriptions [dec=]
+TEST_ONLY(ref=2)         infra/tool_manager/context_budget.py:127 ContextBudgetManager.recommend_memory_search_count [dec=]
+TEST_ONLY(ref=3)         infra/tool_manager/context_budget.py:136 ContextBudgetManager.recommend_conversation_turns [dec=]
+TEST_ONLY(ref=3)         infra/tool_manager/context_budget.py:155 ContextBudgetManager.create_budget_for_role [dec=]
+TEST_ONLY(ref=2)         infra/tool_manager/context_budget.py:190 get_context_budget_manager [dec=]
+TEST_ONLY(ref=7)         infra/tool_manager/service_registry.py:42 has_capability [dec=]
+TEST_ONLY(ref=44)        infra/tool_manager/service_registry.py:50 unregister_capability [dec=]
+TEST_ONLY(ref=3)         infra/tool_manager/tool_discovery.py:180 ToolDiscoveryEngine.get_tools_by_category [dec=]
+TEST_ONLY(ref=1)         infra/tool_manager/tool_discovery.py:194 ToolDiscoveryEngine.recommend_tools_for_task [dec=]
+TEST_ONLY(ref=6)         infra/tool_manager/tool_discovery.py:219 get_tool_discovery_engine [dec=]
+TEST_ONLY(ref=2)         infra/tool_manager/tool_manager.py:207 ToolManager.call_from_json [dec=]
+TEST_ONLY(ref=1)         infra/tool_manager/tool_registry.py:69 ToolInfo.is_plugin_tool [dec=property]
+TEST_ONLY(ref=2)         infra/tool_manager/tool_registry.py:74 ToolInfo.is_security_tool [dec=property]
+TEST_ONLY(ref=2)         infra/tool_manager/tool_registry.py:79 ToolInfo.is_builtin_tool [dec=property]
+TEST_ONLY(ref=2)         infra/tool_manager/tool_registry.py:484 ToolRegistry.unregister_by_plugin [dec=classmethod]
+TEST_ONLY(ref=1)         infra/tool_manager/tool_registry.py:707 ToolRegistry.clear_dynamic [dec=classmethod]
+TEST_ONLY(ref=4)         infra/tool_manager/tools/dev_tools.py:43 _py_run [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:163 _DDGHTMLParser.handle_starttag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:184 _DDGHTMLParser.handle_endtag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:194 _DDGHTMLParser.handle_data [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:211 _DDGHTMLFallbackParser.handle_starttag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:230 _DDGHTMLFallbackParser.handle_endtag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:239 _DDGHTMLFallbackParser.handle_data [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:367 _SogouParser.handle_starttag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:386 _SogouParser.handle_endtag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:400 _SogouParser.handle_data [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:466 _BingCNParser.handle_starttag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:493 _BingCNParser.handle_endtag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:510 _BingCNParser.handle_data [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:572 _BaiduParser.handle_starttag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:594 _BaiduParser.handle_endtag [dec=]
+TOTALLY_UNREFERENCED     infra/tool_manager/tools/web_search.py:608 _BaiduParser.handle_data [dec=]
+TEST_ONLY(ref=3)         infra/tool_manager/tools/web_search.py:688 _get_sogou_session [dec=]
+TEST_ONLY(ref=3)         infra/tool_manager/tools/web_search.py:716 close_crawler [dec=]
+TOTALLY_UNREFERENCED     infra/watchdog.py:185 require_cortex_sys_path [dec=]
+TEST_ONLY(ref=4)         modules/cortex/file_history.py:149 FileHistory.get_version [dec=]
+TEST_ONLY(ref=3)         modules/cortex/file_history.py:158 FileHistory.get_latest [dec=]
+TEST_ONLY(ref=4)         modules/cortex/file_history.py:201 FileHistory.get_all_versions [dec=]
+TOTALLY_UNREFERENCED     modules/database/connection.py:67 DatabaseManager.initialize.set_sqlite_pragma [dec=listens_for]
+TEST_ONLY(ref=2)         modules/database/connection.py:143 DatabaseManager.get_session_without_commit [dec=]
+TEST_ONLY(ref=9)         modules/database/disk_cache.py:172 DiskCache.hset [dec=]
+TEST_ONLY(ref=11)        modules/database/disk_cache.py:192 DiskCache.hget [dec=]
+TEST_ONLY(ref=8)         modules/database/disk_cache.py:209 DiskCache.hgetall [dec=]
+TEST_ONLY(ref=6)         modules/database/disk_cache.py:244 DiskCache.add_to_recent [dec=]
+TEST_ONLY(ref=3)         modules/database/disk_cache.py:248 DiskCache.get_recent [dec=]
+TEST_ONLY(ref=5)         modules/database/disk_cache.py:252 DiskCache.flush_prefix [dec=]
+TEST_ONLY(ref=12)        modules/database/session_events.py:254 reset_session_event_repo [dec=]
+TEST_ONLY(ref=11)        modules/database/session_projections.py:205 reset_projection_repo [dec=]
+TEST_ONLY(ref=3)         modules/database/session_repo.py:30 get_boot_has_spoken [dec=]
+TOTALLY_UNREFERENCED     modules/database/session_repo.py:61 SessionRepository.get_messages_after_id [dec=]
+TEST_ONLY(ref=2)         modules/database/session_repo.py:180 SessionRepository.touch_session [dec=]
+TOTALLY_UNREFERENCED     modules/database/session_repo.py:579 SessionRepository.clear_context_summary [dec=]
+TEST_ONLY(ref=1)         modules/desktop_pet/actions.py:78 actions_by_category [dec=]
+TEST_ONLY(ref=7)         modules/desktop_pet/memory_bank.py:235 PetMemoryBank.schedule_extract [dec=]
+TEST_ONLY(ref=1)         modules/desktop_pet/pet_engine.py:853 PetEngine._last_assistant_same_as_raw [dec=staticmethod]
+TOTALLY_UNREFERENCED     modules/desktop_pet/pet_engine.py:885 _AudioPlayer.playing [dec=property]
+TEST_ONLY(ref=1)         modules/desktop_pet/pet_engine.py:939 _play_audio [dec=]
+TEST_ONLY(ref=1)         modules/desktop_pet/react_loop.py:428 CustomLoop._messages_chars [dec=staticmethod]
+TEST_ONLY(ref=2)         modules/desktop_pet/react_loop.py:721 register_loop [dec=]
+TOTALLY_UNREFERENCED     modules/desktop_pet/task_queue.py:130 PetTaskQueue.running_kind [dec=property]
+TEST_ONLY(ref=3)         modules/desktop_pet/voice/pipeline.py:163 RealtimeVoicePipeline.notify_tts_ready [dec=]
+TEST_ONLY(ref=1)         modules/desktop_pet/voice/pipeline.py:171 RealtimeVoicePipeline.notify_tts_finished [dec=]
+TEST_ONLY(ref=4)         modules/desktop_pet/voice/turn_manager.py:102 TurnManager.on_thinking_end [dec=]
+TOTALLY_UNREFERENCED     modules/knowledge/store.py:150 KnowledgeStore.reset_instance [dec=classmethod]
+TEST_ONLY(ref=2)         modules/knowledge/store.py:355 KnowledgeStore.get_chunk [dec=]
+TEST_ONLY(ref=3)         modules/management/core/collector.py:86 ModuleRegistry.update_status [dec=]
+TEST_ONLY(ref=4)         modules/management/interface.py:15 get_error_reporter [dec=]
+TEST_ONLY(ref=2)         modules/memory/causal_graph.py:226 CausalGraph._update_metrics [dec=]
+TEST_ONLY(ref=2)         modules/memory/causal_graph.py:788 CausalGraph.get_related_events [dec=]
+TEST_ONLY(ref=1)         modules/memory/depth_recall.py:63 _get_min_confidence [dec=]
+TEST_ONLY(ref=1)         modules/memory/event_reducer.py:206 EventReducer.set_model [dec=]
+TEST_ONLY(ref=3)         modules/memory/event_reducer.py:669 EventReducer._fallback_summary [dec=]
+TEST_ONLY(ref=2)         modules/memory/event_store.py:352 EventStore.increment_mention [dec=]
+TEST_ONLY(ref=8)         modules/memory/event_store.py:392 EventStore.search_by_time [dec=]
+TEST_ONLY(ref=3)         modules/memory/event_store.py:596 EventStore.search_by_importance [dec=]
+TEST_ONLY(ref=5)         modules/memory/result_fusion.py:92 ResultFusion.recall_and_fuse [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:46 OutputSystem.enable_content_check [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:50 OutputSystem.enable_format_check [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:54 OutputSystem.set_interrupt [dec=]
+TEST_ONLY(ref=2)         modules/output_system/core.py:151 OutputSystem.output_code [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:164 OutputSystem.output_system_msg [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:169 OutputSystem.move_mouse [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:172 OutputSystem.click_mouse [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:193 OutputSystem.pause_input [dec=]
+TEST_ONLY(ref=1)         modules/output_system/core.py:196 OutputSystem.resume_input [dec=]
+TEST_ONLY(ref=4)         modules/output_system/distributor.py:42 OutputDistributor.register_callback [dec=]
+TEST_ONLY(ref=1)         modules/output_system/distributor.py:87 OutputDistributor.distribute_stream [dec=]
+TEST_ONLY(ref=1)         modules/output_system/input_controller.py:80 InputController.middle_click [dec=]
+TEST_ONLY(ref=1)         modules/output_system/tts.py:35 get_tts_output_dir [dec=]
+TEST_ONLY(ref=5)         modules/output_system/ui_interactor.py:96 UIInteractor.find_element_by_image [dec=]
+TEST_ONLY(ref=3)         modules/output_system/ui_interactor.py:117 UIInteractor.find_all_elements_by_image [dec=]
+TEST_ONLY(ref=4)         modules/output_system/ui_interactor.py:179 UIInteractor.click_element [dec=]
+TEST_ONLY(ref=2)         modules/output_system/ui_interactor.py:260 UIInteractor.type_at_element [dec=]
+TEST_ONLY(ref=2)         modules/output_system/ui_interactor.py:283 UIInteractor.hover_element [dec=]
+TEST_ONLY(ref=2)         modules/output_system/ui_interactor.py:292 UIInteractor.scroll_at_element [dec=]
+TEST_ONLY(ref=13)        modules/perception/change_event.py:24 ChangeEvent.to_prompt [dec=]
+TEST_ONLY(ref=2)         modules/perception/detectors/ocr_detector.py:190 get_ocr_detector [dec=]
+TEST_ONLY(ref=4)         modules/perception/difference/detector.py:110 DifferenceDetector.get_active_differences [dec=]
+TEST_ONLY(ref=9)         modules/perception/difference/detector.py:197 DifferenceDetector.on_high_intensity [dec=]
+TEST_ONLY(ref=2)         modules/perception/difference/repository.py:94 DifferenceRepository.dissolve_by_id [dec=]
+TEST_ONLY(ref=2)         modules/perception/difference/sources/screen_monitor_source.py:302 ScreenMonitorSource._call_capture_and_analyze [dec=]
+TEST_ONLY(ref=2)         modules/perception/difference/sources/screen_monitor_source.py:361 ScreenMonitorSource._parse_text_lines [dec=staticmethod]
+TEST_ONLY(ref=2)         modules/perception/events/types.py:47 PerceptionEvent.short_repr [dec=]
+TEST_ONLY(ref=9)         modules/perception/screen/context.py:70 ScreenContext.get_summary [dec=]
+TEST_ONLY(ref=9)         modules/perception/state/world_state.py:35 WorldState.get_summary [dec=]
+TEST_ONLY(ref=1)         modules/perception/state/world_state.py:153 get_world_state [dec=]
+TEST_ONLY(ref=7)         modules/security_system/switch_manager.py:21 SecuritySwitchManager.get_switch_state [dec=]
+TEST_ONLY(ref=1)         modules/security_system/tool_permission_controller.py:154 _NullModelFactory.list_all [dec=staticmethod]
+TEST_ONLY(ref=6)         modules/security_system/validators/content_validator.py:31 ContentValidator.add_keyword [dec=]
+TEST_ONLY(ref=2)         modules/security_system/validators/content_validator.py:35 ContentValidator.remove_keyword [dec=]
+TEST_ONLY(ref=8)         modules/security_system/validators/content_validator.py:39 ContentValidator.get_keywords [dec=]
+TEST_ONLY(ref=5)         modules/shared/plugin_api.py:197 Ctx.provide_tool [dec=]
+TEST_ONLY(ref=2)         modules/shared/plugin_api.py:227 Ctx.provide_port [dec=]
+TEST_ONLY(ref=4)         modules/thinking/api_stream.py:1575 _post_task_extraction_helper [dec=]
+TEST_ONLY(ref=9)         modules/thinking/chat_light/continuous_thinker.py:308 ContinuousThinker._extract_memory [dec=]
+TEST_ONLY(ref=12)        modules/thinking/chat_light/continuous_thinker.py:345 ContinuousThinker._is_new_topic [dec=staticmethod]
+TEST_ONLY(ref=3)         modules/thinking/cognition/blackboard.py:181 CognitiveBlackboard.clear_turn_state [dec=]
+TEST_ONLY(ref=2)         modules/thinking/cognition/blackboard.py:206 CognitiveBlackboard.set_plan [dec=]
+TEST_ONLY(ref=3)         modules/thinking/cognition/blackboard.py:326 CognitiveBlackboard.clear_delegations [dec=]
+TEST_ONLY(ref=2)         modules/thinking/cognition/blackboard.py:487 CognitiveBlackboard.set_runtime_state [dec=]
+TEST_ONLY(ref=2)         modules/thinking/cognition/blackboard.py:502 CognitiveBlackboard.set_security_block [dec=]
+TEST_ONLY(ref=1)         modules/thinking/cognition/blackboard.py:522 CognitiveBlackboard.clear_security_block [dec=]
+TEST_ONLY(ref=4)         modules/thinking/cognition/blackboard.py:529 CognitiveBlackboard.on_change [dec=]
+TEST_ONLY(ref=3)         modules/thinking/cognition/blackboard.py:678 CognitiveBlackboard.new_entries [dec=]
+TEST_ONLY(ref=3)         modules/thinking/cognition/blackboard.py:688 CognitiveBlackboard.get_latest_response [dec=]
+TEST_ONLY(ref=3)         modules/thinking/cognition/blackboard.py:700 CognitiveBlackboard.get_latest_thought [dec=]
+TEST_ONLY(ref=5)         modules/thinking/cognition/blackboard.py:757 CognitiveBlackboard.snapshot_for [dec=]
+TEST_ONLY(ref=5)         modules/thinking/communication/message_bus.py:271 ModelMessageBus.send_response [dec=]
+TEST_ONLY(ref=3)         modules/thinking/communication/message_bus.py:315 ModelMessageBus.receive_one [dec=]
+TEST_ONLY(ref=2)         modules/thinking/conscience.py:82 Conscience.clear_session [dec=]
+TEST_ONLY(ref=2)         modules/thinking/conscience.py:87 Conscience.clear_all_dialogs [dec=]
+TOTALLY_UNREFERENCED     modules/thinking/context/controller.py:104 ContextController.tokenize [dec=]
+TEST_ONLY(ref=4)         modules/thinking/context/controller.py:150 ContextController.build_time_context [dec=]
+TOTALLY_UNREFERENCED     modules/thinking/context/dialog_memory.py:266 get_dialog [dec=]
+TEST_ONLY(ref=6)         modules/thinking/context/manager.py:33 ContextManager.build_delegation_status [dec=staticmethod]
+TEST_ONLY(ref=4)         modules/thinking/context/pool.py:63 TurnContext.is_complete [dec=property]
+TEST_ONLY(ref=7)         modules/thinking/context/sources/event_memory_source.py:14 collect_event_memory [dec=]
+TEST_ONLY(ref=5)         modules/thinking/core/delegation_port.py:37 resolve_workdir [dec=]
+TOTALLY_UNREFERENCED     modules/thinking/core/model_runner.py:979 ModelRunner._are_all_delegations_done [dec=]
+TEST_ONLY(ref=6)         modules/thinking/core/model_runner.py:3172 ModelRunner._build_tool_guard_prompt [dec=]
+TEST_ONLY(ref=7)         modules/thinking/core/model_runner.py:3237 ModelRunner._has_required_tool_args [dec=]
+TEST_ONLY(ref=1)         modules/thinking/core/model_runner.py:4447 ModelRunner._build_tool_prompt_section [dec=]
+TEST_ONLY(ref=3)         modules/thinking/core/model_runner.py:4849 ModelRunnerManager.inject_to_runner [dec=]
+TOTALLY_UNREFERENCED     modules/thinking/core/workflow_checkpoint.py:179 WorkflowCheckpointManager.get_checkpoint [dec=]
+TEST_ONLY(ref=2)         modules/thinking/core/workflow_orchestration.py:92 DelegationWorkflowOrchestrator.list_active_suspensions [dec=]
+TOTALLY_UNREFERENCED     modules/thinking/core/workflow_orchestration.py:777 get_active_pipeline [dec=]
+TEST_ONLY(ref=1)         modules/thinking/core/workflow_streaming.py:60 WorkflowStreamEvent.to_sse [dec=]
+TEST_ONLY(ref=1)         modules/thinking/core/workflow_thinker.py:289 WorkflowThinker.set_think_fn [dec=]
+TEST_ONLY(ref=6)         modules/thinking/core/workflow_thinker.py:299 WorkflowThinker.get_external_prompts [dec=]
+TEST_ONLY(ref=1)         modules/thinking/core/workflow_thinker.py:416 WorkflowThinker._parse_wait_seconds [dec=]
+TEST_ONLY(ref=10)        modules/thinking/core/workflow_thinker.py:1031 WorkflowThinker._run_final_synthesis [dec=]
+TEST_ONLY(ref=3)         modules/thinking/core/workflow_thinker.py:1368 WorkflowThinker._request_resume [dec=]
+TEST_ONLY(ref=3)         modules/thinking/core/workflow_thinker.py:1383 WorkflowThinker.deep_think [dec=]
+TEST_ONLY(ref=17)        modules/thinking/core/workflow_thinker.py:1397 WorkflowThinker.produce_intermediate_response [dec=]
+TEST_ONLY(ref=5)         modules/thinking/core/workflow_thinker.py:1440 WorkflowThinker.write_final_response [dec=]
+TEST_ONLY(ref=1)         modules/thinking/identity.py:174 list_persistent_experts [dec=]
+TEST_ONLY(ref=2)         modules/thinking/identity.py:198 ModelPermissions.can_delegate_to [dec=]
+TEST_ONLY(ref=1)         modules/thinking/identity.py:387 ModelIdentity._tier_label [dec=]
+TEST_ONLY(ref=10)        modules/thinking/model_factory.py:40 ModelInstance.can_use_tool [dec=]
+TEST_ONLY(ref=1)         modules/thinking/model_factory.py:226 ModelInstanceFactory.create_lite [dec=]
+TEST_ONLY(ref=1)         modules/thinking/model_factory.py:287 ModelInstanceFactory.list_all [dec=]
+TEST_ONLY(ref=1)         modules/thinking/model_factory.py:290 ModelInstanceFactory.get_large [dec=]
+TEST_ONLY(ref=1)         modules/thinking/model_factory.py:295 ModelInstanceFactory.get_supervisors [dec=]
+TEST_ONLY(ref=1)         modules/thinking/model_factory.py:298 ModelInstanceFactory.get_experts [dec=]
+TEST_ONLY(ref=4)         modules/thinking/multi_model_orchestrator.py:222 MultiModelOrchestrator.process_async [dec=]
+TEST_ONLY(ref=11)        modules/thinking/multi_model_orchestrator.py:449 MultiModelOrchestrator._match_skill [dec=]
+TEST_ONLY(ref=13)        modules/thinking/multi_model_orchestrator.py:885 MultiModelOrchestrator._is_user_visible_response [dec=staticmethod]
+TEST_ONLY(ref=4)         modules/thinking/pending_requests.py:79 PendingRequestRegistry.has [dec=]
+TEST_ONLY(ref=17)        modules/thinking/pending_requests.py:108 reset_registry [dec=]
+TEST_ONLY(ref=4)         modules/thinking/probes/probe_permission.py:62 ProbePermissionManager.get_tier_level [dec=]
+TEST_ONLY(ref=4)         modules/thinking/probes/probe_permission.py:145 ProbePermissionManager.validate_probe_start_with_permissions [dec=]
+TEST_ONLY(ref=3)         modules/thinking/probes/probe_permission.py:199 ProbePermissionManager.validate_probe_stop_with_permissions [dec=]
+TEST_ONLY(ref=4)         modules/thinking/probes/probe_permission.py:224 ProbePermissionManager.can_modify_memory_with_permissions [dec=]
+TEST_ONLY(ref=1)         modules/thinking/runtime_expert.py:802 register_runtime_expert [dec=]
+TEST_ONLY(ref=5)         modules/thinking/skills/manager.py:158 SkillManager.search_skills [dec=]
+TEST_ONLY(ref=1)         modules/thinking/skills/skill.py:45 Skill.to_suggestion_block [dec=]
+TEST_ONLY(ref=3)         modules/thinking/value_formatter.py:37 ValueFormatter.get_active_rules [dec=]
+TEST_ONLY(ref=3)         utils/async_utils.py:10 async_wrap [dec=]
+TEST_ONLY(ref=2)         utils/async_utils.py:24 gather_with_concurrency [dec=]
+TEST_ONLY(ref=4)         utils/async_utils.py:35 run_with_timeout [dec=]
+TEST_ONLY(ref=4)         utils/async_utils.py:55 AsyncTaskGroup.run_all [dec=]
+TEST_ONLY(ref=3)         utils/exceptions.py:60 safe_call [dec=]
+TEST_ONLY(ref=2)         utils/exceptions.py:74 safe_acall [dec=]
+TEST_ONLY(ref=7)         utils/json_utils.py:19 serialize [dec=]
+TEST_ONLY(ref=5)         utils/json_utils.py:24 deserialize [dec=]
+TEST_ONLY(ref=3)         utils/json_utils.py:29 format_json [dec=]
+TEST_ONLY(ref=2)         utils/logger.py:157 get_default_logger [dec=]
+TEST_ONLY(ref=6)         utils/ocr_utils.py:23 get_ocr_engine [dec=]
+TEST_ONLY(ref=6)         utils/port_discovery.py:57 read_backend_port [dec=]
+TEST_ONLY(ref=2)         utils/port_discovery.py:66 probe_health [dec=]
+TEST_ONLY(ref=5)         utils/screen_capture_daemon_client.py:136 get_frame_base64 [dec=]
+TEST_ONLY(ref=322)       utils/startup_timer.py:17 mark [dec=]
+TOTALLY_UNREFERENCED     utils/startup_timer.py:27 elapsed_since_t0 [dec=]
+TEST_ONLY(ref=17)        utils/suspension.py:72 Suspension.is_suspended [dec=staticmethod]
+TEST_ONLY(ref=1)         utils/time_utils.py:13 timestamp_to_datetime [dec=]
+TEST_ONLY(ref=2)         utils/time_utils.py:18 datetime_to_timestamp [dec=]
+TEST_ONLY(ref=1)         utils/time_utils.py:23 format_datetime [dec=]
+TEST_ONLY(ref=1)         utils/time_utils.py:28 parse_datetime [dec=]
+TEST_ONLY(ref=3)         utils/time_utils.py:49 get_start_of_day [dec=]
+TEST_ONLY(ref=3)         utils/time_utils.py:57 get_end_of_day [dec=]
+
+# UNUSED-MODULE-CONSTANT CANDIDATES
+infra/security_gate.py:42 CONST PORT_EVENT_SINK
+modules/memory/depth_recall.py:28 CONST _TRIGGER_PATTERNS
+modules/perception/difference/sources/mcp_screen_source.py:39 CONST _CHANGE_THRESHOLD
+modules/perception/difference/sources/mcp_screen_source.py:41 CONST _IDLE_RESET_INTERVAL
+modules/thinking/communication/message_bus.py:29 CONST CLEANUP_INTERVAL
+modules/thinking/core/control_tools.py:529 CONST SET_MEMORY_FOCUS_TOOL
+modules/thinking/projections.py:21 CONST PROJECTION_KEYS
+modules/thinking/session_graph.py:18 CONST _MAX_EDGES
+modules/thinking/session_graph.py:19 CONST _MAX_NODES
+
+# UNUSED-IMPORT CANDIDATES
+bootstrap.py:11 import __future__.annotations as annotations
+bootstrap.py:440 import modules.thinking.probes.probe_tools as modules
+bootstrap.py:450 import modules.shared.plugin_authoring_tools as modules
+cli_tui/widgets/approval_select.py:5 import __future__.annotations as annotations
+config/__init__.py:12 import config.settings.settings as settings
+config/__init__.py:12 import config.settings.Settings as Settings
+config/providers/__init__.py:10 import config.providers.base.ProviderBase as ProviderBase
+config/providers/__init__.py:10 import config.providers.base.ProviderSpec as ProviderSpec
+config/providers/__init__.py:11 import config.providers.registry.ProviderRegistry as ProviderRegistry
+config/providers/__init__.py:11 import config.providers.registry.get_provider as get_provider
+config/providers/__init__.py:12 import config.providers.catalog.get_spec as get_spec
+config/providers/__init__.py:12 import config.providers.catalog.list_providers as list_providers
+config/providers/__init__.py:13 import config.providers.openai.OpenAIProvider as OpenAIProvider
+config/providers/__init__.py:14 import config.providers.anthropic.AnthropicProvider as AnthropicProvider
+config/providers/__init__.py:15 import config.providers.dashscope.DashScopeProvider as DashScopeProvider
+config/providers/__init__.py:16 import config.providers.gemini.GeminiProvider as GeminiProvider
+config/providers/__init__.py:17 import config.providers.azure.AzureProvider as AzureProvider
+config/providers/__init__.py:18 import config.providers.bedrock.BedrockProvider as BedrockProvider
+config/providers/__init__.py:19 import config.providers.cohere.CohereProvider as CohereProvider
+config/providers/__init__.py:20 import config.providers.ollama.OllamaProvider as OllamaProvider
+cortex/__init__.py:5 import cortex.version.__version_name__ as __version_name__
+cortex/__init__.py:5 import cortex.version.get_version_string as get_version_string
+cortex/process_registry.py:15 import infra.process_registry.register as register
+cortex/process_registry.py:15 import infra.process_registry.unregister as unregister
+cortex/process_registry.py:15 import infra.process_registry.snapshot as snapshot
+cortex/process_registry.py:15 import infra.process_registry.shutdown_all_children as shutdown_all_children
+cortex/watchdog.py:15 import infra.watchdog.bind_backend as bind_backend
+cortex/watchdog.py:15 import infra.watchdog.clear_backend_pid_file as clear_backend_pid_file
+cortex/watchdog.py:15 import infra.watchdog.enable as enable
+cortex/watchdog.py:15 import infra.watchdog.write_backend_pid_file as write_backend_pid_file
+infra/context_types.py:22 import __future__.annotations as annotations
+infra/data_process/__init__.py:7 import infra.data_process.core.image_analyzer.ImageAnalyzer as ImageAnalyzer
+infra/data_process/__init__.py:8 import infra.data_process.core.speech_recognizer.SpeechRecognizer as SpeechRecognizer
+infra/data_process/__init__.py:9 import infra.data_process.core.speaker_classifier.SpeakerClassifier as SpeakerClassifier
+infra/data_process/core/__init__.py:5 import speech_recognizer.SpeechRecognizer as SpeechRecognizer
+infra/data_process/core/__init__.py:6 import image_analyzer.ImageAnalyzer as ImageAnalyzer
+infra/data_process/core/__init__.py:7 import speaker_classifier.SpeakerClassifier as SpeakerClassifier
+infra/data_process/core/image_analyzer.py:151 import llava as llava
+infra/data_process/core/image_analyzer.py:158 import transformers.AutoModelForCausalLM as AutoModelForCausalLM
+infra/data_process/core/image_analyzer.py:185 import llava as llava
+infra/data_process/core/speaker_classifier.py:8 import io as io
+infra/data_process/core/video_analyzer.py:19 import math as math
+infra/hardware_input/__init__.py:7 import infra.hardware_input.controller.HardwareInputController as HardwareInputController
+infra/hardware_input/__init__.py:7 import infra.hardware_input.controller.PyAutoGUIController as PyAutoGUIController
+infra/hardware_input/__init__.py:7 import infra.hardware_input.controller.SerialController as SerialController
+infra/mcp/__init__.py:4 import types.MCPServerConfig as MCPServerConfig
+infra/mcp/__init__.py:4 import types.ToolCallRequest as ToolCallRequest
+infra/mcp/__init__.py:4 import types.ToolCallResult as ToolCallResult
+infra/mcp/__init__.py:4 import types.ToolSpec as ToolSpec
+infra/mcp/__init__.py:5 import ports.ToolEventSinkPort as ToolEventSinkPort
+infra/mcp/__init__.py:5 import ports.ToolExecutorPort as ToolExecutorPort
+infra/mcp/__init__.py:5 import ports.ToolPermissionPort as ToolPermissionPort
+infra/mcp/__init__.py:5 import ports.ToolProviderPort as ToolProviderPort
+infra/mcp/__init__.py:6 import factory.get_mcp_tool_service as get_mcp_tool_service
+infra/mcp/__init__.py:6 import factory.reset_mcp_tool_service as reset_mcp_tool_service
+infra/mcp/combined_provider.py:4 import __future__.annotations as annotations
+infra/mcp/factory.py:2 import __future__.annotations as annotations
+infra/mcp/in_memory.py:2 import __future__.annotations as annotations
+infra/mcp/ports.py:3 import __future__.annotations as annotations
+infra/mcp/server_manager.py:6 import __future__.annotations as annotations
+infra/mcp/server_registry.py:7 import __future__.annotations as annotations
+infra/mcp/servers/screen_diff_server.py:18 import subprocess as subprocess
+infra/mcp/servers/screen_diff_server.py:20 import tempfile as tempfile
+infra/mcp/tool_service.py:2 import __future__.annotations as annotations
+infra/mcp/transport.py:10 import __future__.annotations as annotations
+infra/mcp/types.py:2 import __future__.annotations as annotations
+infra/model/__init__.py:5 import base_model.BaseModelClient as BaseModelClient
+infra/model/__init__.py:6 import large_model_client.LargeModelClient as LargeModelClient
+infra/model/__init__.py:7 import small_model_client.SmallModelClient as SmallModelClient
+infra/model/__init__.py:8 import medium_model_client.MediumModelClient as MediumModelClient
+infra/model/interface.py:7 import infra.model.base_model.BaseModelClient as BaseModelClient
+infra/model/interface.py:7 import infra.model.base_model.ChatMessage as ChatMessage
+infra/model/interface.py:7 import infra.model.base_model.ChatResponse as ChatResponse
+infra/ports.py:22 import __future__.annotations as annotations
+infra/security_gate.py:29 import __future__.annotations as annotations
+infra/security_gate.py:504 import modules.thinking.identity as modules
+infra/text_cleanup.py:19 import __future__.annotations as annotations
+infra/tool_manager/__init__.py:9 import tool_registry.ToolRegistry as ToolRegistry
+infra/tool_manager/__init__.py:9 import tool_registry.ToolInfo as ToolInfo
+infra/tool_manager/__init__.py:9 import tool_registry.register_tool as register_tool
+infra/tool_manager/__init__.py:10 import tool_manager.extract_json as extract_json
+infra/tool_manager/service_registry.py:14 import __future__.annotations as annotations
+infra/tool_manager/tool_registry.py:16 import typing.Tuple as Tuple
+infra/tool_manager/tools/browser_control.py:13 import typing.List as List
+infra/tool_manager/tools/browser_control.py:13 import typing.Optional as Optional
+infra/tool_manager/tools/cortexflow_tools.py:17 import __future__.annotations as annotations
+infra/tool_manager/tools/external_api.py:6 import socket as socket
+infra/tool_manager/tools/external_api.py:7 import ipaddress as ipaddress
+infra/workspace.py:9 import __future__.annotations as annotations
+modules/database/__init__.py:9 import connection.DatabaseManager as DatabaseManager
+modules/database/__init__.py:9 import connection.db_manager as db_manager
+modules/database/__init__.py:9 import connection.Base as Base
+modules/database/__init__.py:9 import connection.DatabaseConfig as DatabaseConfig
+modules/database/__init__.py:10 import disk_cache.DiskCache as DiskCache
+modules/database/__init__.py:10 import disk_cache.disk_cache as disk_cache
+modules/database/session_events.py:10 import __future__.annotations as annotations
+modules/database/session_projections.py:12 import __future__.annotations as annotations
+modules/desktop_pet/react_loop.py:26 import modules.desktop_pet.pet_engine.PetEngine as PetEngine
+modules/desktop_pet/voice/__init__.py:8 import modules.desktop_pet.voice.pipeline.RealtimeVoicePipeline as RealtimeVoicePipeline
+modules/desktop_pet/window_supervisor.py:17 import __future__.annotations as annotations
+modules/knowledge/__init__.py:10 import modules.knowledge.models.IngestResult as IngestResult
+modules/knowledge/__init__.py:10 import modules.knowledge.models.KnowledgeChunk as KnowledgeChunk
+modules/knowledge/__init__.py:10 import modules.knowledge.models.KnowledgeDoc as KnowledgeDoc
+modules/knowledge/__init__.py:10 import modules.knowledge.models.KnowledgeHit as KnowledgeHit
+modules/knowledge/__init__.py:13 import modules.knowledge.service.KnowledgeService as KnowledgeService
+modules/knowledge/__init__.py:13 import modules.knowledge.service.get_knowledge_service as get_knowledge_service
+modules/knowledge/__init__.py:13 import modules.knowledge.service.reset_knowledge_service as reset_knowledge_service
+modules/knowledge/__init__.py:16 import modules.knowledge.store.KnowledgeStore as KnowledgeStore
+modules/knowledge/__init__.py:16 import modules.knowledge.store.get_knowledge_store as get_knowledge_store
+modules/knowledge/chunker.py:12 import __future__.annotations as annotations
+modules/knowledge/ingestor.py:11 import __future__.annotations as annotations
+modules/knowledge/retrieval.py:9 import __future__.annotations as annotations
+modules/knowledge/service.py:6 import __future__.annotations as annotations
+modules/knowledge/store.py:10 import __future__.annotations as annotations
+modules/knowledge/store.py:24 import modules.knowledge.chunker.normalize_text as normalize_text
+modules/knowledge/warmup.py:13 import __future__.annotations as annotations
+modules/management/__init__.py:5 import core.collector.ModuleRegistry as ModuleRegistry
+modules/management/__init__.py:5 import core.collector.StatusCollector as StatusCollector
+modules/management/__init__.py:6 import core.error_bus.get_error_bus as get_error_bus
+modules/management/__init__.py:6 import core.error_bus.ErrorContext as ErrorContext
+modules/management/__init__.py:7 import core.error_reporter.ErrorReport as ErrorReport
+modules/management/__init__.py:7 import core.error_reporter.ErrorReporter as ErrorReporter
+modules/management/__init__.py:7 import core.error_reporter.report_api_error as report_api_error
+modules/management/__init__.py:7 import core.error_reporter.report_error as report_error
+modules/management/__init__.py:7 import core.error_reporter.report_exception as report_exception
+modules/management/core/__init__.py:5 import modules.management.core.error_reporter.ErrorReport as ErrorReport
+modules/management/core/__init__.py:5 import modules.management.core.error_reporter.ErrorReporter as ErrorReporter
+modules/management/core/__init__.py:5 import modules.management.core.error_reporter.report_api_error as report_api_error
+modules/management/core/__init__.py:5 import modules.management.core.error_reporter.report_error as report_error
+modules/management/core/__init__.py:5 import modules.management.core.error_reporter.report_exception as report_exception
+modules/management/core/error_bus.py:7 import infra.error_bus.get_error_bus as get_error_bus
+modules/management/core/error_bus.py:7 import infra.error_bus.ErrorContext as ErrorContext
+modules/management/core/error_bus.py:7 import infra.error_bus.ErrorReport as ErrorReport
+modules/management/core/error_bus.py:7 import infra.error_bus.GlobalErrorBus as GlobalErrorBus
+modules/management/core/error_bus.py:7 import infra.error_bus._setup_global_logger as _setup_global_logger
+modules/management/core/error_reporter.py:7 import __future__.annotations as annotations
+modules/management/core/error_reporter.py:9 import utils.error_reporter.ErrorReporter as ErrorReporter
+modules/management/core/error_reporter.py:9 import utils.error_reporter.ErrorReport as ErrorReport
+modules/management/core/error_reporter.py:9 import utils.error_reporter._reporter as _reporter
+modules/management/core/error_reporter.py:9 import utils.error_reporter.report_api_error as report_api_error
+modules/management/core/error_reporter.py:9 import utils.error_reporter.report_error as report_error
+modules/management/core/error_reporter.py:9 import utils.error_reporter.report_exception as report_exception
+modules/management/core/interfaces.py:2 import __future__.annotations as annotations
+modules/memory/__init__.py:13 import modules.memory.event_store.EventStore as EventStore
+modules/memory/__init__.py:13 import modules.memory.event_store.MemoryEvent as MemoryEvent
+modules/memory/__init__.py:14 import modules.memory.event_validation.RejectedEvent as RejectedEvent
+modules/memory/__init__.py:14 import modules.memory.event_validation.SanitizedEvent as SanitizedEvent
+modules/memory/__init__.py:14 import modules.memory.event_validation.sanitize_batch as sanitize_batch
+modules/memory/__init__.py:14 import modules.memory.event_validation.sanitize_event as sanitize_event
+modules/memory/__init__.py:20 import modules.memory.event_reducer.EventReducer as EventReducer
+modules/memory/__init__.py:20 import modules.memory.event_reducer.get_reducer as get_reducer
+modules/memory/__init__.py:21 import modules.memory.event_retrieval.EventRetrieval as EventRetrieval
+modules/memory/__init__.py:21 import modules.memory.event_retrieval.get_event_retrieval as get_event_retrieval
+modules/memory/__init__.py:22 import modules.memory.embedding.EmbeddingEngine as EmbeddingEngine
+modules/memory/__init__.py:23 import modules.memory.causal_graph.CausalGraph as CausalGraph
+modules/memory/__init__.py:23 import modules.memory.causal_graph.CausalNode as CausalNode
+modules/memory/__init__.py:23 import modules.memory.causal_graph.CausalEdge as CausalEdge
+modules/memory/__init__.py:24 import modules.memory.causal_tree.CausalTree as CausalTree
+modules/memory/__init__.py:24 import modules.memory.causal_tree.CausalChain as CausalChain
+modules/memory/__init__.py:24 import modules.memory.causal_tree.CausalTreeResult as CausalTreeResult
+modules/memory/__init__.py:25 import modules.memory.depth_recall.DepthRecallScheduler as DepthRecallScheduler
+modules/memory/__init__.py:25 import modules.memory.depth_recall.DeepRecallResult as DeepRecallResult
+modules/memory/__init__.py:25 import modules.memory.depth_recall.should_trigger_deep_recall as should_trigger_deep_recall
+modules/memory/__init__.py:25 import modules.memory.depth_recall.classify_intent as classify_intent
+modules/memory/__init__.py:26 import modules.memory.result_fusion.ResultFusion as ResultFusion
+modules/memory/__init__.py:26 import modules.memory.result_fusion.format_deep_recall_result as format_deep_recall_result
+modules/memory/threshold_extract.py:11 import asyncio as asyncio
+modules/output_system/__init__.py:11 import core.OutputSystem as OutputSystem
+modules/output_system/__init__.py:12 import input_controller.InputController as InputController
+modules/output_system/__init__.py:12 import input_controller.input_controller as input_controller
+modules/output_system/__init__.py:13 import ui_interactor.UIInteractor as UIInteractor
+modules/output_system/__init__.py:13 import ui_interactor.ui_interactor as ui_interactor
+modules/output_system/__init__.py:14 import distributor.OutputDistributor as OutputDistributor
+modules/perception/__init__.py:5 import difference.heartbeat.get_heartbeat as get_heartbeat
+modules/perception/__init__.py:8 import change_event.ChangeEvent as ChangeEvent
+modules/perception/__init__.py:13 import integration.PerceptionIntegrator as PerceptionIntegrator
+modules/perception/detectors/__init__.py:3 import modules.perception.detectors.base.PerceptionDetector as PerceptionDetector
+modules/perception/detectors/hotkey_voice_detector.py:100 import pynput as pynput
+modules/perception/detectors/hotkey_voice_detector.py:102 import speech_recognition as speech_recognition
+modules/perception/detectors/hotkey_voice_detector.py:103 import whisper as whisper
+modules/perception/detectors/voice_detector.py:95 import speech_recognition as speech_recognition
+modules/perception/detectors/voice_detector.py:96 import pyaudio as pyaudio
+modules/perception/detectors/voice_detector.py:97 import whisper as whisper
+modules/perception/difference/__init__.py:2 import modules.perception.difference.detector.DifferenceDetector as DifferenceDetector
+modules/perception/difference/__init__.py:3 import modules.perception.difference.heartbeat.ExistentialHeartbeat as ExistentialHeartbeat
+modules/perception/difference/__init__.py:3 import modules.perception.difference.heartbeat.get_heartbeat as get_heartbeat
+modules/perception/difference/__init__.py:5 import modules.perception.difference.sources.mcp_screen_source.ScreenDiffSource as ScreenDiffSource
+modules/perception/difference/__init__.py:5 import modules.perception.difference.sources.mcp_screen_source.get_screen_diff_source as get_screen_diff_source
+modules/perception/difference/__init__.py:6 import modules.perception.difference.sources.screen_monitor_source.ScreenMonitorSource as ScreenMonitorSource
+modules/perception/difference/__init__.py:6 import modules.perception.difference.sources.screen_monitor_source.get_screen_monitor_source as get_screen_monitor_source
+modules/perception/events/__init__.py:3 import modules.perception.events.types.PerceptionEvent as PerceptionEvent
+modules/perception/events/__init__.py:3 import modules.perception.events.types.PerceptionEventType as PerceptionEventType
+modules/perception/events/__init__.py:4 import modules.perception.events.bus.PerceptionEventBus as PerceptionEventBus
+modules/perception/events/__init__.py:4 import modules.perception.events.bus.get_event_bus as get_event_bus
+modules/perception/events/types.py:14 import modules.shared.events.PerceptionEventType as PerceptionEventType
+modules/perception/screen/__init__.py:10 import modules.perception.screen.context.ScreenContext as ScreenContext
+modules/perception/screen/__init__.py:10 import modules.perception.screen.context.UIElement as UIElement
+modules/perception/screen/__init__.py:11 import modules.perception.screen.router.DetectorRouter as DetectorRouter
+modules/perception/screen/__init__.py:11 import modules.perception.screen.router.get_detector_router as get_detector_router
+modules/perception/screen/touchpoint_backend.py:20 import touchpoint as touchpoint
+modules/perception/state/__init__.py:3 import modules.perception.state.world_state.WorldState as WorldState
+modules/perception/state/__init__.py:3 import modules.perception.state.world_state.WorldStateManager as WorldStateManager
+modules/security_system/__init__.py:6 import interface.SecurityPort as SecurityPort
+modules/security_system/__init__.py:6 import interface.set_security_port as set_security_port
+modules/security_system/__init__.py:7 import api.SecurityAPI as SecurityAPI
+modules/security_system/__init__.py:8 import security_level.SecurityLevel as SecurityLevel
+modules/security_system/__init__.py:8 import security_level.FORBIDDEN_SYSTEM_COMMANDS as FORBIDDEN_SYSTEM_COMMANDS
+modules/security_system/__init__.py:8 import security_level.PROTECTED_CORE_MODULES as PROTECTED_CORE_MODULES
+modules/security_system/__init__.py:9 import switch_manager.SecuritySwitchManager as SecuritySwitchManager
+modules/security_system/__init__.py:11 import tool_security_gate.ToolSecurityGate as ToolSecurityGate
+modules/security_system/__init__.py:11 import tool_security_gate.get_tool_security_gate as get_tool_security_gate
+modules/security_system/interface.py:3 import __future__.annotations as annotations
+modules/security_system/tool_security_gate.py:24 import __future__.annotations as annotations
+modules/security_system/validators/__init__.py:5 import core_validator.CoreValidator as CoreValidator
+modules/security_system/validators/__init__.py:6 import content_validator.ContentValidator as ContentValidator
+modules/security_system/validators/__init__.py:7 import output_validator.OutputValidator as OutputValidator
+modules/shared/events.py:11 import __future__.annotations as annotations
+modules/shared/plugin_api.py:27 import __future__.annotations as annotations
+modules/shared/plugin_authoring.py:25 import __future__.annotations as annotations
+modules/shared/plugin_authoring.py:37 import typing.Callable as Callable
+modules/shared/plugin_authoring_api.py:12 import __future__.annotations as annotations
+modules/shared/plugin_authoring_tools.py:16 import __future__.annotations as annotations
+modules/thinking/adapters.py:2 import __future__.annotations as annotations
+modules/thinking/api_stream.py:552 import json as _json
+modules/thinking/chat_gateway.py:24 import pydantic.BaseModel as BaseModel
+modules/thinking/cognition/__init__.py:10 import modules.thinking.context.pool.TurnState as TurnState
+modules/thinking/cognition/__init__.py:10 import modules.thinking.context.pool.TurnContext as TurnContext
+modules/thinking/cognition/__init__.py:11 import blackboard.CognitiveBlackboard as CognitiveBlackboard
+modules/thinking/cognition/__init__.py:11 import blackboard.BlackboardSnapshot as BlackboardSnapshot
+modules/thinking/cognition/__init__.py:12 import context_slicer.ContextSlicer as ContextSlicer
+modules/thinking/communication/__init__.py:7 import interface.Message as Message
+modules/thinking/communication/__init__.py:7 import interface.MessageBusPort as MessageBusPort
+modules/thinking/communication/__init__.py:7 import interface.MessageType as MessageType
+modules/thinking/communication/__init__.py:7 import interface.get_message_bus_port as get_message_bus_port
+modules/thinking/communication/__init__.py:8 import message_bus.ModelMessageBus as ModelMessageBus
+modules/thinking/communication/__init__.py:8 import message_bus.get_message_bus as get_message_bus
+modules/thinking/communication/addressing.py:16 import __future__.annotations as annotations
+modules/thinking/communication/interface.py:2 import __future__.annotations as annotations
+modules/thinking/communication/interface.py:6 import modules.thinking.communication.message_bus.MessageType as MessageType
+modules/thinking/context/__init__.py:11 import pool.TurnContext as TurnContext
+modules/thinking/context/__init__.py:11 import pool.TurnState as TurnState
+modules/thinking/context/__init__.py:11 import pool.ContextFragment as ContextFragment
+modules/thinking/context/__init__.py:12 import manager.ContextManager as ContextManager
+modules/thinking/context/__init__.py:13 import compression.CompressionEngine as CompressionEngine
+modules/thinking/context/__init__.py:13 import compression.get_compression_engine as get_compression_engine
+modules/thinking/context/__init__.py:14 import controller.ContextController as ContextController
+modules/thinking/context/__init__.py:14 import controller.get_context_controller as get_context_controller
+modules/thinking/context/pool.py:12 import dataclasses.dataclass as dataclass
+modules/thinking/context/pool.py:13 import typing.Tuple as Tuple
+modules/thinking/core/__init__.py:12 import continuous_thinker.ContinuousThinker as ContinuousThinker
+modules/thinking/core/__init__.py:13 import workflow_thinker.WorkflowThinker as WorkflowThinker
+modules/thinking/core/__init__.py:14 import delegation_port.DelegationPort as DelegationPort
+modules/thinking/core/__init__.py:14 import delegation_port.DelegationRequest as DelegationRequest
+modules/thinking/core/__init__.py:14 import delegation_port.DelegationResult as DelegationResult
+modules/thinking/core/__init__.py:14 import delegation_port.ProbeDelegationAdapter as ProbeDelegationAdapter
+modules/thinking/core/__init__.py:14 import delegation_port.create_delegation_port as create_delegation_port
+modules/thinking/core/__init__.py:21 import process_collector.DefaultThinkingProcessCollectorFactory as DefaultThinkingProcessCollectorFactory
+modules/thinking/core/__init__.py:21 import process_collector.InMemoryThinkingProcessCollector as InMemoryThinkingProcessCollector
+modules/thinking/core/__init__.py:21 import process_collector.ThinkingProcessCollector as ThinkingProcessCollector
+modules/thinking/core/__init__.py:21 import process_collector.ThinkingProcessCollectorFactory as ThinkingProcessCollectorFactory
+modules/thinking/core/__init__.py:21 import process_collector.ThinkingProcessSnapshot as ThinkingProcessSnapshot
+modules/thinking/core/__init__.py:21 import process_collector.ThinkingStepRecord as ThinkingStepRecord
+modules/thinking/core/__init__.py:21 import process_collector.create_thinking_process_collector as create_thinking_process_collector
+modules/thinking/core/__init__.py:21 import process_collector.get_thinking_process_collector_factory as get_thinking_process_collector_factory
+modules/thinking/core/__init__.py:21 import process_collector.set_thinking_process_collector_factory as set_thinking_process_collector_factory
+modules/thinking/core/continuous_thinker.py:8 import __future__.annotations as annotations
+modules/thinking/core/continuous_thinker.py:10 import asyncio as asyncio
+modules/thinking/core/continuous_thinker.py:14 import utils.suspension.pausable_wait_for as pausable_wait_for
+modules/thinking/core/continuous_thinker.py:15 import modules.thinking.core.workflow_thinker.WorkflowThinkingState as WorkflowThinkingState
+modules/thinking/core/continuous_thinker.py:19 import modules.thinking.core.control_tools.ThinkingControlDecision as ThinkingControlDecision
+modules/thinking/core/control_tools.py:6 import __future__.annotations as annotations
+modules/thinking/core/delegation_port.py:6 import __future__.annotations as annotations
+modules/thinking/core/process_collector.py:6 import __future__.annotations as annotations
+modules/thinking/core/workflow_checkpoint.py:10 import __future__.annotations as annotations
+modules/thinking/core/workflow_checkpoint.py:13 import os as os
+modules/thinking/core/workflow_orchestration.py:6 import __future__.annotations as annotations
+modules/thinking/core/workflow_orchestration.py:11 import dataclasses.field as field
+modules/thinking/core/workflow_orchestration.py:12 import typing.Callable as Callable
+modules/thinking/core/workflow_orchestration.py:14 import modules.thinking.core.workflow_checkpoint.CheckpointStatus as CheckpointStatus
+modules/thinking/core/workflow_projection.py:6 import __future__.annotations as annotations
+modules/thinking/core/workflow_react.py:13 import __future__.annotations as annotations
+modules/thinking/core/workflow_streaming.py:11 import __future__.annotations as annotations
+modules/thinking/core/workflow_streaming.py:18 import typing.Set as Set
+modules/thinking/core/workflow_thinker.py:18 import __future__.annotations as annotations
+modules/thinking/core/workflow_thinker.py:26 import typing.Set as Set
+modules/thinking/core/workflow_thinker.py:26 import typing.Tuple as Tuple
+modules/thinking/identity_loader.py:36 import __future__.annotations as annotations
+modules/thinking/pending_requests.py:13 import __future__.annotations as annotations
+modules/thinking/ports.py:3 import __future__.annotations as annotations
+modules/thinking/probes/probe_permission.py:20 import modules.thinking.identity.ModelPermissions as ModelPermissions
+modules/thinking/projections.py:12 import __future__.annotations as annotations
+modules/thinking/session_graph.py:12 import typing.List as List
+modules/thinking/skills/__init__.py:5 import skill.Skill as Skill
+modules/thinking/tool_events.py:15 import __future__.annotations as annotations
+modules/thinking/tool_view.py:27 import __future__.annotations as annotations
+utils/error_reporter.py:13 import __future__.annotations as annotations

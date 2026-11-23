@@ -12,17 +12,19 @@ logger = setup_logger("audit_logger")
 
 
 class SecurityAuditLogger:
+# @link:block FnModulesSecuritySystemAuditLoggerInit_e2e167 = Structure
     def __init__(self, archive_path: str = "data/security_audit.jsonl"):
         self.archive_path = archive_path
         self._write_lock = threading.Lock()
         self._ensure_dir()
 
-# @link:block CovModulesSecuritySystemAuditLoggerSecurityAuditLogger = Guard · Write
+# @link:block FnModulesSecuritySystemAuditLoggerEnsureDir_64fd72 = Structure
     def _ensure_dir(self) -> None:
         dir_path = os.path.dirname(self.archive_path)
         if dir_path:
             os.makedirs(dir_path, exist_ok=True)
 
+# @link:block FnModulesSecuritySystemAuditLoggerLog_3cf578 = Structure
     def log(
         self,
         event_type: str,
@@ -52,6 +54,7 @@ class SecurityAuditLogger:
         except Exception as e:
             logger.debug(f"审计日志输出失败: {e}")
 
+# @link:block FnModulesSecuritySystemAuditLoggerSaveLocal_18e088 = Structure
     def _save_local(self, entry: Dict) -> None:
         try:
             with self._write_lock:
@@ -60,6 +63,7 @@ class SecurityAuditLogger:
         except Exception as e:
             logger.error(f"审计日志写入失败: {e}")
 
+# @link:block FnModulesSecuritySystemAuditLoggerGetRecentLogs_322ab0 = Structure
     def get_recent_logs(self, limit: int = 50) -> list:
         logs = []
         try:

@@ -97,6 +97,7 @@ class WorkflowThinker:
     SINGLE_THINK_TIMEOUT = 120.0
     MAX_THINK_RETRIES = 3
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerInit_a2b1d9 = Structure
     def __init__(
         self,
         think_fn: Optional[Callable[[str], Awaitable[str]]] = None,
@@ -182,12 +183,14 @@ class WorkflowThinker:
 
     # ── 外部属性与接口对齐 ──
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerResetForContinuation_f10737 = Structure
     def reset_for_continuation(self) -> None:
         """重置状态用于被唤醒后的继续（保留记忆和委托状态）"""
         self._consecutive_new_delegation_rounds = 0
         self.history_thoughts = self.history_thoughts[-5:] if self.history_thoughts else []
         self.logger.debug("[WorkflowThinker] 已重置状态用于继续任务")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerProcessDelegationResponse_11cebb = Structure
     def _process_delegation_response(
         self,
         response_msg: str,
@@ -249,6 +252,7 @@ class WorkflowThinker:
             except Exception as e:
                 self.logger.debug(f"[Blackboard] 委托状态更新失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerClearMemory_85344b = Structure
     def clear_memory(self) -> None:
         """清除短期记忆和记事本（兼容旧版 MemoryManager 接口）"""
         history = getattr(self, "history_thoughts", None)
@@ -270,45 +274,56 @@ class WorkflowThinker:
             except Exception as e:
                 self.logger.debug(f"[WorkflowThinker] 清除记事本异常: {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerClose_fcae7a = Structure
     async def close(self) -> None:
         """关闭资源"""
         self.clear_memory()
         self.clear_external_prompts()
         self.logger.info("WorkflowThinker 已关闭")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerAenter_84d436 = Structure
     async def __aenter__(self) -> WorkflowThinker:
         return self
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerAexit_3a7a7c = Structure
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         await self.close()
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerGetDialog_615a1b = Structure
     @property
     def _get_dialog(self) -> Optional[Any]:
         return self._blackboard
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerSetThinkFn_1f3416 = Structure
     def set_think_fn(self, think_fn: Callable[[str], Awaitable[str]]) -> None:
         self.think_fn = think_fn
         self.logger.info("思考函数已注入")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerAddExternalPrompt_33a75f = Structure
     def add_external_prompt(self, prompt: str, persistent: bool = False) -> None:
         if persistent:
             self._persistent_prompts.append(prompt)
         else:
             self._transient_prompts.append(prompt)
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerGetExternalPrompts_6ef528 = Structure
     def get_external_prompts(self) -> List[str]:
         return self._persistent_prompts + self._transient_prompts
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerClearExternalPrompts_6626c3 = Structure
     def clear_external_prompts(self) -> None:
         self._persistent_prompts.clear()
         self._transient_prompts.clear()
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerSetMemoryFocus_d7450c = Structure
     def set_memory_focus(self, focus: Optional[Dict[str, float]]) -> None:
         self._memory_focus = focus
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerRecordControlDecision_071eb8 = Structure
     def record_control_decision(self, data: Dict[str, Any]) -> None:
         self._last_control_data = data
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerRecordDelegation_02b29f = Structure
     def record_delegation(self, role: str, task: str, result: Any = None) -> None:
         probe_id = ""
         task_id = ""
@@ -351,6 +366,7 @@ class WorkflowThinker:
                 "error": error_msg or "委托失败：无法找到匹配的专家角色",
             })
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerGetProcessSnapshot_fca7e7 = Structure
     def get_process_snapshot(self) -> Optional[ThinkingProcessSnapshot]:
         if self._last_process_snapshot is not None:
             return self._last_process_snapshot
@@ -361,6 +377,7 @@ class WorkflowThinker:
                 return self._process_collector.get_snapshot()
         return None
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerBuildDelegationStatusSection_8ad803 = Structure
     def _build_delegation_status_section(self) -> str:
         if not getattr(self, "_pending_delegations", None):
             return ""
@@ -374,12 +391,14 @@ class WorkflowThinker:
 
     # ── 工具函数与静态方法 ──
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerStripControlMarkers_8c03d6 = Structure
     @staticmethod
     def _strip_control_markers(text: str) -> str:
         import re
         text = re.sub(r"\n{3,}", "\n\n", text)
         return text.strip()
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerJaccardSimilarity_918a8f = Structure
     @staticmethod
     def _jaccard_similarity(s1: str, s2: str, n: int = 4) -> float:
         if len(s1) < n or len(s2) < n:
@@ -389,6 +408,7 @@ class WorkflowThinker:
         union = len(set1 | set2)
         return len(set1 & set2) / union if union > 0 else 0.0
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerSelectFinalResult_315c6a = Structure
     def _select_final_result(
         self,
         results: List[Dict[str, Any]],
@@ -406,6 +426,7 @@ class WorkflowThinker:
                 return self._strip_control_markers(thought)
         return ""
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerNormalizeThinkResult_bf8e40 = Structure
     def _normalize_think_result(self, res: Any) -> Dict[str, Any]:
         if isinstance(res, dict):
             return res
@@ -413,9 +434,11 @@ class WorkflowThinker:
             return {"thought": "", "is_finished": True}
         return {"thought": str(res)}
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerParseWaitSeconds_34911f = Structure
     def _parse_wait_seconds(self, thought: str) -> float:
         return self.interval
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerConsumeExternalGuidance_18edbc = Structure
     def _consume_external_guidance(self) -> str:
         """消费外部引导文本。"""
         try:
@@ -441,6 +464,7 @@ class WorkflowThinker:
         """从各上下文源（记忆、黑板、感知、记事本）拉取数据并拼装 Prompt"""
         state.current_prompt = await self._build_prompt(state.question, round_num=state.round_num)
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerBuildPrompt_ad0654 = Structure
     async def _build_prompt(self, initial_question: str, round_num: int = 0) -> str:
         """构建当前轮 prompt — TurnContext 池化 + PromptComposer"""
         import inspect
@@ -744,6 +768,7 @@ class WorkflowThinker:
             "is_finished": True,
         }
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerThink_0655be = Structure
     async def think(self, question: str) -> Dict[str, Any]:
         """执行单次端到端思考，自动装配默认 think_fn（兼容历史接口）"""
         if self.think_fn is None:
@@ -873,6 +898,7 @@ class WorkflowThinker:
                 else:
                     state.consecutive_dup_count = 0
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerSanitizeFinalContextText_0a75d1 = Structure
     def _sanitize_final_context_text(self, text: str, limit: int = 4000) -> str:
         """构建最终整合可见上下文时的安全清洗。"""
         import re
@@ -890,6 +916,7 @@ class WorkflowThinker:
         cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
         return cleaned
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerCollectFinalSynthesisContext_d84fef = Structure
     def _collect_final_synthesis_context(
         self,
         question: str,
@@ -925,6 +952,7 @@ class WorkflowThinker:
 
         return "\n\n".join(parts)
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerBuildTaskContractSection_1a1a98 = Structure
     def _build_task_contract_section(self, task_context: Optional[ThinkingTaskContext]) -> str:
         """构建本次连续思考循环的任务契约。"""
         ctx = task_context or getattr(self, "_task_context", None)
@@ -933,6 +961,7 @@ class WorkflowThinker:
 
         tier = getattr(self, "_tier", "large")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerReadable_6134b9 = Structure
         def _readable(mid: str) -> str:
             if not mid:
                 return ""
@@ -981,6 +1010,7 @@ class WorkflowThinker:
             + control_hint
         )
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerHasSuccessfulExternalResult_598555 = Structure
     def _has_successful_external_result(self, text: str) -> bool:
         """判断安全上下文中是否存在真实外部工具/专家结果。"""
         markers = (
@@ -995,6 +1025,7 @@ class WorkflowThinker:
         lowered = str(text or "").lower()
         return any(marker.lower() in lowered for marker in markers)
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerBuildFinalSynthesisPrompt_938dfc = Structure
     def _build_final_synthesis_prompt(
         self,
         question: str,
@@ -1028,6 +1059,7 @@ class WorkflowThinker:
             "请输出最终结果："
         )
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerRunFinalSynthesis_c2a248 = Structure
     async def _run_final_synthesis(
         self,
         question: str,
@@ -1083,6 +1115,7 @@ class WorkflowThinker:
             self.logger.warning(f"[最终总结] 失败，将直接回退候选结果: {e}")
             return None
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerNotifyReturnTarget_5b894a = Structure
     async def _notify_return_target(
         self,
         task_context: Optional[ThinkingTaskContext],
@@ -1195,6 +1228,7 @@ class WorkflowThinker:
         return final_summary
 
     # ── 主工作流调度器 (Workflow Orchestrator) ──
+# @link:block FnModulesThinkingCoreWorkflowThinkerContinuousThink_04ec70 = Structure
     async def continuous_think(
         self,
         question: str,
@@ -1248,6 +1282,7 @@ class WorkflowThinker:
 
         projector = getattr(self, "_topology_projector", None)
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerEmitTopo_178fec = Structure
         def _emit_topo(method_name: str, *args: Any, **kwargs: Any) -> None:
             if projector is None:
                 return
@@ -1338,6 +1373,7 @@ class WorkflowThinker:
 
     # ── 兼容性与辅助 API ──
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerActivityClock_62542f = Structure
     def _activity_clock(self):
         """取本次思考共享的活动时钟：优先用 runner 的，否则按会话创建。"""
         clock = getattr(self, "_clock_ref", None)
@@ -1353,6 +1389,7 @@ class WorkflowThinker:
             self._clock_ref = clock
         return clock
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerThinkMaxWall_343c93 = Structure
     def _think_max_wall(self) -> Optional[float]:
         """整体墙钟上限（防止无限循环），0/未配置表示不限制。"""
         try:
@@ -1362,9 +1399,11 @@ class WorkflowThinker:
         except Exception:
             return None
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerNotifyTimeoutRetry_938de0 = Structure
     def _notify_timeout_retry(self, round_num: int) -> None:
         self.logger.debug(f"[WorkflowThinker] 超时重试记录: round={round_num}")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerRequestResume_d68409 = Structure
     def _request_resume(self) -> None:
         """请求 runner 从断点续思考（保留已完成的思考/工具结果，而非从头重试）"""
         runner = getattr(self, "_runner_ref", None)
@@ -1380,6 +1419,7 @@ class WorkflowThinker:
         except Exception as e:
             self.logger.debug(f"[WorkflowThinker] 断点续思考设置失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerDeepThink_fc9d02 = Structure
     def deep_think(self, question: str, max_rounds: int = 10, min_rounds: int = 1) -> List[Dict[str, Any]]:
         """同步版本的深度思考 — 兼容事件循环内/外调用"""
         import concurrent.futures
@@ -1394,6 +1434,7 @@ class WorkflowThinker:
                 self.continuous_think(question, max_rounds, min_rounds),
             ).result()
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerProduceIntermediateResponse_8f4d70 = Structure
     def produce_intermediate_response(self, max_length: int = 500) -> str:
         """从已完成的思考轮次中提取当前最佳中间回复
 
@@ -1437,6 +1478,7 @@ class WorkflowThinker:
 
         return ""
 
+# @link:block FnModulesThinkingCoreWorkflowThinkerWriteFinalResponse_851cd6 = Structure
     def write_final_response(self, content: str) -> None:
         """向共享对话框写入最终回复（供外部调用者使用）"""
         if self._get_dialog and self._model_id and content:

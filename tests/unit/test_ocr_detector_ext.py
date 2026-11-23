@@ -3,9 +3,24 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import modules.perception.detectors.ocr_detector as ocr_mod
 from modules.perception.detectors.ocr_detector import OCRDetector, get_ocr_detector
 from modules.perception.events.types import PerceptionEventType
+
+
+@pytest.fixture
+def received_events(monkeypatch):
+    """真实 PerceptionEventBus + 同步订阅记录器：断言事件真被投递。"""
+    from modules.perception.events import bus as bus_mod
+
+    bus = bus_mod.PerceptionEventBus()
+    received = []
+    bus.subscribe(PerceptionEventType.SCREEN_OCR, received.append)
+    monkeypatch.setattr(bus_mod, "get_event_bus", lambda: bus)
+    yield received
+    bus.shutdown()
 
 
 class FakeRapidOCR:
@@ -219,40 +234,29 @@ def test_ocr_recognize_engine_error(monkeypatch):
 
 # ── _publish_event ────────────────────────────────────────────────────
 
-def test_publish_event(monkeypatch):
-    published = []
-    fake_bus = MagicMock()
-    fake_bus.publish = lambda e: published.append(e)
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: fake_bus)
+def test_publish_event(received_events):
     d = _ocr()
     d._publish_event(["新增文字1", "新增文字2"], ["消失文字"], ["新增文字1"])
-    assert len(published) == 1
-    ev = published[0]
+    assert len(received_events) == 1
+    ev = received_events[0]
     assert ev.event_type == PerceptionEventType.SCREEN_OCR
     assert ev.source == "ocr_detector"
     assert "新增文字" in ev.description
     assert ev.payload["text_count"] == 1
 
 
-def test_publish_event_removed_only(monkeypatch):
-    published = []
-    fake_bus = MagicMock()
-    fake_bus.publish = lambda e: published.append(e)
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: fake_bus)
+def test_publish_event_removed_only(received_events):
     d = _ocr()
     d._publish_event([], ["消失"], ["A"])
-    ev = published[0]
-    assert "消失文字" in ev.description
+    assert len(received_events) == 1
+    assert "消失文字" in received_events[0].description
 
 
-def test_publish_event_no_changes(monkeypatch):
-    published = []
-    fake_bus = MagicMock()
-    fake_bus.publish = lambda e: published.append(e)
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", lambda: fake_bus)
+def test_publish_event_no_changes(received_events):
     d = _ocr()
     d._publish_event([], [], ["A", "B"])
-    assert "2 段" in published[0].description
+    assert len(received_events) == 1
+    assert "2 段" in received_events[0].description
 
 
 def test_publish_event_bus_error(monkeypatch):

@@ -17,9 +17,11 @@ class DifferenceRepository:
     提供差异的保存、查询（活跃/历史）、过期溶解和统计功能。
     """
 
+# @link:block FnModulesPerceptionDifferenceRepositoryInit_da8983 = Structure
     def __init__(self):
         self._differences: List[Difference] = []
 
+# @link:block FnModulesPerceptionDifferenceRepositorySave_bc67f3 = Structure
     def save(self, diff: Difference) -> str:
         # @link:block Repository_Guard = Guard
         """保存差异（存在则更新，否则新增）
@@ -39,6 +41,7 @@ class DifferenceRepository:
             self._differences.append(diff)
         return diff.id
 
+# @link:block FnModulesPerceptionDifferenceRepositoryGetById_0c2798 = Structure
     def get_by_id(self, diff_id: str) -> Optional[dict]:
         """根据 ID 查询差异"""
 
@@ -47,6 +50,7 @@ class DifferenceRepository:
                 return d.to_dict()
         return None
 
+# @link:block FnModulesPerceptionDifferenceRepositoryGetActive_e86c45 = Structure
     def get_active(
         self,
         source_type: str = None,
@@ -72,12 +76,14 @@ class DifferenceRepository:
         result.sort(key=lambda x: x["intensity"], reverse=True)
         return result[:limit]
 
+# @link:block FnModulesPerceptionDifferenceRepositoryGetHistory_8133fd = Structure
     def get_history(self, limit: int = 100) -> List[dict]:
         """获取历史记录（按创建时间降序）"""
 
         sorted_diffs = sorted(self._differences, key=lambda d: d.created_at, reverse=True)
         return [d.to_dict() for d in sorted_diffs[:limit]]
 
+# @link:block FnModulesPerceptionDifferenceRepositoryDissolveExpired_12efe7 = Structure
     def dissolve_expired(self) -> int:
         """将所有已过期的活跃差异标记为 dissolved 状态"""
 
@@ -91,6 +97,7 @@ class DifferenceRepository:
             logger.debug(f"溶解 {dissolved} 条过期差异")
         return dissolved
 
+# @link:block FnModulesPerceptionDifferenceRepositoryDissolveById_4425e7 = Structure
     def dissolve_by_id(self, diff_id: str) -> bool:
         """根据 ID 手动溶解一个差异"""
 
@@ -100,6 +107,7 @@ class DifferenceRepository:
                 return True
         return False
 
+# @link:block FnModulesPerceptionDifferenceRepositoryGetStats_dff756 = Structure
     def get_stats(self) -> dict:
         """获取各状态的数量统计"""
 

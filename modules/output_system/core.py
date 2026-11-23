@@ -17,6 +17,7 @@ logger = setup_logger("output_system")
 
 
 class OutputSystem:
+# @link:block FnModulesOutputSystemCoreInit_37bbc7 = Structure
     def __init__(self, _memory_module=None):
         # 安全校验器不再直接实例化（那会让 output_system 反向 import security_system）。
         # 改为延迟到真正校验时向端口注册表取；构造期不依赖安全系统。
@@ -30,12 +31,14 @@ class OutputSystem:
         
         logger.info("输出系统初始化完成")
 
+# @link:block FnModulesOutputSystemCoreEnableContentCheck_2aa659 = Structure
     def _enable_content_check(self, enabled: bool = True) -> None:
         """Internal: bypass content validation (security-sensitive, use with caution)"""
         if not enabled:
             logger.warning("[安全警告] 内容检查已禁用，将跳过内容验证")
         self._content_enabled = enabled
 
+# @link:block FnModulesOutputSystemCoreEnableFormatCheck_5cff09 = Structure
     def _enable_format_check(self, enabled: bool = True) -> None:
         """Internal: bypass format validation"""
         if not enabled:
@@ -43,21 +46,26 @@ class OutputSystem:
         self._output_fmt_enabled = enabled
 
     # 公开 API（供管理接口/测试调用）
+# @link:block FnModulesOutputSystemCoreEnableContentCheck_43358f = Structure
     def enable_content_check(self, enabled: bool = True) -> None:
         """公开接口：启用/禁用内容检查"""
         self._enable_content_check(enabled)
 
+# @link:block FnModulesOutputSystemCoreEnableFormatCheck_a31c6d = Structure
     def enable_format_check(self, enabled: bool = True) -> None:
         """公开接口：启用/禁用格式检查"""
         self._enable_format_check(enabled)
 
+# @link:block FnModulesOutputSystemCoreSetInterrupt_8cb2af = Structure
     def set_interrupt(self) -> None:
         self.interrupt_flag = True
         logger.info("输出中断指令已接收")
 
+# @link:block FnModulesOutputSystemCoreResetInterrupt_0cf0e4 = Structure
     def reset_interrupt(self) -> None:
         self.interrupt_flag = False
 
+# @link:block FnModulesOutputSystemCoreCleanResponse_8950ac = Structure
     @staticmethod
     def clean_response(text: str) -> str:
         """清洗模型输出：去除记事本标记、格式化冗余等。
@@ -68,6 +76,7 @@ class OutputSystem:
         from infra.text_cleanup import clean_response as _clean
         return _clean(text)
 
+# @link:block FnModulesOutputSystemCoreSec_30031e = Structure
     @property
     def _sec(self):
         """安全校验器（延迟解析端口）。
@@ -92,6 +101,7 @@ class OutputSystem:
         self._validators = bundle
         return self._validators
 
+# @link:block FnModulesOutputSystemCoreValidate_253299 = Structure
     def validate(self, content: str, output_type: str = "text") -> Tuple[bool, str]:
         core_validator, content_validator, output_validator = self._sec
         passed, result = core_validator.validate_all(content)
@@ -139,6 +149,7 @@ class OutputSystem:
             self.distributor.distribute(validated, channel)
             return None
 
+# @link:block FnModulesOutputSystemCoreOutputText_4ef144 = Structure
     def output_text(
         self,
         text: str,
@@ -148,6 +159,7 @@ class OutputSystem:
         input_context = {"user_input": user_input}
         return self.process(text, input_context, "text", "console", stream)
 
+# @link:block FnModulesOutputSystemCoreOutputCode_0d2f94 = Structure
     def output_code(
         self,
         code: str,
@@ -161,37 +173,48 @@ class OutputSystem:
         self.distributor.distribute(validated, "console")
         return validated
 
+# @link:block FnModulesOutputSystemCoreOutputSystemMsg_09752d = Structure
     def output_system_msg(self, message: str) -> None:
         self.distributor.distribute(f"[系统] {message}", "console")
 
     # ========== 硬件控制方法 ==========
 
+# @link:block FnModulesOutputSystemCoreMoveMouse_7ed655 = Structure
     def move_mouse(self, x: int, y: int, duration: float = 0.3) -> bool:
         return self.input_controller.move_to(x, y, duration)
 
+# @link:block FnModulesOutputSystemCoreClickMouse_ceaa86 = Structure
     def click_mouse(self, x: int = None, y: int = None, button: str = "left", clicks: int = 1) -> bool:
         return self.input_controller.click(x, y, button, clicks)
 
+# @link:block FnModulesOutputSystemCoreTypeText_3354c4 = Structure
     def type_text(self, text: str, interval: float = 0.05) -> bool:
         return self.input_controller.typewrite(text, interval)
 
+# @link:block FnModulesOutputSystemCorePressKey_0a62d4 = Structure
     def press_key(self, key: str) -> bool:
         return self.input_controller.press(key)
 
+# @link:block FnModulesOutputSystemCoreHotkey_03b8d4 = Structure
     def hotkey(self, *keys) -> bool:
         return self.input_controller.hotkey(*keys)
 
+# @link:block FnModulesOutputSystemCoreScroll_df140e = Structure
     def scroll(self, clicks: int, x: int = None, y: int = None) -> bool:
         return self.input_controller.scroll(clicks, x, y)
 
+# @link:block FnModulesOutputSystemCoreScreenshot_51eab0 = Structure
     def screenshot(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
         return self.input_controller.screenshot(region)
 
+# @link:block FnModulesOutputSystemCoreGetMousePosition_748c8c = Structure
     def get_mouse_position(self) -> Tuple[int, int]:
         return self.input_controller.get_current_position()
 
+# @link:block FnModulesOutputSystemCorePauseInput_64ea61 = Structure
     def pause_input(self) -> None:
         self.input_controller.pause()
 
+# @link:block FnModulesOutputSystemCoreResumeInput_460a59 = Structure
     def resume_input(self) -> None:
         self.input_controller.resume()

@@ -48,14 +48,17 @@ class RoleInfo:
 class PromptComposer:
     """唯一的 prompt 组装入口"""
 
+# @link:block FnConfigPromptsComposerInit_d6fe93 = Structure
     def __init__(self):
         from config.prompts.loader import get_loader
         self._loader = get_loader()
 
+# @link:block FnConfigPromptsComposerBase_bac108 = Structure
     @property
     def _base(self):
         return self._loader.load("base") or {}
 
+# @link:block FnConfigPromptsComposerRoles_b07e0c = Structure
     @property
     def _roles(self):
         return self._loader.load("roles") or {}
@@ -215,6 +218,7 @@ class PromptComposer:
 
         return result
 
+# @link:block FnConfigPromptsComposerBuildSkill_c0e971 = Structure
     def _build_skill(self, skill_id: str) -> str:
         try:
             from modules.thinking.skills import get_skill_manager
@@ -234,6 +238,7 @@ class PromptComposer:
             return "\n\n".join(t for t in tables if t)
         return ""
 
+# @link:block FnConfigPromptsComposerMergedRoles_6fbf81 = Structure
     def _merged_roles(self):
         """roles.yaml（composer 注入的 loader 优先）+ 编排页自定义 agent。
 
@@ -269,6 +274,7 @@ class PromptComposer:
             logger.debug(f"[_merged_roles] ignored Exception: {_swallowed_err}")
         return roles
 
+# @link:block FnConfigPromptsComposerBuildExpertTable_758344 = Structure
     def _build_expert_table(self) -> str:
         roles = self._merged_roles()
         experts = [(k, r) for k, r in roles.items() if r.get("tier") == "expert"]
@@ -280,6 +286,7 @@ class PromptComposer:
         lines.append("选择专家时，根据任务类型匹配最合适的 role。")
         return "\n".join(lines)
 
+# @link:block FnConfigPromptsComposerBuildSupervisorTable_373744 = Structure
     def _build_supervisor_table(self) -> str:
         roles = self._merged_roles()
         sups = [(k, r) for k, r in roles.items() if r.get("tier") == "supervisor"]
@@ -291,6 +298,7 @@ class PromptComposer:
         lines.append("根据任务类型选择最合适的主管。")
         return "\n".join(lines)
 
+# @link:block FnConfigPromptsComposerBuildToolSection_6b8a70 = Structure
     def _build_tool_section(self, req: PromptRequest) -> str:
         base = self._base
         rules = base.get("tool_rules", {})

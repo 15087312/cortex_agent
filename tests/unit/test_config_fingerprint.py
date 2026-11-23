@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """infra/model/config_fingerprint.py — 配置指纹 + 旧 client session 关闭分支覆盖。"""
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 
@@ -25,19 +26,19 @@ def test_close_client_session_closed():
     sess.close.assert_not_called()  # 已关闭则不重复关闭
 
 
-async def test_close_client_session_running_loop(monkeypatch):
-    import asyncio
-
+async def test_close_client_session_running_loop():
     from infra.model.config_fingerprint import close_client_session
-    scheduled = []
-    monkeypatch.setattr(asyncio, "ensure_future", lambda coro: scheduled.append(coro))
+
     sess = MagicMock()
     sess.closed = False
     sess.close = AsyncMock()
     client = MagicMock()
     client._session = sess
     close_client_session(client)
-    assert scheduled  # 有运行中 loop → 异步 ensure_future 关闭
+    # 不再 patch ensure_future 只断言"调度过"：真 running loop 下让被调度的
+    # coroutine 真跑完，断言 session.close 真被调用（回滚关闭逻辑必然变红）。
+    await asyncio.sleep(0)
+    sess.close.assert_awaited_once()
 
 
 def test_close_client_session_no_loop_fallback(monkeypatch):

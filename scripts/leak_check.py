@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RSS_SAMPLE_INTERVAL = 5.0  # 秒
 
 
-# @link:block CovScriptsLeakCheckRssMb = Emit
+# @link:block FnScriptsLeakCheckRssMb_df92de = Structure
 def _rss_mb(pid: int) -> float:
     try:
         out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]).decode().strip()
@@ -35,6 +35,7 @@ def _rss_mb(pid: int) -> float:
         return 0.0
 
 
+# @link:block FnScriptsLeakCheckMonitorRss_d979d9 = Structure
 def _monitor_rss(cmd: list) -> None:
     """启动 pytest 子进程并采样 RSS，检测线性增长。"""
     proc = subprocess.Popen(cmd, cwd=ROOT)
@@ -65,6 +66,7 @@ def _monitor_rss(cmd: list) -> None:
         print("[leak_check] ✓ RSS 稳定/收敛")
 
 
+# @link:block FnScriptsLeakCheckMain_55cd45 = Structure
 def main() -> int:
     args = sys.argv[1:]
     use_tracemalloc = False

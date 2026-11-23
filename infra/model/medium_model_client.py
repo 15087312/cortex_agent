@@ -24,6 +24,7 @@ class MediumModelClient(BaseModelClient):
         - temperature: 0.1
     """
 
+# @link:block FnInfraModelMediumModelClientInit_01a6b0 = Structure
     def __init__(self, api_key: str = None, api_url: str = None, timeout: int = 60, enable_thinking: bool = True):
         """初始化中模型客户端
 
@@ -58,6 +59,7 @@ class MediumModelClient(BaseModelClient):
         self._provider.openrouter_supplier = settings.MEDIUM_MODEL_OPENROUTER_SUPPLIER
         self._chat_url = self._provider.chat_url()
 
+# @link:block FnInfraModelMediumModelClientFromConfig_fce595 = Structure
     @classmethod
     def from_config(cls) -> 'MediumModelClient':
         """从配置创建实例"""
@@ -226,6 +228,7 @@ class MediumModelClient(BaseModelClient):
             logger.error(f"[medium] Generate error: {e}")
             raise
 
+# @link:block FnInfraModelMediumModelClientHealthCheck_598246 = Structure
     async def health_check(self) -> bool:
         """健康检查"""
         try:

@@ -29,7 +29,6 @@ class CheckpointStatus(str, Enum):
     FAILED = "failed"
 
 
-# @link:block CovModulesThinkingCoreWorkflowCheckpointWorkflowCheckpoint = Emit
 @dataclass
 class WorkflowCheckpoint:
     """工作流检查点数据模型"""
@@ -43,11 +42,13 @@ class WorkflowCheckpoint:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointToDict_9e99b2 = Structure
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d["status"] = self.status.value
         return d
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointFromDict_6393db = Structure
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> WorkflowCheckpoint:
         data = dict(data)
@@ -58,6 +59,7 @@ class WorkflowCheckpoint:
 class WorkflowCheckpointManager:
     """检查点持久化存储与管理（支持文件级持久化，重启自愈）"""
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointInit_69a1ff = Structure
     def __init__(self, base_dir: Optional[Path] = None) -> None:
         if base_dir is None:
             # 默认持久化至 data/checkpoints
@@ -71,9 +73,11 @@ class WorkflowCheckpointManager:
         self._memory_cache: Dict[str, WorkflowCheckpoint] = {}
         self._load_from_disk()
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointGetPath_64f533 = Structure
     def _get_path(self, checkpoint_id: str) -> Path:
         return self.base_dir / f"{checkpoint_id}.json"
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointLoadFromDisk_23b5a3 = Structure
     def _load_from_disk(self) -> None:
         """启动时从磁盘扫描恢复已有检查点"""
         try:
@@ -88,6 +92,7 @@ class WorkflowCheckpointManager:
         except Exception as e:
             logger.warning(f"[Checkpoint] 扫描磁盘目录失败: {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointSaveCheckpoint_669c32 = Structure
     def save_checkpoint(
         self,
         session_id: str,
@@ -122,6 +127,7 @@ class WorkflowCheckpointManager:
 
         return cp
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointSuspend_7dfcb4 = Structure
     def suspend(
         self,
         session_id: str,
@@ -140,6 +146,7 @@ class WorkflowCheckpointManager:
             waiting_delegation_id=waiting_delegation_id,
         )
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointResume_1e6e32 = Structure
     def resume(
         self,
         waiting_delegation_id: str,
@@ -176,12 +183,15 @@ class WorkflowCheckpointManager:
 
         return target_cp
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointGetCheckpoint_ff3dfd = Structure
     def get_checkpoint(self, checkpoint_id: str) -> Optional[WorkflowCheckpoint]:
         return self._memory_cache.get(checkpoint_id)
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointListSuspended_c90a1f = Structure
     def list_suspended(self) -> List[WorkflowCheckpoint]:
         return [cp for cp in self._memory_cache.values() if cp.status == CheckpointStatus.SUSPENDED]
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointDeleteCheckpoint_dd6e1f = Structure
     def delete_checkpoint(self, checkpoint_id: str) -> bool:
         self._memory_cache.pop(checkpoint_id, None)
         path = self._get_path(checkpoint_id)
@@ -197,6 +207,7 @@ class WorkflowCheckpointManager:
 _default_checkpoint_manager: Optional[WorkflowCheckpointManager] = None
 
 
+# @link:block FnModulesThinkingCoreWorkflowCheckpointGetCheckpointManager_3cdf87 = Structure
 def get_checkpoint_manager() -> WorkflowCheckpointManager:
     """获取进程级共享的工作流检查点管理器单例"""
     global _default_checkpoint_manager

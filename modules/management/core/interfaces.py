@@ -6,12 +6,13 @@ from typing import Any, Dict, Protocol, runtime_checkable
 
 @runtime_checkable
 class ModuleStatusPort(Protocol):
+# @link:block FnModulesManagementCoreInterfacesGetStatus_4606a9 = Structure
     def get_status(self) -> Dict[str, Any]:
         """Return module status for management collection."""
 
 
-# @link:block CovModulesManagementCoreInterfacesPerceptionStatusAdapter = Guard
 class PerceptionStatusAdapter:
+# @link:block FnModulesManagementCoreInterfacesGetStatus_0a4210 = Structure
     def get_status(self) -> Dict[str, Any]:
         import platform
 
@@ -31,6 +32,7 @@ class PerceptionStatusAdapter:
 
 
 class SecurityStatusAdapter:
+# @link:block FnModulesManagementCoreInterfacesGetStatus_02c814 = Structure
     def get_status(self) -> Dict[str, Any]:
         from infra.ports import resolve
 
@@ -45,10 +47,12 @@ class SecurityStatusAdapter:
         }
 
 
+# @link:block FnModulesManagementCoreInterfacesGetPerceptionStatusPort_e8983e = Structure
 def get_perception_status_port() -> ModuleStatusPort:
     return PerceptionStatusAdapter()
 
 
+# @link:block FnModulesManagementCoreInterfacesGetSecurityStatusPort_09ad91 = Structure
 def get_security_status_port() -> ModuleStatusPort:
     return SecurityStatusAdapter()
 

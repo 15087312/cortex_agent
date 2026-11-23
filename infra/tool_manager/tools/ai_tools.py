@@ -53,6 +53,7 @@ _SAFE_BUILTINS: Dict[str, Any] = {
 
 # ── 持久化 ──────────────────────────────────────────────────────────
 
+# @link:block FnInfraToolManagerToolsAiToolsLoadPersisted_6be81b = Structure
 def _load_persisted() -> Dict[str, Dict[str, Any]]:
     """从磁盘加载所有持久化的自创工具记录"""
     p = _AI_TOOLS_FILE
@@ -69,6 +70,7 @@ def _load_persisted() -> Dict[str, Dict[str, Any]]:
         return {}
 
 
+# @link:block FnInfraToolManagerToolsAiToolsSavePersisted_7145f6 = Structure
 def _save_persisted(tools: Dict[str, Dict[str, Any]]) -> None:
     """保存自创工具记录到磁盘"""
     try:
@@ -81,6 +83,7 @@ def _save_persisted(tools: Dict[str, Dict[str, Any]]) -> None:
         logger.warning(f"[ai_tools] 持久化文件写入失败: {e}")
 
 
+# @link:block FnInfraToolManagerToolsAiToolsAddPersisted_b5dd67 = Structure
 def _add_persisted(name: str, record: Dict[str, Any]) -> None:
     """添加一条持久化记录"""
     tools = _load_persisted()
@@ -88,6 +91,7 @@ def _add_persisted(name: str, record: Dict[str, Any]) -> None:
     _save_persisted(tools)
 
 
+# @link:block FnInfraToolManagerToolsAiToolsRemovePersisted_8c884f = Structure
 def _remove_persisted(name: str) -> bool:
     """删除一条持久化记录"""
     tools = _load_persisted()
@@ -98,6 +102,7 @@ def _remove_persisted(name: str) -> bool:
     return False
 
 
+# @link:block FnInfraToolManagerToolsAiToolsUpdatePersisted_2eeb58 = Structure
 def _update_persisted(name: str, record: Dict[str, Any]) -> None:
     """更新一条持久化记录"""
     tools = _load_persisted()
@@ -107,6 +112,7 @@ def _update_persisted(name: str, record: Dict[str, Any]) -> None:
 
 # ── 代码验证 ──────────────────────────────────────────────────────────
 
+# @link:block FnInfraToolManagerToolsAiToolsValidateToolCode_24b818 = Structure
 def _validate_tool_code(code: str, expected_func_name: str) -> Optional[str]:
     """验证工具 Python 代码的合法性
 
@@ -164,6 +170,7 @@ def _validate_tool_code(code: str, expected_func_name: str) -> Optional[str]:
 
 # ── 工具注册/恢复 ──────────────────────────────────────────────────────
 
+# @link:block FnInfraToolManagerToolsAiToolsCreateAndRegister_138fc4 = Structure
 def _create_and_register(
     tool_name: str,
     description: str,
@@ -222,6 +229,7 @@ def _create_and_register(
 
 # ── 启动时恢复自创工具 ──────────────────────────────────────────────
 
+# @link:block FnInfraToolManagerToolsAiToolsRestoreAiTools_c00bcd = Structure
 def restore_ai_tools() -> int:
     """从持久化存储恢复所有已注册的自创工具
 
@@ -255,6 +263,7 @@ def restore_ai_tools() -> int:
 
 # ── 工具入口 ──────────────────────────────────────────────────────────
 
+# @link:block FnInfraToolManagerToolsAiToolsCreateTool_57bc7b = Structure
 @ToolRegistry.register(
     "create_tool",
     description=(
@@ -373,6 +382,7 @@ def create_tool(
     )
 
 
+# @link:block FnInfraToolManagerToolsAiToolsListMyTools_7a4741 = Structure
 @ToolRegistry.register(
     "list_my_tools",
     description="列出所有 AI 自创的自定义工具。返回每个工具的名称、描述、参数和创建时间。",

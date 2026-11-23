@@ -24,7 +24,7 @@ import sys
 import zipfile
 
 
-# @link:block CovScriptsMakeReleaseZipAddSymlink = Write
+# @link:block FnScriptsMakeReleaseZipAddSymlink_216646 = Structure
 def _add_symlink(zf: zipfile.ZipFile, path: str, arcname: str) -> None:
     """按 Unix symlink 条目写入（内容是链接目标路径）。"""
     target = os.readlink(path)
@@ -35,6 +35,7 @@ def _add_symlink(zf: zipfile.ZipFile, path: str, arcname: str) -> None:
     zf.writestr(info, target)
 
 
+# @link:block FnScriptsMakeReleaseZipMain_c022ce = Structure
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print("usage: make_release_zip.py <src_dir> <out_zip>", file=sys.stderr)

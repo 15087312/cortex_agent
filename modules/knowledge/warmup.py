@@ -25,7 +25,7 @@ _started = False
 _lock = threading.Lock()
 
 
-# @link:block CovModulesKnowledgeWarmupIngestOnce = Guard
+# @link:block FnModulesKnowledgeWarmupIngestOnce_4f2339 = Structure
 def ingest_once(service: Any = None) -> Dict[str, Any]:
     """同步执行一次白名单全量增量摄取（供启动线程与测试直接调用）。"""
     if service is None:
@@ -35,6 +35,7 @@ def ingest_once(service: Any = None) -> Dict[str, Any]:
     return result if isinstance(result, dict) else {}
 
 
+# @link:block FnModulesKnowledgeWarmupLogResult_87b1dc = Structure
 def _log_result(result: Dict[str, Any]) -> None:
     if result.get("error"):
         logger.warning(f"[knowledge] 启动增量摄取未完成: {result['error']}")
@@ -53,12 +54,14 @@ def _log_result(result: Dict[str, Any]) -> None:
         logger.warning(f"[knowledge] 摄取错误示例: {preview}")
 
 
+# @link:block FnModulesKnowledgeWarmupIsEnabled_bdf05b = Structure
 def _is_enabled() -> bool:
     if not getattr(settings, "KNOWLEDGE_ENABLED", True):
         return False
     return bool(getattr(settings, "KNOWLEDGE_AUTO_INGEST", True))
 
 
+# @link:block FnModulesKnowledgeWarmupStartBackgroundIngest_9a3db8 = Structure
 def start_background_ingest(service: Any = None) -> Optional[threading.Thread]:
     """启动后台增量摄取；已启动/开关关闭时返回 None。"""
     global _thread, _started
@@ -71,6 +74,7 @@ def start_background_ingest(service: Any = None) -> Optional[threading.Thread]:
         if _started:
             return None
 
+# @link:block FnModulesKnowledgeWarmupRun_065da6 = Structure
         def _run() -> None:
             try:
                 _log_result(ingest_once(service))
@@ -89,6 +93,7 @@ def start_background_ingest(service: Any = None) -> Optional[threading.Thread]:
         return thread
 
 
+# @link:block FnModulesKnowledgeWarmupResetForTests_86503d = Structure
 def reset_for_tests() -> None:
     """重置进程内状态（仅测试 / 配置热更后手动重启用）。"""
     global _thread, _started

@@ -30,6 +30,7 @@ class DuplicateToolError(ValueError):
     （运行期自制插件的冲突报告）要说清楚的东西，不该靠解析字符串拿到。
     """
 
+# @link:block FnInfraToolManagerToolRegistryInit_01fd33 = Structure
     def __init__(self, message: str, *, name: str = "", owner: str = "") -> None:
         super().__init__(message)
         self.name = name
@@ -61,25 +62,30 @@ class ToolInfo:
     core: bool = False  # 核心工具：在模型 tools 数组中展示完整 schema；非核心仅按名称列出，需通过 query_tool_details 查询
     enabled: bool = True  # 是否启用（管理端可运行时开关，持久化到 data/tool_settings.json）
 
+# @link:block FnInfraToolManagerToolRegistryPostInit_c0ad5e = Structure
     def __post_init__(self):
         if not self.registered_at:
             self.registered_at = datetime.now().isoformat()
 
+# @link:block FnInfraToolManagerToolRegistryIsPluginTool_364de4 = Structure
     @property
     def is_plugin_tool(self) -> bool:
         """是否为插件工具（需要权限检查）"""
         return self.source == "plugin"
 
+# @link:block FnInfraToolManagerToolRegistryIsSecurityTool_09afd0 = Structure
     @property
     def is_security_tool(self) -> bool:
         """是否为安全内置工具（不需要权限检查）"""
         return self.source == "security"
 
+# @link:block FnInfraToolManagerToolRegistryIsBuiltinTool_f1875c = Structure
     @property
     def is_builtin_tool(self) -> bool:
         """是否为内置工具"""
         return self.source == "builtin"
 
+# @link:block FnInfraToolManagerToolRegistryPermissions_38aba6 = Structure
     @property
     def permissions(self) -> List[str]:
         """从 category 推导所需权限"""
@@ -94,6 +100,7 @@ class ToolInfo:
     # XML Schema 生成 (Claude 风格工具定义)
     # ------------------------------------------------------------------
 
+# @link:block FnInfraToolManagerToolRegistryParamDescription_26b92a = Structure
     def _param_description(self, name: str) -> str:
         """获取参数描述文本"""
         spec = self.params.get(name)
@@ -103,6 +110,7 @@ class ToolInfo:
             return spec.description
         return str(spec)
 
+# @link:block FnInfraToolManagerToolRegistryParamType_76ff66 = Structure
     def _param_type(self, name: str) -> str:
         """获取参数类型"""
         spec = self.params.get(name)
@@ -110,6 +118,7 @@ class ToolInfo:
             return spec.type
         return "string"
 
+# @link:block FnInfraToolManagerToolRegistryRequiredParamsFromSignature_37dc41 = Structure
     def _required_params_from_signature(self) -> List[str]:
         """从函数签名推断必填参数，兼容旧的字符串 params 注册方式。"""
         required: List[str] = []
@@ -140,6 +149,7 @@ class ToolInfo:
         dict: "object",
     }
 
+# @link:block FnInfraToolManagerToolRegistryInferTypeFromSignature_596c72 = Structure
     def _infer_type_from_signature(self, pname: str) -> Optional[str]:
         """从函数签名的类型注解推断 JSON Schema 类型"""
         if not self.func:  # type: ignore[truthy-function]
@@ -162,6 +172,7 @@ class ToolInfo:
             logger.debug(f"参数类型推断失败，回退 None: {e}")
             return None
 
+# @link:block FnInfraToolManagerToolRegistryToJsonSchema_48cf0b = Structure
     def to_json_schema(self) -> dict:
         """生成 JSON Schema 描述 (用于 API tools 参数)
 
@@ -219,11 +230,13 @@ class ToolRegistry:
     _disabled_loaded: bool = False
     _settings_lock = threading.RLock()
 
+# @link:block FnInfraToolManagerToolRegistrySettingsPath_ff2bf2 = Structure
     @classmethod
     def _settings_path(cls):
         from pathlib import Path
         return Path(__file__).resolve().parents[2] / "data" / "tool_settings.json"
 
+# @link:block FnInfraToolManagerToolRegistryLoadDisabled_28c563 = Structure
     @classmethod
     def _load_disabled(cls) -> None:
         if cls._disabled_loaded:
@@ -241,6 +254,7 @@ class ToolRegistry:
                 cls._logger.debug(f"工具禁用状态加载失败: {e}")
             cls._disabled_loaded = True
 
+# @link:block FnInfraToolManagerToolRegistrySetToolEnabled_bd0bcb = Structure
     @classmethod
     def set_tool_enabled(cls, name: str, enabled: bool) -> "Tuple[bool, str]":
         """运行时启用/禁用工具（持久化）。安全工具不可禁用。"""
@@ -268,11 +282,13 @@ class ToolRegistry:
                 return False, f"持久化失败: {e}"
         return True, ""
 
+# @link:block FnInfraToolManagerToolRegistryIsToolEnabled_de8108 = Structure
     @classmethod
     def is_tool_enabled(cls, name: str) -> bool:
         cls._load_disabled()
         return name not in cls._disabled_tools
 
+# @link:block FnInfraToolManagerToolRegistryIsToolAvailable_c1e74b = Structure
     @classmethod
     def is_tool_available(cls, name: str) -> bool:
         """判断工具是否"可用"：已注册且未被禁用（含运行时开关与 enabled 标志）。
@@ -285,6 +301,7 @@ class ToolRegistry:
         return info.enabled and cls.is_tool_enabled(name)
 
 
+# @link:block FnInfraToolManagerToolRegistryRegister_251a15 = Structure
     @classmethod
     def register(
         cls,
@@ -312,6 +329,7 @@ class ToolRegistry:
         是 bug 而不是配置，静默覆盖会让下游分辨不出谁赢了。插件换实现走
         :meth:`provide`；确实要覆盖内置（例如热替换测试）传 ``replace=True``。
         """
+# @link:block FnInfraToolManagerToolRegistryDecorator_94d73d = Structure
         def decorator(func: Callable) -> Callable:
             tool_name = name or func.__name__
 
@@ -344,6 +362,7 @@ class ToolRegistry:
 
         return decorator
 
+# @link:block FnInfraToolManagerToolRegistryRegisterTool_c17335 = Structure
     @classmethod
     def register_tool(
         cls,
@@ -394,6 +413,7 @@ class ToolRegistry:
             cls._logger.debug(f"注册工具: {name} (来源: {source}, 插件: {plugin_name}, 标签: {tags or []}, 优先级: {priority})")
         return True
 
+# @link:block FnInfraToolManagerToolRegistryProvide_d6b966 = Structure
     @classmethod
     def provide(
         cls,
@@ -457,6 +477,7 @@ class ToolRegistry:
             + (f" 插件={plugin_name}" if plugin_name else "")
         )
 
+# @link:block FnInfraToolManagerToolRegistryUndo_6faeb9 = Structure
         def undo() -> None:
             with cls._tools_lock:
                 if cls._tools.get(name) is not info:
@@ -468,6 +489,7 @@ class ToolRegistry:
 
         return undo
 
+# @link:block FnInfraToolManagerToolRegistryUnregister_294d33 = Structure
     @classmethod
     def unregister(cls, name: str) -> bool:
         """注销工具"""
@@ -480,6 +502,7 @@ class ToolRegistry:
                 return True
         return False
     
+# @link:block FnInfraToolManagerToolRegistryUnregisterByPlugin_2de776 = Structure
     @classmethod
     def unregister_by_plugin(cls, plugin_name: str) -> int:
         """注销指定插件的所有工具"""
@@ -501,11 +524,13 @@ class ToolRegistry:
 
         return count
     
+# @link:block FnInfraToolManagerToolRegistryGetTool_b165cf = Structure
     @classmethod
     def get_tool(cls, name: str) -> Optional[ToolInfo]:
         """获取工具"""
         return cls._tools.get(name)
     
+# @link:block FnInfraToolManagerToolRegistryGetFunc_b3ae6c = Structure
     @classmethod
     def get_func(cls, name: str) -> Optional[Callable]:
         """获取工具函数"""
@@ -514,24 +539,28 @@ class ToolRegistry:
 
     # ── 批量查询方法（供安全门控、权限过滤等使用） ──
 
+# @link:block FnInfraToolManagerToolRegistryGetToolsByRisk_c62293 = Structure
     @classmethod
     def get_tools_by_risk(cls, level: str) -> set:
         """返回指定风险等级的工具名集合（如 'HIGH'、'CRITICAL'）"""
         with cls._tools_lock:
             return {name for name, info in cls._tools.items() if info.risk_level == level}
 
+# @link:block FnInfraToolManagerToolRegistryGetMutationTools_32e7f8 = Structure
     @classmethod
     def get_mutation_tools(cls) -> set:
         """返回所有写操作工具（category 为 mutation 或 admin）"""
         with cls._tools_lock:
             return {name for name, info in cls._tools.items() if info.category in ("mutation", "admin")}
 
+# @link:block FnInfraToolManagerToolRegistryGetToolsByTag_90f623 = Structure
     @classmethod
     def get_tools_by_tag(cls, tag: str) -> set:
         """返回包含指定 tag 的工具名集合"""
         with cls._tools_lock:
             return {name for name, info in cls._tools.items() if tag in info.tags}
 
+# @link:block FnInfraToolManagerToolRegistryListTools_e33105 = Structure
     @classmethod
     def list_tools(cls, source: str = None) -> Dict[str, Dict[str, Any]]:
         """列出所有已注册工具"""
@@ -558,6 +587,7 @@ class ToolRegistry:
 
         return result
     
+# @link:block FnInfraToolManagerToolRegistryListBySource_b3b046 = Structure
     @classmethod
     def list_by_source(cls) -> Dict[str, List[str]]:
         """按来源分组列出工具"""
@@ -573,6 +603,7 @@ class ToolRegistry:
         
         return result
     
+# @link:block FnInfraToolManagerToolRegistryGetPlugins_244247 = Structure
     @classmethod
     def get_plugins(cls) -> List[str]:
         """获取已注册工具的插件列表"""
@@ -582,6 +613,7 @@ class ToolRegistry:
                 plugins.add(tool.plugin_name)
         return list(plugins)
     
+# @link:block FnInfraToolManagerToolRegistryGetFilteredTools_2fb0cc = Structure
     @classmethod
     def _get_filtered_tools(cls, tool_whitelist: List[str] = None) -> List[ToolInfo]:
         """按白名单过滤工具，支持 tag: 前缀
@@ -624,6 +656,7 @@ class ToolRegistry:
         ]
         return result
 
+# @link:block FnInfraToolManagerToolRegistryGetToolsForApi_91b1ca = Structure
     @classmethod
     def get_tools_for_api(cls, tool_whitelist: List[str] = None, sort_by_priority: bool = True) -> List[Dict]:
         """将所有已注册工具转换为 API tools 参数格式
@@ -656,6 +689,7 @@ class ToolRegistry:
             for t in filtered
         ]
 
+# @link:block FnInfraToolManagerToolRegistryGetCoreToolsForApi_1c6825 = Structure
     @classmethod
     def get_core_tools_for_api(cls, tool_whitelist: List[str] = None, sort_by_priority: bool = True) -> List[Dict]:
         """仅返回核心工具的完整 schema（core=True 或在白名单中显式列出的工具）。
@@ -689,6 +723,7 @@ class ToolRegistry:
             if t.core or (whitelist_names is not None and t.name in whitelist_names)
         ]
 
+# @link:block FnInfraToolManagerToolRegistryListNonCoreTools_dc42e3 = Structure
     @classmethod
     def list_non_core_tools(cls, tool_whitelist: List[str] = None) -> List[Dict[str, str]]:
         """列出非核心工具的名称和简短描述（用于 prompt 展示）。
@@ -703,6 +738,7 @@ class ToolRegistry:
             if not t.core
         ]
 
+# @link:block FnInfraToolManagerToolRegistryClearDynamic_7152ec = Structure
     @classmethod
     def clear_dynamic(cls) -> int:
         """清空动态注册的工具（保留内置）"""
@@ -721,6 +757,7 @@ class ToolRegistry:
         return count
 
 
+# @link:block FnInfraToolManagerToolRegistryRegisterTool_2e1f14 = Structure
 def register_tool(
     name: str,
     func: Callable,

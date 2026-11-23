@@ -18,13 +18,14 @@ logger = setup_logger("todo")
 # 任务列表上限：防止反复 create 把单会话 JSON 列表撑成无界增长
 MAX_TODOS = 50
 
-# @link:block CovInfraToolManagerToolsTodoTodosPath = Emit
+# @link:block FnInfraToolManagerToolsTodoTodosPath_c81537 = Structure
 def _todos_path(session_id: str = "") -> str:
     """每个会话独立的任务文件（对齐主流 AI 的 per-task todo）"""
     sid = (session_id or "default").strip().replace("/", "_")
     return str(Path.home() / ".cortex" / "todos" / f"{sid}.json")
 
 
+# @link:block FnInfraToolManagerToolsTodoLoadTodos_1fe6a4 = Structure
 def _load_todos(session_id: str = "") -> list:
     """加载指定会话的任务列表"""
     path = _todos_path(session_id)
@@ -37,6 +38,7 @@ def _load_todos(session_id: str = "") -> list:
     return []
 
 
+# @link:block FnInfraToolManagerToolsTodoSaveTodos_272d6c = Structure
 def _save_todos(todos: list, session_id: str = ""):
     """保存指定会话的任务列表"""
     path = _todos_path(session_id)
@@ -45,6 +47,7 @@ def _save_todos(todos: list, session_id: str = ""):
         json.dump(todos, f, ensure_ascii=False, indent=2)
 
 
+# @link:block FnInfraToolManagerToolsTodoTodo_73e8bf = Structure
 @ToolRegistry.register(
     "todo",
     description=(

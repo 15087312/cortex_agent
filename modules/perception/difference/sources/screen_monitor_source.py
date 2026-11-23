@@ -36,6 +36,7 @@ class ScreenMonitorSource:
     # stop() 里会显式 discard，不会无限增长。
     _all_instances: "set[ScreenMonitorSource]" = set()
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceInit_56f2a0 = Structure
     def __init__(self, server_script: str = None, interval: float = None):
         self._interval = interval or DEFAULT_INTERVAL
         ScreenMonitorSource._all_instances.add(self)
@@ -54,6 +55,7 @@ class ScreenMonitorSource:
         self._proc_restarts = 0
         self._consecutive_timeouts = 0  # 连续超时计数：>=2 才强制重启，避免误杀健康进程
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceFindServerScript_ = Structure
     @staticmethod
     def _find_server_script() -> str:
         project_root = os.path.dirname(
@@ -63,6 +65,7 @@ class ScreenMonitorSource:
 
     # ── 生命周期 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceStart_50ffe5 = Structure
     def start(self) -> None:
         # @link:block ScreenMonitor_Guard = Guard
         if self._running:
@@ -75,6 +78,7 @@ class ScreenMonitorSource:
         self._thread.start()
         logger.info("屏幕内容源已启动（子进程后台预热中）")
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceStop_c7739e = Structure
     def stop(self) -> None:
         self._running = False
         if self._thread:
@@ -86,6 +90,7 @@ class ScreenMonitorSource:
 
     # ── 持久子进程管理 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceEnsureProcess_f91 = Structure
     def _ensure_process(self) -> bool:
         with self._lock:
             if self._proc and self._proc.poll() is None:
@@ -129,6 +134,7 @@ class ScreenMonitorSource:
                 self._close_process()
                 return False
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceCloseProcess_a538 = Structure
     def _close_process(self):
         self._reader_running = False
         with self._lock:
@@ -155,6 +161,7 @@ class ScreenMonitorSource:
             except Empty:
                 break
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceSendRequest_60c93 = Structure
     def _send_request(self, req: dict):
         with self._lock:
             if self._proc and self._proc.stdin:
@@ -163,6 +170,7 @@ class ScreenMonitorSource:
 
     _req_counter: int = 0
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceCallMcpTool_4b7a6 = Structure
     def _call_mcp_tool(self, tool_name: str, arguments: dict = None) -> Optional[dict]:
         ScreenMonitorSource._req_counter += 1
         req_id = f"tool_{ScreenMonitorSource._req_counter}"
@@ -199,6 +207,7 @@ class ScreenMonitorSource:
                 )
         return None
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceReadResponse_de8f = Structure
     def _read_response(self, timeout: float = 5.0, expected_id: Optional[str] = None) -> Optional[dict]:
         """按 JSON-RPC id 取响应；丢弃超时后迟到的旧响应，避免结果错位。"""
         deadline = time.time() + timeout
@@ -220,6 +229,7 @@ class ScreenMonitorSource:
                 return resp
             logger.debug(f"[_read_response] 丢弃过期响应 id={resp.get('id')} (期望 {expected_id})")
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceReadStdoutLoop_7d = Structure
     def _read_stdout_loop(self):
         while self._reader_running:
             try:
@@ -236,6 +246,7 @@ class ScreenMonitorSource:
 
     # ── 后台循环 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceRunLoop_6705a2 = Structure
     def _run_loop(self):
         while self._running:
             try:
@@ -256,6 +267,7 @@ class ScreenMonitorSource:
 
     # ── UI 元素解析 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceParseUiElements_1 = Structure
     @staticmethod
     def _parse_ui_elements(raw_text: str) -> dict:
         """解析 analyze_ui_elements 的结构化输出"""
@@ -276,6 +288,7 @@ class ScreenMonitorSource:
                 })
         return {"elements": elements}
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceFilterAndDiff_ed9 = Structure
     def _filter_and_diff(self, elements: list) -> tuple[list, list]:
         """过滤高置信度元素，对比上次找出新变化"""
         high_conf = [e for e in elements if e["confidence"] >= 0.7 and len(e["text"]) > 1]
@@ -292,6 +305,7 @@ class ScreenMonitorSource:
 
     # ── 公共方法 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceAnalyzeUiElements = Structure
     def analyze_ui_elements(self, confidence_threshold: float = 0.3) -> dict:
         """公共 API: 同步分析屏幕 UI 元素（供 LLM 工具调用，非后台过滤）"""
         if not self._ensure_process():
@@ -299,6 +313,7 @@ class ScreenMonitorSource:
         result = self._call_mcp_tool("analyze_ui_elements", {"confidence_threshold": confidence_threshold})
         return result if result else {"elements": []}
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceCallCaptureAndAna = Structure
     def _call_capture_and_analyze(self) -> str:
         """公共 API: 同步获取屏幕分析文本（用于预热/测试）"""
         if not self._ensure_process():
@@ -308,6 +323,7 @@ class ScreenMonitorSource:
 
     # ── 事件发布 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourcePublishToEventBus = Structure
     def _publish_to_event_bus(self, elements: list):
         # @link:block ScreenMonitor_Emit = Guard · Emit
         if not elements:
@@ -357,6 +373,7 @@ class ScreenMonitorSource:
         except Exception as e:
             logger.debug(f"发布屏幕内容事件失败: {e}")
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceParseTextLines_04 = Structure
     @staticmethod
     def _parse_text_lines(text: str) -> list:
         lines = []
@@ -376,5 +393,6 @@ class ScreenMonitorSource:
         return [l for l in lines if l and len(l) > 1]
 
 
+# @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceGetScreenMonitorS = Structure
 def get_screen_monitor_source() -> ScreenMonitorSource:
     return ScreenMonitorSource()

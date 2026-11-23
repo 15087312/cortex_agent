@@ -35,7 +35,7 @@ _EDGE_HINT: dict = {"ok": None}
 _SAY_HINTS = ("Tingting", "Meijia", "Sinji", "Eddy", "Flo", "Ting-Ting")
 
 
-# @link:block CovModulesDesktopPetVoiceTtsOutputDir = Emit
+# @link:block FnModulesDesktopPetVoiceTtsOutputDir_b1613d = Structure
 def _output_dir() -> Path:
     try:
         from config.settings import settings
@@ -45,12 +45,14 @@ def _output_dir() -> Path:
     return p if p.is_absolute() else _PROJECT_ROOT / p
 
 
+# @link:block FnModulesDesktopPetVoiceTtsNewWavPath_1ca970 = Structure
 def _new_wav_path() -> Path:
     d = _output_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d / f"pet_tts_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.wav"
 
 
+# @link:block FnModulesDesktopPetVoiceTtsPiperModel_21f9d9 = Structure
 def piper_model() -> Optional[Path]:
     """查找可用的 Piper 中文模型（.onnx + 同名 .onnx.json）"""
     try:
@@ -70,6 +72,7 @@ def piper_model() -> Optional[Path]:
     return None
 
 
+# @link:block FnModulesDesktopPetVoiceTtsPiperVoice_f3e903 = Structure
 def _piper_voice():
     model = piper_model()
     if model is None:
@@ -88,6 +91,7 @@ def _piper_voice():
         return None
 
 
+# @link:block FnModulesDesktopPetVoiceTtsSayVoice_f089bd = Structure
 def _say_voice() -> Optional[str]:
     """挑一个系统中文语音（避免念英文腔），结果缓存"""
     global _SAY_VOICE, _SAY_VOICE_PROBED
@@ -119,6 +123,7 @@ def _say_voice() -> Optional[str]:
     return _SAY_VOICE
 
 
+# @link:block FnModulesDesktopPetVoiceTtsWavIsAudible_897a74 = Structure
 def wav_is_audible(path, min_seconds: float = 0.15, min_peak: int = 8) -> bool:
     """音频文件是否真的有声音（而不是空壳/静音）
 
@@ -146,6 +151,7 @@ def wav_is_audible(path, min_seconds: float = 0.15, min_peak: int = 8) -> bool:
         return False
 
 
+# @link:block FnModulesDesktopPetVoiceTtsSynthPiper_6375cf = Structure
 def _synth_piper(text: str) -> Optional[str]:
     voice = _piper_voice()
     if voice is None:
@@ -165,6 +171,7 @@ def _synth_piper(text: str) -> Optional[str]:
     return None
 
 
+# @link:block FnModulesDesktopPetVoiceTtsSynthSay_e55e95 = Structure
 def _synth_say(text: str) -> Optional[str]:
     name = _say_voice()
     if name is None:
@@ -195,6 +202,7 @@ def _synth_say(text: str) -> Optional[str]:
     return None
 
 
+# @link:block FnModulesDesktopPetVoiceTtsSynthEdge_c06449 = Structure
 def _synth_edge(text: str) -> Optional[str]:
     try:
         from modules.output_system.tts import TTSEngine
@@ -207,6 +215,7 @@ def _synth_edge(text: str) -> Optional[str]:
         return None
 
 
+# @link:block FnModulesDesktopPetVoiceTtsActiveBackend_3b36fb = Structure
 def active_backend() -> str:
     """当前实际会用的合成后端（给前端显示状态）"""
     if piper_model() is not None and _piper_voice() is not None:
@@ -222,6 +231,7 @@ def active_backend() -> str:
     return "none"
 
 
+# @link:block FnModulesDesktopPetVoiceTtsSynthesize_8a6ee8 = Structure
 def synthesize(text: str) -> Optional[str]:
     """文本 → 本地音频文件路径（失败返回 None）"""
     text = (text or "").strip()

@@ -15,6 +15,7 @@ logger = setup_logger("mcp_tool_service")
 class NullToolEventSink(ToolEventSinkPort):
     """No-op event sink used when a caller records events elsewhere."""
 
+# @link:block FnInfraMcpToolServiceRecord_e9f6b9 = Structure
     def record(self, request: ToolCallRequest, result: ToolCallResult) -> None:
         return None
 
@@ -22,6 +23,7 @@ class NullToolEventSink(ToolEventSinkPort):
 class AllowAllToolPermission(ToolPermissionPort):
     """Default permission adapter for isolated tests and inactive backends."""
 
+# @link:block FnInfraMcpToolServiceCheck_90e567 = Structure
     def check(self, request: ToolCallRequest, tool: Optional[ToolSpec]) -> Dict[str, str | bool]:
         return {"allowed": True, "reason": ""}
 
@@ -29,6 +31,7 @@ class AllowAllToolPermission(ToolPermissionPort):
 class MCPToolService:
     """Facade that exposes provider/executor/permission ports as one service."""
 
+# @link:block FnInfraMcpToolServiceInit_a20e67 = Structure
     def __init__(
         self,
         provider: ToolProviderPort,
@@ -41,12 +44,15 @@ class MCPToolService:
         self.permission = permission or AllowAllToolPermission()
         self.event_sink = event_sink or NullToolEventSink()
 
+# @link:block FnInfraMcpToolServiceListTools_f361c3 = Structure
     def list_tools(self, source: Optional[str] = None) -> Dict[str, ToolSpec]:
         return self.provider.list_tools(source=source)
 
+# @link:block FnInfraMcpToolServiceGetTool_ac7443 = Structure
     def get_tool(self, tool_name: str) -> Optional[ToolSpec]:
         return self.provider.get_tool(tool_name)
 
+# @link:block FnInfraMcpToolServiceGetToolsForApi_396fd4 = Structure
     def get_tools_for_api(self, tool_whitelist: Optional[List[str]] = None, core_only: bool = False) -> List[Dict]:
         return self.provider.get_tools_for_api(tool_whitelist=tool_whitelist, core_only=core_only)
 

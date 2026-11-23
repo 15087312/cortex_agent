@@ -16,19 +16,23 @@ logger = setup_logger("autostart")
 LABEL = "com.cortex.agent"
 
 
+# @link:block FnUtilsAutostartLaunchAgentDir_ecf107 = Structure
 def _launch_agent_dir() -> str:
     return os.path.expanduser("~/Library/LaunchAgents")
 
 
+# @link:block FnUtilsAutostartPlistPath_adef66 = Structure
 def _plist_path() -> str:
     return os.path.join(_launch_agent_dir(), f"{LABEL}.plist")
 
 
+# @link:block FnUtilsAutostartLauncherScript_e9843e = Structure
 def _launcher_script() -> str:
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(project_root, "scripts", "autostart_launcher.py")
 
 
+# @link:block FnUtilsAutostartBuildPlist_447f22 = Structure
 def _build_plist() -> dict:
     return {
         "Label": LABEL,
@@ -68,5 +72,6 @@ def apply(enabled: bool) -> bool:
         return False
 
 
+# @link:block FnUtilsAutostartIsEnabled_83333d = Structure
 def is_enabled() -> bool:
     return sys.platform == "darwin" and os.path.exists(_plist_path())

@@ -12,7 +12,6 @@ from utils.logger import setup_logger
 logger = setup_logger("version_check")
 
 
-# @link:block CovCliTuiVersionCheckVersionChecker = Guard · Think
 class VersionChecker:
     """版本检查器 — 检查更新并显示提示（支持 GitHub API）"""
 
@@ -30,6 +29,7 @@ class VersionChecker:
     # API 请求超时（秒）
     API_TIMEOUT = 5
 
+# @link:block FnCliTuiVersionCheckShouldCheck_91efb9 = Structure
     @classmethod
     def should_check(cls) -> bool:
         """判断是否需要检查更新"""
@@ -41,6 +41,7 @@ class VersionChecker:
         now = time.time()
         return (now - last_check) > (cls.CHECK_INTERVAL_HOURS * 3600)
 
+# @link:block FnCliTuiVersionCheckCheckForUpdates_b3f736 = Structure
     @classmethod
     def check_for_updates(cls) -> Optional[str]:
         """检查更新并返回提示信息（同步包装）"""
@@ -52,6 +53,7 @@ class VersionChecker:
         except RuntimeError:
             return asyncio.run(cls._async_check_for_updates())
 
+# @link:block FnCliTuiVersionCheckAsyncCheckForUpdates_36223f = Structure
     @classmethod
     async def _async_check_for_updates(cls) -> Optional[str]:
         """异步检查更新"""
@@ -75,6 +77,7 @@ class VersionChecker:
 
         return None
 
+# @link:block FnCliTuiVersionCheckFetchLatestVersionFromGithub_b805f7 = Structure
     @classmethod
     async def _fetch_latest_version_from_github(cls) -> Optional[str]:
         """从 GitHub 获取最新版本（使用 aiohttp）"""
@@ -104,6 +107,7 @@ class VersionChecker:
 
         return None
 
+# @link:block FnCliTuiVersionCheckCompareVersions_26a413 = Structure
     @classmethod
     def _compare_versions(cls, v1: str, v2: str) -> int:
         """比较两个版本号。返回 -1 (v1<v2), 0 (v1==v2), 1 (v1>v2)"""
@@ -126,6 +130,7 @@ class VersionChecker:
         except (ValueError, IndexError):
             return 0
 
+# @link:block FnCliTuiVersionCheckFormatUpdatePrompt_ded718 = Structure
     @classmethod
     def _format_update_prompt(cls, latest_version: str) -> str:
         """格式化更新提示"""
@@ -136,6 +141,7 @@ class VersionChecker:
             f"[dim]或访问: https://github.com/{cls.GITHUB_OWNER}/{cls.GITHUB_REPO}/releases[/dim]\n"
         )
 
+# @link:block FnCliTuiVersionCheckReadCache_689576 = Structure
     @classmethod
     def _read_cache(cls) -> Optional[Dict]:
         """读取缓存"""
@@ -152,6 +158,7 @@ class VersionChecker:
             pass
         return None
 
+# @link:block FnCliTuiVersionCheckWriteCache_7d39fe = Structure
     @classmethod
     def _write_cache(cls, data: Dict) -> None:
         """写入缓存"""
@@ -163,6 +170,7 @@ class VersionChecker:
             pass  # 缓存失败不影响功能
 
 
+# @link:block FnCliTuiVersionCheckGetUpdatePrompt_5615aa = Structure
 def get_update_prompt() -> Optional[str]:
     """获取更新提示（如果有新版本）"""
     return VersionChecker.check_for_updates()

@@ -15,6 +15,7 @@ logger = setup_logger("model_runner")
 class ModelRunner:
     """Wraps a LargeModelClient for single execution."""
 
+# @link:block FnModulesThinkingChatLightModelRunnerInit_a7321c = Structure
     def __init__(self, client: LargeModelClient = None):
         self._client = client
         self._client_cfg: Optional[Any] = None  # 配置指纹（元组）或 None（懒建）
@@ -26,6 +27,7 @@ class ModelRunner:
             # 懒建：None 表示首次访问需按当前配置构建
             self._client_cfg = None
 
+# @link:block FnModulesThinkingChatLightModelRunnerClient_e947c5 = Structure
     @property
     def client(self) -> LargeModelClient:
         """懒建并缓存 LargeModelClient；模型配置（URL/Key/名称/格式）变更时自动重建，

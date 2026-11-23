@@ -24,12 +24,14 @@ MIN_ELEMENTS_THRESHOLD = 5
 class DetectorRouter:
     """UI 检测路由器"""
 
+# @link:block FnModulesPerceptionScreenRouterInit_b7b29f = Structure
     def __init__(self):
         self._touchpoint = None
         self._cdp = None
         self._vision = None
         self._init_backends()
 
+# @link:block FnModulesPerceptionScreenRouterInitBackends_aa0aa9 = Structure
     def _init_backends(self):
         """初始化可用后端"""
         from modules.perception.screen.touchpoint_backend import TouchpointBackend
@@ -45,6 +47,7 @@ class DetectorRouter:
         except Exception as _swallowed_err:
             logger.debug(f"[_init_backends] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesPerceptionScreenRouterDetect_d71d32 = Structure
     def detect(self, app: str = "", depth: int = 3) -> ScreenContext:
         # @link:block DetectorRouter_Guard = Guard
         """
@@ -83,6 +86,7 @@ class DetectorRouter:
         result.elapsed_ms = (time.time() - t0) * 1000
         return result
 
+# @link:block FnModulesPerceptionScreenRouterGetActiveApp_61dd95 = Structure
     def _get_active_app(self) -> str:
         """获取当前活跃应用名"""
         try:
@@ -95,6 +99,7 @@ class DetectorRouter:
             logger.debug(f"[_get_active_app] ignored Exception: {_swallowed_err}")
         return ""
 
+# @link:block FnModulesPerceptionScreenRouterIsChromiumApp_a573d4 = Structure
     def _is_chromium_app(self, app_name: str) -> bool:
         """判断是否是 Chromium 应用"""
         if not app_name:
@@ -102,12 +107,14 @@ class DetectorRouter:
         app_lower = app_name.lower()
         return any(kw in app_lower for kw in CHROMIUM_KEYWORDS)
 
+# @link:block FnModulesPerceptionScreenRouterDetectNative_babcb7 = Structure
     def _detect_native(self, app: str, depth: int) -> ScreenContext:
         """检测原生应用"""
         if self._touchpoint and self._touchpoint.is_available():
             return self._touchpoint.detect(app, depth=depth)
         return ScreenContext(app_name=app, backend="none")
 
+# @link:block FnModulesPerceptionScreenRouterDetectChromium_39ee7b = Structure
     def _detect_chromium(self, app: str, depth: int) -> ScreenContext:
         """检测 Chromium 应用"""
         # 尝试 CDP
@@ -134,6 +141,7 @@ class DetectorRouter:
 
         return ScreenContext(app_name=app, backend="none")
 
+# @link:block FnModulesPerceptionScreenRouterMergeWithVision_7da1f7 = Structure
     def _merge_with_vision(self, base_result: ScreenContext) -> ScreenContext:
         """用视觉模型补充信息"""
         import asyncio
@@ -183,6 +191,7 @@ class DetectorRouter:
 _router: Optional[DetectorRouter] = None
 
 
+# @link:block FnModulesPerceptionScreenRouterGetDetectorRouter_8ad9d7 = Structure
 def get_detector_router() -> DetectorRouter:
     global _router
     if _router is None:

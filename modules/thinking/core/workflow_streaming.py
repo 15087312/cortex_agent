@@ -38,7 +38,6 @@ class EventType(str, Enum):
     WORKFLOW_END = "workflow/end"
 
 
-# @link:block CovModulesThinkingCoreWorkflowStreamingWorkflowStreamEvent = Emit · Throttle
 @dataclass
 class WorkflowStreamEvent:
     """发往客户端的标准化事件帧 (对齐 dsh Typed Event 协议)"""
@@ -48,6 +47,7 @@ class WorkflowStreamEvent:
     payload: Dict[str, Any]
     timestamp: float = field(default_factory=time.time)
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingToDict_630e47 = Structure
     def to_dict(self) -> Dict[str, Any]:
         return {
             "seq": self.seq,
@@ -57,6 +57,7 @@ class WorkflowStreamEvent:
             "timestamp": self.timestamp,
         }
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingToSse_6cfa5b = Structure
     def to_sse(self) -> str:
         import json
         return f"event: {self.event}\ndata: {json.dumps(self.to_dict(), ensure_ascii=False)}\n\n"
@@ -65,6 +66,7 @@ class WorkflowStreamEvent:
 class NodeContext:
     """节点运行时上下文，提供瞬态事件发射能力"""
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingInit_ef45a7 = Structure
     def __init__(
         self,
         node_id: str,
@@ -79,6 +81,7 @@ class NodeContext:
         self._seq_counter = seq_counter
         self.is_live = is_live
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingEmit_35b117 = Structure
     async def emit(self, event_type: EventType | str, payload: Dict[str, Any]) -> None:
         """发射瞬态过程事件（Token、工具进度、状态变更等）"""
         if not self.is_live:
@@ -99,9 +102,11 @@ class StreamingNode:
     """流式工作流节点抽象基类"""
     node_id: str
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingInit_746f62 = Structure
     def __init__(self, node_id: str) -> None:
         self.node_id = node_id
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingExecute_f66fc1 = Structure
     async def execute(
         self,
         state: Dict[str, Any],
@@ -118,6 +123,7 @@ class StreamingNode:
 class StreamingWorkflowEngine:
     """支持实时流式广播与条件图调度的执行引擎"""
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingInit_718366 = Structure
     def __init__(self, session_id: Optional[str] = None) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._nodes: Dict[str, StreamingNode] = {}
@@ -127,24 +133,29 @@ class StreamingWorkflowEngine:
         self._current_seq = 0
         self.durable_event_log: List[WorkflowStreamEvent] = []
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingNextSeq_5be313 = Structure
     def _next_seq(self) -> int:
         self._current_seq += 1
         return self._current_seq
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingAddNode_33b968 = Structure
     def add_node(self, node: StreamingNode) -> StreamingWorkflowEngine:
         self._nodes[node.node_id] = node
         return self
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingSetEntryPoint_63d063 = Structure
     def set_entry_point(self, node_id: str) -> StreamingWorkflowEngine:
         if node_id not in self._nodes:
             raise ValueError(f"节点 {node_id} 尚未注册")
         self._entry_node = node_id
         return self
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingAddEdge_4241b7 = Structure
     def add_edge(self, from_node: str, to_node: str) -> StreamingWorkflowEngine:
         self._edges[from_node] = to_node
         return self
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingAddConditionalEdge_a9cf37 = Structure
     def add_conditional_edge(
         self,
         from_node: str,
@@ -153,6 +164,7 @@ class StreamingWorkflowEngine:
         self._edges[from_node] = condition
         return self
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingRunStream_cfe710 = Structure
     async def run_stream(
         self,
         initial_state: Dict[str, Any],
@@ -262,9 +274,11 @@ class StreamingWorkflowEngine:
 class ContextPrepNode(StreamingNode):
     """上下文准备节点：负责记忆召回、黑板状态同步"""
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingInit_7c164a = Structure
     def __init__(self, node_id: str = "context_prep") -> None:
         super().__init__(node_id)
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingExecute_b4c593 = Structure
     async def execute(self, state: Dict[str, Any], ctx: NodeContext) -> Dict[str, Any]:
         question = state.get("question", "")
         # 发射阶段性进度提示
@@ -282,6 +296,7 @@ class ContextPrepNode(StreamingNode):
 class StreamingModelNode(StreamingNode):
     """流式模型推理节点：边输出思考流与正文流，边累积最终生成结果"""
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingInit_fabe03 = Structure
     def __init__(
         self,
         node_id: str = "model_inference",
@@ -293,6 +308,7 @@ class StreamingModelNode(StreamingNode):
         self.mock_chunks = mock_chunks
         self.tool_call_to_trigger = tool_call_to_trigger
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingExecute_b9469e = Structure
     async def execute(self, state: Dict[str, Any], ctx: NodeContext) -> Dict[str, Any]:
         accumulated_thought: List[str] = []
         accumulated_text: List[str] = []
@@ -338,9 +354,11 @@ class StreamingModelNode(StreamingNode):
 class StreamingToolNode(StreamingNode):
     """流式工具执行节点：推送实时控制台日志与结果卡片"""
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingInit_a40bb8 = Structure
     def __init__(self, node_id: str = "tool_execution") -> None:
         super().__init__(node_id)
 
+# @link:block FnModulesThinkingCoreWorkflowStreamingExecute_988ba5 = Structure
     async def execute(self, state: Dict[str, Any], ctx: NodeContext) -> Dict[str, Any]:
         call_info = state.get("pending_tool_call") or {"call_id": "call_1", "tool": "search"}
         call_id = call_info.get("call_id", "")

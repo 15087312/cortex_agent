@@ -49,6 +49,7 @@ _URL_CHECKS: list[tuple] = [
 _DEFAULT = OpenAIProvider
 
 
+# @link:block FnConfigProvidersRegistrySpecFormat_f06137 = Structure
 def _spec_format(spec: ProviderSpec) -> Type[ProviderBase]:
     """按 spec.api_format 取 Provider 类；未知格式回退 OpenAI"""
     return _FORMAT_MAP.get((spec.api_format or "").lower().strip()) or _DEFAULT
@@ -69,10 +70,12 @@ class ProviderRegistry:
                 return provider_cls
         return _DEFAULT
 
+# @link:block FnConfigProvidersRegistryGetProviderClassByFormat_375fa3 = Structure
     def get_provider_class_by_format(self, fmt: str) -> Optional[Type[ProviderBase]]:
         """按显式格式名取 Provider 类（空/未知回退 URL 推断）"""
         return _FORMAT_MAP.get((fmt or "").lower().strip())
 
+# @link:block FnConfigProvidersRegistryGetProviderClassByName_b88fa6 = Structure
     def get_provider_class_by_name(self, name: str) -> Optional[Type[ProviderBase]]:
         """按供应商名取 Provider 类（查目录）"""
         spec = get_spec(name)

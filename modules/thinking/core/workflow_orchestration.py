@@ -31,9 +31,11 @@ logger = setup_logger(__name__)
 class DelegationWorkflowOrchestrator:
     """跨模型委托工作流编排协调器"""
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationInit_46622a = Structure
     def __init__(self, checkpoint_mgr: Optional[WorkflowCheckpointManager] = None) -> None:
         self.checkpoint_mgr = checkpoint_mgr or WorkflowCheckpointManager()
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationSuspendForDelegation_5fee4e = Structure
     def suspend_for_delegation(
         self,
         session_id: str,
@@ -65,6 +67,7 @@ class DelegationWorkflowOrchestrator:
         )
         return cp
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationResumeFromDelegation_2b0d98 = Structure
     def resume_from_delegation(
         self,
         delegation_id: str,
@@ -89,6 +92,7 @@ class DelegationWorkflowOrchestrator:
             )
         return cp
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationListActiveSuspensions_56cb6f = Structure
     def list_active_suspensions(self) -> List[WorkflowCheckpoint]:
         return self.checkpoint_mgr.list_suspended()
 
@@ -125,7 +129,7 @@ class PipelineStepResult:
     elapsed_s: float = 0.0
 
 
-# @link:block CovModulesThinkingCoreWorkflowOrchestrationDelegationWorkflowOrchestra = Guard
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationValidatePipelineSteps_9b7af2 = Structure
 def validate_pipeline_steps(
     raw_steps: Any,
     caller_tier: str,
@@ -226,6 +230,7 @@ def validate_pipeline_steps(
     return True, normalized, ""
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationBuildHandoffTask_84a400 = Structure
 def _build_handoff_task(
     steps: List[PipelineStep],
     step_index: int,
@@ -273,6 +278,7 @@ def _build_handoff_task(
     return "\n\n".join(parts)
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationFormatPipelineFinalReport_88ba = Structure
 def _format_pipeline_final_report(
     steps: List[PipelineStep],
     results: List[PipelineStepResult],
@@ -308,11 +314,13 @@ def _format_pipeline_final_report(
 class _PipelineStepNode(StreamingNode):
     """StreamingWorkflowEngine 节点：执行接力链中的单个角色步骤并等待其回传。"""
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationInit_9f150d = Structure
     def __init__(self, runner: "DelegationPipelineRunner", step_index: int) -> None:
         super().__init__(node_id=f"step_{step_index}")
         self._runner = runner
         self._step_index = step_index
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationExecute_dba1e1 = Structure
     async def execute(self, state: Dict[str, Any], ctx: NodeContext) -> Dict[str, Any]:
         step = self._runner.steps[self._step_index]
         prior: List[PipelineStepResult] = list(state.get("step_results") or [])
@@ -355,6 +363,7 @@ class DelegationPipelineRunner:
       不唤醒上级模型；全部完成（或异常中止）时一次性发送 thinking_result 唤醒上级。
     """
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationInit_5fac32 = Structure
     def __init__(
         self,
         *,
@@ -398,22 +407,26 @@ class DelegationPipelineRunner:
         self._step_results: List[PipelineStepResult] = []
         self._projector: Any = None
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationRoleChain_d3ff67 = Structure
     @property
     def role_chain(self) -> str:
         return " → ".join(s.role for s in self.steps)
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationGetBus_8b683d = Structure
     def _get_bus(self):
         if self._bus is not None:
             return self._bus
         from modules.thinking.communication import get_message_bus
         return get_message_bus()
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationGetAdapter_4f561e = Structure
     def _get_adapter(self):
         if self._delegation_adapter is not None:
             return self._delegation_adapter
         from modules.thinking.core.delegation_port import ProbeDelegationAdapter
         return ProbeDelegationAdapter()
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationInitProjector_ee0be1 = Structure
     def _init_projector(self) -> None:
         try:
             from modules.thinking.core.workflow_projection import WorkflowTopologyProjector
@@ -435,6 +448,7 @@ class DelegationPipelineRunner:
         except Exception as e:
             logger.debug(f"[Pipeline:{self.pipeline_id}] 拓扑投影初始化跳过: {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationProjectStep_3236d3 = Structure
     def _project_step(self, step_index: int, status: str, meta: Optional[Dict[str, Any]] = None) -> None:
         if self._projector is None:
             return
@@ -444,6 +458,7 @@ class DelegationPipelineRunner:
         except Exception as e:
             logger.debug(f"[Pipeline:{self.pipeline_id}] 拓扑投影更新跳过: {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationRecordHandoffEdge_691f72 = Structure
     def _record_handoff_edge(self, from_id: str, to_role: str, summary: str) -> None:
         try:
             from modules.thinking.session_graph import get_session_graph_store
@@ -460,15 +475,18 @@ class DelegationPipelineRunner:
         except Exception as e:
             logger.debug(f"[Pipeline:{self.pipeline_id}] 会话图谱记录跳过: {e}")
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationOnBusMessage_eb883b = Structure
     def _on_bus_message(self, _msg: Any = None) -> None:
         self._wakeup_event.set()
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationStart_9e9bd6 = Structure
     def start(self) -> asyncio.Task:
         """在当前事件循环中异步启动接力工作流。"""
         _register_pipeline(self)
         self._task = asyncio.create_task(self.run(), name=f"delegation-pipeline-{self.pipeline_id}")
         return self._task
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationCancel_9ebdd6 = Structure
     def cancel(self, reason: str = "外部取消") -> None:
         """取消正在运行的接力工作流。"""
         self._cancelled = True
@@ -477,6 +495,7 @@ class DelegationPipelineRunner:
             self._task.cancel()
         logger.info(f"[Pipeline:{self.pipeline_id}] 收到取消请求: {reason}")
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationExecuteSingleStep_b24a58 = Structure
     async def _execute_single_step(
         self,
         step_index: int,
@@ -631,6 +650,7 @@ class DelegationPipelineRunner:
             except asyncio.TimeoutError:
                 continue
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationBuildWorkflowEngine_60b775 = Structure
     def _build_workflow_engine(self) -> StreamingWorkflowEngine:
         """构建线性接力工作流图：step_0 → step_1 → ... → step_{N-1}（含失败提前中止条件边）。"""
         engine = StreamingWorkflowEngine(session_id=self.session_id)
@@ -640,6 +660,7 @@ class DelegationPipelineRunner:
             if i + 1 < total:
                 next_id = f"step_{i + 1}"
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationRoute_2b3d3b = Structure
                 def _route(state: Dict[str, Any], _next: str = next_id) -> Optional[str]:
                     if state.get("aborted") or self._cancelled:
                         return None
@@ -649,6 +670,7 @@ class DelegationPipelineRunner:
         engine.set_entry_point("step_0")
         return engine
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationRun_368a5a = Structure
     async def run(self) -> str:
         """执行整条接力工作流，完成后一次性通过 MessageBus 唤醒发起上级。"""
         bus = self._get_bus()
@@ -766,18 +788,22 @@ class DelegationPipelineRunner:
 _active_pipelines: Dict[str, DelegationPipelineRunner] = {}
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationRegisterPipeline_66b2ce = Structure
 def _register_pipeline(runner: DelegationPipelineRunner) -> None:
     _active_pipelines[runner.pipeline_id] = runner
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationUnregisterPipeline_253af3 = Structure
 def _unregister_pipeline(pipeline_id: str) -> None:
     _active_pipelines.pop(pipeline_id, None)
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationGetActivePipeline_e9e0ba = Structure
 def get_active_pipeline(pipeline_id: str) -> Optional[DelegationPipelineRunner]:
     return _active_pipelines.get(pipeline_id)
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationCancelDelegationPipeline_17d19 = Structure
 def cancel_delegation_pipeline(pipeline_id: str, reason: str = "用户/上级中止") -> bool:
     """按 pipeline_id（或 pipeline::xxx）取消活跃接力工作流。"""
     key = pipeline_id.replace("pipeline::", "", 1) if pipeline_id.startswith("pipeline::") else pipeline_id
@@ -788,6 +814,7 @@ def cancel_delegation_pipeline(pipeline_id: str, reason: str = "用户/上级中
     return True
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationCancelSessionPipelines_de868e = Structure
 def cancel_session_pipelines(session_id: str, reason: str = "会话结束") -> int:
     """取消指定会话下所有仍在运行的接力工作流。"""
     targets = [r for r in list(_active_pipelines.values()) if r.session_id == session_id]
@@ -796,6 +823,7 @@ def cancel_session_pipelines(session_id: str, reason: str = "会话结束") -> i
     return len(targets)
 
 
+# @link:block FnModulesThinkingCoreWorkflowOrchestrationStartDelegationPipeline_136c4c = Structure
 def start_delegation_pipeline(
     *,
     session_id: str,

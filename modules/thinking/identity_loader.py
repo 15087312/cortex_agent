@@ -53,7 +53,7 @@ _VALID_FIELDS = {
 }
 
 
-# @link:block CovModulesThinkingIdentityLoaderLoadYamlIdentities = Guard
+# @link:block FnModulesThinkingIdentityLoaderLoadYamlIdentities_6680c4 = Structure
 def load_yaml_identities(directory: str = None) -> Dict[str, dict]:
     """扫描目录中的 .yaml/.yml 文件，返回 {identity_key: template_dict}。
 
@@ -110,6 +110,7 @@ def load_yaml_identities(directory: str = None) -> Dict[str, dict]:
     return result
 
 
+# @link:block FnModulesThinkingIdentityLoaderMergeIdentities_d0546e = Structure
 def merge_identities(defaults: Dict[str, dict], overrides: Dict[str, dict]) -> Dict[str, dict]:
     """将外部配置合并到默认身份中。
 
@@ -151,6 +152,7 @@ def merge_identities(defaults: Dict[str, dict], overrides: Dict[str, dict]) -> D
     return merged
 
 
+# @link:block FnModulesThinkingIdentityLoaderLoadAndMerge_39d831 = Structure
 def load_and_merge(defaults: Dict[str, dict] = None, directory: str = None) -> Dict[str, dict]:
     """加载外部配置并合并到默认身份。
 

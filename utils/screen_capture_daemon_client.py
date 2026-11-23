@@ -28,6 +28,7 @@ DEFAULT_TIMEOUT = 4.0
 _DAEMON_START_LOCK = threading.Lock()
 
 
+# @link:block FnUtilsScreenCaptureDaemonClientEnsureDaemon_3cd4ad = Structure
 def _ensure_daemon() -> bool:
     """socket 不存在时尝试拉起 daemon（幂等：daemon 自己处理 bind 竞态）。
 
@@ -58,6 +59,7 @@ def _ensure_daemon() -> bool:
             return False
 
 
+# @link:block FnUtilsScreenCaptureDaemonClientRpc_0831e8 = Structure
 def _rpc(method: str, params: dict = None, timeout: float = DEFAULT_TIMEOUT) -> Optional[dict]:
     """向 daemon 发送一行 JSON 请求，读取一行响应。失败返回 None。"""
     if not os.path.exists(SOCKET_PATH):
@@ -99,6 +101,7 @@ _last_warn_ts = [0.0]
 _warn_lock = threading.Lock()
 
 
+# @link:block FnUtilsScreenCaptureDaemonClientWarnThrottled_622801 = Structure
 def _warn_throttled(msg: str):
     now = time.time()
     with _warn_lock:
@@ -107,6 +110,7 @@ def _warn_throttled(msg: str):
             logger.warning(msg)
 
 
+# @link:block FnUtilsScreenCaptureDaemonClientPing_0b39d3 = Structure
 def ping(timeout: float = DEFAULT_TIMEOUT) -> bool:
     """健康检查：daemon 是否在线"""
     resp = _rpc("ping", timeout=timeout)

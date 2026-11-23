@@ -13,18 +13,19 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_voice_ws")
 
 
-# @link:block CovModulesDesktopPetVoiceWsHandlerVoiceWebSocketHandler = Guard · Retrieve
 class VoiceWebSocketHandler:
     """实时语音 WebSocket 处理器
 
     每个连接持有一个 RealtimeVoicePipeline 实例（或共享全局实例）。
     """
 
+# @link:block FnModulesDesktopPetVoiceWsHandlerInit_2ef6e7 = Structure
     def __init__(self, websocket: WebSocket):
         self._ws = websocket
         self._pipeline = None
         self._running = False
 
+# @link:block FnModulesDesktopPetVoiceWsHandlerHandle_92d731 = Structure
     async def handle(self):
         """处理 WebSocket 连接"""
         await self._ws.accept()
@@ -44,6 +45,7 @@ class VoiceWebSocketHandler:
 
             loop = asyncio.get_event_loop()
 
+# @link:block FnModulesDesktopPetVoiceWsHandlerSyncSend_493753 = Structure
             def _sync_send(data: dict):
                 asyncio.run_coroutine_threadsafe(
                     self._ws.send_text(json.dumps(data, ensure_ascii=False)),
@@ -76,6 +78,7 @@ class VoiceWebSocketHandler:
             if self._pipeline:
                 self._pipeline.stop()
 
+# @link:block FnModulesDesktopPetVoiceWsHandlerHandleText_211f37 = Structure
     async def _handle_text(self, text: str):
         """处理前端发来的文本命令"""
         try:

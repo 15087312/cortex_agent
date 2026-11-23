@@ -26,6 +26,7 @@ from utils.logger import setup_logger
 _logger = None
 
 
+# @link:block FnInfraErrorBusSetupGlobalLogger_12953a = Structure
 def _setup_global_logger() -> logging.Logger:
     global _logger
     if _logger is not None:
@@ -59,14 +60,17 @@ class ErrorReport:
 class GlobalErrorBus:
     """全局错误总线"""
 
+# @link:block FnInfraErrorBusInit_39b529 = Structure
     def __init__(self):
         self.logger = _setup_global_logger()
         self._ws_callback: Optional[Callable[[str, str, dict], None]] = None
         self._init_hooks()
 
+# @link:block FnInfraErrorBusSetWsCallback_c84986 = Structure
     def set_ws_callback(self, callback: Callable[[str, str, dict], None]) -> None:
         self._ws_callback = callback
 
+# @link:block FnInfraErrorBusPushToWs_75f7d8 = Structure
     def _push_to_ws(self, error_type: str, error_msg: str, ctx: dict) -> None:
         if self._ws_callback:
             try:
@@ -74,15 +78,18 @@ class GlobalErrorBus:
             except Exception as e:
                 self.logger.error("推送错误到 TUI 失败: %s", e)
 
+# @link:block FnInfraErrorBusInitHooks_58b6d6 = Structure
     def _init_hooks(self):
         sys.excepthook = self._handle_uncaught_exception
         threading.excepthook = self._handle_thread_exception
         self._original_loop_exception_handler = None
 
+# @link:block FnInfraErrorBusSetupAsyncioHandler_b62c7d = Structure
     def setup_asyncio_handler(self, loop: asyncio.AbstractEventLoop):
         self._original_loop_exception_handler = loop.get_exception_handler()
         loop.set_exception_handler(self._handle_asyncio_exception)
 
+# @link:block FnInfraErrorBusRestoreAsyncioHandler_c8cd80 = Structure
     def restore_asyncio_handler(self, loop: asyncio.AbstractEventLoop):
         if self._original_loop_exception_handler is not None:
             loop.set_exception_handler(self._original_loop_exception_handler)
@@ -101,6 +108,7 @@ class GlobalErrorBus:
         ctx_dict["function"] = context.function if context else ""
         self._push_to_ws(type(error).__name__, str(error), ctx_dict)
 
+# @link:block FnInfraErrorBusBuildReport_cad64f = Structure
     def _build_report(self, error: Exception, context: ErrorContext = None) -> ErrorReport:
         return ErrorReport(
             timestamp=datetime.now().isoformat(),
@@ -113,6 +121,7 @@ class GlobalErrorBus:
             stack=traceback.format_exc(),
         )
 
+# @link:block FnInfraErrorBusFormatError_31223a = Structure
     def _format_error(self, error: Exception, context: ErrorContext = None) -> str:
         error_type = type(error).__name__
         error_msg = str(error)
@@ -131,6 +140,7 @@ class GlobalErrorBus:
 ========================================
 """
 
+# @link:block FnInfraErrorBusHandleUncaughtException_8673d2 = Structure
     def _handle_uncaught_exception(self, exc_type, exc_value, exc_traceback):
         if issubclass(exc_type, KeyboardInterrupt):
             sys.__excepthook__(exc_type, exc_value, exc_traceback)
@@ -138,6 +148,7 @@ class GlobalErrorBus:
         error = exc_value.with_traceback(exc_traceback)
         self.report_error(error, ErrorContext(module="main", function="main_thread"))
 
+# @link:block FnInfraErrorBusHandleThreadException_ed39f3 = Structure
     def _handle_thread_exception(self, args: threading.ExceptHookArgs):
         self.report_error(
             args.exc_value,  # type: ignore[arg-type]
@@ -148,6 +159,7 @@ class GlobalErrorBus:
             )
         )
 
+# @link:block FnInfraErrorBusHandleAsyncioException_3f977c = Structure
     def _handle_asyncio_exception(self, loop: asyncio.AbstractEventLoop, context: Dict):
         exception = context.get("exception")
         if exception:
@@ -169,6 +181,7 @@ _error_bus = None
 _error_bus_lock = _threading.Lock()
 
 
+# @link:block FnInfraErrorBusGetErrorBus_32dfeb = Structure
 def get_error_bus() -> GlobalErrorBus:
     """端口优先取全局错误总线：接管 ``error_bus`` 端口 = 换掉全部调用点。
 
@@ -184,6 +197,7 @@ def get_error_bus() -> GlobalErrorBus:
     return factory()
 
 
+# @link:block FnInfraErrorBusDefaultErrorBus_6abde4 = Structure
 def _default_error_bus() -> GlobalErrorBus:
     global _error_bus
     if _error_bus is None:

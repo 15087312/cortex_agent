@@ -529,8 +529,14 @@ def _assign_intervals(blocks: list[Block], py_texts: dict[str, list[str]]) -> No
             # Inline block: enclosing function or module scope.
             enclosing = [f for f in facts.funcs if f.lineno < b.decl.line <= f.end_lineno]
             outer_end = min([f.end_lineno for f in enclosing]) if enclosing else len(lines)
-            if i + 1 < len(file_lines) and file_lines[i + 1].decl.line <= outer_end:
-                end = file_lines[i + 1].decl.line - 1
+            # 纯 Structure 覆盖标记不截断上一个真实块的区间：它只是"这里有函数"的
+            # 声明，不是逻辑组合边界。否则在已有块内新增函数级标注会让原块 E002。
+            nxt_idx = i + 1
+            while nxt_idx < len(file_lines) and file_lines[nxt_idx].eff is not None \
+                    and T.atoms_of(file_lines[nxt_idx].eff) == {"Structure"}:
+                nxt_idx += 1
+            if nxt_idx < len(file_lines) and file_lines[nxt_idx].decl.line <= outer_end:
+                end = file_lines[nxt_idx].decl.line - 1
             else:
                 end = outer_end
             b.start, b.end = b.decl.line, max(end, b.decl.line)
@@ -553,10 +559,16 @@ def _combo(children: list[Block]) -> T.Term:
 def _check_composition(blocks: list[Block], resolve, cfg: Config, eq_names: set[str]) -> list[Diagnostic]:
     diags: list[Diagnostic] = []
     # A block participates as a parent when it declares a term, explicitly or via eq.
+    def _structural(b: Block) -> bool:
+        """纯 Structure 块是覆盖标记，不表达逻辑组合，也不充当父子节点。"""
+        if b.eff is None:
+            return False
+        return T.atoms_of(T.normalize(b.eff, resolve)) == {"Structure"}
+
     participants = [
         b
         for b in blocks
-        if (b.term is not None or b.decl.name in eq_names) and b.start > 0
+        if (b.term is not None or b.decl.name in eq_names) and b.start > 0 and not _structural(b)
     ]
     for parent in participants:
         desc = [
@@ -565,6 +577,7 @@ def _check_composition(blocks: list[Block], resolve, cfg: Config, eq_names: set[
             if c is not parent and c.start > 0 and c.decl.path == parent.decl.path
             and parent.start <= c.decl.line <= parent.end
             and c.decl.line != parent.decl.line
+            and not _structural(c)
         ]
         if not desc:
             continue
@@ -630,6 +643,10 @@ def _check_evidence(blocks, resolve, cfg: Config, facts_for, py_texts, strict: b
     diags: list[Diagnostic] = []
     for b in blocks:
         if b.eff is None or b.start == 0:
+            continue
+        # 纯 Structure 是覆盖标记而非逻辑声明：E002 由 no_evidence 满足，
+        # W010 不应因为它覆盖的函数里出现了别的调用而报警。
+        if T.atoms_of(T.normalize(b.eff, resolve)) == {"Structure"}:
             continue
         d = b.decl
         facts: CodeFacts = facts_for(d.path)

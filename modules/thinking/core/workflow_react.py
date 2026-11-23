@@ -90,6 +90,7 @@ class ReActLoopState:
     role_calls: List[Any] = field(default_factory=list)
 
 
+# @link:block FnModulesThinkingCoreWorkflowReactSafeEmitBg_c4a708 = Structure
 def _safe_emit_bg(ctx: NodeContext, event_type: EventType, payload: Dict[str, Any]) -> None:
     """在同步流式回调中安全异步发射工作流事件"""
     if not ctx.is_live:
@@ -104,6 +105,7 @@ def _safe_emit_bg(ctx: NodeContext, event_type: EventType, payload: Dict[str, An
 class ReActInferenceNode(StreamingNode):
     """ReAct 推理节点：断点/压缩维护 + 实时流式输出（同时推给前端通道与工作流事件流）"""
 
+# @link:block FnModulesThinkingCoreWorkflowReactInit_9bc8a3 = Structure
     def __init__(
         self,
         node_id: str = "react_inference",
@@ -157,6 +159,7 @@ class ReActInferenceNode(StreamingNode):
         last_chunk_len = 0
         reasoning_streamed = False
 
+# @link:block FnModulesThinkingCoreWorkflowReactOnReasoning_f9d08f = Structure
         def _on_reasoning(chunk: str) -> None:
             nonlocal reasoning_streamed
             if not chunk:
@@ -167,6 +170,7 @@ class ReActInferenceNode(StreamingNode):
                 runner._push_reasoning_delta(chunk, turn)
             _safe_emit_bg(ctx, EventType.LLM_THINKING_CHUNK, {"delta": chunk, "turn": turn})
 
+# @link:block FnModulesThinkingCoreWorkflowReactOnToken_038af4 = Structure
         def _on_token(chunk: str) -> None:
             nonlocal last_emit_len, last_emitted_text, last_chunk_len
             if not chunk:
@@ -258,6 +262,7 @@ class ReActInferenceNode(StreamingNode):
 class ReActToolDispatchNode(StreamingNode):
     """工具分流与控制节点：将 tool_calls 分类并判定是否应结束或继续"""
 
+# @link:block FnModulesThinkingCoreWorkflowReactInit_d54c64 = Structure
     def __init__(self, node_id: str = "react_dispatch", runner_ref: Optional[Any] = None) -> None:
         super().__init__(node_id)
         self.runner_ref = runner_ref
@@ -375,6 +380,7 @@ class ReActToolDispatchNode(StreamingNode):
 class ReActToolExecutionNode(StreamingNode):
     """工具安全审查与实际执行节点：优先复用 ModelRunner._execute_react_turn_tools"""
 
+# @link:block FnModulesThinkingCoreWorkflowReactInit_64cbd8 = Structure
     def __init__(self, node_id: str = "react_tool_exec", runner_ref: Optional[Any] = None) -> None:
         super().__init__(node_id)
         self.runner_ref = runner_ref
@@ -522,6 +528,7 @@ class ReActSubflow:
     组装：ReActInferenceNode -> ReActToolDispatchNode -> ReActToolExecutionNode -> 回环到 InferenceNode
     """
 
+# @link:block FnModulesThinkingCoreWorkflowReactInit_8525a0 = Structure
     def __init__(self, client: Any, runner_ref: Optional[Any] = None) -> None:
         self.client = client
         self.runner_ref = runner_ref
@@ -533,6 +540,7 @@ class ReActSubflow:
 
         self._build_graph()
 
+# @link:block FnModulesThinkingCoreWorkflowReactBuildGraph_a15f00 = Structure
     def _build_graph(self) -> None:
         self.engine.add_node(self.infer_node)
         self.engine.add_node(self.dispatch_node)
@@ -541,6 +549,7 @@ class ReActSubflow:
         self.engine.set_entry_point("inference")
         self.engine.add_edge("inference", "dispatch")
 
+# @link:block FnModulesThinkingCoreWorkflowReactRouteAfterDispatch_60d056 = Structure
         def route_after_dispatch(state: Dict[str, Any]) -> Optional[str]:
             if state.get("is_finished"):
                 return None
@@ -558,6 +567,7 @@ class ReActSubflow:
 
         self.engine.add_conditional_edge("dispatch", route_after_dispatch)
 
+# @link:block FnModulesThinkingCoreWorkflowReactRouteAfterExecution_554eee = Structure
         def route_after_execution(state: Dict[str, Any]) -> Optional[str]:
             if state.get("is_finished"):
                 return None
@@ -567,6 +577,7 @@ class ReActSubflow:
 
         self.engine.add_conditional_edge("execution", route_after_execution)
 
+# @link:block FnModulesThinkingCoreWorkflowReactRun_33c0cd = Structure
     async def run(self, initial_state: Dict[str, Any]) -> str:
         """运行 ReAct 子图（含重试与上限保护），返回最终产出文本"""
         runner = self.runner_ref

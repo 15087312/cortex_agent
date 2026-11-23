@@ -29,6 +29,7 @@ logger = setup_logger("knowledge_store")
 _open = open
 
 
+# @link:block FnModulesKnowledgeStoreCfgPath_716053 = Structure
 def _cfg_path(name: str, default: str) -> str:
     """Read a path setting, treating ``None``/empty as "use the default".
 
@@ -49,6 +50,7 @@ _STOP_TERMS = {
 }
 
 
+# @link:block FnModulesKnowledgeStoreTokenizeTerms_42a96d = Structure
 def tokenize_terms(text: str) -> List[str]:
     """jieba 预分词（中文靠它做关键词路；jieba 缺失时退化为正则切分）。"""
     global _JIEBA, _JIEBA_FAILED
@@ -84,6 +86,7 @@ def tokenize_terms(text: str) -> List[str]:
     return terms
 
 
+# @link:block FnModulesKnowledgeStoreNow_151298 = Structure
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -94,6 +97,7 @@ class KnowledgeStore:
     _instance: Optional["KnowledgeStore"] = None
     _instance_lock = threading.Lock()
 
+# @link:block FnModulesKnowledgeStoreInit_1a839b = Structure
     def __init__(
         self,
         db_path: Optional[str] = None,
@@ -122,6 +126,7 @@ class KnowledgeStore:
     # 单例 / 连接
     # ------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeStoreGetInstance_65b229 = Structure
     @classmethod
     def get_instance(cls, **kwargs) -> "KnowledgeStore":
         """端口优先取知识库存储：接管 ``knowledge_store`` 端口 = 换掉全部调用点。
@@ -138,6 +143,7 @@ class KnowledgeStore:
             return factory()
         return cls._builtin_instance(**kwargs)
 
+# @link:block FnModulesKnowledgeStoreBuiltinInstance_08ac3b = Structure
     @classmethod
     def _builtin_instance(cls, **kwargs) -> "KnowledgeStore":
         if cls._instance is None:
@@ -146,6 +152,7 @@ class KnowledgeStore:
                     cls._instance = cls(**kwargs)
         return cls._instance
 
+# @link:block FnModulesKnowledgeStoreResetInstance_fb7ead = Structure
     @classmethod
     def reset_instance(cls) -> None:
         """释放单例（切换配置 / 测试隔离用）"""
@@ -154,6 +161,7 @@ class KnowledgeStore:
                 cls._instance.close()
             cls._instance = None
 
+# @link:block FnModulesKnowledgeStoreClose_5a5e3f = Structure
     def close(self) -> None:
         with self._write_lock:
             if self._conn is not None:
@@ -164,6 +172,7 @@ class KnowledgeStore:
                 self._conn = None
             self._index = None
 
+# @link:block FnModulesKnowledgeStoreGetConn_919449 = Structure
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -174,6 +183,7 @@ class KnowledgeStore:
             self._init_db()
         return self._conn
 
+# @link:block FnModulesKnowledgeStoreInitDb_cbdfe7 = Structure
     def _init_db(self) -> None:
         conn = self._get_conn()
         conn.executescript("""
@@ -221,6 +231,7 @@ class KnowledgeStore:
     # 文档 CRUD
     # ------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeStoreUpsertDocument_f8c78b = Structure
     def upsert_document(self, doc: KnowledgeDoc) -> str:
         """按 source_path 插入或更新文档元数据，返回 doc_id。"""
         with self._write_lock:
@@ -255,17 +266,20 @@ class KnowledgeStore:
             conn.commit()
             return doc.id
 
+# @link:block FnModulesKnowledgeStoreGetDocument_710644 = Structure
     def get_document(self, doc_id: str) -> Optional[KnowledgeDoc]:
         conn = self._get_conn()
         row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
         return self._row_to_doc(row) if row else None
 
+# @link:block FnModulesKnowledgeStoreGetDocumentByPath_e86f1d = Structure
     def get_document_by_path(self, source_path: str) -> Optional[KnowledgeDoc]:
         conn = self._get_conn()
         row = conn.execute(
             "SELECT * FROM documents WHERE source_path = ?", (source_path,)).fetchone()
         return self._row_to_doc(row) if row else None
 
+# @link:block FnModulesKnowledgeStoreListDocuments_68976e = Structure
     def list_documents(self, limit: int = 50, offset: int = 0) -> List[KnowledgeDoc]:
         conn = self._get_conn()
         rows = conn.execute(
@@ -274,16 +288,19 @@ class KnowledgeStore:
         ).fetchall()
         return [self._row_to_doc(r) for r in rows]
 
+# @link:block FnModulesKnowledgeStoreCountDocuments_903c3f = Structure
     def count_documents(self) -> int:
         conn = self._get_conn()
         row = conn.execute("SELECT COUNT(*) AS c FROM documents").fetchone()
         return int(row["c"]) if row else 0
 
+# @link:block FnModulesKnowledgeStoreCountChunks_f0c20a = Structure
     def count_chunks(self) -> int:
         conn = self._get_conn()
         row = conn.execute("SELECT COUNT(*) AS c FROM chunks").fetchone()
         return int(row["c"]) if row else 0
 
+# @link:block FnModulesKnowledgeStoreRowToDoc_0bc22d = Structure
     @staticmethod
     def _row_to_doc(row: sqlite3.Row) -> KnowledgeDoc:
         return KnowledgeDoc(
@@ -298,6 +315,7 @@ class KnowledgeStore:
     # 片段 CRUD
     # ------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeStoreReplaceChunks_dfffaf = Structure
     def replace_chunks(self, doc_id: str, drafts: Sequence[Any]) -> List[KnowledgeChunk]:
         """用新切分结果整体替换文档的片段，返回落库后的片段（含新 ID）。"""
         from modules.knowledge.chunker import chunk_embedding_text
@@ -352,11 +370,13 @@ class KnowledgeStore:
             conn.commit()
         return chunks
 
+# @link:block FnModulesKnowledgeStoreGetChunk_5a3a04 = Structure
     def get_chunk(self, chunk_id: str) -> Optional[KnowledgeChunk]:
         conn = self._get_conn()
         row = conn.execute("SELECT * FROM chunks WHERE id = ?", (chunk_id,)).fetchone()
         return self._row_to_chunk(row) if row else None
 
+# @link:block FnModulesKnowledgeStoreGetChunks_28a1d5 = Structure
     def get_chunks(self, chunk_ids: Sequence[str]) -> List[KnowledgeChunk]:
         """按传入顺序返回片段（缺失的跳过）。"""
         if not chunk_ids:
@@ -368,12 +388,14 @@ class KnowledgeStore:
         by_id = {r["id"]: self._row_to_chunk(r) for r in rows}
         return [by_id[cid] for cid in chunk_ids if cid in by_id]
 
+# @link:block FnModulesKnowledgeStoreListChunksByDoc_8afc16 = Structure
     def list_chunks_by_doc(self, doc_id: str) -> List[KnowledgeChunk]:
         conn = self._get_conn()
         rows = conn.execute(
             "SELECT * FROM chunks WHERE doc_id = ? ORDER BY seq", (doc_id,)).fetchall()
         return [self._row_to_chunk(r) for r in rows]
 
+# @link:block FnModulesKnowledgeStoreDocMetaMap_1e006d = Structure
     def doc_meta_map(self, doc_ids: Sequence[str]) -> Dict[str, Dict[str, str]]:
         """批量取文档标题与来源路径（检索结果补出处用）。"""
         ids = [d for d in dict.fromkeys(doc_ids) if d]
@@ -386,6 +408,7 @@ class KnowledgeStore:
             ids).fetchall()
         return {r["id"]: {"title": r["title"], "source_path": r["source_path"]} for r in rows}
 
+# @link:block FnModulesKnowledgeStoreRowToChunk_dd34a7 = Structure
     @staticmethod
     def _row_to_chunk(row: sqlite3.Row) -> KnowledgeChunk:
         return KnowledgeChunk(
@@ -399,6 +422,7 @@ class KnowledgeStore:
     # FAISS 索引（IndexIDMap2：支持 remove_ids）
     # ------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeStoreEmbed_8e5715 = Structure
     def _embed(self, texts: List[str]) -> List[Optional[List[float]]]:
         if self._embed_fn is not None:
             out: List[Optional[List[float]]] = []
@@ -412,14 +436,17 @@ class KnowledgeStore:
         from modules.memory.embedding import get_embedding_engine
         return get_embedding_engine().embed_batch(texts)
 
+# @link:block FnModulesKnowledgeStoreEmbedTexts_be8fd9 = Structure
     def embed_texts(self, texts: List[str]) -> List[Optional[List[float]]]:
         """批量向量化（供 ingestor 使用；失败位置为 None，不抛错）。"""
         return self._embed(texts)
 
+# @link:block FnModulesKnowledgeStoreEmbedQuery_dfe88c = Structure
     def embed_query(self, text: str) -> Optional[List[float]]:
         vecs = self._embed([text])
         return vecs[0] if vecs else None
 
+# @link:block FnModulesKnowledgeStoreTouchIndexed_53f2bb = Structure
     def touch_indexed(self, doc_id: str) -> None:
         """仅刷新 indexed_at（哈希未变时的轻量更新）。"""
         with self._write_lock:
@@ -428,6 +455,7 @@ class KnowledgeStore:
                 "UPDATE documents SET indexed_at = ? WHERE id = ?", (_now(), doc_id))
             conn.commit()
 
+# @link:block FnModulesKnowledgeStoreEnsureIndex_7afc58 = Structure
     def _ensure_index(self, dim: int):
         if self._index is not None:
             return self._index
@@ -465,6 +493,7 @@ class KnowledgeStore:
             self._index = idx
         return self._index
 
+# @link:block FnModulesKnowledgeStoreSaveIndex_8972d0 = Structure
     def _save_index(self) -> None:
         if self._index is None:
             return
@@ -499,6 +528,7 @@ class KnowledgeStore:
             self._save_index()
             return len(pairs)
 
+# @link:block FnModulesKnowledgeStoreRemoveVectors_bc061d = Structure
     def remove_vectors(self, chunk_ids: Sequence[str]) -> int:
         """按 chunk_id 删除向量（IndexIDMap2.remove_ids，无需重建）。"""
         if not chunk_ids:
@@ -525,6 +555,7 @@ class KnowledgeStore:
             self._save_index()
             return len(int_ids)
 
+# @link:block FnModulesKnowledgeStoreIndexDimGuess_97bd90 = Structure
     def _index_dim_guess(self) -> int:
         """索引已存在但本实例未加载时，用文件记录的真实维度。"""
         import faiss
@@ -534,6 +565,7 @@ class KnowledgeStore:
             logger.debug(f"[knowledge] 读取索引维度失败: {e}")
             return 0
 
+# @link:block FnModulesKnowledgeStoreResetIndex_a822a2 = Structure
     def reset_index(self) -> None:
         """清空向量索引与映射（全文重建前的准备）。"""
         with self._write_lock:
@@ -546,6 +578,7 @@ class KnowledgeStore:
                     except OSError as e:
                         logger.warning(f"[knowledge] 删除索引文件失败: {e}")
 
+# @link:block FnModulesKnowledgeStoreSearchVector_b2aaf9 = Structure
     def search_vector(self, vector: Sequence[float], top_k: int = 10) -> List[tuple]:
         """向量召回，返回 [(chunk_id, cosine)]。"""
         if not vector:
@@ -614,6 +647,7 @@ class KnowledgeStore:
     # 文档级删除 / 统计
     # ------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeStoreDeleteDocument_848cad = Structure
     def delete_document(self, doc_id: str) -> Dict[str, Any]:
         """删除文档：先删向量，再删片段行，最后删文档行。"""
         with self._write_lock:
@@ -643,6 +677,7 @@ class KnowledgeStore:
                 "vectors_removed": removed_vecs,
             }
 
+# @link:block FnModulesKnowledgeStoreStats_930835 = Structure
     def stats(self) -> Dict[str, Any]:
         docs = self.count_documents()
         chunks = self.count_chunks()
@@ -669,10 +704,12 @@ class KnowledgeStore:
         }
 
 
+# @link:block FnModulesKnowledgeStoreGetKnowledgeStore_a8922a = Structure
 def get_knowledge_store() -> KnowledgeStore:
     return KnowledgeStore.get_instance()
 
 
+# @link:block FnModulesKnowledgeStoreIsEnabled_89399a = Structure
 def is_enabled() -> bool:
     return bool(getattr(settings, "KNOWLEDGE_ENABLED", True))
 

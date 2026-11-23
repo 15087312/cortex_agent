@@ -28,7 +28,7 @@ _COUNTER_EXAMPLE_TEMPLATE = """
 {counter_text}"""
 
 
-# @link:block CovModulesMemoryResultFusionFormatDeepRecallResult = Guard
+# @link:block FnModulesMemoryResultFusionFormatDeepRecallResult_33f586 = Structure
 def format_deep_recall_result(result: DeepRecallResult, max_events: int = 5) -> str:
     """将深度回忆结果格式化为可注入 prompt 的文本"""
     if not result.success or result.fallback:
@@ -73,6 +73,7 @@ def format_deep_recall_result(result: DeepRecallResult, max_events: int = 5) -> 
     return "\n".join(parts)
 
 
+# @link:block FnModulesMemoryResultFusionFormatRetrieveResult_9bc12d = Structure
 def format_retrieve_result(events: List[MemoryEvent], max_events: int = 5) -> str:
     """格式化为浅层检索文本"""
     if not events:
@@ -86,9 +87,11 @@ def format_retrieve_result(events: List[MemoryEvent], max_events: int = 5) -> st
 class ResultFusion:
     """回忆结果融合器"""
 
+# @link:block FnModulesMemoryResultFusionInit_68a03b = Structure
     def __init__(self, scheduler: DepthRecallScheduler = None):
         self._scheduler = scheduler or DepthRecallScheduler()
 
+# @link:block FnModulesMemoryResultFusionRecallAndFuse_b23c42 = Structure
     async def recall_and_fuse(
         self,
         query: str,

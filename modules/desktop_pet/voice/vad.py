@@ -13,13 +13,13 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_vad")
 
 
-# @link:block CovModulesDesktopPetVoiceVadSileroVAD = Guard · Think
 class SileroVAD:
     """Silero VAD 封装：16kHz 16bit mono PCM → 语音概率
 
     线程安全：内部锁保护模型推理（torch 模型非线程安全）。
     """
 
+# @link:block FnModulesDesktopPetVoiceVadInit_c103f5 = Structure
     def __init__(self, threshold: float = 0.5, sample_rate: int = 16000):
         self._threshold = threshold
         self._sample_rate = sample_rate
@@ -29,6 +29,7 @@ class SileroVAD:
         self._loaded = False
         self._load_error: Optional[str] = None
 
+# @link:block FnModulesDesktopPetVoiceVadEnsureLoaded_91dc3f = Structure
     def _ensure_loaded(self) -> bool:
         if self._loaded:
             return True
@@ -51,6 +52,7 @@ class SileroVAD:
             logger.warning(f"Silero VAD 加载失败: {e}")
             return False
 
+# @link:block FnModulesDesktopPetVoiceVadIsSpeech_068761 = Structure
     def is_speech(self, audio_chunk: bytes) -> bool:
         """判断音频块是否包含人声
 
@@ -73,10 +75,12 @@ class SileroVAD:
             logger.debug(f"VAD 推理失败: {e}")
             return False
 
+# @link:block FnModulesDesktopPetVoiceVadThreshold_ad573b = Structure
     @property
     def threshold(self) -> float:
         return self._threshold
 
+# @link:block FnModulesDesktopPetVoiceVadThreshold_098094 = Structure
     @threshold.setter
     def threshold(self, value: float):
         self._threshold = max(0.0, min(1.0, value))

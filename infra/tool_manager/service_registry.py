@@ -23,6 +23,7 @@ logger = get_logger(__name__)
 _capabilities: Dict[str, Callable[..., Any]] = {}
 
 
+# @link:block FnInfraToolManagerServiceRegistryRegisterCapability_9cc5b9 = Structure
 def register_capability(name: str, provider: Callable[..., Any]) -> None:
     """注册一项业务能力。provider 为无参 callable，返回实际服务/实例。
 
@@ -33,25 +34,29 @@ def register_capability(name: str, provider: Callable[..., Any]) -> None:
     logger.debug(f"[capability] 已注册: {name}")
 
 
-# @link:block CovInfraToolManagerServiceRegistryGetCapability = Emit
+# @link:block FnInfraToolManagerServiceRegistryGetCapability_018059 = Structure
 def get_capability(name: str) -> Any:
     """获取业务能力。未注册返回 None（调用方负责降级提示）。"""
     return _capabilities.get(name)
 
 
+# @link:block FnInfraToolManagerServiceRegistryHasCapability_78e032 = Structure
 def has_capability(name: str) -> bool:
     return name in _capabilities
 
 
+# @link:block FnInfraToolManagerServiceRegistryRegisteredNames_488f78 = Structure
 def registered_names() -> tuple:
     return tuple(sorted(_capabilities.keys()))
 
 
+# @link:block FnInfraToolManagerServiceRegistryUnregisterCapability_b362bc = Structure
 def unregister_capability(name: str) -> None:
     """注销能力（主要供测试清理使用）。"""
     _capabilities.pop(name, None)
 
 
+# @link:block FnInfraToolManagerServiceRegistryProvideCapability_f222b1 = Structure
 def provide_capability(name: str, provider: Callable[..., Any]) -> Callable[[], None]:
     """接管一个能力端口，返回把自己放回去的操作。
 
@@ -69,6 +74,7 @@ def provide_capability(name: str, provider: Callable[..., Any]) -> Callable[[], 
         f"[capability] 接管端口: {name}" + ("（遮蔽原实现）" if had else "（新端口）")
     )
 
+# @link:block FnInfraToolManagerServiceRegistryUndo_6aaf49 = Structure
     def undo() -> None:
         if _capabilities.get(name) is not provider:
             return

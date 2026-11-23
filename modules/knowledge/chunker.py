@@ -60,6 +60,7 @@ def count_tokens(text: str) -> int:
     return cjk + (len(text) - cjk) // 4 + 1
 
 
+# @link:block FnModulesKnowledgeChunkerNormalizeText_9124d2 = Structure
 def normalize_text(raw: str) -> str:
     """统一换行、去除行尾空白、压缩 3+ 连续空行为 1 个空行。
 
@@ -72,6 +73,7 @@ def normalize_text(raw: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
+# @link:block FnModulesKnowledgeChunkerDetectMime_9af541 = Structure
 def detect_mime(path: str) -> str:
     ext = os.path.splitext(path)[1].lower()
     return {
@@ -86,6 +88,7 @@ def detect_mime(path: str) -> str:
     }.get(ext, "text/plain")
 
 
+# @link:block FnModulesKnowledgeChunkerDeriveTitle_d3a841 = Structure
 def derive_title(text: str, path: str = "") -> str:
     """标题优先级：正文首个一级标题 > 文件名主干"""
     m = re.search(r"^#\s+(.+?)\s*$", text, re.MULTILINE)
@@ -99,6 +102,7 @@ def derive_title(text: str, path: str = "") -> str:
 # 结构切分：把全文切成「带标题路径的段落区间」
 # ---------------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeChunkerMarkdownSections_edd930 = Structure
 def _markdown_sections(text: str) -> List[Tuple[str, int, int]]:
     """按 ATX 标题切节，返回 [(heading_path, body_start, body_end)]。
 
@@ -111,6 +115,7 @@ def _markdown_sections(text: str) -> List[Tuple[str, int, int]]:
     pos = 0
     heading_re = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
+# @link:block FnModulesKnowledgeChunkerFlush_49796f = Structure
     def flush(end: int):
         if end > body_start:
             path = " > ".join(t for _, t in stack)
@@ -134,6 +139,7 @@ def _markdown_sections(text: str) -> List[Tuple[str, int, int]]:
     return sections
 
 
+# @link:block FnModulesKnowledgeChunkerPythonSections_1f78c3 = Structure
 def _python_sections(text: str) -> List[Tuple[str, int, int]]:
     """按顶层 def/class 切节（ast）；解析失败退化为段落模式。
 
@@ -149,6 +155,7 @@ def _python_sections(text: str) -> List[Tuple[str, int, int]]:
         if ch == "\n":
             line_starts.append(i + 1)
 
+# @link:block FnModulesKnowledgeChunkerOffset_d040d3 = Structure
     def offset(lineno: int) -> int:
         idx = max(1, lineno) - 1
         return line_starts[idx] if idx < len(line_starts) else len(text)
@@ -179,6 +186,7 @@ def _python_sections(text: str) -> List[Tuple[str, int, int]]:
     return sections
 
 
+# @link:block FnModulesKnowledgeChunkerParagraphSections_a4602c = Structure
 def _paragraph_sections(text: str) -> List[Tuple[str, int, int]]:
     """按空行分段（非 markdown/py 的兜底结构）。"""
     sections: List[Tuple[str, int, int]] = []
@@ -193,6 +201,7 @@ def _paragraph_sections(text: str) -> List[Tuple[str, int, int]]:
 # 句级切分（保留偏移）
 # ---------------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeChunkerTrim_9eddea = Structure
 def _trim(text: str, start: int, end: int) -> Optional[Tuple[int, int]]:
     while start < end and text[start].isspace():
         start += 1
@@ -201,6 +210,7 @@ def _trim(text: str, start: int, end: int) -> Optional[Tuple[int, int]]:
     return (start, end) if end > start else None
 
 
+# @link:block FnModulesKnowledgeChunkerIsDotEnd_37fd37 = Structure
 def _is_dot_end(text: str, i: int, end: int) -> bool:
     """"." 只在末尾或后接空白时算句末（避免切断 3.2 / file.py / v1.0）"""
     if text[i] != ".":
@@ -208,6 +218,7 @@ def _is_dot_end(text: str, i: int, end: int) -> bool:
     return i + 1 >= end or text[i + 1].isspace()
 
 
+# @link:block FnModulesKnowledgeChunkerSplitUnits_f16cc4 = Structure
 def _split_units(text: str, start: int, end: int) -> List[Tuple[int, int]]:
     """把区间切成句子级单元，返回去除首尾空白后的 (s, e) 列表。"""
     units: List[Tuple[int, int]] = []
@@ -233,6 +244,7 @@ def _split_units(text: str, start: int, end: int) -> List[Tuple[int, int]]:
     return units
 
 
+# @link:block FnModulesKnowledgeChunkerHardSplit_8e503e = Structure
 def _hard_split(text: str, start: int, end: int, max_tokens: int) -> List[Tuple[int, int]]:
     """超长单元硬切：按 token 预算切，优先在软切分点断开，尽量不破坏词。"""
     if count_tokens(text[start:end]) <= max_tokens:
@@ -260,6 +272,7 @@ def _hard_split(text: str, start: int, end: int, max_tokens: int) -> List[Tuple[
     return pieces
 
 
+# @link:block FnModulesKnowledgeChunkerUnitTokens_0e4c86 = Structure
 def _unit_tokens(text: str, spans: List[Tuple[int, int]]) -> List[int]:
     return [count_tokens(text[s:e]) for s, e in spans]
 
@@ -370,6 +383,7 @@ def chunk_document(
     return drafts[:max_chunks]
 
 
+# @link:block FnModulesKnowledgeChunkerChunkEmbeddingText_449d57 = Structure
 def chunk_embedding_text(title: str, heading_path: str, text: str) -> str:
     """构造用于向量化的文本：标题与章节路径提供上下文，正文保真。
 

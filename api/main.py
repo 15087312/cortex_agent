@@ -63,6 +63,7 @@ from utils.logger import setup_logger
 logger = setup_logger("api_main")
 
 
+# @link:block FnApiMainPush_3a1242 = Structure
 def _push(stack: AsyncExitStack, dispose) -> None:
     """登记一个收尾回调，异常吞在回调内。
 
@@ -70,6 +71,7 @@ def _push(stack: AsyncExitStack, dispose) -> None:
     清单是每个条目各写一份 try/except，这里把那个约定收到一处。
     """
 
+# @link:block FnApiMainRunner_725535 = Structure
     def _runner() -> None:
         try:
             dispose()
@@ -82,6 +84,7 @@ def _push(stack: AsyncExitStack, dispose) -> None:
     stack.callback(_runner)
 
 
+# @link:block FnApiMainPushAsync_4fbcbd = Structure
 def _push_async(stack: AsyncExitStack, dispose) -> None:
     """登记一个协程收尾回调 — 与 ``_push`` 同一条约定，只是回调是 awaitable。
 
@@ -89,6 +92,7 @@ def _push_async(stack: AsyncExitStack, dispose) -> None:
     async）。失败同样吞在回调内：一个插件卸不下来不能挡住后面的组件。
     """
 
+# @link:block FnApiMainRunner_1201c1 = Structure
     async def _runner() -> None:
         try:
             await dispose()
@@ -101,6 +105,7 @@ def _push_async(stack: AsyncExitStack, dispose) -> None:
     stack.push_async_callback(_runner)
 
 
+# @link:block FnApiMainApplyPreventSleep_223cc1 = Structure
 def _apply_prevent_sleep(enabled: bool) -> None:
     """应用防休眠设置，并把实现拉起的常驻子进程交给进程登记表收编。
 
@@ -120,6 +125,7 @@ def _apply_prevent_sleep(enabled: bool) -> None:
         register(manager.name, proc)
 
 
+# @link:block FnApiMainLifespan_bba00f = Structure
 @asynccontextmanager
 # @link:block App
 async def lifespan(app: FastAPI):
@@ -140,6 +146,7 @@ async def lifespan(app: FastAPI):
     async with AsyncExitStack() as stack:
         # 数据库连接池是被业务懒打开的，没有对应的启动步骤，所以它作为最早登记
         # 的时效放上栈 —— 于是它在所有组件都停下之后才关（原清单里也排最后）。
+# @link:block FnApiMainCloseDatabase_d261d9 = Structure
         def _close_database() -> None:
             from modules.database.connection import get_db_manager
             get_db_manager().close()
@@ -153,6 +160,7 @@ async def lifespan(app: FastAPI):
             from infra.watchdog import clear_backend_pid_file, write_backend_pid_file
             write_backend_pid_file(os.getpid())
 
+# @link:block FnApiMainUnanchorPidFile_cbc7e6 = Structure
             def _unanchor_pid_file() -> None:
                 # kill -9 时文件残留，卫星进程靠「PID 不存在」探测自动退出。
                 clear_backend_pid_file(os.getpid())
@@ -173,6 +181,7 @@ async def lifespan(app: FastAPI):
         # pet_window_pid.json（shutdown_all_children 只收编 Popen 登记，收编来的
         # adopted_pid 与残留 pid 文件要这里清）。它不受桌宠开关约束：单例可能被
         # pet_launch / desktop_pet 路由摸到过，没启动桌宠也得收一次。
+# @link:block FnApiMainShutdownPetWindows_ccc2fd = Structure
         def _shutdown_pet_windows() -> None:
             from modules.desktop_pet.window_supervisor import get_pet_window_supervisor
             get_pet_window_supervisor().shutdown()
@@ -222,6 +231,7 @@ async def lifespan(app: FastAPI):
         from modules.memory.embedding import get_embedding_engine
         eng = get_embedding_engine()
 
+# @link:block FnApiMainStartKnowledgeWarmup_f82890 = Structure
         def _start_knowledge_warmup() -> None:
             try:
                 from modules.knowledge.warmup import start_background_ingest
@@ -240,6 +250,7 @@ async def lifespan(app: FastAPI):
         else:
             import threading as _emb_threading
 
+# @link:block FnApiMainBgPreloadEmbedding_42b11a = Structure
             def _bg_preload_embedding() -> None:
                 try:
                     if eng._load_model():
@@ -259,6 +270,7 @@ async def lifespan(app: FastAPI):
         # 预加载视觉模型（后台异步预热，不阻塞端口监听与前端就绪）
         # auto/mlx/transformers/api 均为真实视觉后端；mock 为模拟，无需加载
         if settings.VISION_BACKEND and settings.VISION_BACKEND.lower() != "mock":
+# @link:block FnApiMainBgPreloadVision_bb6db5 = Structure
             async def _bg_preload_vision() -> None:
                 try:
                     from infra.data_process.core.image_analyzer import ImageAnalyzer
@@ -274,6 +286,7 @@ async def lifespan(app: FastAPI):
 
             _vision_task = asyncio.create_task(_bg_preload_vision())
 
+# @link:block FnApiMainCancelVisionTask_9c4c7c = Structure
             async def _cancel_vision_task() -> None:
                 if not _vision_task.done():
                     _vision_task.cancel()
@@ -302,6 +315,7 @@ async def lifespan(app: FastAPI):
                 unload_authored,
             )
 
+# @link:block FnApiMainUnloadAuthored_04d741 = Structure
             async def _unload_authored() -> None:
                 count = await unload_authored()
                 if count:
@@ -319,6 +333,7 @@ async def lifespan(app: FastAPI):
             get_model_factory().ensure_ready()
             print("[DEBUG] 模型实例工厂就绪", flush=True)
             logger.info("✓ 模型实例工厂已就绪")
+# @link:block FnApiMainShutdownModels_f4a3ad = Structure
             def _shutdown_models() -> None:
                 get_model_factory().shutdown()
                 logger.info("✓ 模型实例已关闭")
@@ -348,6 +363,7 @@ async def lifespan(app: FastAPI):
             logger.info("✓ 全局错误总线已初始化")
             # 这个 handler 是装在事件循环上的，原来没人摘：Loop 之后被别的
             # 入口复用时（测试、嵌入式起停）还带着本进程的 error_bus。
+# @link:block FnApiMainRestoreErrorBus_2195c2 = Structure
             def _restore_error_bus() -> None:
                 bus.restore_asyncio_handler(loop)
                 logger.info("✓ 全局错误总线 handler 已摘除")
@@ -362,6 +378,7 @@ async def lifespan(app: FastAPI):
             from infra.error_bus import get_error_bus
             from modules.thinking.api_stream import connection_manager
 
+# @link:block FnApiMainOnError_724dd0 = Structure
             def _on_error(error_type: str, error_msg: str, ctx: dict):
                 """错误回调：推送到所有活跃前端出口（WebSocket ∪ SSE）"""
                 from modules.thinking.api_stream import _build_event
@@ -395,6 +412,7 @@ async def lifespan(app: FastAPI):
                 ps.start()
                 logger.info("✓ 感知系统已启动")
 
+# @link:block FnApiMainStopPerception_c029a1 = Structure
                 def _stop_perception() -> None:
                     ps.stop()
                     logger.info("✓ 感知系统已停止")
@@ -407,6 +425,7 @@ async def lifespan(app: FastAPI):
                 integrator = get_perception_integrator()
                 integrator.start()
 
+# @link:block FnApiMainStopIntegrator_46578a = Structure
                 def _stop_integrator() -> None:
                     integrator.stop()
                     logger.info("✓ 感知集成器已停止")
@@ -422,6 +441,7 @@ async def lifespan(app: FastAPI):
                         pet.start()
                         logger.info("✓ 桌宠已启动")
 
+# @link:block FnApiMainStopPet_e6bf48 = Structure
                         def _stop_pet() -> None:
                             pet.stop()
                             logger.info("✓ 桌宠已停止")
@@ -442,6 +462,7 @@ async def lifespan(app: FastAPI):
             task_manager.start()
             logger.info("✓ 会话定时任务已启动")
 
+# @link:block FnApiMainStopScheduledTasks_0a3912 = Structure
             def _stop_scheduled_tasks() -> None:
                 task_manager.stop()
                 logger.info("✓ 会话定时任务已停止")
@@ -462,6 +483,7 @@ async def lifespan(app: FastAPI):
                 src.start()
                 logger.info("✓ MCP 屏幕差异检测已启动 (screen_diff_server)")
 
+# @link:block FnApiMainStopScreenDiff_bf73fb = Structure
                 def _stop_screen_diff() -> None:
                     src.stop()
                     logger.info("✓ MCP 屏幕差异检测已停止")
@@ -477,6 +499,7 @@ async def lifespan(app: FastAPI):
                 monitor.start()
                 logger.info("✓ 屏幕内容分析已启动 (screen_monitor_server)")
 
+# @link:block FnApiMainStopScreenMonitor_06395d = Structure
                 def _stop_screen_monitor() -> None:
                     monitor.stop()
                     logger.info("✓ 屏幕内容分析已停止")
@@ -493,6 +516,7 @@ async def lifespan(app: FastAPI):
                 heartbeat.start()
                 logger.info("✓ 差异检测器心跳已启动 (1Hz)")
 
+# @link:block FnApiMainStopHeartbeat_d0f189 = Structure
                 def _stop_heartbeat() -> None:
                     heartbeat.stop()
                     logger.info("✓ 差异检测器心跳已停止")
@@ -574,6 +598,7 @@ if os.path.isdir(_PET_DIR):
 # ── Dashboard 静态文件 ──
 _DASHBOARD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "dashboard")
 
+# @link:block FnApiMainServeDashboard_3b486f = Structure
 @app.get("/dashboard", response_class=HTMLResponse)
 @app.get("/dashboard/", response_class=HTMLResponse)
 async def serve_dashboard():
@@ -586,6 +611,7 @@ async def serve_dashboard():
 
 # SEC-14: HTTPS redirect middleware (production only)
 if settings.APP_ENV == "production" and getattr(settings, 'ENABLE_HTTPS_REDIRECT', False):
+# @link:block FnApiMainHttpsRedirect_e9d4e4 = Structure
     @app.middleware("http")
     async def https_redirect(request: Request, call_next):
         if request.url.scheme == "http":
@@ -651,6 +677,7 @@ _AUTH_WHITELIST_PREFIXES = ("/management/causal-graph", "/management/memory",
                               "/audio", "/pet/")  # TTS 音频供前端 <audio> 无鉴权播放；/pet/ 桌宠 Live2D 资源
 
 
+# @link:block FnApiMainApiKeyMiddleware_c74ee8 = Structure
 @app.middleware("http")
 async def api_key_middleware(request: Request, call_next):
     # 敏感配置写入（模型 API Key/URL/名称）不走 /config/ 前缀豁免，必须认证：
@@ -679,6 +706,7 @@ async def api_key_middleware(request: Request, call_next):
 
 
 # 请求 ID 中间件
+# @link:block FnApiMainRequestIdMiddleware_80239f = Structure
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
     request_id = str(uuid.uuid4())[:12]
@@ -692,6 +720,7 @@ async def request_id_middleware(request: Request, call_next):
 
 
 # 日志中间件
+# @link:block FnApiMainLoggingMiddleware_8a48bf = Structure
 @app.middleware("http")
 async def logging_middleware(request: Request, call_next):
     logger.debug(f"{request.method} {request.url.path}")
@@ -714,6 +743,7 @@ _RATE_LIMIT_WHITELIST_PATHS = (
 
 
 # 每处理 500 次请求清理一次过期的分钟 key（key 格式: ip|minute）
+# @link:block FnApiMainCleanupRequestCounts_f5dbf5 = Structure
 def _cleanup_request_counts() -> None:
     current_minute = int(time.time() / 60)
     stale = [k for k in request_counts if isinstance(k, str) and "|" in k]
@@ -731,6 +761,7 @@ def _cleanup_request_counts() -> None:
             request_counts.pop(k, None)
 
 
+# @link:block FnApiMainGetClientIp_35fe1b = Structure
 def _get_client_ip(request: Request) -> str:
     """Q-7: Extract client IP, considering trusted reverse proxies"""
     # Check if direct connection is from trusted proxy
@@ -765,12 +796,14 @@ _API_SECRET_PAT = _re.compile(
 )
 
 
+# @link:block FnApiMainSanitizeBody_81ea36 = Structure
 def _sanitize_body(text: str) -> str:
     if not text:
         return ""
     return _API_SECRET_PAT.sub(r"\1***", text)
 
 
+# @link:block FnApiMainTruncateBody_61e481 = Structure
 def _truncate_body(text: str, limit: int) -> str:
     if text is None:
         return ""
@@ -779,6 +812,7 @@ def _truncate_body(text: str, limit: int) -> str:
     return text
 
 
+# @link:block FnApiMainApiRequestLogMiddleware_98e87f = Structure
 @app.middleware("http")
 async def api_request_log_middleware(request: Request, call_next):
     """记录 API 请求（持久化 SQLite，供仪表盘筛选/分析/追溯）
@@ -842,6 +876,7 @@ async def api_request_log_middleware(request: Request, call_next):
     return response
 
 
+# @link:block FnApiMainRateLimitMiddleware_fd9399 = Structure
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     if request.url.path in _RATE_LIMIT_WHITELIST_PATHS:
@@ -873,6 +908,7 @@ async def rate_limit_middleware(request: Request, call_next):
 
 
 # 路由挂载函数（供不同入口复用）
+# @link:block FnApiMainRegisterModuleRouters_5c2121 = Structure
 def register_module_routers(app: FastAPI) -> None:
     """挂载所有业务模块路由"""
     app.include_router(data_process_router)
@@ -897,6 +933,7 @@ register_module_routers(app)
 # 全局异常处理器 — 统一错误响应格式
 # ---------------------------------------------------------------------------
 
+# @link:block FnApiMainAppErrorHandler_8afe67 = Structure
 @app.exception_handler(AppError)
 async def app_error_handler(request: Request, exc: AppError):
     """处理 AppError → 统一错误格式"""
@@ -906,6 +943,7 @@ async def app_error_handler(request: Request, exc: AppError):
     )
 
 
+# @link:block FnApiMainHttpExceptionHandler_5dff87 = Structure
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
     """将 FastAPI 原生 HTTPException 转换为统一格式"""
@@ -928,6 +966,7 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     )
 
 
+# @link:block FnApiMainValidationExceptionHandler_8e39bc = Structure
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """Pydantic 校验错误 → 统一格式"""
@@ -943,6 +982,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
+# @link:block FnApiMainGeneralExceptionHandler_2efe67 = Structure
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
     """未预期异常 → 500 通用响应，过滤敏感信息"""
@@ -962,6 +1002,7 @@ async def general_exception_handler(request: Request, exc: Exception):
     )
 
 
+# @link:block FnApiMainRoot_b7e90a = Structure
 @app.get("/")
 async def root():
     """根路径"""
@@ -973,6 +1014,7 @@ async def root():
     }}
 
 
+# @link:block FnApiMainHealthCheck_e7c568 = Structure
 @app.get("/health")
 async def health_check():
     """健康检查 — 验证关键依赖"""
@@ -1016,13 +1058,16 @@ async def health_check():
 _GITHUB_REPO = "15087312/cortex_agent"
 
 
+# @link:block FnApiMainParseTagVersion_49b302 = Structure
 def _parse_tag_version(tag: str) -> str:
     """从 tag 提取版本号（去 v 前缀）：'v2.4.0' → '2.4.0'"""
     return (tag or "").strip().lstrip("vV").strip()
 
 
+# @link:block FnApiMainCmpVersions_948c72 = Structure
 def _cmp_versions(a: str, b: str) -> int:
     """x.y.z 数值分段比较：a>b 返回 1，a<b 返回 -1，相等返回 0"""
+# @link:block FnApiMainParts_32aeab = Structure
     def parts(v: str):
         return [int(p) if p.isdigit() else 0 for p in (v or "").split(".")]
     pa, pb = parts(a), parts(b)
@@ -1034,6 +1079,7 @@ def _cmp_versions(a: str, b: str) -> int:
     return 0
 
 
+# @link:block FnApiMainFetchLatestReleaseVersion_0d2b3a = Structure
 def _fetch_latest_release_version(timeout: float = 8.0) -> dict:
     """获取 GitHub 最新 release 版本。
 
@@ -1078,6 +1124,7 @@ def _fetch_latest_release_version(timeout: float = 8.0) -> dict:
     raise RuntimeError("无法获取最新版本（GitHub 不可达或无发布）")
 
 
+# @link:block FnApiMainSystemDoctor_56ed94 = Structure
 @app.get("/system/doctor")
 async def system_doctor():
     """前置自检 — ffmpeg/原生依赖/密钥/权重逐项体检（附修复建议）"""
@@ -1085,6 +1132,7 @@ async def system_doctor():
     return run_doctor()
 
 
+# @link:block FnApiMainSystemLicenses_ec62ec = Structure
 @app.get("/system/licenses")
 async def system_licenses():
     """第三方许可声明（含 GPL ffmpeg 源码获取告知）— SVG 打包态从 _MEIPASS 读，开发态从项目根读"""
@@ -1102,6 +1150,7 @@ async def system_licenses():
     })
 
 
+# @link:block FnApiMainSystemLegal_46040a = Structure
 @app.get("/system/legal")
 async def system_legal():
     """法律声明与免责条款（纯本地工具声明，不提供任何 AI 服务）"""
@@ -1119,6 +1168,7 @@ async def system_legal():
     })
 
 
+# @link:block FnApiMainLatestVersion_39b804 = Structure
 @app.get("/system/latest-version")
 async def latest_version():
     """检查更新 — 比较 GitHub 最新 release 与当前版本"""
@@ -1159,6 +1209,7 @@ class MemoryLibRequest(BaseModel):
     new_name: str = ""    # 重命名：新名
 
 
+# @link:block FnApiMainGetConfig_3c8351 = Structure
 @app.get("/config")
 async def get_config():
     """读取当前运行时配置（仅返回可修改的配置项；大小写字段名保持一致）"""
@@ -1173,6 +1224,7 @@ async def get_config():
     return {"data": config_data}
 
 
+# @link:block FnApiMainGetPersonas_2899c0 = Structure
 @app.get("/config/personas")
 async def get_personas():
     """返回所有角色的人设：默认 / 自定义 / 当前生效（供设置页编辑）"""
@@ -1194,6 +1246,7 @@ async def get_personas():
 
 # ── 记忆库管理（多记忆库切换 + 命名）──
 
+# @link:block FnApiMainGetMemoryLibs_f53968 = Structure
 @app.get("/config/memory-libs")
 async def get_memory_libs():
     """列出所有记忆库（含当前库与事件数）"""
@@ -1209,6 +1262,7 @@ async def get_memory_libs():
     return {"success": True, "data": {"current": current, "libs": libs}}
 
 
+# @link:block FnApiMainCreateMemoryLib_b00221 = Structure
 @app.post("/config/memory-libs")
 async def create_memory_lib(body: MemoryLibRequest):
     """创建并命名一个新记忆库，并切换过去"""
@@ -1225,6 +1279,7 @@ async def create_memory_lib(body: MemoryLibRequest):
     return {"success": True, "data": {"name": name, "lib": lib}}
 
 
+# @link:block FnApiMainSwitchMemoryLib_f9c883 = Structure
 @app.put("/config/memory-libs/current")
 async def switch_memory_lib(body: MemoryLibRequest):
     """切换当前记忆库"""
@@ -1238,6 +1293,7 @@ async def switch_memory_lib(body: MemoryLibRequest):
     return {"success": True, "data": {"current": name}}
 
 
+# @link:block FnApiMainRenameMemoryLib_161427 = Structure
 @app.put("/config/memory-libs/rename")
 async def rename_memory_lib(body: MemoryLibRequest):
     """重命名记忆库"""
@@ -1254,6 +1310,7 @@ async def rename_memory_lib(body: MemoryLibRequest):
     return {"success": True, "data": {"old_name": old, "new_name": new}}
 
 
+# @link:block FnApiMainDeleteMemoryLib_ae8b70 = Structure
 @app.delete("/config/memory-libs/{name}")
 async def delete_memory_lib(name: str):
     """删除记忆库（默认库不可删；若删的是当前库则切回默认）"""
@@ -1282,12 +1339,14 @@ class KnowledgeReindexRequest(BaseModel):
     full: bool = False
 
 
+# @link:block FnApiMainKbService_82c9fe = Structure
 def _kb_service():
     """知识库门面（惰性导入：请求到来时才引入 knowledge 依赖链）"""
     from modules.knowledge.service import get_knowledge_service
     return get_knowledge_service()
 
 
+# @link:block FnApiMainListKnowledgeDocs_e38e04 = Structure
 @app.get("/knowledge/docs")
 async def list_knowledge_docs(limit: int = 50, offset: int = 0):
     """列出已入库的知识文档（标题/路径/块数/更新时间）"""
@@ -1299,6 +1358,7 @@ async def list_knowledge_docs(limit: int = 50, offset: int = 0):
     return {"success": True, "data": {"documents": docs, "count": len(docs)}}
 
 
+# @link:block FnApiMainIngestKnowledge_229389 = Structure
 @app.post("/knowledge/ingest")
 async def ingest_knowledge(body: KnowledgeIngestRequest = None):
     """摄取文件或目录（路径必须在 KNOWLEDGE_ROOTS 白名单内；空则全量增量）"""
@@ -1313,6 +1373,7 @@ async def ingest_knowledge(body: KnowledgeIngestRequest = None):
     return {"success": True, "data": result}
 
 
+# @link:block FnApiMainDeleteKnowledgeDoc_daada1 = Structure
 @app.delete("/knowledge/docs/{doc_id}")
 async def delete_knowledge_doc(doc_id: str):
     """删除知识文档（连带片段与向量）"""
@@ -1326,6 +1387,7 @@ async def delete_knowledge_doc(doc_id: str):
     return {"success": True, "data": result}
 
 
+# @link:block FnApiMainSearchKnowledge_2ddee2 = Structure
 @app.post("/knowledge/search")
 async def search_knowledge(body: KnowledgeSearchRequest):
     """知识检索（调试/前端用；模型侧走 knowledge_search 工具）"""
@@ -1340,6 +1402,7 @@ async def search_knowledge(body: KnowledgeSearchRequest):
     return {"success": True, "data": {"hits": hits, "count": len(hits)}}
 
 
+# @link:block FnApiMainReindexKnowledge_dcfe3f = Structure
 @app.post("/knowledge/reindex")
 async def reindex_knowledge(body: KnowledgeReindexRequest = None):
     """重建索引：full=false 按哈希增量；full=true 清空向量整库重嵌"""
@@ -1352,6 +1415,7 @@ async def reindex_knowledge(body: KnowledgeReindexRequest = None):
     return {"success": True, "data": result}
 
 
+# @link:block FnApiMainKnowledgeStats_e291d6 = Structure
 @app.get("/knowledge/stats")
 async def knowledge_stats():
     """知识库统计：文档数 / 片段数 / 索引大小 / 维度 / 白名单根"""
@@ -1363,6 +1427,7 @@ async def knowledge_stats():
     return {"success": True, "data": stats}
 
 
+# @link:block FnApiMainUpdatePersona_1eb7ae = Structure
 @app.put("/config/persona/{role}")
 async def update_persona(role: str, body: PutConfigRequest):
     """更新指定角色的人设提示词（value 为空则恢复默认；system_override 可选）"""
@@ -1386,12 +1451,14 @@ async def update_persona(role: str, body: PutConfigRequest):
     }
 
 
+# @link:block FnApiMainGetRoleTools_4e3ab3 = Structure
 @app.get("/config/tools/{role}")
 async def get_role_tools(role: str):
     """读取指定角色的工具权限覆盖 {whitelist, blacklist}"""
     return {"success": True, "data": {"role": role, "tools": settings.get_role_tools(role)}}
 
 
+# @link:block FnApiMainUpdateRoleTools_bf0426 = Structure
 @app.put("/config/tools/{role}")
 async def update_role_tools(role: str, body: dict = None):
     """写入指定角色的工具权限覆盖 {whitelist: [], blacklist: []}（空则清除）"""
@@ -1410,12 +1477,14 @@ async def update_role_tools(role: str, body: dict = None):
     return {"success": True, "data": {"role": role, "tools": settings.get_role_tools(role)}}
 
 
+# @link:block FnApiMainGetModelParams_daa7cf = Structure
 @app.get("/config/model-params/{role}")
 async def get_model_params(role: str):
     """读取指定角色的模型参数覆盖 {temperature, max_tokens}"""
     return {"success": True, "data": {"role": role, "params": settings.get_model_params(role)}}
 
 
+# @link:block FnApiMainUpdateModelParams_6b05f8 = Structure
 @app.put("/config/model-params/{role}")
 async def update_model_params(role: str, body: dict = None):
     """写入指定角色的模型参数覆盖（空则清除）"""
@@ -1442,6 +1511,7 @@ async def update_model_params(role: str, body: dict = None):
 
 # ── 自定义 Agent 管理 ──
 
+# @link:block FnApiMainCreateCustomAgent_dbf4af = Structure
 @app.post("/management/orchestration/agents")
 async def create_custom_agent(body: dict = None):
     """新增自定义 agent（存入 personas.yaml）"""
@@ -1484,6 +1554,7 @@ async def create_custom_agent(body: dict = None):
     return {"success": True, "data": {"agent": agent_data}}
 
 
+# @link:block FnApiMainDeleteCustomAgent_c438c9 = Structure
 @app.delete("/management/orchestration/agents/{role}")
 async def delete_custom_agent(role: str):
     """删除自定义 agent（persona/override/tools/params 由 delete_custom_agent 一并清理）"""
@@ -1499,6 +1570,7 @@ async def delete_custom_agent(role: str):
                         "error": {"code": "NOT_FOUND", "message": f"未找到自定义 agent: {role}"}})
 
 
+# @link:block FnApiMainToggleAgentActive_9b9e0e = Structure
 @app.put("/management/orchestration/agents/{role}/active")
 async def toggle_agent_active(role: str, body: dict = None):
     """切换 agent 启用/禁用状态"""
@@ -1534,12 +1606,14 @@ async def toggle_agent_active(role: str, body: dict = None):
 
 # ── 人设预设管理 ──
 
+# @link:block FnApiMainListPersonaPresets_c42543 = Structure
 @app.get("/management/persona-presets")
 async def list_persona_presets():
     """列出所有人设预设"""
     return {"success": True, "data": {"presets": settings.get_persona_presets()}}
 
 
+# @link:block FnApiMainSavePersonaPreset_12edfc = Structure
 @app.post("/management/persona-presets")
 async def save_persona_preset(body: dict = None):
     """保存人设预设（将当前所有人设存为预设）"""
@@ -1569,6 +1643,7 @@ async def save_persona_preset(body: dict = None):
     return {"success": True, "data": {"preset": preset}}
 
 
+# @link:block FnApiMainDeletePersonaPreset_e55534 = Structure
 @app.delete("/management/persona-presets/{preset_id}")
 async def delete_persona_preset(preset_id: str):
     """删除人设预设"""
@@ -1584,6 +1659,7 @@ async def delete_persona_preset(preset_id: str):
                         "error": {"code": "NOT_FOUND", "message": f"未找到预设: {preset_id}"}})
 
 
+# @link:block FnApiMainApplyPersonaPreset_9f10a6 = Structure
 @app.put("/management/persona-presets/{preset_id}/apply")
 async def apply_persona_preset(preset_id: str):
     """应用人设预设（将预设人设写入当前生效值）"""
@@ -1599,6 +1675,7 @@ async def apply_persona_preset(preset_id: str):
                         "error": {"code": "NOT_FOUND", "message": f"未找到预设: {preset_id}"}})
 
 
+# @link:block FnApiMainGetApiKey_989b5c = Structure
 @app.get("/config/api-key")
 async def get_api_key(request: Request):
     """返回 API key 配置状态（供前端自动注入，免手动录入）。
@@ -1617,6 +1694,7 @@ async def get_api_key(request: Request):
     return {"success": True, "data": {"configured": bool(_SIMPLE_API_KEY), "api_key": _SIMPLE_API_KEY}}
 
 
+# @link:block FnApiMainUpdateConfig_946514 = Structure
 @app.put("/config/{key}")
 async def update_config(key: str, body: PutConfigRequest):
     """更新运行时配置项（仅限允许列表内的 key）"""

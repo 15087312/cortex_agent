@@ -21,6 +21,7 @@ SCAN_INTERVAL = 30
 
 
 class ScheduledTaskManager:
+# @link:block FnModulesThinkingScheduledTasksInit_4073cc = Structure
     def __init__(self):
         self._handlers: dict = {}
         self._last_fired: dict = {}
@@ -29,10 +30,12 @@ class ScheduledTaskManager:
         self._thread: Optional[threading.Thread] = None
         self.register_handler("chat", self._handle_chat)
 
+# @link:block FnModulesThinkingScheduledTasksRegisterHandler_f6c59c = Structure
     def register_handler(self, action: str, handler: Callable) -> None:
         """注册定时任务逻辑：action -> async handler(session_id, task)"""
         self._handlers[action] = handler
 
+# @link:block FnModulesThinkingScheduledTasksStart_805234 = Structure
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -41,9 +44,11 @@ class ScheduledTaskManager:
         self._thread.start()
         logger.info("会话定时任务已启动")
 
+# @link:block FnModulesThinkingScheduledTasksStop_656440 = Structure
     def stop(self) -> None:
         self._stop.set()
 
+# @link:block FnModulesThinkingScheduledTasksLoop_af9e1a = Structure
     def _loop(self) -> None:
         while not self._stop.is_set():
             time.sleep(SCAN_INTERVAL)
@@ -52,6 +57,7 @@ class ScheduledTaskManager:
             except Exception as e:
                 logger.debug(f"定时任务扫描失败: {e}")
 
+# @link:block FnModulesThinkingScheduledTasksScan_0f9673 = Structure
     async def _scan(self) -> None:
         from modules.database.session_repo import get_session_repo
         repo = get_session_repo()
@@ -77,6 +83,7 @@ class ScheduledTaskManager:
 
     # ── 调度判定（DeterminFlow 式）──
 
+# @link:block FnModulesThinkingScheduledTasksDue_01917f = Structure
     def _due(self, session_id: str, task: dict, now: datetime) -> bool:
         sched = task.get("schedule", task.get("time"))
         if isinstance(sched, str) and ":" in str(sched):
@@ -91,6 +98,7 @@ class ScheduledTaskManager:
                 return self._due_cron(session_id, task, sched.get("expr", ""), now)
         return False
 
+# @link:block FnModulesThinkingScheduledTasksDueDaily_f4b96f = Structure
     def _due_daily(self, session_id: str, task: dict, hhmm: str, now: datetime) -> bool:
         try:
             h, m = map(int, str(hhmm).split(":"))
@@ -108,6 +116,7 @@ class ScheduledTaskManager:
                 return True
         return False
 
+# @link:block FnModulesThinkingScheduledTasksDueInterval_50f128 = Structure
     def _due_interval(self, session_id: str, task: dict, every_minutes: int, now: datetime) -> bool:
         key = (session_id, task.get("id") or "interval")
         interval_sec = max(1, int(every_minutes or 30)) * 60
@@ -118,6 +127,7 @@ class ScheduledTaskManager:
                 return True
         return False
 
+# @link:block FnModulesThinkingScheduledTasksDueOnce_aa0e89 = Structure
     def _due_once(self, session_id: str, task: dict, at: str, now: datetime) -> bool:
         key = (session_id, task.get("id") or "once")
         with self._lock:
@@ -147,6 +157,7 @@ class ScheduledTaskManager:
                 return False
         return False
 
+# @link:block FnModulesThinkingScheduledTasksDueCron_9e5ac7 = Structure
     def _due_cron(self, session_id: str, task: dict, expr: str, now: datetime) -> bool:
         key = (session_id, task.get("id") or "cron")
         minute_mark = now.strftime("%Y%m%d%H%M")
@@ -166,6 +177,7 @@ class ScheduledTaskManager:
 
     # ── 执行 ──
 
+# @link:block FnModulesThinkingScheduledTasksFire_fbc0c3 = Structure
     async def _fire(self, session_id: str, task: dict) -> None:
         action = task.get("action", "chat")
         handler = self._handlers.get(action)
@@ -186,6 +198,7 @@ class ScheduledTaskManager:
             self._mark_run(session_id, task, "error")
             logger.error(f"[定时任务] action={action} 失败: {e}")
 
+# @link:block FnModulesThinkingScheduledTasksMarkRun_49ffe3 = Structure
     def _mark_run(self, session_id: str, task: dict, status: str) -> None:
         try:
             from modules.database.session_repo import get_session_repo
@@ -202,6 +215,7 @@ class ScheduledTaskManager:
 
     # ── 默认 action: chat —— 直接调用模型生成定时提醒 → 注入会话 → 推送 ──
 
+# @link:block FnModulesThinkingScheduledTasksHandleChat_b5a7ae = Structure
     async def _handle_chat(self, session_id: str, task: dict) -> Optional[str]:  # type: ignore[return]
         """定时提醒：独立调模型生成简短消息（原主动搭话链路已移除）"""
         prompt = task.get("prompt") or "现在是定时任务时间，请自然地向用户说一句话（简短自然，1-2 句）。"
@@ -218,6 +232,7 @@ class ScheduledTaskManager:
         from infra.model.base_model import ChatMessage
         from modules.thinking.frontend_channel import generate_and_push
 
+# @link:block FnModulesThinkingScheduledTasksGen_17f825 = Structure
         async def _gen() -> str:
             factory = get_model_factory()
             factory.ensure_ready()
@@ -241,7 +256,7 @@ class ScheduledTaskManager:
 _manager: Optional[ScheduledTaskManager] = None
 
 
-# @link:block CovModulesThinkingScheduledTasksScheduledTaskManager = Guard
+# @link:block FnModulesThinkingScheduledTasksGetTaskManager_32de3b = Structure
 def get_task_manager() -> ScheduledTaskManager:
     """端口优先取定时任务管理器：接管 ``task_manager`` 端口 = 换掉全部调用点。
 
@@ -257,6 +272,7 @@ def get_task_manager() -> ScheduledTaskManager:
     return factory()
 
 
+# @link:block FnModulesThinkingScheduledTasksDefaultTaskManager_855c40 = Structure
 def _default_task_manager() -> ScheduledTaskManager:
     global _manager
     if _manager is None:

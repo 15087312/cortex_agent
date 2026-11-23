@@ -17,6 +17,7 @@ logger = get_logger(__name__)
 DELEGATE_TASK_SOFT_CAP = 8000
 
 
+# @link:block FnModulesThinkingCoreDelegationPortBuildDelegationPayload_96e412 = Structure
 def build_delegation_payload(task: str, cap: int = DELEGATE_TASK_SOFT_CAP) -> str:
     """构建透传给下级的任务正文：默认全量，超限才结构化截断。"""
     text = str(task or "")
@@ -34,6 +35,7 @@ def build_delegation_payload(task: str, cap: int = DELEGATE_TASK_SOFT_CAP) -> st
 DEFAULT_DELEGATE_THINK_TIMEOUT = 300
 
 
+# @link:block FnModulesThinkingCoreDelegationPortResolveWorkdir_c3eb80 = Structure
 def resolve_workdir(explicit: str = "", runner_workdir: str = "") -> str:
     """解析委托工作区，优先级：显式参数 > 当前 runner 工作区 > 全局 WORKSPACE_DIR > 空。
 
@@ -83,6 +85,7 @@ class DelegationResult:
 class DelegationPort(Protocol):
     """ContinuousThinker 用于分发委托的抽象端口。"""
 
+# @link:block FnModulesThinkingCoreDelegationPortDelegate_7e4828 = Structure
     async def delegate(self, request: DelegationRequest) -> DelegationResult:
         ...
 
@@ -91,6 +94,7 @@ class DelegationPort(Protocol):
 class ProbeDelegationAdapter:
     """基于 MessageBus 的委托适配器 — 通过探针消息激活目标模型"""
 
+# @link:block FnModulesThinkingCoreDelegationPortDelegate_1aa859 = Structure
     async def delegate(self, request: DelegationRequest) -> DelegationResult:
         try:
             from modules.thinking.communication.message_bus import Message, MessageType, get_message_bus
@@ -183,6 +187,7 @@ class ProbeDelegationAdapter:
             return DelegationResult(success=False, error=str(e))
 
 
+# @link:block FnModulesThinkingCoreDelegationPortCreateDelegationPort_d29f7c = Structure
 def create_delegation_port() -> DelegationPort:
     """创建默认委托端口的工厂函数。"""
     return ProbeDelegationAdapter()
@@ -215,6 +220,7 @@ _LEGACY_ROLE_ALIASES: Dict[str, str] = {
 ROLE_TO_IDENTITY: Dict[str, tuple[str, str]] = {}
 
 
+# @link:block FnModulesThinkingCoreDelegationPortRebuildLegacyMap_8ee76f = Structure
 def _rebuild_legacy_map() -> None:
     """从身份文件重建兼容映射（进程内缓存失效后重建）。"""
     try:
@@ -238,6 +244,7 @@ def _rebuild_legacy_map() -> None:
         logger.warning(f"[delegation_port] 重建角色兼容映射失败: {e}")
 
 
+# @link:block FnModulesThinkingCoreDelegationPortNormalizeRoleKey_ca9ba5 = Structure
 def _normalize_role_key(text: str) -> str:
     """归一化角色 key：去首尾空格，转小写，空格/连字符统一为下划线，压缩重复下划线。
 
@@ -251,6 +258,7 @@ def _normalize_role_key(text: str) -> str:
     return t
 
 
+# @link:block FnModulesThinkingCoreDelegationPortResolveRole_2da04f = Structure
 def _resolve_role(role_name: str) -> Optional[tuple[str, str]]:
     raw = str(role_name or "").strip()
     if not raw:

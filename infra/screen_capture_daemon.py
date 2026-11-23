@@ -39,12 +39,13 @@ SLOW_CAPTURE_WARN_SECONDS = 2.0
 LOG_PREFIX = "[screen_capture_daemon]"
 
 
-# @link:block CovInfraScreenCaptureDaemonLog = Write
+# @link:block FnInfraScreenCaptureDaemonLog_d39725 = Structure
 def _log(msg: str):
     sys.stderr.write(f"{LOG_PREFIX} {msg}\n")
     sys.stderr.flush()
 
 
+# @link:block FnInfraScreenCaptureDaemonScreencaptureImage_eb383c = Structure
 def _screencapture_image():
     """截取全屏，返回 PIL RGB Image 或 None（独立实现，避免依赖项目模块）"""
     try:
@@ -80,6 +81,7 @@ def _screencapture_image():
         return None
 
 
+# @link:block FnInfraScreenCaptureDaemonCropResize_528928 = Structure
 def _crop_resize(img, max_width, region):
     """按 region 裁剪、max_width 缩放，返回处理后的 Image"""
     if region and len(region) == 4:
@@ -93,6 +95,7 @@ def _crop_resize(img, max_width, region):
     return img
 
 
+# @link:block FnInfraScreenCaptureDaemonToPngB64_ac47df = Structure
 def _to_png_b64(img) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -102,6 +105,7 @@ def _to_png_b64(img) -> str:
 class ScreenCaptureDaemon:
     """串行处理 Unix socket 请求：ping / frame（带帧缓存）"""
 
+# @link:block FnInfraScreenCaptureDaemonInit_4de47a = Structure
     def __init__(self, socket_path=SOCKET_PATH):
         self._socket_path = socket_path
         self._cached_img = None
@@ -113,6 +117,7 @@ class ScreenCaptureDaemon:
 
     # ── 帧缓存 ──
 
+# @link:block FnInfraScreenCaptureDaemonGetFreshFrame_28d2da = Structure
     def _get_fresh_frame(self, wait_budget: float = STALE_WAIT_SECONDS):
         """返回帧；必要时截图。
 
@@ -142,6 +147,7 @@ class ScreenCaptureDaemon:
 
     # ── 请求处理 ──
 
+# @link:block FnInfraScreenCaptureDaemonHandleRequest_f4621e = Structure
     def handle_request(self, req: dict) -> dict:
         method = req.get("method", "")
         req_id = req.get("id")
@@ -176,6 +182,7 @@ class ScreenCaptureDaemon:
 
     # ── socket 服务 ──
 
+# @link:block FnInfraScreenCaptureDaemonServeConnection_5ec79e = Structure
     def _serve_connection(self, conn):
         try:
             conn.settimeout(30.0)
@@ -199,6 +206,7 @@ class ScreenCaptureDaemon:
             except OSError as _swallowed_err:
                 logger.debug(f"[_serve_connection] ignored OSError: {_swallowed_err}")
 
+# @link:block FnInfraScreenCaptureDaemonBindServer_3939aa = Structure
     def _bind_server(self):
         """绑定 Unix socket。处理多进程竞态：
         - bind 失败且已有 daemon 在服务（socket 可连）→ 本进程退出，不误杀他人
@@ -238,6 +246,7 @@ class ScreenCaptureDaemon:
                 _log(f"socket 绑定失败: {e}")
                 return None
 
+# @link:block FnInfraScreenCaptureDaemonRun_60843a = Structure
     def run(self):
         """启动 Unix socket 服务（阻塞，直到收到 shutdown）"""
         server = self._bind_server()
@@ -249,6 +258,7 @@ class ScreenCaptureDaemon:
         # 独立线程监听 stdin（stdin EOF → 退出），兼容父进程退出场景。
         # /dev/null（手动后台运行 & 时）不算 EOF——避免被立即误杀；
         # 拿不到真实 fd（如 StringIO）时也不监听。
+# @link:block FnInfraScreenCaptureDaemonWatchStdin_1a6df8 = Structure
         def _watch_stdin():
             try:
                 if not sys.stdin.isatty():
@@ -288,6 +298,7 @@ class ScreenCaptureDaemon:
             _log("已退出")
 
 
+# @link:block FnInfraScreenCaptureDaemonMain_f7f469 = Structure
 def main():
     # 防残留: 绑定后端进程（env > ~/.cortex/backend_pid.json，等 30s 兼容先后端后卫星）。
     # 本 daemon 历史上常成为孤儿（父进程退出但无人 terminate），绑定后端后自动退出。

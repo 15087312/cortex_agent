@@ -14,10 +14,12 @@ class PromptInput(TextArea):
 
     class Submitted(Message):
         """提交消息 — 由 action_submit 发出"""
+# @link:block FnCliTuiWidgetsPromptInputInit_285f96 = Structure
         def __init__(self, text: str):
             super().__init__()
             self.text = text
 
+# @link:block FnCliTuiWidgetsPromptInputInit_41f80d = Structure
     def __init__(self, state: AppState):
         super().__init__(
             text="",
@@ -28,11 +30,12 @@ class PromptInput(TextArea):
         self._approval_mode = False
         self._original_placeholder = "输入消息… (/) 命令, Ctrl+C 退出"
 
+# @link:block FnCliTuiWidgetsPromptInputOnMount_b135ea = Structure
     def on_mount(self):
         self.border_title = "输入"
         self._resize_to_content()
 
-# @link:block CovCliTuiWidgetsPromptInputPromptInput = Guard
+# @link:block FnCliTuiWidgetsPromptInputOnKey_9ffd33 = Structure
     async def _on_key(self, event: events.Key) -> None:
         if event.key == "enter":
             event.stop()
@@ -44,11 +47,13 @@ class PromptInput(TextArea):
         await super()._on_key(event)
         self._resize_to_content()
 
+# @link:block FnCliTuiWidgetsPromptInputResizeToContent_78e7fa = Structure
     def _resize_to_content(self):
         n = self.document.line_count
         h = min(max(n + 1, 3), 10)
         self.styles.height = h
 
+# @link:block FnCliTuiWidgetsPromptInputSetApprovalMode_460a7e = Structure
     def set_approval_mode(self, enabled: bool):
         """切换安全审批模式 — 改变输入框视觉状态"""
         self._approval_mode = enabled
@@ -61,6 +66,7 @@ class PromptInput(TextArea):
             self.border_title = "输入"
             self.remove_class("approval-mode")
 
+# @link:block FnCliTuiWidgetsPromptInputHistoryBack_a7f01e = Structure
     def history_back(self) -> Optional[str]:
         """回退到上一条历史，返回历史文本或 None"""
         if not self._state.input_history:
@@ -71,6 +77,7 @@ class PromptInput(TextArea):
             self._history_index -= 1
         return self._state.input_history[self._history_index]
 
+# @link:block FnCliTuiWidgetsPromptInputHistoryForward_14e007 = Structure
     def history_forward(self):
         """前进到下一条历史，返回历史文本或空串或 None"""
         if not self._state.input_history or self._history_index == -1:
@@ -81,6 +88,7 @@ class PromptInput(TextArea):
             return ""
         return self._state.input_history[self._history_index]
 
+# @link:block FnCliTuiWidgetsPromptInputResetHistory_c1f29c = Structure
     def reset_history(self):
         """重置历史索引"""
         self._history_index = -1

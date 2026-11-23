@@ -20,10 +20,12 @@ def _get_version() -> str:
 class Header(Static):
     """顶栏：显示连接状态、session ID、对话/工具统计"""
 
+# @link:block FnCliTuiWidgetsHeaderInit_edbb35 = Structure
     def __init__(self, state: AppState):
         super().__init__("")
         self._state = state
 
+# @link:block FnCliTuiWidgetsHeaderRender_524eb4 = Structure
     def render(self) -> Panel:
         s = self._state
         color = "green" if s.connected else "red"

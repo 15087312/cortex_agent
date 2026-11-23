@@ -15,7 +15,7 @@ from typing import Any, List
 logger = logging.getLogger(__name__)
 
 
-# @link:block CovModulesMemoryThresholdExtractGetThreshold = Emit
+# @link:block FnModulesMemoryThresholdExtractGetThreshold_9e2bcd = Structure
 def get_threshold() -> int:
     try:
         from config.settings import settings as cfg
@@ -24,6 +24,7 @@ def get_threshold() -> int:
         return 30
 
 
+# @link:block FnModulesMemoryThresholdExtractRecordMessage_231076 = Structure
 def record_message(repo: Any, identity_name: str, msg_id: str) -> bool:
     """一条带身份的消息落库后累加计数；返回是否达到阈值（达到则调用方应触发总结）。
 
@@ -45,6 +46,7 @@ def record_message(repo: Any, identity_name: str, msg_id: str) -> bool:
         return False
 
 
+# @link:block FnModulesMemoryThresholdExtractCheckAndExtract_d589c2 = Structure
 async def check_and_extract(session_id: str) -> int:
     """检查所有达阈值的 owner 并逐个总结，返回本次总结的 owner 数量。
 
@@ -97,6 +99,7 @@ async def check_and_extract(session_id: str) -> int:
     return done
 
 
+# @link:block FnModulesMemoryThresholdExtractListOwners_655966 = Structure
 def _list_owners(repo: Any) -> List[str]:
     """列出所有 metadata.identity_name 非空的 owner（去重）。"""
     import json as _json
@@ -119,6 +122,7 @@ def _list_owners(repo: Any) -> List[str]:
     return sorted(owners)
 
 
+# @link:block FnModulesMemoryThresholdExtractSummarize_766ac2 = Structure
 async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> bool:
     """调用 EventReducer 总结并落库（只总结传入文本，owner_id 固定）。"""
     try:

@@ -21,13 +21,14 @@ logger = get_logger("tui_command_suggestions")
 class SuggestionItem(Static):
     """单个命令建议项"""
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsInit_9beea3 = Structure
     def __init__(self, cmd: Command, index: int, selected: bool = False):
         self.cmd = cmd
         self.index = index
         self.selected = selected
         super().__init__(self._build_markup())
 
-# @link:block CovCliTuiWidgetsCommandSuggestionsSuggestionItem = Guard
+# @link:block FnCliTuiWidgetsCommandSuggestionsBuildMarkup_1e89ca = Structure
     def _build_markup(self) -> str:
         name = self.cmd.name
         aliases = ", ".join(self.cmd.aliases) if self.cmd.aliases else ""
@@ -38,6 +39,7 @@ class SuggestionItem(Static):
         else:
             return f"  [bold white]{name:<14}[/] [dim]{aliases:<12}[/] [dim]{desc}[/]"
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsSetSelected_b18de8 = Structure
     def set_selected(self, selected: bool):
         self.selected = selected
         self.update(self._build_markup())
@@ -71,6 +73,7 @@ class CommandSuggestions(VerticalScroll):
     }
     """
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsInit_4974d3 = Structure
     def __init__(self):
         super().__init__()
         self._commands: List[Command] = get_all()
@@ -81,13 +84,16 @@ class CommandSuggestions(VerticalScroll):
         # 初始隐藏
         self.styles.display = "none"
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsOnMount_772af3 = Structure
     def on_mount(self):
         pass
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsSetOnSelect_c728ca = Structure
     def set_on_select(self, callback):
         """设置选中回调: callback(command: Command)"""
         self._on_select_callback = callback
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsUpdateQuery_8c710a = Structure
     def update_query(self, query: str):
         """根据输入更新过滤列表"""
         self._query = query.lower().strip()
@@ -95,6 +101,7 @@ class CommandSuggestions(VerticalScroll):
         self._filter_commands()
         self._rebuild_items()
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsFilterCommands_a9d456 = Structure
     def _filter_commands(self):
         """模糊匹配命令名和别名"""
         if not self._query:
@@ -132,6 +139,7 @@ class CommandSuggestions(VerticalScroll):
         scored.sort(key=lambda x: -x[0])
         self._filtered = [cmd for _, cmd in scored]
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsRebuildItems_011b05 = Structure
     def _rebuild_items(self):
         """重建建议列表"""
         self.remove_children()
@@ -146,6 +154,7 @@ class CommandSuggestions(VerticalScroll):
         else:
             self.styles.display = "none"
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsUpdateSelection_aaaa01 = Structure
     def _update_selection(self):
         """更新选中状态的视觉"""
         items = self.query(SuggestionItem)
@@ -160,32 +169,38 @@ class CommandSuggestions(VerticalScroll):
             except Exception as e:
                 logger.debug("Failed to scroll to selected suggestion: %s", e)
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsActionNavigateUp_6ae1e1 = Structure
     def action_navigate_up(self):
         if self._filtered:
             self._selected_index = (self._selected_index - 1) % len(self._filtered)
             self._update_selection()
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsActionNavigateDown_42e103 = Structure
     def action_navigate_down(self):
         if self._filtered:
             self._selected_index = (self._selected_index + 1) % len(self._filtered)
             self._update_selection()
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsActionSelect_7294f4 = Structure
     def action_select(self):
         """选中当前命令"""
         if self._filtered and self._selected_index < len(self._filtered):
             cmd = self._filtered[self._selected_index]
             self._dismiss_and_execute(cmd)
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsActionDismiss_657703 = Structure
     def action_dismiss(self):
         """关闭建议框"""
         self._dismiss()
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsDismissAndExecute_0b5d10 = Structure
     def _dismiss_and_execute(self, cmd: Command):
         """关闭建议框并执行命令"""
         self._dismiss()
         if self._on_select_callback:
             self._on_select_callback(cmd)
 
+# @link:block FnCliTuiWidgetsCommandSuggestionsDismiss_c99992 = Structure
     def _dismiss(self):
         """关闭建议框"""
         self._filtered = []

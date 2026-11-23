@@ -30,6 +30,7 @@ from modules.thinking.core.control_tools import (
 logger = setup_logger("model_runner")
 
 
+# @link:block FnModulesThinkingCoreModelRunnerEnvFloat_ec4029 = Structure
 def _env_float(name: str, default: float) -> float:
     """从环境变量读取超时（秒），无效值回退默认值。"""
     try:
@@ -54,6 +55,7 @@ _TASK_ENHANCEMENT_PROMPT = (
 )
 
 
+# @link:block FnModulesThinkingCoreModelRunnerGetToolSecurityGate_98eade = Structure
 def get_tool_security_gate():
     """延迟导入工具安全门控（经 infra 门面，避免 thinking → security_system 模块边）"""
     from infra.security_gate import get_tool_security_gate as _get
@@ -82,6 +84,7 @@ class ModelRunner:
 
     PROGRESS_INTERVAL = 300.0  # 主管/大模型等待时，每隔N秒自动收集进度并唤醒
 
+# @link:block FnModulesThinkingCoreModelRunnerInit_d1c761 = Structure
     def __init__(
         self,
         model_instance: Any,        # ModelInstance
@@ -172,6 +175,7 @@ class ModelRunner:
             f"session={self.session_id[:8]} turn={turn_context.turn_id[:8] if turn_context else '?'}"
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerActivity_380e45 = Structure
     @property
     def activity(self):
         """共享的活动时钟（按 session 复用）：AI 有产出就重新计时（见 utils.activity）"""
@@ -182,6 +186,7 @@ class ModelRunner:
             self._activity_clock = clock
         return clock
 
+# @link:block FnModulesThinkingCoreModelRunnerContextTokens_8ac40e = Structure
     @property
     def context_tokens(self) -> int:
         """当前 prompt 估算 token 数"""
@@ -189,6 +194,7 @@ class ModelRunner:
             return getattr(self._thinker, '_context_tokens', 0)
         return 0
 
+# @link:block FnModulesThinkingCoreModelRunnerContextWindowSize_e41f28 = Structure
     @property
     def context_window_size(self) -> int:
         """上下文窗口大小 — 优先 thinker 运行时值，否则以模型层级的输入上下文长度为标准"""
@@ -206,6 +212,7 @@ class ModelRunner:
         except Exception:
             return 128000
 
+# @link:block FnModulesThinkingCoreModelRunnerSupervisor_0347b7 = Structure
     @property
     def supervisor(self) -> str:
         """所属主管的 model_id（由 _return_to_model_id 追踪）"""
@@ -215,6 +222,7 @@ class ModelRunner:
     # 生命周期
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerStart_68ca37 = Structure
     async def start(
         self,
         task_description: str,
@@ -250,6 +258,7 @@ class ModelRunner:
             f"[ModelRunner] 启动: {self.model_id} task={task_description[:80]}"
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerStop_87d127 = Structure
     async def stop(self) -> None:
         """停止思考循环"""
         if not self._running:
@@ -277,6 +286,7 @@ class ModelRunner:
     # 外部注入 (供 probe_tools 使用)
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerInjectGuidance_7955f4 = Structure
     def inject_guidance(self, guidance_text: str) -> None:
         """注入引导提示词（persona_inject 工具调用结果）"""
         self._pending_guidance.append(guidance_text)
@@ -284,6 +294,7 @@ class ModelRunner:
             f"[ModelRunner] {self.model_id} 收到引导注入: {guidance_text[:60]}..."
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerUpdateLoopState_040f34 = Structure
     def _update_loop_state(self, think_round: int = 0, think_max: int = 0, think_wait: float = 0.0) -> None:
         """由 ContinuousThinker 每轮思考后调用：
         - 记录 continue_think 循环状态（当前轮次 / 上限 / 等待秒数）
@@ -297,6 +308,7 @@ class ModelRunner:
     # 内部
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerRunTask_b35bca = Structure
     async def _run_task(self) -> None:
         """异步思考循环。崩溃时自动清理 runner 注册。"""
         try:
@@ -339,6 +351,7 @@ class ModelRunner:
                 except Exception as e:
                     logger.debug(f"[ModelRunner] {self.model_id} 清理失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerGetRuntimeExpertClass_046731 = Structure
     @staticmethod
     def _get_runtime_expert_class(role: str):
         """检查是否为已注册的 RuntimeExpert 子类"""
@@ -349,6 +362,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] RuntimeExpert 类查找失败 (role={role}): {e}")
             return None
 
+# @link:block FnModulesThinkingCoreModelRunnerRunRuntimeExpert_524a84 = Structure
     async def _run_runtime_expert(self, expert_cls) -> None:
         """使用 RuntimeExpert 子类运行专用循环
 
@@ -683,6 +697,7 @@ class ModelRunner:
         # 通知 orchestrator 思考已完成
         await self._notify_thinking_complete()
 
+# @link:block FnModulesThinkingCoreModelRunnerEmitStreamingContent_b27187 = Structure
     def _emit_streaming_content(self, delta: str, turn: int):
         """将流式生成的增量内容推送到 TUI（通过 MessageBus）。
 
@@ -720,6 +735,7 @@ class ModelRunner:
                     # 不在事件循环线程（如同步测试桩）：直接补发，避免内容滞留
                     self._flush_streaming_broadcast()
 
+# @link:block FnModulesThinkingCoreModelRunnerFlushStreamingBroadcast_157b95 = Structure
     def _flush_streaming_broadcast(self):
         """把窗口内累积的流式增量合并成一条 MessageBus 广播并清空缓冲。"""
         if not hasattr(self, "_stream_bc_turn"):
@@ -767,6 +783,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 流式推送失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPushStreamChunk_f43411 = Structure
     def _push_stream_chunk(self, delta: str, turn: int) -> None:
         """流式正文增量 → 前端边收边渲染（Phase 3）。
 
@@ -795,6 +812,7 @@ class ModelRunner:
         except Exception as _swallowed_err:
             logger.debug(f"[_push_stream_chunk] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingCoreModelRunnerSavePartialResult_6693e7 = Structure
     async def _save_partial_result(self):
         """取消时保存已有的部分思考输出"""
         try:
@@ -844,6 +862,7 @@ class ModelRunner:
         except Exception as e:
             logger.warning(f"[ModelRunner] 保存部分输出失败: {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerWriteFinalResult_fca326 = Structure
     async def _write_final_result(self) -> None:
         """
         写入最终结果到 CognitiveBlackboard——最终回复的唯一输出点。
@@ -959,11 +978,13 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 最终响应写入失败: {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerOnWakeupMessage_09b154 = Structure
     def _on_wakeup_message(self, _msg: Any = None) -> None:
         """MessageBus 订阅回调 — 收到消息时立即唤醒等待循环"""
         if self._wakeup_event:
             self._wakeup_event.set()
 
+# @link:block FnModulesThinkingCoreModelRunnerGetBusAddr_b4ee9f = Structure
     def _get_bus_addr(self) -> str:
         """返回本 runner 在 MessageBus 上的收发地址（session 隔离）。
 
@@ -976,6 +997,7 @@ class ModelRunner:
         from modules.thinking.communication.addressing import runner_bus_addr
         return runner_bus_addr(self.model_id, getattr(self, "session_id", ""))
 
+# @link:block FnModulesThinkingCoreModelRunnerAreAllDelegationsDone_b98059 = Structure
     def _are_all_delegations_done(self) -> bool:
         """检查是否所有 pending 委托都已完成（供批量唤醒判断）"""
         if not self._thinker or not hasattr(self._thinker, '_pending_delegations'):
@@ -985,6 +1007,7 @@ class ModelRunner:
             for v in self._thinker._pending_delegations.values()
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerCountPendingDelegations_68a1c5 = Structure
     def _count_pending_delegations(self) -> int:
         """返回仍在 pending 状态的委托数量"""
         if not self._thinker or not hasattr(self._thinker, '_pending_delegations'):
@@ -994,6 +1017,7 @@ class ModelRunner:
             if v.get("status") == "pending"
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerCollectFinalDelegationSummary_3f84d8 = Structure
     def _collect_final_delegation_summary(self) -> str:
         """所有委托完成后，收集汇总结果供唤醒提示词使用"""
         if not self._thinker or not hasattr(self._thinker, '_pending_delegations'):
@@ -1010,6 +1034,7 @@ class ModelRunner:
             lines.append(line)
         return "\n".join(lines)
 
+# @link:block FnModulesThinkingCoreModelRunnerWaitForWakeupEvent_f73978 = Structure
     async def _wait_for_wakeup_event(
         self,
         timeout: float = 300.0,
@@ -1209,6 +1234,7 @@ class ModelRunner:
 
         return None
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildAwakeningPrompt_f4e23a = Structure
     def _build_awakening_prompt(self, supervisor_result: str) -> str:
         """构建智能唤醒提示词
 
@@ -1320,6 +1346,7 @@ class ModelRunner:
 请立即做出决策："""
         return prompt
 
+# @link:block FnModulesThinkingCoreModelRunnerCollectExpertProgress_bdae2d = Structure
     async def _collect_expert_progress(self) -> str:
         """收集当前会话中所有活跃专家的进度信息
 
@@ -1358,6 +1385,7 @@ class ModelRunner:
             return ""
 
 
+# @link:block FnModulesThinkingCoreModelRunnerNotifyTimeoutToParent_f2cde6 = Structure
     async def _notify_timeout_to_parent(self) -> None:
         """委托等待超时（工具设定时间到）后，自动激活上一级模型
 
@@ -1402,6 +1430,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 超时激活上一级失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerNotifyFailureToParent_8b5480 = Structure
     async def _notify_failure_to_parent(self, error: str) -> None:
         """runner 崩溃/异常时把 failed=True 的 thinking_result 发给父级，避免父级 pending 到超时。
 
@@ -1437,6 +1466,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 失败通知父级失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerNotifyThinkingComplete_6ea41d = Structure
     async def _notify_thinking_complete(self) -> None:
         """通知 orchestrator 思考已完成"""
         try:
@@ -1470,6 +1500,7 @@ class ModelRunner:
 
     # ── 交互式工具处理 ──
 
+# @link:block FnModulesThinkingCoreModelRunnerWaitForUserResponse_3dbe29 = Structure
     async def _wait_for_user_response(self, event_type: str, event_data: Dict[str, Any], timeout: float = None) -> Dict[str, Any]:
         """发送交互事件到 TUI 并等待用户响应
 
@@ -1535,6 +1566,7 @@ class ModelRunner:
         finally:
             self._pending_user_responses.pop(request_id, None)
 
+# @link:block FnModulesThinkingCoreModelRunnerResolveUserResponse_d0f093 = Structure
     def resolve_user_response(self, request_id: str, response: Dict[str, Any]):
         """TUI 调用此方法 resolve 等待中的 Future"""
         if hasattr(self, '_pending_user_responses'):
@@ -1542,6 +1574,7 @@ class ModelRunner:
             if future and not future.done():
                 future.set_result(response)
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleModeChangeRequest_e17537 = Structure
     async def _handle_mode_change_request(self, reason: str, suggested_mode: str) -> str:
         """处理 request_mode_change 工具调用 — 通过审批横幅请用户确认
 
@@ -1592,6 +1625,7 @@ class ModelRunner:
             return f"【模式切换】用户同意切换到 {target_mode} 模式。请继续执行任务。"
         return "【模式切换】用户拒绝切换模式。请在当前模式下继续。"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleAskUserIntent_bd89e2 = Structure
     async def _handle_ask_user_intent(self, question: str, options: list, context: str) -> str:
         """处理 ask_user_intent 工具调用"""
         result = await self._wait_for_user_response("user_intent_request", {
@@ -1607,6 +1641,7 @@ class ModelRunner:
         answer = result.get("answer", "")
         return f"【用户意图】用户的回答：{answer}"
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildRunnerPrompt_e5b77e = Structure
     async def _build_runner_prompt(self, round_num: int) -> str:
         """构建每轮 prompt（作为 ContinuousThinker 的外部 prompt builder）。
 
@@ -1661,10 +1696,12 @@ class ModelRunner:
 
     # ── 判断 client 是否支持原生工具调用 ──
 
+# @link:block FnModulesThinkingCoreModelRunnerSupportsNativeToolChat_cd8cee = Structure
     @staticmethod
     def _supports_native_tool_chat(client: Any) -> bool:
         return bool(getattr(client, 'supports_native_tools', False))
 
+# @link:block FnModulesThinkingCoreModelRunnerToChatRole_72b1fa = Structure
     @staticmethod
     def _to_chat_role(role: Any) -> str:
         """DB 角色 → OpenAI messages role；large/supervisor/expert 都视为 assistant。"""
@@ -1677,12 +1714,14 @@ class ModelRunner:
             return "assistant"
         return "assistant" if r else "user"
 
+# @link:block FnModulesThinkingCoreModelRunnerStripDialogSection_389fca = Structure
     @staticmethod
     def _strip_dialog_section(text: str) -> str:
         """从 user prompt 中移除【对话记录】段（structured messages 已单独注入）。"""
         import re
         return re.sub(r"\n*【对话记录】\n.*?(?=\n\n【|\Z)", "", text or "", flags=re.S).strip()
 
+# @link:block FnModulesThinkingCoreModelRunnerLoadStructuredHistory_eb30b1 = Structure
     def _load_structured_history(self) -> list:
         """读取当前会话的真实多轮历史，构造 OpenAI messages 结构。
 
@@ -1777,6 +1816,7 @@ class ModelRunner:
 
     MAX_NO_TOOL_REJECTIONS = 3  # 主管连续无工具调用时注入"拒绝指令"重试的上限，避免空转
 
+# @link:block FnModulesThinkingCoreModelRunnerPushReasoning_b40a90 = Structure
     def _push_reasoning(self, reasoning: str) -> None:
         """推送模型思考过程（deepseek reasoning_content）到前端 thinking 区，带身份标注"""
         reasoning = (reasoning or "").strip()
@@ -1805,6 +1845,7 @@ class ModelRunner:
         except Exception as _swallowed_err:
             logger.debug(f"[_push_reasoning] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPushReasoningDelta_5f8a22 = Structure
     def _push_reasoning_delta(self, delta: str, turn: int) -> None:
         """流式推送 reasoning_content 片段（DeepSeek 深度思考）。"""
         if not delta:
@@ -1836,6 +1877,7 @@ class ModelRunner:
         except Exception as _swallowed_err:
             logger.debug(f"[_push_reasoning_delta] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPersistReasoning_2c552e = Structure
     def _persist_reasoning(self, reasoning: str) -> None:
         """把完整 reasoning 落库为 thought（source=reasoning），供会话重开后恢复。"""
         reasoning = (reasoning or "").strip()
@@ -1861,6 +1903,7 @@ class ModelRunner:
         except Exception as _swallowed_err:
             logger.debug(f"[_persist_reasoning] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingCoreModelRunnerRecordUsage_504296 = Structure
     def _record_usage(self, usage: Any) -> None:
         """累计一次响应的 token 用量并推送 `tokenUsage` 投影（Phase 4）。
 
@@ -1875,6 +1918,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 记录 token 用量失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPushTodoUpdate_c307e1 = Structure
     def _push_todo_update(self) -> None:
         """todo 变更后推送前端（替代轮询）：前端收到 type='todo' 事件后按需拉取列表"""
         # Phase 4：todo 列表本身就是一份投影快照（含 done/total），前端不必再请求一次
@@ -1900,6 +1944,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] todo 推送失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPushToolEvent_f36353 = Structure
     def _push_tool_event(self, event: str, data: Dict[str, Any]) -> None:
         """推送结构化工具事件到前端，并写入会话事件日志（Phase 1）。
 
@@ -1922,6 +1967,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 工具事件推送失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPushRunnerErrorEvent_c02158 = Structure
     def _push_runner_error_event(self, error: str) -> None:
         """runner 失败 → 推 error 事件到前端并持久化（error 在 DURABLE_TYPES 里）。
 
@@ -1951,10 +1997,12 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] runner 失败事件推送失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerToolIdentityName_0ed86c = Structure
     def _tool_identity_name(self) -> str:
         identity = getattr(self, "identity", None)
         return getattr(identity, "name", "") or getattr(identity, "role", "") or ""
 
+# @link:block FnModulesThinkingCoreModelRunnerPushToolCall_56d9c3 = Structure
     def _push_tool_call(self, tc: Any, args: Any) -> None:
         """工具调用开始 → 前端立即出现“运行中”轨迹行。"""
         from modules.thinking.tool_events import build_call_payload
@@ -1969,6 +2017,7 @@ class ModelRunner:
             ),
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerPushToolResult_976f9f = Structure
     def _push_tool_result(
         self, tc: Any, result: Any, *, status: str = "ok",
         duration_ms: float = 0.0, error: str = "", args: Any = None,
@@ -1991,6 +2040,7 @@ class ModelRunner:
             ),
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerPushSkillEvent_0150cc = Structure
     def _push_skill_event(self, event: str, *, skill_id: str = "", name: str = "", phase: str = "") -> None:
         """推送技能生命周期事件（type='skill'），供前端时间线渲染「加载技能 X」步骤。"""
         try:
@@ -2008,6 +2058,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 技能事件推送失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerSetActiveSkill_8335ac = Structure
     def _set_active_skill(self, skill) -> None:
         """统一设置/清除活跃技能，并在状态变化时发射 skill 事件（前端时间线用）。"""
         prev_id = self._active_skill.id if self._active_skill else None
@@ -2024,6 +2075,7 @@ class ModelRunner:
         else:
             self._push_skill_event("skill_unloaded", skill_id=prev_id or "", name="", phase="done")
 
+# @link:block FnModulesThinkingCoreModelRunnerPushExpertOutput_63a8b3 = Structure
     def _push_expert_output(self, content: str) -> None:
         """推送主管/专家每轮循环输出到过程流（非气泡）。
 
@@ -2062,6 +2114,7 @@ class ModelRunner:
         except Exception as _swallowed_err:
             logger.debug(f"[_push_expert_output] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingCoreModelRunnerGenerate_60c1c7 = Structure
     async def _generate(self, prompt: str) -> str:
         """调用底层模型 client 生成文本（含重试、超时保护，支持原生工具调用）
 
@@ -2119,6 +2172,7 @@ class ModelRunner:
                 logger.debug(f"[Prompt] system尾={system_prompt[-200:]}")
 
         # ── 用 wait_for 包裹整轮生成，防止永久挂起 ──
+# @link:block FnModulesThinkingCoreModelRunnerDoGenerate_b6adeb = Structure
         async def _do_generate():
             # ── 判断是否可以使用原生工具调用 ──
             if self._supports_native_tool_chat(client):
@@ -2183,6 +2237,7 @@ class ModelRunner:
                 f"模型调用静默超时 {self.THINK_TIMEOUT}s（期间无任何 AI 产出）"
             )
 
+# @link:block FnModulesThinkingCoreModelRunnerRecordDelegationChain_392a16 = Structure
     def _record_delegation_chain(self, role: str, task: str, probe_id: str, target_tier: str, wait_seconds: Optional[int] = None) -> None:
         """把本次委托写入黑板委托链（含调用方/返回者/父委托/根任务），随黑板落库"""
         try:
@@ -2210,14 +2265,17 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 委托链记录失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerCallerTier_870e26 = Structure
     def _caller_tier(self) -> str:
         tier = getattr(self.identity, "tier", "") or getattr(self, "tier", "")
         return str(tier or "").strip().lower()
 
+# @link:block FnModulesThinkingCoreModelRunnerCallerRole_d75336 = Structure
     def _caller_role(self) -> str:
         role = getattr(self.identity, "role", "") or getattr(self, "model_id", "")
         return str(role or "").strip()
 
+# @link:block FnModulesThinkingCoreModelRunnerResolveRoleTier_30f0ac = Structure
     @staticmethod
     def _resolve_role_tier(role: str) -> str:
         """解析角色层级：动态/自定义身份优先，其次内置 roles.yaml。"""
@@ -2237,6 +2295,7 @@ class ModelRunner:
             logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
         return ""
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleCreateAgent_1f6400 = Structure
     def _handle_create_agent(self, args: Dict[str, Any]) -> str:
         """create_agent：按 tier 权限创建持久化自定义角色。"""
         role = str(args.get("role") or "").strip()
@@ -2324,6 +2383,7 @@ class ModelRunner:
             f"现在可通过 delegate_task(role=\"{role}\", task=..., wait_seconds=120) 委托任务。"
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleUpdatePersona_3d41ef = Structure
     def _handle_update_persona(self, args: Dict[str, Any]) -> str:
         """update_persona：按 tier 权限修改角色人设。"""
         role = str(args.get("role") or "").strip()
@@ -2381,6 +2441,7 @@ class ModelRunner:
         hint = "（已恢复默认人设）" if not persona.strip() else ""
         return f"【人设已更新】角色「{role}」的人设已保存，下一轮对话生效。{hint}"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleQueryDelegation_1ba276 = Structure
     async def _handle_query_delegation(self, args: Dict[str, Any]) -> str:
         """query_delegation：查看委托进度 + 截取上下文（context_limit 必填）"""
         try:
@@ -2421,6 +2482,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] query_delegation 异常 (非致命): {e}")
             return f"【查询异常】{e}"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleResumeDelegation_d9cea3 = Structure
     async def _handle_resume_delegation(self, args: Dict[str, Any]) -> str:
         """resume_delegation：继续一个委托
 
@@ -2494,6 +2556,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] resume_delegation 异常 (非致命): {e}")
             return f"【继续异常】{e}"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleInspectDelegation_f6ac97 = Structure
     async def _handle_inspect_delegation(self, args: Dict[str, Any]) -> str:
         """inspect_delegation：深入查看某委托下级的【具体执行过程】——思考/工具结果/回复。
 
@@ -2578,6 +2641,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] inspect_delegation 异常 (非致命): {e}")
             return f"【查询异常】{e}"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleReadContext_2cb8a4 = Structure
     async def _handle_read_context(self, args: Dict[str, Any]) -> str:
         """read_context：读取黑板指定轮次范围的对话记忆，并设置后续默认读取范围"""
         try:
@@ -2618,6 +2682,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] read_context 异常 (非致命): {e}")
             return f"【读取异常】{e}"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleNarrowMyTools_12821a = Structure
     def _handle_narrow_my_tools(self, args: Dict[str, Any]) -> str:
         """narrow_my_tools：AI 自限本轮可见工具（只能减不能加）。"""
         try:
@@ -2659,6 +2724,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] narrow_my_tools 异常 (非致命): {e}")
             return f"【收窄异常】{e}"
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleResetMyTools_441f0e = Structure
     def _handle_reset_my_tools(self) -> str:
         """reset_my_tools：恢复到用户设置的默认值。"""
         self._narrowed_tools = None
@@ -2674,6 +2740,7 @@ class ModelRunner:
             logger.warning(f"[ModelRunner] 可见工具读取失败: {e}")
             return "【已恢复】可见工具回到用户设置默认值。"
 
+# @link:block FnModulesThinkingCoreModelRunnerSaveResumeContext_e6d6f1 = Structure
     def _save_resume_context(self, messages: list) -> None:
         """保存当前工具循环的 messages 断点快照（供超时/中断后续思考恢复）
 
@@ -2689,6 +2756,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 断点快照保存失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerMaybeSummarizeContext_eceb28 = Structure
     async def _maybe_summarize_context(self, messages: list, user_prompt: str) -> bool:
         """上下文占用超阈值时，调当前模型做一次总结并注入下轮
 
@@ -2828,6 +2896,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] 上下文总结检查失败 (非致命): {e}")
             return False
 
+# @link:block FnModulesThinkingCoreModelRunnerTrimMessagesToBudget_6a5910 = Structure
     def _trim_messages_to_budget(self, messages: list) -> None:
         """摘要失败时的安全兜底：按上下文口径截断最旧消息，保证请求不超窗。"""
         try:
@@ -2849,6 +2918,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 兜底裁剪失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerSummarize_68ad10 = Structure
     async def _summarize(self, messages: list, previous_summary: str = "") -> str:
         """调当前模型对已有工具循环上下文做精炼总结，返回摘要文本。
 
@@ -2903,6 +2973,7 @@ class ModelRunner:
             logger.warning(f"[ModelRunner] {self.model_id} 总结调用失败: {e}")
             return ""
 
+# @link:block FnModulesThinkingCoreModelRunnerRecordContextSummary_c65b1d = Structure
     def _record_context_summary(self, summary: str) -> None:
         """把自动总结落黑板 observation + 持久化（供恢复/检查）"""
         try:
@@ -2918,6 +2989,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 上下文总结记录失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerPersistContextSummary_3ca8d7 = Structure
     def _persist_context_summary(self, summary: str, until_id: str,
                                  until_created_at: str = "") -> None:
         """持久化滚动摘要 + 水位线，供下一轮直接复用，避免重读/重总结。
@@ -2949,6 +3021,7 @@ class ModelRunner:
         except Exception as e:
             logger.debug(f"[ModelRunner] 滚动摘要持久化失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerVisibleToolWhitelist_d1c71f = Structure
     def _visible_tool_whitelist(self) -> List[str]:
         """获取当前模型可见工具列表（唯一出口：ToolPermissionController）
 
@@ -2984,6 +3057,7 @@ class ModelRunner:
             return [t for t in base if t in narrowed_set]
         return base
 
+# @link:block FnModulesThinkingCoreModelRunnerNarrowScope_a97bab = Structure
     def _narrow_scope(self) -> tuple:
         """当前任务的自限作用域（模型编号，会话，任务）。"""
         return (
@@ -2992,6 +3066,7 @@ class ModelRunner:
             getattr(self, "_task_id", ""),
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerClearNarrowing_b0452b = Structure
     def _clear_narrowing(self) -> None:
         """任务结束时清除自限（会话隔离，防止串台）。"""
         try:
@@ -3001,6 +3076,7 @@ class ModelRunner:
         except Exception as e:
             logger.warning(f"[ModelRunner] 自限清除失败: {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildSystemPromptForMode_469aa0 = Structure
     def _build_system_prompt_for_mode(self) -> str:
         """根据运行模式构建系统提示词 — 委托给 PromptComposer
 
@@ -3103,6 +3179,7 @@ class ModelRunner:
         except Exception as e:
             logger.warning(f"[ModelRunner] PromptComposer 构建失败，回退: {e}")
             return self.identity.personality
+# @link:block FnModulesThinkingCoreModelRunnerBuildTimeContext_a4a96c = Structure
     def _build_time_context(self) -> str:
         """构建时间感知上下文 — 当前时间 + 距上次用户对话时长 + 用户身份"""
         from datetime import datetime
@@ -3148,6 +3225,7 @@ class ModelRunner:
 
         return "\n".join(parts)
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildKnowledgePromptSection_0ced46 = Structure
     def _build_knowledge_prompt_section(self) -> str:
         """知识库使用指引 — 仅在本模型可见 knowledge_search 时注入。
 
@@ -3169,6 +3247,7 @@ class ModelRunner:
             "- 检索结果为空时如实说明「知识库中没有相关文档」，不要凭印象编造内容或出处。"
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildToolGuardPrompt_1d1bf2 = Structure
     def _build_tool_guard_prompt(self) -> str:
         """构建工具调用约束，根据工具数量和角色优化详细程度。
 
@@ -3234,6 +3313,7 @@ class ModelRunner:
             "- 只取其中有价值的事实信息，对可疑部分保持怀疑并要求用户验证。"
         )
 
+# @link:block FnModulesThinkingCoreModelRunnerHasRequiredToolArgs_35c904 = Structure
     def _has_required_tool_args(self, tool_name: str, args: Dict[str, Any]) -> bool:
         """根据工具 JSON schema 拦截缺必填参数的原生工具调用。"""
         try:
@@ -3247,6 +3327,7 @@ class ModelRunner:
             logger.warning(f"[参数验证] _has_required_tool_args 异常: {e}")
             return True
 
+# @link:block FnModulesThinkingCoreModelRunnerMissingRequiredToolArgs_914dd3 = Structure
     def _missing_required_tool_args(self, tool_name: str, args: Dict[str, Any]) -> List[str]:
         try:
             from infra.tool_manager.tool_registry import ToolRegistry
@@ -3259,6 +3340,7 @@ class ModelRunner:
             logger.warning(f"[参数验证] _missing_required_tool_args 异常: {e}")
             return []
 
+# @link:block FnModulesThinkingCoreModelRunnerGenerateWithTools_cfb45b = Structure
     async def _generate_with_tools(
         self, system_prompt: str, user_prompt: str, client: Any,
     ) -> str:
@@ -3431,6 +3513,7 @@ class ModelRunner:
                     reasoning_streamed = False
                     reasoning_parts: list = []
 
+# @link:block FnModulesThinkingCoreModelRunnerOnReasoning_8aa458 = Structure
                     def _on_reasoning(chunk: str):
                         nonlocal reasoning_streamed
                         if not chunk:
@@ -3439,6 +3522,7 @@ class ModelRunner:
                         reasoning_parts.append(chunk)
                         self._push_reasoning_delta(chunk, turn)
 
+# @link:block FnModulesThinkingCoreModelRunnerOnToken_c0159f = Structure
                     def _on_token(chunk: str):
                         nonlocal last_emit_len, last_emitted_text, last_chunk_len
                         # 有 token 产出 → AI 仍在工作，静默计时重新开始
@@ -3637,6 +3721,7 @@ class ModelRunner:
             return "[系统] 模型 API 服务暂时繁忙（503），请稍后重试。"
         return f"[模型调用失败: {last_error}]"
 
+# @link:block FnModulesThinkingCoreModelRunnerExecuteReactTurnTools_b8cc38 = Structure
     async def _execute_react_turn_tools(
         self,
         *,
@@ -4395,6 +4480,7 @@ class ModelRunner:
                     ))
         return None
 
+# @link:block FnModulesThinkingCoreModelRunnerFormatMessagesForContext_0984dc = Structure
     @staticmethod
     def _format_messages_for_context(messages: list) -> str:
         """将最近的消息列表格式化为上下文文本，供安全专家审查"""
@@ -4412,6 +4498,7 @@ class ModelRunner:
                 parts.append(f"[{role}]: {str(content)[:300]}")
         return "\n".join(parts[-20:])
 
+# @link:block FnModulesThinkingCoreModelRunnerCheckMessages_9fe32f = Structure
     async def _check_messages(self) -> List[Dict[str, Any]]:
         """检查 MessageBus 中指向本模型的消息"""
         try:
@@ -4434,6 +4521,7 @@ class ModelRunner:
             logger.debug(f"[ModelRunner] 消息检查失败: {e}")
             return []
 
+# @link:block FnModulesThinkingCoreModelRunnerConsumeGuidance_7089e6 = Structure
     def _consume_guidance(self) -> List[str]:
         """消费待注入的引导文本列表，由专用 context API 负责格式化"""
         if not self._pending_guidance:
@@ -4444,6 +4532,7 @@ class ModelRunner:
             self._thinker.add_external_prompt("\n\n".join(guidance_list))
         return guidance_list
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildToolPromptSection_ebbc29 = Structure
     def _build_tool_prompt_section(self) -> str:
         """工具说明统一由 ContinuousThinker 生成（tier-aware）
 
@@ -4451,6 +4540,7 @@ class ModelRunner:
         """
         return ""
 
+# @link:block FnModulesThinkingCoreModelRunnerBuildPrompt_8786d6 = Structure
     def _build_prompt(
         self,
         guidance: str,
@@ -4511,6 +4601,7 @@ class ModelRunnerManager:
         "expert": 8,
     }
 
+# @link:block FnModulesThinkingCoreModelRunnerInit_aa3630 = Structure
     def __init__(self, session_id: str = "", blackboard: Any = None, turn_context: Any = None):
         from modules.thinking.communication.interface import get_message_bus_port
 
@@ -4537,6 +4628,7 @@ class ModelRunnerManager:
     # Runner 生命周期
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerStartRunner_ae92ba = Structure
     async def start_runner(
         self,
         identity_key: str,
@@ -4780,11 +4872,13 @@ class ModelRunnerManager:
             logger.error(f"[ModelRunnerManager] 启动 runner 失败: {e}")
             return None
 
+# @link:block FnModulesThinkingCoreModelRunnerGetActiveRunners_e24afc = Structure
     def get_active_runners(self) -> Dict[str, Any]:
         """获取所有活跃的 runner（线程安全快照）"""
         with self._lock:
             return dict(self._runners)
 
+# @link:block FnModulesThinkingCoreModelRunnerStopRunner_3302ed = Structure
     async def stop_runner(self, model_id: str) -> bool:
         """停止并清理一个 ModelRunner"""
         with self._lock:
@@ -4816,6 +4910,7 @@ class ModelRunnerManager:
         )
         return True
 
+# @link:block FnModulesThinkingCoreModelRunnerListRunners_f657b7 = Structure
     def list_runners(self) -> List[Dict[str, Any]]:
         """列出所有活跃 runner"""
         return [
@@ -4846,6 +4941,7 @@ class ModelRunnerManager:
     # 消息注入 (供 probe_tools 中转)
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerInjectToRunner_3996cb = Structure
     def inject_to_runner(
         self, model_id: str, action: str, content: str, importance: float = 0.5
     ) -> bool:
@@ -4867,6 +4963,7 @@ class ModelRunnerManager:
     # MessageBus 监听 (probe_start/probe_stop 命令)
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerStartListening_c47953 = Structure
     async def start_listening(self) -> None:
         """启动 MessageBus 命令监听（asyncio Task，非阻塞）"""
         if self._running:
@@ -4889,6 +4986,7 @@ class ModelRunnerManager:
         )
         logger.debug("[ModelRunnerManager] 开始监听 probe 命令 (事件驱动)")
 
+# @link:block FnModulesThinkingCoreModelRunnerStopListening_dd63c8 = Structure
     async def stop_listening(self) -> None:
         """停止监听"""
         self._running = False
@@ -4906,10 +5004,12 @@ class ModelRunnerManager:
                 logger.debug(f"[stop_listening] ignored (asyncio.CancelledError, asyncio.TimeoutError): {_swallowed_err}")
         logger.info("[ModelRunnerManager] 停止监听 probe 命令")
 
+# @link:block FnModulesThinkingCoreModelRunnerOnRunnerMessage_df2a5f = Structure
     def _on_runner_message(self, _msg) -> None:
         """MessageBus 回调：只唤醒后台消费者，避免回调线程内消费队列漏处理"""
         self._message_event.set()
 
+# @link:block FnModulesThinkingCoreModelRunnerListenLoop_dca83b = Structure
     async def _listen_loop(self) -> None:
         """后台消费者循环：消息事件只负责唤醒，醒来后 drain 队列直到空"""
         orphan_check_interval = 30.0
@@ -4935,6 +5035,7 @@ class ModelRunnerManager:
             except Exception as e:
                 logger.debug(f"[ModelRunnerManager] 监听循环异常: {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerDrainRunnerMessages_12267f = Structure
     async def _drain_runner_messages(self) -> None:
         """消费 model_runner_manager 队列中的所有待处理命令"""
         handled = 0
@@ -4974,6 +5075,7 @@ class ModelRunnerManager:
         if handled:
             logger.debug(f"[ModelRunnerManager] probe 命令处理完成: {handled} 条")
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleProbeStarted_bc552a = Structure
     async def _handle_probe_started(self, content: Dict[str, Any]) -> None:
         """处理 probe_started 命令"""
         identity_key = content.get("identity_key", "")
@@ -5056,6 +5158,7 @@ class ModelRunnerManager:
             except Exception as e:
                 logger.error(f"[ModelRunnerManager] 回传委托失败信号失败: {e}")
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleProbeStopped_652ee6 = Structure
     async def _handle_probe_stopped(self, content: Dict[str, Any]) -> None:
         """处理 probe_stopped 命令 — 使用 O(1) probe_id→model_id 映射"""
         probe_id = content.get("probe_id", "")
@@ -5073,6 +5176,7 @@ class ModelRunnerManager:
 
         logger.warning(f"[ModelRunnerManager] 无法找到 probe_stopped 对应的 runner: {probe_id}")
 
+# @link:block FnModulesThinkingCoreModelRunnerHandleTerminateSession_82a427 = Structure
     async def _handle_terminate_session(self, content: Dict[str, Any]) -> None:
         """处理安全系统会话终止信号 — 取消所有活跃的 runner"""
         reason = content.get("reason", "安全系统终止")
@@ -5099,6 +5203,7 @@ class ModelRunnerManager:
     # 内部工具方法
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerSweepOrphanedRunners_1c0774 = Structure
     def _sweep_orphaned_runners(self) -> None:
         """清理已崩溃但未从 _runners 移除的 runner（task 已结束但仍在字典中）"""
         with self._lock:
@@ -5132,6 +5237,7 @@ class ModelRunnerManager:
     # 交互式响应路由
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerResolveUserResponse_bbf5de = Structure
     def resolve_user_response(self, request_id: str, response: Dict[str, Any]) -> bool:
         """在所有 runner 中查找并 resolve 等待中的交互式 Future
 
@@ -5151,6 +5257,7 @@ class ModelRunnerManager:
     # 清理
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCoreModelRunnerShutdown_7c0098 = Structure
     async def shutdown(self) -> None:
         """关闭所有 runner 并清理"""
         await self.stop_listening()
@@ -5180,6 +5287,7 @@ _session_memory_context: Dict[str, str] = {}
 _session_extra_context: Dict[str, str] = {}
 
 
+# @link:block FnModulesThinkingCoreModelRunnerGetRunnerManager_f70820 = Structure
 def get_runner_manager(
     session_id: str,
     blackboard: Any = None,
@@ -5208,6 +5316,7 @@ def get_runner_manager(
         return _runner_managers[session_id]
 
 
+# @link:block FnModulesThinkingCoreModelRunnerRemoveRunnerManager_23fc0f = Structure
 async def remove_runner_manager(session_id: str) -> None:
     """移除指定 session 的 ModelRunnerManager（先 shutdown 再移除）"""
     global _runner_managers
@@ -5235,6 +5344,7 @@ async def remove_runner_manager(session_id: str) -> None:
             logger.warning(f"[remove_runner_manager] shutdown 异常: {e}")
 
 
+# @link:block FnModulesThinkingCoreModelRunnerRejectSessionUserResponses_f7c2b3 = Structure
 def reject_session_user_responses(session_id: str, reason: str = "前端连接已断开，交互已自动取消") -> int:
     """前端断开时取消该会话所有等待中的用户交互（ask_user_intent 等）。
 

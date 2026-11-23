@@ -17,7 +17,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-# @link:block CovScriptsTestOcrRunOcr = Guard
+# @link:block FnScriptsTestOcrRunOcr_1b124b = Structure
 def run_ocr():
     from utils.screen_capture import capture_screen
     from rapidocr_onnxruntime import RapidOCR
@@ -55,6 +55,7 @@ def run_ocr():
     print()
 
 
+# @link:block FnScriptsTestOcrMain_07b343 = Structure
 def main():
     parser = argparse.ArgumentParser(description="OCR 测试")
     parser.add_argument("--delay", type=float, default=0, help="截图前延迟秒数")

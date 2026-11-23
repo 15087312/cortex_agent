@@ -15,7 +15,7 @@ except Exception:
     PerceptionIntegrator = None  # type: ignore[misc, assignment]
 
 # 新系统（按需导入）
-# @link:block CovModulesPerceptionInitGetPerceptionSystem = Guard
+# @link:block FnModulesPerceptionInitGetPerceptionSystem_4ea3e4 = Structure
 def get_perception_system():
     """端口优先取感知系统：接管 ``perception.system`` = 连本包内部的用法一起换。
 
@@ -32,6 +32,7 @@ def get_perception_system():
     return _builtin_perception_system()
 
 
+# @link:block FnModulesPerceptionInitBuiltinPerceptionSystem_bff35a = Structure
 def _builtin_perception_system():
     """内置实现（端口 provider 指向它）。按需导入，避免包根拖上重型子模块。"""
     from .setup import get_perception_system as _get
@@ -40,6 +41,7 @@ def _builtin_perception_system():
 
 
 # 向后兼容：perception_manager 代理指向新系统
+# @link:block FnModulesPerceptionInitGetCompatProxy_716168 = Structure
 def _get_compat_proxy():
     """向后兼容代理 — 将新系统的接口映射到旧版 perception_manager"""
 
@@ -48,16 +50,19 @@ def _get_compat_proxy():
     class _CompatProxy:
         """旧版 perception_manager 兼容包装"""
 
+# @link:block FnModulesPerceptionInitRunning_747a84 = Structure
         @property
         def _running(self):
             return ps._started
 
+# @link:block FnModulesPerceptionInitStartMonitoring_38c308 = Structure
         def start_monitoring(self):
             """启动监控（兼容旧接口）"""
             if not ps._started:
                 ps.setup()
                 ps.start()
 
+# @link:block FnModulesPerceptionInitStopMonitoring_a54a7f = Structure
         def stop_monitoring(self):
             """停止监控（兼容旧接口）"""
             ps.stop()
@@ -82,6 +87,7 @@ __all__ = [
 from infra.ports import as_factory, register as _register_port
 
 
+# @link:block FnModulesPerceptionInitRegisterPerceptionPorts_05d07e = Structure
 def _register_perception_ports() -> None:
     _register_port("perception.system", as_factory(_builtin_perception_system))
     # manager 登记成工厂而不是现成的代理对象：代理在构造那一刻就把感知系统抓进了闭包，
@@ -97,11 +103,13 @@ def _register_perception_ports() -> None:
 _register_perception_ports()
 
 
+# @link:block FnModulesPerceptionInitGetIntegrator_94e0d8 = Structure
 def _get_integrator():
     from .integration import get_perception_integrator
     return get_perception_integrator()
 
 
+# @link:block FnModulesPerceptionInitGetNotifier_7cad11 = Structure
 def _get_notifier():
     from .difference import get_detector
     return get_detector()

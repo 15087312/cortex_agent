@@ -8,13 +8,17 @@ from modules.thinking.communication.message_bus import Message, MessageType
 
 @runtime_checkable
 class MessageBusPort(Protocol):
+# @link:block FnModulesThinkingCommunicationInterfaceSend_f4e6f7 = Structure
     async def send(self, message: Message) -> str: ...
+# @link:block FnModulesThinkingCommunicationInterfaceReceive_acc6b8 = Structure
     async def receive(self, recipient: str) -> Any: ...
+# @link:block FnModulesThinkingCommunicationInterfaceSubscribe_7f5792 = Structure
     async def subscribe(self, recipient: str, callback: Callable) -> None: ...
+# @link:block FnModulesThinkingCommunicationInterfaceUnsubscribe_a8b745 = Structure
     async def unsubscribe(self, recipient: str, callback: Callable) -> None: ...
 
 
-# @link:block CovModulesThinkingCommunicationInterfaceGetMessageBusPort = Emit
+# @link:block FnModulesThinkingCommunicationInterfaceGetMessageBusPort_43c48d = Structure
 def get_message_bus_port() -> MessageBusPort:
     """Return the default message bus through the module facade."""
     from modules.thinking.communication.message_bus import get_message_bus

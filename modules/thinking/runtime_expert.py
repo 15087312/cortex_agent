@@ -40,7 +40,6 @@ _NEUTRAL_SYSTEM_PROMPT = (
 )
 
 
-# @link:block CovModulesThinkingRuntimeExpertRuntimeExpert = Guard · Retrieve · Throttle
 class RuntimeExpert(ABC):
     """常驻型专家基类 — 生命周期: init → start → run_cli_mode → stop
 
@@ -51,6 +50,7 @@ class RuntimeExpert(ABC):
     # 子类必须覆盖：identity.py 中的模板键
     template_key: str = ""
 
+# @link:block FnModulesThinkingRuntimeExpertInit_fa22e4 = Structure
     def __init__(
         self,
         model_instance: Any = None,
@@ -88,6 +88,7 @@ class RuntimeExpert(ABC):
     # 对话框/黑板访问
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertGetDialog_d8d119 = Structure
     def _get_dialog(self) -> Any:
         """获取当前有效的 CognitiveBlackboard 实例"""
         return self._blackboard
@@ -96,6 +97,7 @@ class RuntimeExpert(ABC):
     # 子类必须实现
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertProcess_0e560a = Structure
     @abstractmethod
     async def process(
         self,
@@ -119,6 +121,7 @@ class RuntimeExpert(ABC):
     # 身份 & 记忆
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertLoadIdentity_d92b56 = Structure
     def _load_identity(self) -> Any:
         """从模板加载 ModelIdentity"""
         if not self.template_key:
@@ -131,6 +134,7 @@ class RuntimeExpert(ABC):
     # Blackboard 通信
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertReadRequests_6b2d3a = Structure
     def read_requests(self, limit: int = 10) -> List[Dict[str, Any]]:
         """从 Blackboard 读取相关的新请求"""
         if not self._get_dialog():
@@ -160,6 +164,7 @@ class RuntimeExpert(ABC):
             self.logger.debug(f"读取对话框失败: {e}")
             return []
 
+# @link:block FnModulesThinkingRuntimeExpertIsRelevant_f6bd29 = Structure
     def _is_relevant(self, content: str) -> bool:
         """判断对话框内容是否与本专家相关"""
         name = self.identity.name
@@ -170,6 +175,7 @@ class RuntimeExpert(ABC):
             or self.model_id in content
         )
 
+# @link:block FnModulesThinkingRuntimeExpertWriteThought_4af64b = Structure
     def write_thought(self, content: str, round_num: int = 0) -> Optional[str]:
         """写入思考过程到 Blackboard"""
         if not self._get_dialog():
@@ -186,6 +192,7 @@ class RuntimeExpert(ABC):
             self.logger.debug(f"写入思考失败: {e}")
             return None
 
+# @link:block FnModulesThinkingRuntimeExpertWriteResponse_124df0 = Structure
     def write_response(self, content: str) -> Optional[str]:
         """写入最终结果到 Blackboard"""
         if not self._get_dialog():
@@ -215,6 +222,7 @@ class RuntimeExpert(ABC):
     # 主循环 — 由 ModelRunner 调用
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertRunLoop_e9706f = Structure
     async def run_loop(
         self,
         check_messages_fn,
@@ -392,6 +400,7 @@ class RuntimeExpert(ABC):
             f"[{self.identity.name}] 循环结束 (共 {self._round} 轮)"
         )
 
+# @link:block FnModulesThinkingRuntimeExpertStop_7707ee = Structure
     def stop(self) -> None:
         """停止专家"""
         self._running = False
@@ -400,6 +409,7 @@ class RuntimeExpert(ABC):
     # CLI模式 - 主动执行模式（由 Supervisor 调用）
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertRunCliMode_5ad4c0 = Structure
     async def run_cli_mode(
         self,
         task: str,
@@ -590,6 +600,7 @@ class RuntimeExpert(ABC):
                 'tool_calls': len(tool_history),
             }
 
+# @link:block FnModulesThinkingRuntimeExpertBuildCliPrompt_5988c5 = Structure
     def _build_cli_prompt(
         self,
         task: str,
@@ -674,6 +685,7 @@ class RuntimeExpert(ABC):
 
         return prompt
 
+# @link:block FnModulesThinkingRuntimeExpertModelGenerate_488a02 = Structure
     async def _model_generate(self, prompt: str) -> str:
         """调用模型生成响应"""
         if not self.model_instance:
@@ -693,6 +705,7 @@ class RuntimeExpert(ABC):
             self.logger.error(f"模型调用异常: {e}")
             raise
 
+# @link:block FnModulesThinkingRuntimeExpertExtractToolCalls_38b32d = Structure
     def _extract_tool_calls(self, response: str) -> List[Dict[str, Any]]:
         """从模型响应中解析工具调用"""
         import re
@@ -720,6 +733,7 @@ class RuntimeExpert(ABC):
 
         return tool_calls
 
+# @link:block FnModulesThinkingRuntimeExpertExecuteToolCall_568f19 = Structure
     async def _execute_tool_call(self, tool_call: Dict[str, Any]) -> str:
         """执行单个工具调用"""
         tool_name = tool_call.get('name', '')
@@ -774,6 +788,7 @@ class RuntimeExpert(ABC):
     # 状态
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingRuntimeExpertGetStatus_eec929 = Structure
     def get_status(self) -> Dict[str, Any]:
         """获取专家状态"""
         return {
@@ -799,11 +814,13 @@ class RuntimeExpert(ABC):
 _RUNTIME_EXPERT_REGISTRY: Dict[str, type] = {}
 
 
+# @link:block FnModulesThinkingRuntimeExpertRegisterRuntimeExpert_db85e2 = Structure
 def register_runtime_expert(role: str, expert_cls: type) -> None:
     """注册 RuntimeExpert 子类, 使其能通过 role 自动激活"""
     _RUNTIME_EXPERT_REGISTRY[role] = expert_cls
 
 
+# @link:block FnModulesThinkingRuntimeExpertGetRuntimeExpertClass_2a3e67 = Structure
 def get_runtime_expert_class(role: str) -> Optional[type]:
     """根据 role 获取 RuntimeExpert 子类"""
     return _RUNTIME_EXPERT_REGISTRY.get(role)

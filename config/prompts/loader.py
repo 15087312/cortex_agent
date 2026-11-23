@@ -8,6 +8,7 @@ import threading
 class PromptLoader:
     """加载 config/prompts/*.yaml，缓存，支持 reload()"""
 
+# @link:block FnConfigPromptsLoaderInit_10ef73 = Structure
     def __init__(self):
         self._base_dir = Path(__file__).resolve().parent
         self._cache: Dict[str, Any] = {}
@@ -35,6 +36,7 @@ class PromptLoader:
             else:
                 self._cache.clear()
 
+# @link:block FnConfigPromptsLoaderReadYaml_89c492 = Structure
     def _read_yaml(self, name: str) -> Optional[Dict[str, Any]]:
         path = self._base_dir / f"{name}.yaml"
         if not path.exists():
@@ -68,6 +70,7 @@ def get_loader() -> PromptLoader:
     return factory()
 
 
+# @link:block FnConfigPromptsLoaderDefaultLoader_dd301f = Structure
 def _default_loader() -> PromptLoader:
     global _loader
     if _loader is None:

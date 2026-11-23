@@ -8,10 +8,11 @@
 class ValueFormatter:
     """价值观渲染"""
 
+# @link:block FnModulesThinkingValueFormatterInit_b87be3 = Structure
     def __init__(self, value_system):
         self._vs = value_system
 
-# @link:block CovModulesThinkingValueFormatterValueFormatter = Emit
+# @link:block FnModulesThinkingValueFormatterBuildContext_e8208e = Structure
     def build_context(self) -> str:
         content = self._vs.load()
         return f"""
@@ -22,6 +23,7 @@ class ValueFormatter:
 {'='*50}
 """
 
+# @link:block FnModulesThinkingValueFormatterBuildCompactContext_ff6bcd = Structure
     def build_compact_context(self) -> str:
         sections = self._vs.get_values_dict()
         lines = ["【价值观准则】"]
@@ -34,6 +36,7 @@ class ValueFormatter:
                     lines.append(f"  • {rule}")
         return "\n".join(lines)
 
+# @link:block FnModulesThinkingValueFormatterGetActiveRules_a2d95a = Structure
     def get_active_rules(self, max_per_section: int = 8) -> str:
         sections = self._vs.get_values_dict()
         lines = ["【行为准则参考】"]
@@ -48,6 +51,7 @@ class ValueFormatter:
                 lines.append(f"  • {rule}")
         return "\n".join(lines) if len(lines) > 1 else ""
 
+# @link:block FnModulesThinkingValueFormatterBuildSections_c5c8da = Structure
     def build_sections(self) -> str:
         sections = self._vs.get_values_dict()
         if not sections:

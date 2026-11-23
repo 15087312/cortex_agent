@@ -22,6 +22,7 @@ _proc = None
 _lock = threading.Lock()
 
 
+# @link:block FnUtilsPowerGetProcess_34bff6 = Structure
 def get_process() -> Optional[subprocess.Popen]:
     """返回 caffeinate 子进程句柄（供装配层登记收编；未启用时为 None）"""
     return _proc
@@ -59,6 +60,7 @@ def apply(enabled: bool) -> bool:
         return True
 
 
+# @link:block FnUtilsPowerIsActive_0faeba = Structure
 def is_active() -> bool:
     return _proc is not None and _proc.poll() is None
 
@@ -72,12 +74,15 @@ class _BuiltinPreventSleep:
 
     name = "caffeinate"
 
+# @link:block FnUtilsPowerApply_45a710 = Structure
     def apply(self, enabled: bool) -> bool:
         return apply(enabled)
 
+# @link:block FnUtilsPowerProcess_9d3314 = Structure
     def process(self):
         return get_process()
 
+# @link:block FnUtilsPowerIsActive_ec2ced = Structure
     def is_active(self) -> bool:
         return is_active()
 
@@ -85,6 +90,7 @@ class _BuiltinPreventSleep:
 _builtin_prevent_sleep = _BuiltinPreventSleep()
 
 
+# @link:block FnUtilsPowerGetPreventSleep_31f44e = Structure
 def get_prevent_sleep():
     """端口优先取防休眠实现：接管 ``prevent_sleep`` 端口 = 换掉装配层用的那一整套。
 
@@ -103,5 +109,6 @@ def get_prevent_sleep():
     return factory()
 
 
+# @link:block FnUtilsPowerDefaultPreventSleep_9766af = Structure
 def _default_prevent_sleep():
     return _builtin_prevent_sleep

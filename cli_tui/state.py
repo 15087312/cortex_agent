@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
+# @link:block FnCliTuiStateMergeToolRecord_9a5010 = Structure
 def merge_tool_record(
     records: List[Dict[str, Any]], record: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
@@ -106,6 +107,7 @@ class AppState:
     # 安全审批状态
     pending_security_review: Optional[Dict[str, Any]] = field(default=None)
 
+# @link:block FnCliTuiStateResetForNewInput_70b082 = Structure
     def reset_for_new_input(self):
         """每次新输入前重置"""
         self.dialog_entries = []
@@ -134,6 +136,7 @@ class AppState:
         self.retry_count = 0
         self.cancel_requested = False
 
+# @link:block FnCliTuiStateAddDialogEntry_ee78c8 = Structure
     def add_dialog_entry(self, entry: Dict[str, Any]):
         """添加对话框条目（流式替换 + 普通去重）"""
         # 流式更新：替换同 tier+round 的旧条目
@@ -157,6 +160,7 @@ class AppState:
         if len(self.dialog_entries) > self.max_entries:
             self.dialog_entries = self.dialog_entries[-self.max_entries:]
 
+# @link:block FnCliTuiStateAddToolCall_4b1015 = Structure
     def add_tool_call(self, record: Dict[str, Any]):
         """添加工具调用记录（结构化事件的 call/result 按 call_id 合并成一行）"""
         if merge_tool_record(self.tool_calls, record) is not None:
@@ -171,12 +175,14 @@ class AppState:
             self.tool_stats["failed"] += 1
         self.tool_stats["total_latency_ms"] += record.get("latency_ms", 0)
 
+# @link:block FnCliTuiStateAddInputHistory_acc6d0 = Structure
     def add_input_history(self, text: str):
         """添加输入历史"""
         self.input_history.append(text)
         if len(self.input_history) > self.max_history:
             self.input_history = self.input_history[-self.max_history:]
 
+# @link:block FnCliTuiStateAvgLatencyMs_41e69e = Structure
     @property
     def avg_latency_ms(self) -> float:
         if self.tool_stats["total"] == 0:

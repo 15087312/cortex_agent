@@ -98,8 +98,12 @@ def test_get_active_differences(monkeypatch):
 
 def test_get_difference_history(monkeypatch):
     det, _, _ = _patch_deps(monkeypatch)
+    history = [{"id": "h1", "intensity": 42}]
+    det.get_history.return_value = history
     out = asyncio.run(api_mod.get_difference_history(limit=10))
     assert out["success"] is True
+    assert out["data"]["history"] == history
+    assert out["data"]["count"] == 1
     det.get_history.assert_called_once_with(limit=10)
 
 

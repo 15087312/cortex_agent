@@ -314,11 +314,32 @@ class TestGenerate:
     def test_connector_error_retry_resets_session(self, monkeypatch):
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         client = _make_client()
-        s = MockSession(errors=[ssl.SSLError("record layer")], responses=[_MockResponse(status=200, data=OPENAI_OK)])
-        client._session = s
-        client._get_session = AsyncMock(return_value=s)
+        s1 = MockSession(errors=[ssl.SSLError("record layer")])
+        s2 = MockSession(responses=[_MockResponse(status=200, data=OPENAI_OK)])
+        client._session = s1
+
+        # 此前 _get_session 被固定成"永远返回同一个 s"，_reset_session 把
+        # self._session 置 None 的效果被掩盖：测试名叫 resets_session 却没断言 reset。
+        # 现在用"重置后才会造出新 session"的真实语义，记录 reset 是否真发生。
+        resets = []
+        real_reset = client._reset_session
+
+        def _recorded_reset():
+            resets.append(client._session)
+            real_reset()
+
+        async def _get_session():
+            if client._session is None:  # 真 _get_session 在 reset 后会新建 session
+                client._session = s2
+            return client._session
+
+        client._reset_session = _recorded_reset
+        client._get_session = _get_session
+
         out = asyncio.run(client.generate("hi", system_prompt="sys", max_retries=2))
         assert out == "ok"
+        assert resets == [s1], "SSL 连接错误必须触发 _reset_session"
+        assert len(s1.captured) == 1 and len(s2.captured) == 1, "重试必须用重建后的 session"
 
     def test_connector_error_exhausted_raises(self, monkeypatch):
         monkeypatch.setattr(asyncio, "sleep", AsyncMock())

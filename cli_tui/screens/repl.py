@@ -127,6 +127,7 @@ class REPL(Screen):
         Binding("shift+tab", "cycle_execution_mode", "切换模式", show=True),
     ]
 
+# @link:block FnCliTuiScreensReplInit_edc402 = Structure
     def __init__(self, state: AppState, ws_client: WSClient, api_client: APIClient):
         super().__init__()
         self.state = state
@@ -137,6 +138,7 @@ class REPL(Screen):
         self._paused_state = None  # ESC 暂停时保存的状态
         self._suggestion_handled_enter = False  # 建议框已处理 Enter
 
+# @link:block FnCliTuiScreensReplCompose_29e343 = Structure
     def compose(self) -> ComposeResult:
         with Vertical(id="header-container"):
             yield Header(self.state)
@@ -177,6 +179,7 @@ class REPL(Screen):
             yield suggestions
             yield PromptInput(self.state)
 
+# @link:block FnCliTuiScreensReplOnMount_614b35 = Structure
     def on_mount(self):
         self._connect_ws()
         self.set_interval(0.3, self._refresh_chrome)
@@ -184,6 +187,7 @@ class REPL(Screen):
         if self._suggestions:
             self._suggestions.set_on_select(self._on_command_selected)
 
+# @link:block FnCliTuiScreensReplOnUnmount_ba336c = Structure
     def on_unmount(self):
         """TUI 退出时清理 aiohttp 会话，避免 'Event loop is closed' 错误"""
         try:
@@ -194,10 +198,12 @@ class REPL(Screen):
         except Exception:
             pass
 
+# @link:block FnCliTuiScreensReplOnCommandSelected_b176fd = Structure
     def _on_command_selected(self, cmd: Command):
         """命令建议选中回调 — 执行选中的命令"""
         self._handle_command(cmd.name)
 
+# @link:block FnCliTuiScreensReplOnTextAreaChanged_2b828c = Structure
     def on_text_area_changed(self, event: TextArea.Changed):
         """输入变化时更新命令建议"""
         text = event.text_area.text
@@ -209,6 +215,7 @@ class REPL(Screen):
         else:
             self._suggestions._dismiss()
 
+# @link:block FnCliTuiScreensReplConnectWs_945b20 = Structure
     @work
     async def _connect_ws(self):
         ok = await self.ws.connect()
@@ -253,6 +260,7 @@ class REPL(Screen):
         if "context_window_size" in data:
             self.state.context_window_size = data["context_window_size"]
 
+# @link:block FnCliTuiScreensReplApplyProjection_6b9e1e = Structure
     def _apply_projection(self, data: dict):
         """应用 session_projection 帧（Phase 4）。
 
@@ -271,6 +279,7 @@ class REPL(Screen):
         elif key == "runners":
             self._apply_runner_snapshot(value)
 
+# @link:block FnCliTuiScreensReplPersistentWsCallback_38b49e = Structure
     async def _persistent_ws_callback(self, event):
         """持久 WebSocket 事件回调 — 只注册一次，所有请求共享"""
         # 更新最后事件时间
@@ -473,6 +482,7 @@ class REPL(Screen):
                 ml.write("[bold green]💡 提示：按 Ctrl+Y 重试上一次请求[/bold green]")
 
 
+# @link:block FnCliTuiScreensReplRefreshChrome_1e44d1 = Structure
     def _refresh_chrome(self):
         for widget in self.query("Header"):
             widget.refresh()
@@ -483,6 +493,7 @@ class REPL(Screen):
 
     # ── 历史导航 ──
 
+# @link:block FnCliTuiScreensReplActionHistoryBack_0e05ac = Structure
     def action_history_back(self):
         try:
             inp = self.query_one(PromptInput)
@@ -495,6 +506,7 @@ class REPL(Screen):
         except Exception as e:
             logger.debug("History back failed: %s", e)
 
+# @link:block FnCliTuiScreensReplActionHistoryForward_7f6d8a = Structure
     def action_history_forward(self):
         try:
             inp = self.query_one(PromptInput)
@@ -510,9 +522,11 @@ class REPL(Screen):
         except Exception as e:
             logger.debug("History forward failed: %s", e)
 
+# @link:block FnCliTuiScreensReplActionAppQuit_4a9cfa = Structure
     def action_app_quit(self):
         self._do_exit()
 
+# @link:block FnCliTuiScreensReplActionRetryLast_75d457 = Structure
     def action_retry_last(self):
         """Ctrl+Y：重试上一次请求"""
         if not self.state.last_user_input:
@@ -532,6 +546,7 @@ class REPL(Screen):
         # 触发提交
         self.on_prompt_input_submitted(PromptInput.Submitted(self.state.last_user_input))
 
+# @link:block FnCliTuiScreensReplResolveSecurityReview_26834a = Structure
     def _resolve_security_review(self, approved: bool, reason: str = ""):
         """统一处理安全审批响应"""
         if not self.state.pending_security_review:
@@ -565,14 +580,17 @@ class REPL(Screen):
                 )
             )
 
+# @link:block FnCliTuiScreensReplActionApproveSecurity_5e372e = Structure
     def action_approve_security(self):
         """Ctrl+A：批准当前待审批的安全请求"""
         self._resolve_security_review(approved=True)
 
+# @link:block FnCliTuiScreensReplActionRejectSecurity_ad61bd = Structure
     def action_reject_security(self):
         """Ctrl+D：拒绝当前待审批的安全请求"""
         self._resolve_security_review(approved=False, reason="用户快捷键拒绝")
 
+# @link:block FnCliTuiScreensReplOnApprovalConfirm_3d67aa = Structure
     def _on_approval_confirm(self, value: str, custom_text: str):
         """ApprovalSelect 确认回调"""
         self._resolve_security_review(
@@ -580,10 +598,12 @@ class REPL(Screen):
             reason=custom_text if value == "custom" else ("用户拒绝" if value == "no" else "")
         )
 
+# @link:block FnCliTuiScreensReplOnApprovalCancel_00f545 = Structure
     def _on_approval_cancel(self):
         """ApprovalSelect 取消回调"""
         self._resolve_security_review(approved=False, reason="用户取消")
 
+# @link:block FnCliTuiScreensReplRespondModeChange_a6262d = Structure
     def _respond_mode_change(self, request_id: str, value: str, custom_text: str):
         """响应模式切换请求"""
         self._approval_widget.remove_class("visible")
@@ -605,6 +625,7 @@ class REPL(Screen):
         except Exception:
             pass
 
+# @link:block FnCliTuiScreensReplRespondUserIntent_874abe = Structure
     def _respond_user_intent(self, request_id: str, value: str, custom_text: str):
         """响应用户意图询问"""
         self._approval_widget.remove_class("visible")
@@ -618,11 +639,13 @@ class REPL(Screen):
         except Exception:
             pass
 
+# @link:block FnCliTuiScreensReplSendInteractiveResponse_cfdb6a = Structure
     def _send_interactive_response(self, request_id: str, response: dict):
         """发送交互式工具响应到后端"""
         if self.ws:
             self.run_worker(self.ws.send_interactive_response(request_id, response))
 
+# @link:block FnCliTuiScreensReplActionCancelAndReset_361bfa = Structure
     def action_cancel_and_reset(self):
         """Ctrl+X：立即取消当前处理，重置连接，提示用户重新输入"""
         if not self.state.processing:
@@ -637,6 +660,7 @@ class REPL(Screen):
         self._reconnect_after_cancel()
         self.notify("已取消，正在重置连接…", severity="warning", timeout=3)
 
+# @link:block FnCliTuiScreensReplReconnectAfterCancel_a1a3a1 = Structure
     @work
     async def _reconnect_after_cancel(self):
         """取消后异步重连"""
@@ -656,6 +680,7 @@ class REPL(Screen):
 
     # ── 输入处理 ──
 
+# @link:block FnCliTuiScreensReplOnKey_ea96ef = Structure
     def on_key(self, event):
         """拦截键盘事件 — 审批组件和建议框可见时优先处理"""
         # 审批组件优先级最高
@@ -721,6 +746,7 @@ class REPL(Screen):
                 logger.debug("Could not refocus input after escape: %s", e)
             event.prevent_default()
 
+# @link:block FnCliTuiScreensReplOnPromptInputSubmitted_107868 = Structure
     def on_prompt_input_submitted(self, event: PromptInput.Submitted):
         if self._suggestion_handled_enter:
             self._suggestion_handled_enter = False
@@ -835,11 +861,13 @@ class REPL(Screen):
                 )
             self.ws.start_background_listener()
 
+# @link:block FnCliTuiScreensReplWarnToMl_4ad409 = Structure
     async def _warn_to_ml(self, markup: str):
         """向消息列表写一行提示（由 ws_client 通过 warn_callback 调用）"""
         if self._ml:
             self._ml.write(markup)
 
+# @link:block FnCliTuiScreensReplLoadContextAndMemory_94831c = Structure
     async def _load_context_and_memory(self):
         """加载事件记忆上下文（显示为系统提示）"""
         ml = self._ml
@@ -947,12 +975,14 @@ class REPL(Screen):
         else:
             self.notify(f"未知命令: {text}", severity="warning")
 
+# @link:block FnCliTuiScreensReplDoExit_02a369 = Structure
     @work
     async def _do_exit(self):
         self.state.connected = False
         await self.ws.close()
         self.app.exit()
 
+# @link:block FnCliTuiScreensReplShowStatus_114307 = Structure
     @work
     async def _show_status(self):
         data = await self.api.get_status()
@@ -966,6 +996,7 @@ class REPL(Screen):
         else:
             self.notify("无法获取状态", severity="error", timeout=3)
 
+# @link:block FnCliTuiScreensReplShowSessions_251cfa = Structure
     @work
     async def _show_sessions(self, filter_name: str = ""):
         """列出会话并弹出选择器"""
@@ -1028,6 +1059,7 @@ class REPL(Screen):
                 lines.append(f"  {marker}{sid}  ({created})  {n}条消息")
             ml.add_response("\n".join(lines))
 
+# @link:block FnCliTuiScreensReplShowHistory_307cbd = Structure
     def _show_history(self):
         """显示当前对话历史列表（本地 dialog_entries + edits）"""
         ml = self._ml
@@ -1052,6 +1084,7 @@ class REPL(Screen):
             lines.append(f"  [{i}] {icon} {content}{tag}")
         ml.add_response("\n".join(lines))
 
+# @link:block FnCliTuiScreensReplEditHistoryEntry_b28241 = Structure
     def _edit_history_entry(self, idx: int):
         """打开历史编辑器修改指定条目"""
         entries = self.state.dialog_entries
@@ -1063,6 +1096,7 @@ class REPL(Screen):
         content = entry.get("content", "")
         from cli_tui.screens.history_editor import HistoryEditor
 
+# @link:block FnCliTuiScreensReplOnSave_470e79 = Structure
         def on_save(index: int, new_text: str):
             # 更新内存
             self.state.dialog_entries[index]["content"] = new_text
@@ -1086,6 +1120,7 @@ class REPL(Screen):
 
         self.app.push_screen(HistoryEditor(idx, content, on_save))
 
+# @link:block FnCliTuiScreensReplSwitchSession_e7e3cd = Structure
     @work
     async def _switch_session(self, target_id: str):
         """切换到指定会话"""
@@ -1129,6 +1164,7 @@ class REPL(Screen):
 
     # ── 会话操作菜单 ──
 
+# @link:block FnCliTuiScreensReplShowSessionActions_87f7e5 = Structure
     def _show_session_actions(self, session_id: str, session_title: str = ""):
         """弹出会话操作菜单"""
         from cli_tui.screens.session_action_menu import SessionActionMenu
@@ -1136,6 +1172,7 @@ class REPL(Screen):
         menu.set_on_action(self._handle_session_action)
         self.app.push_screen(menu)
 
+# @link:block FnCliTuiScreensReplHandleSessionAction_e98d31 = Structure
     def _handle_session_action(self, action: str, session_id: str):
         """处理会话操作"""
         if action == "delete":
@@ -1145,6 +1182,7 @@ class REPL(Screen):
         elif action == "continue":
             self._switch_session(session_id)
 
+# @link:block FnCliTuiScreensReplDeleteSession_4949dd = Structure
     @work
     async def _delete_session(self, session_id: str):
         """删除会话"""
@@ -1171,6 +1209,7 @@ class REPL(Screen):
             logger.error(f"删除会话失败: {e}")
             self.notify(f"删除失败: {e}", severity="error", timeout=3)
 
+# @link:block FnCliTuiScreensReplRollbackAndDeleteSession_cb7554 = Structure
     @work
     async def _rollback_and_delete_session(self, session_id: str):
         """回滚文件操作 + 删除会话（用户消息→剪贴板）"""
@@ -1234,6 +1273,7 @@ class REPL(Screen):
             logger.error(f"回滚+删除会话失败: {e}")
             self.notify(f"操作失败: {e}", severity="error", timeout=3)
 
+# @link:block FnCliTuiScreensReplRollbackFileChanges_18fb9d = Structure
     async def _rollback_file_changes(self) -> str:
         """通过 git 回滚文件变更，返回描述信息"""
         import os
@@ -1288,6 +1328,7 @@ class REPL(Screen):
         except Exception as e:
             return f"文件回滚失败: {e}"
 
+# @link:block FnCliTuiScreensReplForkSession_c42e64 = Structure
     @work
     async def _fork_session(self, session_id: str):
         """分叉会话到新会话"""
@@ -1327,6 +1368,7 @@ class REPL(Screen):
 
     # ── 思考控制和配置管理 ──
 
+# @link:block FnCliTuiScreensReplActionStopThinking_16caec = Structure
     def action_stop_thinking(self):
         """ESC 键处理 — 暂停当前思考"""
         # 如果建议框可见，ESC 只关闭建议框
@@ -1343,6 +1385,7 @@ class REPL(Screen):
         else:
             self._pause_thinking()
 
+# @link:block FnCliTuiScreensReplPauseThinking_2d65c4 = Structure
     @work
     async def _pause_thinking(self):
         """暂停当前思考处理 — 显示暂停状态和恢复提示"""
@@ -1389,6 +1432,7 @@ class REPL(Screen):
         else:
             self.notify("✗ 暂停失败，请重试", severity="error", timeout=2)
 
+# @link:block FnCliTuiScreensReplSyncExecutionMode_89400d = Structure
     async def _sync_execution_mode(self):
         """从后端同步执行模式到本地状态"""
         try:
@@ -1398,6 +1442,7 @@ class REPL(Screen):
             pass
         self._fetch_execution_mode()
 
+# @link:block FnCliTuiScreensReplFetchExecutionMode_4c8369 = Structure
     @work
     async def _fetch_execution_mode(self):
         """从后端 API 获取最新执行模式"""
@@ -1406,6 +1451,7 @@ class REPL(Screen):
             if "EXECUTION_MODE" in config:
                 self.state.execution_mode = config["EXECUTION_MODE"]
 
+# @link:block FnCliTuiScreensReplSetExecutionMode_85df4b = Structure
     async def _set_execution_mode(self, mode: str):
         """设置执行模式（本地 + 后端）"""
         _MODE_CYCLE = ["plan", "edit", "yolo", "control"]
@@ -1424,6 +1470,7 @@ class REPL(Screen):
         _LABELS = {"plan": "📋 Plan (只读)", "edit": "✏️ Edit (确认)", "yolo": "🚀 YOLO (宽松)", "control": "🎛️ Control (审批)"}
         self.notify(f"✓ 执行模式: {_LABELS[mode]}", severity="information", timeout=2)
 
+# @link:block FnCliTuiScreensReplActionCycleExecutionMode_9163f6 = Structure
     async def action_cycle_execution_mode(self):
         """Shift+Tab 循环切换执行模式: plan → edit → yolo → control → plan"""
         _MODE_CYCLE = ["plan", "edit", "yolo", "control"]
@@ -1432,6 +1479,7 @@ class REPL(Screen):
         next_mode = _MODE_CYCLE[(idx + 1) % len(_MODE_CYCLE)]
         await self._set_execution_mode(next_mode)
 
+# @link:block FnCliTuiScreensReplShowConfig_448be6 = Structure
     @work
     async def _show_config(self):
         """显示当前配置"""
@@ -1460,6 +1508,7 @@ class REPL(Screen):
         else:
             ml.write("[dim]无法获取配置信息[/dim]")
 
+# @link:block FnCliTuiScreensReplManageConfig_e1394d = Structure
     @work
     async def _manage_config(self, config_args: str):
         """修改配置"""

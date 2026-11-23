@@ -21,11 +21,12 @@ _MODEL_CACHE = {}
 _FALLBACK_SIZES = ("base", "tiny")
 
 
-# @link:block CovModulesDesktopPetVoiceAsrWhisperCacheDir = Emit
+# @link:block FnModulesDesktopPetVoiceAsrWhisperCacheDir_7eee4f = Structure
 def _whisper_cache_dir() -> str:
     return os.path.expanduser("~/.cache/whisper")
 
 
+# @link:block FnModulesDesktopPetVoiceAsrCachedModelSizes_19d08e = Structure
 def _cached_model_sizes() -> list:
     root = _whisper_cache_dir()
     try:
@@ -38,6 +39,7 @@ def _cached_model_sizes() -> list:
         return []
 
 
+# @link:block FnModulesDesktopPetVoiceAsrResolveWhisperSize_16bfbc = Structure
 def resolve_whisper_size(preferred: Optional[str] = None) -> Optional[str]:
     """选一个本地已缓存的模型：优先配置值，其次 base/tiny，最后任意一个已缓存模型。
 
@@ -46,6 +48,7 @@ def resolve_whisper_size(preferred: Optional[str] = None) -> Optional[str]:
     preferred = (preferred or "").strip()
     cached = _cached_model_sizes()
 
+# @link:block FnModulesDesktopPetVoiceAsrHas_9722f8 = Structure
     def _has(size: str) -> bool:
         return size in cached or size in _MODEL_CACHE
 
@@ -59,6 +62,7 @@ def resolve_whisper_size(preferred: Optional[str] = None) -> Optional[str]:
     return None
 
 
+# @link:block FnModulesDesktopPetVoiceAsrLoadWhisper_327421 = Structure
 def load_whisper(preferred: Optional[str] = None):
     """加载（并缓存）本地 Whisper 模型；一个可用模型都没有时返回 None。"""
     size = resolve_whisper_size(preferred)
@@ -79,6 +83,7 @@ def load_whisper(preferred: Optional[str] = None):
         return None
 
 
+# @link:block FnModulesDesktopPetVoiceAsrPcmToWav_6b414d = Structure
 def pcm_to_wav(pcm_data: bytes, sample_rate: int = 16000) -> bytes:
     """16bit mono PCM → WAV 字节"""
     buf = io.BytesIO()
@@ -90,6 +95,7 @@ def pcm_to_wav(pcm_data: bytes, sample_rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
+# @link:block FnModulesDesktopPetVoiceAsrTranscribePcm_f20336 = Structure
 def transcribe_pcm(
     pcm_data: bytes,
     sample_rate: int = 16000,

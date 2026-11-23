@@ -20,6 +20,7 @@ MAX_CONTENT_LENGTH = 100000
 REQUEST_TIMEOUT = 30
 
 
+# @link:block FnInfraToolManagerToolsWebFetchIsPrivateIp_4186ad = Structure
 def _is_private_ip(hostname: str) -> bool:
     """SEC: 检查主机名是否解析到内网 IP（SSRF 防护）
 
@@ -54,6 +55,7 @@ def _is_private_ip(hostname: str) -> bool:
         return True
 
 
+# @link:block FnInfraToolManagerToolsWebFetchWebFetch_491298 = Structure
 @ToolRegistry.register(
     "web_fetch",
     description=(
@@ -90,6 +92,7 @@ async def web_fetch(
     if method not in ("GET", "POST"):
         return {"error": f"不支持的 HTTP 方法: {method}，仅支持 GET/POST"}
 
+# @link:block FnInfraToolManagerToolsWebFetchDoFetch_9c0947 = Structure
     def _do_fetch():
         parsed_headers = {}
         if headers:

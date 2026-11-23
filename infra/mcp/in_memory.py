@@ -12,20 +12,25 @@ from .types import ToolCallRequest, ToolCallResult, ToolSpec
 class InMemoryMCPToolProvider(ToolProviderPort):
     """Simple provider for MCP-normalized tools."""
 
+# @link:block FnInfraMcpInMemoryInit_c3e5e2 = Structure
     def __init__(self, tools: Optional[Dict[str, ToolSpec]] = None):
         self._tools = dict(tools or {})
 
+# @link:block FnInfraMcpInMemoryRegister_8337be = Structure
     def register(self, tool: ToolSpec) -> None:
         self._tools[tool.name] = tool
 
+# @link:block FnInfraMcpInMemoryListTools_af5d44 = Structure
     def list_tools(self, source: Optional[str] = None) -> Dict[str, ToolSpec]:
         if source is None:
             return dict(self._tools)
         return {name: tool for name, tool in self._tools.items() if tool.source == source}
 
+# @link:block FnInfraMcpInMemoryGetTool_8e0857 = Structure
     def get_tool(self, tool_name: str) -> Optional[ToolSpec]:
         return self._tools.get(tool_name)
 
+# @link:block FnInfraMcpInMemoryGetToolsForApi_f6f27d = Structure
     def get_tools_for_api(self, tool_whitelist: Optional[List[str]] = None, core_only: bool = False) -> List[Dict]:
         tools = self.list_tools()
         if tool_whitelist and "*" not in tool_whitelist:
@@ -37,9 +42,11 @@ class InMemoryMCPToolProvider(ToolProviderPort):
 class InMemoryMCPToolExecutor(ToolExecutorPort):
     """Executes registered Python callables using MCP-normalized requests."""
 
+# @link:block FnInfraMcpInMemoryInit_7f687b = Structure
     def __init__(self, funcs: Optional[Dict[str, Callable]] = None):
         self._funcs = dict(funcs or {})
 
+# @link:block FnInfraMcpInMemoryRegister_160042 = Structure
     def register(self, tool_name: str, func: Callable) -> None:
         self._funcs[tool_name] = func
 

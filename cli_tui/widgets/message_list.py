@@ -19,16 +19,18 @@ REFLECTION_COLORS = {"retry": "yellow", "rollback": "magenta", "terminate": "red
 class MessageList(RichLog):
     """显示共享对话框条目和 AI 最终回复，内置滚动"""
 
+# @link:block FnCliTuiWidgetsMessageListInit_25e887 = Structure
     def __init__(self):
         super().__init__(highlight=True, markup=True, wrap=True, max_lines=10000)
         self._total = 0
 
-# @link:block CovCliTuiWidgetsMessageListMessageList = Write
+# @link:block FnCliTuiWidgetsMessageListOnMount_ef63b6 = Structure
     def on_mount(self):
         self.border_title = "对话"
         self.write("[dim]等待模型对话...[/dim]")
         self._total = 0
 
+# @link:block FnCliTuiWidgetsMessageListAddDialogEntry_79f996 = Structure
     def add_dialog_entry(self, entry: dict):
         """添加一条对话框条目（去重后写入）"""
         tier = entry.get("tier", "?")
@@ -64,6 +66,7 @@ class MessageList(RichLog):
                 self.write(f"       [{color}]{line}[/{color}]")
         self._total += 1
 
+# @link:block FnCliTuiWidgetsMessageListAddResponse_b5e9be = Structure
     def add_response(self, text: str):
         """添加 AI 最终回复"""
         if not text:
@@ -74,11 +77,13 @@ class MessageList(RichLog):
         self.write(text)
         self._total += 1
 
+# @link:block FnCliTuiWidgetsMessageListAddError_aa1d65 = Structure
     def add_error(self, text: str):
         """添加错误消息"""
         self.write(f"[red]❌ {text}[/red]")
         self._total += 1
 
+# @link:block FnCliTuiWidgetsMessageListAddReflectionEvent_47f960 = Structure
     def add_reflection_event(self, entry: dict):
         """添加反思诊断事件"""
         decision = entry.get("decision", "")
@@ -97,6 +102,7 @@ class MessageList(RichLog):
             self.write(f"  [{color}]建议: {suggestion[:100]}[/{color}]")
         self._total += 1
 
+# @link:block FnCliTuiWidgetsMessageListResetForNewInput_b0bc3b = Structure
     def reset_for_new_input(self):
         """新对话开始，添加分隔符（不清屏）"""
         if self._total > 0:

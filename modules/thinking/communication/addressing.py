@@ -21,11 +21,12 @@ _ORCHESTRATOR_PREFIX = "orchestrator"
 _ORCH_SESSION_LEN = 12
 
 
-# @link:block CovModulesThinkingCommunicationAddressingOrchChannel = Emit
+# @link:block FnModulesThinkingCommunicationAddressingOrchChannel_baebbf = Structure
 def orch_channel(session_id: str) -> str:
     return f"{_ORCHESTRATOR_PREFIX}_{(session_id or '')[:_ORCH_SESSION_LEN]}"
 
 
+# @link:block FnModulesThinkingCommunicationAddressingRunnerManagerChannel_c741d8 = Structure
 def runner_manager_channel(session_id: str) -> str:
     """ModelRunnerManager 在消息总线上的监听通道（收发两端必须共用）。
 
@@ -36,6 +37,7 @@ def runner_manager_channel(session_id: str) -> str:
     return f"model_runner_manager_{session_id or ''}"
 
 
+# @link:block FnModulesThinkingCommunicationAddressingRunnerBusAddr_50d9c1 = Structure
 def runner_bus_addr(model_id: str, session_id: str = "") -> str:
     """runner 自身在 MessageBus 上的收发地址。
 
@@ -53,6 +55,7 @@ def runner_bus_addr(model_id: str, session_id: str = "") -> str:
     return f"{model_id}@{session_id}"
 
 
+# @link:block FnModulesThinkingCommunicationAddressingReturnBusAddr_0e4140 = Structure
 def return_bus_addr(recipient_id: str, session_id: str = "") -> str:
     """回传给目标的 recipient 地址（与 runner_bus_addr 成对使用）。
 

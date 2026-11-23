@@ -5,26 +5,31 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 
+# @link:block FnUtilsTimeUtilsNow_8086e3 = Structure
 def now() -> datetime:
     """获取当前时间（UTC）"""
     return datetime.now(timezone.utc)
 
 
+# @link:block FnUtilsTimeUtilsTimestampToDatetime_2e7e6f = Structure
 def timestamp_to_datetime(timestamp: float) -> datetime:
     """时间戳转 datetime（UTC）"""
     return datetime.fromtimestamp(timestamp, tz=timezone.utc)
 
 
+# @link:block FnUtilsTimeUtilsDatetimeToTimestamp_6bb7a6 = Structure
 def datetime_to_timestamp(dt: datetime) -> float:
     """datetime 转时间戳"""
     return dt.timestamp()
 
 
+# @link:block FnUtilsTimeUtilsFormatDatetime_bbd736 = Structure
 def format_datetime(dt: datetime, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     """格式化时间"""
     return dt.strftime(fmt)
 
 
+# @link:block FnUtilsTimeUtilsParseDatetime_dbfc43 = Structure
 def parse_datetime(date_str: str, fmt: str = "%Y-%m-%d %H:%M:%S") -> datetime:
     """解析时间字符串"""
     return datetime.strptime(date_str, fmt)

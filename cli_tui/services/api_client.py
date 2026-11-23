@@ -11,11 +11,13 @@ logger = setup_logger("tui_api_client")
 class APIClient:
     """后端 REST API 客户端"""
 
+# @link:block FnCliTuiServicesApiClientInit_dc80f6 = Structure
     def __init__(self, api_url: str = "http://localhost:8080", api_key: str = ""):
         self.api_url = api_url.rstrip("/")
         self._api_key = api_key
         self._session: Optional[aiohttp.ClientSession] = None
 
+# @link:block FnCliTuiServicesApiClientGetSession_1f8861 = Structure
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             headers = {}
@@ -24,11 +26,13 @@ class APIClient:
             self._session = aiohttp.ClientSession(headers=headers, trust_env=True)
         return self._session
 
+# @link:block FnCliTuiServicesApiClientClose_700515 = Structure
     async def close(self):
         if self._session and not self._session.closed:
             await self._session.close()
             self._session = None
 
+# @link:block FnCliTuiServicesApiClientGet_a4aef5 = Structure
     async def _get(self, path: str, timeout: int = 5) -> Optional[Dict[str, Any]]:
         try:
             s = await self._get_session()
@@ -39,6 +43,7 @@ class APIClient:
             logger.warning("API GET %s failed: %s", path, e)
         return None
 
+# @link:block FnCliTuiServicesApiClientPost_11e6c5 = Structure
     async def _post(self, path: str, timeout: int = 3, **kwargs) -> Optional[aiohttp.ClientResponse]:
         try:
             s = await self._get_session()
@@ -47,6 +52,7 @@ class APIClient:
             logger.warning("API POST %s failed: %s", path, e)
             return None
 
+# @link:block FnCliTuiServicesApiClientPut_f78eeb = Structure
     async def _put(self, path: str, timeout: int = 3, **kwargs) -> Optional[aiohttp.ClientResponse]:
         try:
             s = await self._get_session()
@@ -55,6 +61,7 @@ class APIClient:
             logger.warning("API PUT %s failed: %s", path, e)
         return None
 
+# @link:block FnCliTuiServicesApiClientHealth_d25602 = Structure
     async def health(self) -> bool:
         try:
             s = await self._get_session()
@@ -64,20 +71,24 @@ class APIClient:
             logger.debug("Health check failed (degradation): %s", e)
             return False
 
+# @link:block FnCliTuiServicesApiClientGetStatus_5bcff0 = Structure
     async def get_status(self) -> Optional[Dict[str, Any]]:
         result = await self._get("/stream/status")
         return result.get("data", {}) if result else None
 
+# @link:block FnCliTuiServicesApiClientGetMemory_6ff8cc = Structure
     async def get_memory(self) -> Optional[Dict[str, Any]]:
         result = await self._get("/management/memory", timeout=5)
         return result.get("data", {}) if result else None
 
+# @link:block FnCliTuiServicesApiClientGetSessions_94046a = Structure
     async def get_sessions(self) -> Optional[List[Dict[str, Any]]]:
         result = await self._get("/stream/sessions", timeout=5)
         if result and result.get("success") and isinstance(result.get("data"), list):
             return result["data"]
         return None
 
+# @link:block FnCliTuiServicesApiClientGetSessionMessages_0b8402 = Structure
     async def get_session_messages(self, session_id: str, limit: int = 100) -> Optional[List[Dict[str, Any]]]:
         """获取指定会话的历史消息"""
         result = await self._get(f"/stream/sessions/{session_id}/messages?limit={limit}", timeout=5)
@@ -102,11 +113,13 @@ class APIClient:
 
     # ── 配置管理 ──
 
+# @link:block FnCliTuiServicesApiClientGetConfig_3dfb39 = Structure
     async def get_config(self) -> Optional[Dict[str, Any]]:
         """获取当前应用配置"""
         result = await self._get("/config", timeout=3)
         return result.get("data", {}) if result else None
 
+# @link:block FnCliTuiServicesApiClientUpdateConfig_8bb24b = Structure
     async def update_config(self, key: str, value: Any) -> bool:
         """更新配置项"""
         try:

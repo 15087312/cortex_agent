@@ -40,6 +40,7 @@ class ThinkingProcessSnapshot:
 class ThinkingProcessCollector(ABC):
     """Abstract collector for continuous thinking loop process data."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorReset_23f57d = Structure
     @abstractmethod
     def reset(
         self,
@@ -51,6 +52,7 @@ class ThinkingProcessCollector(ABC):
     ) -> None:
         """Start a new collection window."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorRecordStep_33b118 = Structure
     @abstractmethod
     def record_step(
         self,
@@ -62,6 +64,7 @@ class ThinkingProcessCollector(ABC):
     ) -> None:
         """Record a sanitized thinking step."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorComplete_98a63f = Structure
     @abstractmethod
     def complete(
         self,
@@ -72,6 +75,7 @@ class ThinkingProcessCollector(ABC):
     ) -> ThinkingProcessSnapshot:
         """Finish collection and return a snapshot."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorSnapshot_7ecd9a = Structure
     @abstractmethod
     def snapshot(self) -> ThinkingProcessSnapshot:
         """Return the current snapshot."""
@@ -80,6 +84,7 @@ class ThinkingProcessCollector(ABC):
 class InMemoryThinkingProcessCollector(ThinkingProcessCollector):
     """Default in-memory collector implementation."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorInit_a4ec67 = Structure
     def __init__(self) -> None:
         self._snapshot = ThinkingProcessSnapshot(
             session_id="",
@@ -88,6 +93,7 @@ class InMemoryThinkingProcessCollector(ThinkingProcessCollector):
             task_context=None,
         )
 
+# @link:block FnModulesThinkingCoreProcessCollectorReset_2a3cac = Structure
     def reset(
         self,
         *,
@@ -103,6 +109,7 @@ class InMemoryThinkingProcessCollector(ThinkingProcessCollector):
             task_context=task_context,
         )
 
+# @link:block FnModulesThinkingCoreProcessCollectorRecordStep_ea4324 = Structure
     def record_step(
         self,
         *,
@@ -120,6 +127,7 @@ class InMemoryThinkingProcessCollector(ThinkingProcessCollector):
             )
         )
 
+# @link:block FnModulesThinkingCoreProcessCollectorComplete_88103f = Structure
     def complete(
         self,
         *,
@@ -139,6 +147,7 @@ class InMemoryThinkingProcessCollector(ThinkingProcessCollector):
             self._snapshot.metadata["control_result_summary"] = control_decision.result_summary
         return self.snapshot()
 
+# @link:block FnModulesThinkingCoreProcessCollectorSnapshot_c39ee3 = Structure
     def snapshot(self) -> ThinkingProcessSnapshot:
         return ThinkingProcessSnapshot(
             session_id=self._snapshot.session_id,
@@ -156,6 +165,7 @@ class InMemoryThinkingProcessCollector(ThinkingProcessCollector):
 class ThinkingProcessCollectorFactory(ABC):
     """Factory abstraction for thinking process collectors."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorCreateCollector_86162b = Structure
     @abstractmethod
     def create_collector(self) -> ThinkingProcessCollector:
         """Create a collector instance."""
@@ -164,6 +174,7 @@ class ThinkingProcessCollectorFactory(ABC):
 class DefaultThinkingProcessCollectorFactory(ThinkingProcessCollectorFactory):
     """Default collector factory."""
 
+# @link:block FnModulesThinkingCoreProcessCollectorCreateCollector_a7d329 = Structure
     def create_collector(self) -> ThinkingProcessCollector:
         return InMemoryThinkingProcessCollector()
 
@@ -171,18 +182,20 @@ class DefaultThinkingProcessCollectorFactory(ThinkingProcessCollectorFactory):
 _DEFAULT_FACTORY: ThinkingProcessCollectorFactory = DefaultThinkingProcessCollectorFactory()
 
 
+# @link:block FnModulesThinkingCoreProcessCollectorSetThinkingProcessCollectorFactory_ = Structure
 def set_thinking_process_collector_factory(factory: ThinkingProcessCollectorFactory) -> None:
     """Override the global collector factory."""
     global _DEFAULT_FACTORY
     _DEFAULT_FACTORY = factory
 
 
-# @link:block CovModulesThinkingCoreProcessCollectorInMemoryThinkingProcessCollector = Emit
+# @link:block FnModulesThinkingCoreProcessCollectorGetThinkingProcessCollectorFactory_ = Structure
 def get_thinking_process_collector_factory() -> ThinkingProcessCollectorFactory:
     """Return the configured collector factory."""
     return _DEFAULT_FACTORY
 
 
+# @link:block FnModulesThinkingCoreProcessCollectorCreateThinkingProcessCollector_32a3 = Structure
 def create_thinking_process_collector() -> ThinkingProcessCollector:
     """Create a thinking process collector through the configured factory."""
     return _DEFAULT_FACTORY.create_collector()

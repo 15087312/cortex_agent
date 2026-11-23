@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any, Dict
 
 
-# @link:block CovModulesKnowledgeModelsKnowledgeDoc = Emit
 @dataclass
 class KnowledgeDoc:
     """已入库文档（一份文件一条记录）"""
@@ -23,6 +22,7 @@ class KnowledgeDoc:
     updated_at: str = ""
     indexed_at: str = ""            # 最近一次索引成功时间
 
+# @link:block FnModulesKnowledgeModelsToDict_f2bbb1 = Structure
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
@@ -51,6 +51,7 @@ class KnowledgeChunk:
     token_count: int = 0
     terms: str = ""                 # jieba 预分词（空格分隔），供关键词路
 
+# @link:block FnModulesKnowledgeModelsToDict_713e33 = Structure
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
@@ -79,6 +80,7 @@ class KnowledgeHit:
     seq: int = 0
     token_count: int = 0
 
+# @link:block FnModulesKnowledgeModelsToDict_302079 = Structure
     def to_dict(self) -> Dict[str, Any]:
         return {
             "chunk_id": self.chunk_id,
@@ -102,26 +104,32 @@ class IngestResult:
     skipped: list = field(default_factory=list)    # [{path, reason}]
     errors: list = field(default_factory=list)     # [{path, error}]
 
+# @link:block FnModulesKnowledgeModelsAddedCount_16059e = Structure
     @property
     def added_count(self) -> int:
         return len(self.added)
 
+# @link:block FnModulesKnowledgeModelsUpdatedCount_0b815a = Structure
     @property
     def updated_count(self) -> int:
         return len(self.updated)
 
+# @link:block FnModulesKnowledgeModelsUnchangedCount_f0f48c = Structure
     @property
     def unchanged_count(self) -> int:
         return len(self.unchanged)
 
+# @link:block FnModulesKnowledgeModelsSkippedCount_9a34c4 = Structure
     @property
     def skipped_count(self) -> int:
         return len(self.skipped)
 
+# @link:block FnModulesKnowledgeModelsErrorCount_1783c2 = Structure
     @property
     def error_count(self) -> int:
         return len(self.errors)
 
+# @link:block FnModulesKnowledgeModelsToDict_330cd6 = Structure
     def to_dict(self) -> Dict[str, Any]:
         return {
             "added": self.added,

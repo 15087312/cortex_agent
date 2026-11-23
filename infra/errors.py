@@ -75,6 +75,7 @@ class AppError(Exception):
         raise AppError(ErrorCode.VALIDATION_ERROR, "参数校验失败")
     """
 
+# @link:block FnInfraErrorsInit_6bd129 = Structure
     def __init__(self, code: ErrorCode, message: str, status_code: Optional[int] = None):
         super().__init__(message)
         self.code = code

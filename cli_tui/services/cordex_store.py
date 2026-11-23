@@ -20,7 +20,7 @@ for d in DIRS.values():
     d.mkdir(parents=True, exist_ok=True)
 
 
-# @link:block CovCliTuiServicesCordexStoreWriteDebugLog = Structure
+# @link:block FnCliTuiServicesCordexStoreWriteDebugLog_53f948 = Structure
 def write_debug_log(entry: str, session_id: str = ""):
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     tag = f"_{session_id[:8]}" if session_id else ""
@@ -28,11 +28,13 @@ def write_debug_log(entry: str, session_id: str = ""):
     path.write_text(entry, encoding="utf-8")
 
 
+# @link:block FnCliTuiServicesCordexStoreWriteEditHistory_8fdf07 = Structure
 def write_edit_history(session_id: str, edits: List[Dict[str, Any]]):
     path = DIRS["edits"] / f"{session_id}.json"
     path.write_text(json.dumps(edits, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+# @link:block FnCliTuiServicesCordexStoreReadEditHistory_91c91d = Structure
 def read_edit_history(session_id: str) -> List[Dict[str, Any]]:
     path = DIRS["edits"] / f"{session_id}.json"
     if path.exists():
@@ -43,6 +45,7 @@ def read_edit_history(session_id: str) -> List[Dict[str, Any]]:
     return []
 
 
+# @link:block FnCliTuiServicesCordexStoreReadTodo_f6f894 = Structure
 def read_todo() -> List[Dict[str, Any]]:
     path = DIRS["todos"] / "todos.json"
     if path.exists():

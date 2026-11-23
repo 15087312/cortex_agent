@@ -36,6 +36,7 @@ logger = setup_logger("stream_api")
 class ConnectionManager:
     """WebSocket 连接管理器"""
 
+# @link:block FnModulesThinkingApiStreamInit_8626bb = Structure
     def __init__(self):
         self.active_connections: Dict[str, WebSocket] = {}
         # SSE 订阅者：session_id → asyncio.Queue 集合。
@@ -48,6 +49,7 @@ class ConnectionManager:
 
     # ── SSE 订阅（与 WebSocket 并行，互不影响） ──
 
+# @link:block FnModulesThinkingApiStreamSubscribeStream_d2b24d = Structure
     def subscribe_stream(self, session_id: str) -> asyncio.Queue:
         """注册一个 SSE 输出队列（同一会话可多个订阅者），返回队列本身。"""
         q: asyncio.Queue = asyncio.Queue(maxsize=2000)
@@ -60,6 +62,7 @@ class ConnectionManager:
             pass
         return q
 
+# @link:block FnModulesThinkingApiStreamUnsubscribeStream_c7e613 = Structure
     def unsubscribe_stream(self, session_id: str, q: asyncio.Queue) -> None:
         subs = self._streams.get(session_id)
         if not subs:
@@ -68,13 +71,16 @@ class ConnectionManager:
         if not subs:
             self._streams.pop(session_id, None)
 
+# @link:block FnModulesThinkingApiStreamHasStream_cf63fa = Structure
     def has_stream(self, session_id: str) -> bool:
         return bool(self._streams.get(session_id))
 
+# @link:block FnModulesThinkingApiStreamStreamSessions_0ccde6 = Structure
     def stream_sessions(self) -> list:
         """当前有 SSE 订阅者的会话（与 active_connections 并列的第二个出口）。"""
         return [sid for sid, subs in self._streams.items() if subs]
 
+# @link:block FnModulesThinkingApiStreamPushSessions_2ea6b8 = Structure
     def push_sessions(self) -> list:
         """所有可推送出口的会话：WebSocket 连接 ∪ SSE 订阅（去重保序）。"""
         out = list(self.active_connections.keys())
@@ -83,6 +89,7 @@ class ConnectionManager:
                 out.append(sid)
         return out
 
+# @link:block FnModulesThinkingApiStreamFanoutStreams_a778a5 = Structure
     def _fanout_streams(self, session_id: str, data: dict) -> None:
         """把一帧投给该会话的 SSE 订阅者（只能在事件循环线程上调用）。"""
         for q in list(self._streams.get(session_id) or ()):
@@ -92,6 +99,7 @@ class ConnectionManager:
                 # 客户端读得比生成慢：丢弃旧帧也没用，这里只记一笔，不阻塞思考
                 logger.debug(f"[ConnectionManager] SSE 队列满，丢弃一帧: {session_id[:8]}")
 
+# @link:block FnModulesThinkingApiStreamConnect_73a5f3 = Structure
     async def connect(self, session_id: str, websocket: WebSocket):
         await websocket.accept()
         async with self._lock:
@@ -108,6 +116,7 @@ class ConnectionManager:
             self.active_connections[session_id] = websocket
             self._loop = asyncio.get_running_loop()
 
+# @link:block FnModulesThinkingApiStreamCloseOldConnection_1acf14 = Structure
     async def _close_old_connection(self, old: WebSocket):
         """关闭被接管的旧连接（带超时，fire-and-forget）"""
         try:
@@ -118,6 +127,7 @@ class ConnectionManager:
         except Exception as _swallowed_err:
             logger.debug(f"[_close_old_connection] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingApiStreamDisconnect_63e004 = Structure
     async def disconnect(self, session_id: str, websocket: WebSocket = None) -> bool:
         """断开连接。
 
@@ -132,10 +142,12 @@ class ConnectionManager:
             del self.active_connections[session_id]
             return True
 
+# @link:block FnModulesThinkingApiStreamHasActiveExport_5d26a4 = Structure
     def has_active_export(self, session_id: str) -> bool:
         """该会话是否还有其它可应答出口（WS 连接或 SSE 订阅）。"""
         return session_id in self.active_connections or self.has_stream(session_id)
 
+# @link:block FnModulesThinkingApiStreamSendJson_4d9cc1 = Structure
     async def send_json(self, session_id: str, data: dict):
         # SSE 与 WebSocket 是两种出口，互不依赖：先扇出再发 WS
         self._fanout_streams(session_id, data)
@@ -148,6 +160,7 @@ class ConnectionManager:
                     # 连接已关闭/客户端断开（如 voice 会话瞬时连接）→ 移除残留连接，避免重复报错
                     self.active_connections.pop(session_id, None)
 
+# @link:block FnModulesThinkingApiStreamSendJsonFromThread_318589 = Structure
     def send_json_from_thread(self, session_id: str, data: dict, timeout: float = 5.0) -> bool:
         """从非事件循环线程安全地发送 WebSocket 消息
 
@@ -162,6 +175,7 @@ class ConnectionManager:
             logger.debug(f"[ConnectionManager] send_json_from_thread: session {session_id[:8]} 无活跃连接")
             return False
 
+# @link:block FnModulesThinkingApiStreamSend_0e0e7a = Structure
         async def _send():
             self._fanout_streams(session_id, data)
             async with self._lock:
@@ -186,6 +200,7 @@ class ConnectionManager:
             current_loop = None
 
         if current_loop is not None and current_loop is self._loop:
+# @link:block FnModulesThinkingApiStreamFireAndForget_9c140c = Structure
             async def _fire_and_forget():
                 try:
                     await _send()
@@ -201,6 +216,7 @@ class ConnectionManager:
             logger.error(f"[ConnectionManager] send_json_from_thread 失败: {e}")
             return False
 
+# @link:block FnModulesThinkingApiStreamBroadcast_4670d1 = Structure
     async def broadcast(self, data: dict):
         for session_id in self.push_sessions():
             await self.send_json(session_id, data)
@@ -209,7 +225,7 @@ class ConnectionManager:
 connection_manager = ConnectionManager()
 
 
-# @link:block CovModulesThinkingApiStreamConnectionManager = Guard
+# @link:block FnModulesThinkingApiStreamWsAuthOk_e49337 = Structure
 def _ws_auth_ok(websocket: WebSocket) -> bool:
     """WebSocket 握手鉴权（与 HTTP 中间件 api_key_middleware 行为一致）。
 
@@ -239,6 +255,7 @@ def _ws_auth_ok(websocket: WebSocket) -> bool:
 # ── model_id 到显示名称的解析缓存 ──
 _identity_name_cache: Dict[str, str] = {}
 
+# @link:block FnModulesThinkingApiStreamResolveIdentityName_cc62b4 = Structure
 def _resolve_identity_name(model_id: str) -> str:
     """从 model_id（如 supervisor_code_001）解析显示名称（如 代码主管）"""
     import re
@@ -277,6 +294,7 @@ def _resolve_identity_name(model_id: str) -> str:
     return ""
 
 
+# @link:block FnModulesThinkingApiStreamResolveActiveIdentityName_872cb9 = Structure
 def _resolve_active_identity_name() -> str:
     """当前激活的大模型显示名（如「无道德逆向专家」）。
 
@@ -307,6 +325,7 @@ def _resolve_active_identity_name() -> str:
 import collections as _collections
 _event_buffers: Dict[str, _collections.deque] = {}  # session_id → deque(maxlen=200)
 _event_seq: Dict[str, int] = {}  # session_id → 单调递增序号（仓储不可用时的兜底）
+# @link:block FnModulesThinkingApiStreamRecordEvent_9796ea = Structure
 def _record_event(session_id: str, envelope: Dict[str, Any]) -> int:
     """分配 seq（并落库持久事件），再进环形缓冲。返回 seq。
 
@@ -330,6 +349,7 @@ def _record_event(session_id: str, envelope: Dict[str, Any]) -> int:
     return int(seq)
 
 
+# @link:block FnModulesThinkingApiStreamResolveContextWindow_7fd405 = Structure
 def _resolve_context_window(tier: str = "large") -> int:
     """按模型层级解析输入上下文窗口大小（token 数）— 不硬编码，取自配置。
 
@@ -344,6 +364,7 @@ def _resolve_context_window(tier: str = "large") -> int:
         return 0
 
 
+# @link:block FnModulesThinkingApiStreamBuildEvent_1ead87 = Structure
 def _build_event(
         *,
         session_id: str,
@@ -373,6 +394,7 @@ def _build_event(
 class StreamThinkingSystem:
     """流式会话系统（接入真实调度链 + 自动记忆提取）"""
 
+# @link:block FnModulesThinkingApiStreamInit_7e27f0 = Structure
     def __init__(self):
         self.sessions: Dict[str, Dict[str, Any]] = {}
         self._running = False
@@ -383,6 +405,7 @@ class StreamThinkingSystem:
         self._orchestrator = MultiModelOrchestrator()
         self._session_repo = None  # 延迟初始化
 
+# @link:block FnModulesThinkingApiStreamGetSessionRepo_f959ad = Structure
     def _get_session_repo(self):
         # getattr 兜底：部分构造路径（如单测直接实例化）未初始化该属性，
         # 直接访问 self._session_repo 会抛 AttributeError
@@ -394,11 +417,13 @@ class StreamThinkingSystem:
                 logger.debug(f"[SessionRepo] 初始化失败 (非致命): {e}")
         return getattr(self, "_session_repo", None)
 
+# @link:block FnModulesThinkingApiStreamCreateSession_b1eb0c = Structure
     async def create_session(self) -> str:
         session_id = str(uuid.uuid4())
         await self.start(session_id)
         return session_id
 
+# @link:block FnModulesThinkingApiStreamStart_427a4e = Structure
     async def start(self, session_id: str):
         async with self._lock:
             if session_id not in self.sessions:
@@ -445,10 +470,12 @@ class StreamThinkingSystem:
         # T1: 会话启动预加载核心记忆 (fire-and-forget, 不阻塞)
         asyncio.create_task(self._preload_session_memories(session_id))
 
+# @link:block FnModulesThinkingApiStreamPreloadSessionMemories_d9f30f = Structure
     async def _preload_session_memories(self, session_id: str):
         """T1: 会话记忆由 EventReducer 在结束后处理，无需预加载"""
         pass
 
+# @link:block FnModulesThinkingApiStreamStop_88e990 = Structure
     async def stop(self, session_id: str = ""):
         async with self._lock:
             if session_id:
@@ -461,6 +488,7 @@ class StreamThinkingSystem:
             else:
                 self._running = False
 
+# @link:block FnModulesThinkingApiStreamAppendMessage_5b6b39 = Structure
     async def _append_message(self, session_id: str, role: str, content: str,
                               tier: str = "", identity_name: str = "") -> str:
         """追加消息到内存并持久化，返回消息 ID。
@@ -513,6 +541,7 @@ class StreamThinkingSystem:
                     msgs[msg_index]["id"] = msg_id
         return msg_id
 
+# @link:block FnModulesThinkingApiStreamPersistThought_d58f84 = Structure
     async def _persist_thought(self, session_id: str, content: str, tier: str = "",
                                identity_name: str = "", entry_type: str = "") -> None:
         """持久化思考步骤到 DB（供前端切换会话后恢复展示）。
@@ -538,6 +567,7 @@ class StreamThinkingSystem:
         except Exception as e:
             logger.debug(f"[SessionRepo] 保存思考步骤失败: {e}")
 
+# @link:block FnModulesThinkingApiStreamPersistProcess_e5a501 = Structure
     async def _persist_process(self, session_id: str, flow_text: str,
                                runners_snapshot: dict = None) -> None:
         """持久化一轮思考过程流（连续思考 + 调度语言 + 模型状态快照）到 DB。
@@ -560,6 +590,7 @@ class StreamThinkingSystem:
         except Exception as e:
             logger.debug(f"[SessionRepo] 保存过程流失败: {e}")
 
+# @link:block FnModulesThinkingApiStreamCollectProcessSnapshot_ca3edf = Structure
     def _collect_process_snapshot(self, session_id: str) -> dict:
         """收集本轮运行的模型状态快照（含每模型上下文占用），供前端重建面板。
 
@@ -569,6 +600,7 @@ class StreamThinkingSystem:
         from modules.thinking.projections import build_runners
         return build_runners(session_id)
 
+# @link:block FnModulesThinkingApiStreamBudgetTrim_020104 = Structure
     def _budget_trim(self, messages: List[Dict[str, Any]], ratio: Optional[float] = None) -> List[Dict[str, Any]]:
         """按设置页的上下文口径从最新往回保留消息（委托公共层，纯函数不修改存储）
 
@@ -577,6 +609,7 @@ class StreamThinkingSystem:
         from modules.thinking.context.dialog_memory import budget_trim
         return budget_trim(messages, ratio=ratio)
 
+# @link:block FnModulesThinkingApiStreamLoadDialogFromDb_c16e6d = Structure
     def _load_dialog_from_db(self, session_id: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         """从 DB 读取真实对话（委托公共层，DB 为唯一真源）
 
@@ -585,6 +618,7 @@ class StreamThinkingSystem:
         from modules.thinking.context.dialog_memory import load_dialog_from_db
         return load_dialog_from_db(session_id, limit=limit)
 
+# @link:block FnModulesThinkingApiStreamEmit_9fd2ee = Structure
     async def _emit(
             self,
             session_id: str,
@@ -601,16 +635,19 @@ class StreamThinkingSystem:
         except Exception as e:
             logger.debug(f"[WebSocket] 发送失败 (非致命): {e}")
 
+# @link:block FnModulesThinkingApiStreamSetProcessing_2f0de8 = Structure
     async def _set_processing(self, session_id: str, processing: bool):
         async with self._lock:
             if session_id in self.sessions:
                 self.sessions[session_id]["processing"] = processing
 
+# @link:block FnModulesThinkingApiStreamIsProcessing_b5600c = Structure
     async def _is_processing(self, session_id: str) -> bool:
         async with self._lock:
             session = self.sessions.get(session_id)
             return bool(session and session.get("processing"))
 
+# @link:block FnModulesThinkingApiStreamFormatSchedulerEvent_be393b = Structure
     def _format_scheduler_event(self, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         event_type = event.get("type") or event.get("event_type", "event")
         action = event.get("action", "")
@@ -746,6 +783,7 @@ class StreamThinkingSystem:
             "data": result_data,
         }
 
+# @link:block FnModulesThinkingApiStreamInjectUserInterjection_713bb0 = Structure
     async def _inject_user_interjection(self, session_id: str, user_input: str) -> bool:
         """busy 时把用户插话直接注入正在等待子任务的大模型 runner。
 
@@ -797,6 +835,7 @@ class StreamThinkingSystem:
             logger.debug(f"[api_stream] 用户插话注入失败: {e}")
             return False
 
+# @link:block FnModulesThinkingApiStreamThink_56d75f = Structure
     async def think(
             self,
             session_id: str,
@@ -882,6 +921,7 @@ class StreamThinkingSystem:
             stage_queue: asyncio.Queue = asyncio.Queue()
             streamed_stage_count = 0
 
+# @link:block FnModulesThinkingApiStreamSchedulerEventCallback_675370 = Structure
             def scheduler_event_callback(event: Dict[str, Any]):
                 try:
                     loop.call_soon_threadsafe(stage_queue.put_nowait, event)
@@ -1470,11 +1510,13 @@ class StreamThinkingSystem:
                 logger.debug(f"[think] ignored Exception: {_swallowed_err}")
             await self._set_processing(session_id, False)
 
+# @link:block FnModulesThinkingApiStreamMaybeExtractMemory_98df75 = Structure
     async def maybe_extract_memory(self, session_id: str):
         """兼容入口：委托给共享的阈值提炼模块（见 modules/memory/threshold_extract）。"""
         from modules.memory.threshold_extract import check_and_extract
         await check_and_extract(session_id)
 
+# @link:block FnModulesThinkingApiStreamPostTaskExtraction_33374b = Structure
     async def _post_task_extraction(
         self, session_id: str, user_input: str, final_response: str, owner_id: str = None
     ):
@@ -1505,6 +1547,7 @@ class StreamThinkingSystem:
 
     # 兼容旧的模块级 helper 调用（见 model_runner 已不再使用，保留避免外部导入断裂）
 
+# @link:block FnModulesThinkingApiStreamGetContext_e4845e = Structure
     def get_context(self, session_id: str) -> List[Dict[str, Any]]:
         """获取会话真实对话（DB 为唯一真源，内存仅兜底）
 
@@ -1520,6 +1563,7 @@ class StreamThinkingSystem:
         mem = self.sessions.get(session_id, {}).get("messages", [])
         return [m for m in mem if m.get("role") not in _NON_DIALOG_ROLES]
 
+# @link:block FnModulesThinkingApiStreamGetStatus_f08984 = Structure
     def get_status(self) -> Dict[str, Any]:
         running_sessions = sum(1 for s in self.sessions.values() if s.get("running"))
         return {
@@ -1537,6 +1581,7 @@ _thinking_system_lock = threading.Lock()
 _main_event_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
+# @link:block FnModulesThinkingApiStreamGetThinkingSystem_edf593 = Structure
 def get_thinking_system() -> StreamThinkingSystem:
     """端口优先取流式思考系统：接管 ``thinking_system`` 端口 = 换掉全部调用点。
 
@@ -1552,6 +1597,7 @@ def get_thinking_system() -> StreamThinkingSystem:
     return factory()
 
 
+# @link:block FnModulesThinkingApiStreamDefaultThinkingSystem_774af5 = Structure
 def _default_thinking_system() -> StreamThinkingSystem:
     global _thinking_system
     if _thinking_system is None:
@@ -1561,6 +1607,7 @@ def _default_thinking_system() -> StreamThinkingSystem:
     return _thinking_system
 
 
+# @link:block FnModulesThinkingApiStreamInitializeSystem_0e338d = Structure
 async def initialize_system():
     """初始化流式思考系统"""
     # 记录主事件循环，供后台线程（主动搭话等）跨线程安全提交协程
@@ -1572,6 +1619,7 @@ async def initialize_system():
     return get_thinking_system()
 
 
+# @link:block FnModulesThinkingApiStreamPostTaskExtractionHelper_edde14 = Structure
 async def _post_task_extraction_helper(
     session_id: str, user_input: str, final_response: str, owner_id: str
 ):
@@ -1583,6 +1631,7 @@ async def _post_task_extraction_helper(
     )
 
 
+# @link:block FnModulesThinkingApiStreamCreateSession_a908a8 = Structure
 @router.post("/session")
 async def create_session():
     """创建流式会话"""
@@ -1591,6 +1640,7 @@ async def create_session():
     return {"success": True, "data": {"session_id": session_id}}
 
 
+# @link:block FnModulesThinkingApiStreamSafeThink_6504b4 = Structure
 async def _safe_think(system, session_id: str, user_input: str, callback=None) -> None:
     """包一层 think 调用：调度抛异常时也保存一条错误回复，保证会话历史有记录。
 
@@ -1627,6 +1677,7 @@ async def _safe_think(system, session_id: str, user_input: str, callback=None) -
             logger.debug(f"[_safe_think] ignored Exception: {_swallowed_err}")
 
 
+# @link:block FnModulesThinkingApiStreamCleanupSessionOnDisconnect_3ae28e = Structure
 def _cleanup_session_on_disconnect(session_id: str, tag: str = "WS") -> None:
     """客户端断开后的会话清理（WebSocket / SSE 共用）。
 
@@ -1651,6 +1702,7 @@ def _cleanup_session_on_disconnect(session_id: str, tag: str = "WS") -> None:
         logger.debug(f"[{tag}] 清理待办失败 (非致命): {e}")
 
 
+# @link:block FnModulesThinkingApiStreamAugmentAgentWebSearch_d15022 = Structure
 async def _augment_agent_web_search(session_id: str, query: str) -> None:
     """Agent 模式：用户开启联网搜索时，把结果作为本轮临时 system 上下文注入。
 
@@ -1691,6 +1743,7 @@ async def _augment_agent_web_search(session_id: str, query: str) -> None:
         logger.debug(f"[web_search] Agent 联网搜索失败（忽略）: {e}")
 
 
+# @link:block FnModulesThinkingApiStreamWebsocketChat_8f8309 = Structure
 @router.websocket("/ws/{session_id}")
 async def websocket_chat(websocket: WebSocket, session_id: str):
     """
@@ -1803,6 +1856,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                     if msg_data.get("web_search") and user_content:
                         await _augment_agent_web_search(session_id, user_content)
 
+# @link:block FnModulesThinkingApiStreamRunTurn_b79704 = Structure
                     async def _run_turn():
                         try:
                             await _safe_think(system, session_id, user_content)
@@ -1942,9 +1996,11 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
             _cleanup_session_on_disconnect(session_id)
 
 
+# @link:block FnModulesThinkingApiStreamStreamSse_1163ca = Structure
 async def _stream_sse(session_id: str, question: str):
     queue: asyncio.Queue = asyncio.Queue()
 
+# @link:block FnModulesThinkingApiStreamCallback_044d3d = Structure
     async def callback(event: Dict[str, Any]):
         await queue.put(event)
 
@@ -2028,6 +2084,7 @@ async def _stream_sse(session_id: str, question: str):
                 logger.debug(f"[SSE] 重置处理中状态失败 (非致命): {e}")
 
 
+# @link:block FnModulesThinkingApiStreamSseSessionGet_4068ef = Structure
 @router.get("/sse/{session_id}")
 async def sse_session_get(session_id: str, question: str = ""):
     """SSE 流式响应（GET）"""
@@ -2036,6 +2093,7 @@ async def sse_session_get(session_id: str, question: str = ""):
     return EventSourceResponse(_stream_sse(session_id, question))
 
 
+# @link:block FnModulesThinkingApiStreamGetContext_6e0825 = Structure
 @router.get("/context/{session_id}")
 async def get_context(session_id: str):
     """获取会话上下文（兼容 CLI: /stream/context/{session_id}）"""
@@ -2051,6 +2109,7 @@ async def get_context(session_id: str):
     }
 
 
+# @link:block FnModulesThinkingApiStreamCloseSession_a1cb21 = Structure
 @router.delete("/session/{session_id}")
 async def close_session(session_id: str):
     """关闭并删除会话（同时清理内存与数据库）"""
@@ -2086,6 +2145,7 @@ async def close_session(session_id: str):
     return {"success": True, "data": {"message": "会话已删除"}}
 
 
+# @link:block FnModulesThinkingApiStreamUpdateSessionTitle_ccc92e = Structure
 @router.put("/session/{session_id}/title")
 async def update_session_title(session_id: str, body: dict = None):
     """重命名会话标题"""
@@ -2102,6 +2162,7 @@ async def update_session_title(session_id: str, body: dict = None):
     return {"success": True, "data": {"message": "标题已更新", "title": title[:200]}}
 
 
+# @link:block FnModulesThinkingApiStreamDeleteMessage_c2ccfb = Structure
 @router.delete("/sessions/{session_id}/messages/{message_id}")
 async def delete_message(session_id: str, message_id: str):
     """删除单条消息（同步更新数据库与 AI 上下文）"""
@@ -2126,6 +2187,7 @@ async def delete_message(session_id: str, message_id: str):
     }
 
 
+# @link:block FnModulesThinkingApiStreamUpdateMessage_e73faf = Structure
 @router.put("/sessions/{session_id}/messages/{message_id}")
 async def update_message(session_id: str, message_id: str, body: dict = None):
     """修改单条消息内容（同步更新数据库与 AI 上下文）"""
@@ -2152,6 +2214,7 @@ async def update_message(session_id: str, message_id: str, body: dict = None):
     }
 
 
+# @link:block FnModulesThinkingApiStreamGetStatus_61a959 = Structure
 @router.get("/status")
 async def get_status():
     """获取系统状态"""
@@ -2159,6 +2222,7 @@ async def get_status():
     return {"success": True, "data": system.get_status()}
 
 
+# @link:block FnModulesThinkingApiStreamGetSessions_08fd93 = Structure
 @router.get("/sessions")
 async def get_sessions():
     """列出所有会话（含历史）"""
@@ -2195,6 +2259,7 @@ async def get_sessions():
     return {"success": True, "data": db_sessions}
 
 
+# @link:block FnModulesThinkingApiStreamGetSessionMessages_25b536 = Structure
 @router.get("/sessions/{session_id}/messages")
 async def get_session_messages(session_id: str, limit: int = 100, before_id: str = None):
     """获取会话历史消息（DB 优先，内存兜底保证切换会话不丢）
@@ -2229,6 +2294,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
         return {"success": True, "data": []}
 
 
+# @link:block FnModulesThinkingApiStreamGetSessionEvents_b37e03 = Structure
 @router.get("/sessions/{session_id}/events")
 async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 500):
     """按 seq 读取会话事件（刷新/重开会话时重建过程视图）。
@@ -2246,6 +2312,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         return {"success": True, "data": {"events": [], "last_seq": 0}}
 
 
+# @link:block FnModulesThinkingApiStreamStopThinking_091e0f = Structure
 @router.post("/stop")
 async def stop_thinking(body: dict = None, session_id: str = ""):
     """停止当前思考（HTTP 入口，内部转发到 WebSocket stop）"""

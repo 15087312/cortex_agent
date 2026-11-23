@@ -19,13 +19,14 @@ logger = setup_logger("context_slicer")
 class ContextSlicer:
     """会话历史裁剪器：DB 直读 + token 预算截断"""
 
+# @link:block FnModulesThinkingChatLightContextSlicerInit_d9304a = Structure
     def __init__(self, window_size: int = None, chunk_chars: int = 1000):
         # window_size / chunk_chars 已废弃（窗口改由 token 预算控制），
         # 保留形参仅为兼容既有调用方。
         self.window_size = window_size
         self.chunk_chars = chunk_chars
 
-# @link:block CovModulesThinkingChatLightContextSlicerContextSlicer = Guard
+# @link:block FnModulesThinkingChatLightContextSlicerSlice_1e7dad = Structure
     async def slice(
         self,
         messages: List[dict],

@@ -6,7 +6,7 @@ from .skill import Skill
 from .manager import SkillManager, skill_manager
 
 
-# @link:block CovModulesThinkingSkillsInitGetSkillManager = Guard
+# @link:block FnModulesThinkingSkillsInitGetSkillManager_e59b82 = Structure
 def get_skill_manager() -> SkillManager:
     """端口优先取技能管理器：接管 ``skill_manager`` 端口 = 换掉全部调用点。
 
@@ -22,6 +22,7 @@ def get_skill_manager() -> SkillManager:
     return factory()
 
 
+# @link:block FnModulesThinkingSkillsInitDefaultSkillManager_9de43c = Structure
 def _default_skill_manager() -> SkillManager:
     """内置实例。取的是**包级**名字：测试 patch 的是 ``modules.thinking.skills.skill_manager``，
     绕过它去读 ``manager`` 里那份会让那批 patch 静默失效。"""

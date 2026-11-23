@@ -20,6 +20,7 @@ SyncHandler = Callable[[PerceptionEvent], None]
 AsyncHandler = Callable[[PerceptionEvent], Awaitable[None]]
 
 
+# @link:block FnModulesPerceptionEventsBusCheckAsyncResult_782567 = Structure
 def _check_async_result(future, event_type: str, sub_id: str) -> None:
     """异步 handler 执行结果回调，记录异常"""
     try:
@@ -35,6 +36,7 @@ def _check_async_result(future, event_type: str, sub_id: str) -> None:
 class _Subscription:
     __slots__ = ("sub_id", "event_type", "sync_handler", "async_handler")
 
+# @link:block FnModulesPerceptionEventsBusInit_7abbb2 = Structure
     def __init__(
         self,
         sub_id: str,
@@ -61,6 +63,7 @@ class PerceptionEventBus:
 
     _all_instances: "weakref.WeakSet[PerceptionEventBus]" = weakref.WeakSet()
 
+# @link:block FnModulesPerceptionEventsBusInit_eaf563 = Structure
     def __init__(self):
         PerceptionEventBus._all_instances.add(self)
         self._subscriptions: Dict[str, List[_Subscription]] = {}
@@ -72,6 +75,7 @@ class PerceptionEventBus:
         self._shutdown = False
         logger.info("PerceptionEventBus 初始化完成")
 
+# @link:block FnModulesPerceptionEventsBusEnsureAsyncLoop_c4c7c0 = Structure
     def _ensure_async_loop(self):
         """确保有后台事件循环（线程安全）"""
         if self._shutdown:
@@ -90,10 +94,12 @@ class PerceptionEventBus:
             self._async_thread.start()
             logger.info(f"[Bus] 异步循环已启动: thread={self._async_thread.name}, alive={self._async_thread.is_alive()}")
 
+# @link:block FnModulesPerceptionEventsBusRunAsyncLoop_f557c5 = Structure
     def _run_async_loop(self):
         asyncio.set_event_loop(self._async_loop)
         self._async_loop.run_forever()
 
+# @link:block FnModulesPerceptionEventsBusSubscribe_86eb74 = Structure
     def subscribe(
         self,
         event_type: str,
@@ -118,6 +124,7 @@ class PerceptionEventBus:
         logger.debug(f"订阅: {event_type} -> {sub_id}")
         return sub_id
 
+# @link:block FnModulesPerceptionEventsBusUnsubscribe_24cf5b = Structure
     def unsubscribe(self, subscription_id: str) -> bool:
         """取消订阅"""
         with self._sub_lock:
@@ -129,6 +136,7 @@ class PerceptionEventBus:
                     return True
         return False
 
+# @link:block FnModulesPerceptionEventsBusPublish_f6df1e = Structure
     def publish(self, event: PerceptionEvent) -> None:
         # @link:block EventBus_Emit = Emit
         """发布事件到总线
@@ -156,6 +164,7 @@ class PerceptionEventBus:
                     if loop is None or not loop.is_running():
                         logger.error(f"[Bus] 异步循环不可用: loop={loop}, running={loop.is_running() if loop else 'N/A'}, thread_alive={self._async_thread.is_alive() if self._async_thread else 'N/A'}")
                         continue
+# @link:block FnModulesPerceptionEventsBusInvokeAsyncHandler_e7c00a = Structure
                     async def _invoke_async_handler(
                         handler=sub.async_handler, ev=event
                     ) -> None:
@@ -164,6 +173,7 @@ class PerceptionEventBus:
                     fut: Future[None] = asyncio.run_coroutine_threadsafe(
                         _invoke_async_handler(), loop
                     )
+# @link:block FnModulesPerceptionEventsBusOnAsyncDone_728288 = Structure
                     def _on_async_done(
                         done: Future[None],
                         et: str = event.event_type,
@@ -177,6 +187,7 @@ class PerceptionEventBus:
                     f"事件处理异常: {event.event_type} sub={sub.sub_id} err={e}"
                 )
 
+# @link:block FnModulesPerceptionEventsBusGetStats_5b94ee = Structure
     def get_stats(self) -> Dict[str, Any]:
         """获取总线统计"""
         with self._sub_lock:
@@ -190,6 +201,7 @@ class PerceptionEventBus:
             "total_subscribers": sum(sub_counts.values()),
         }
 
+# @link:block FnModulesPerceptionEventsBusShutdown_31a5c9 = Structure
     def shutdown(self) -> None:
         """优雅关闭（停止异步循环）"""
         self._shutdown = True
@@ -201,6 +213,7 @@ class PerceptionEventBus:
         self._async_thread = None
         PerceptionEventBus._all_instances.discard(self)
 
+# @link:block FnModulesPerceptionEventsBusClear_d5e817 = Structure
     def clear(self) -> None:
         """清空所有订阅（测试用）"""
         self.shutdown()
@@ -214,6 +227,7 @@ _event_bus: Optional[PerceptionEventBus] = None
 _init_lock = threading.Lock()
 
 
+# @link:block FnModulesPerceptionEventsBusGetEventBus_486f71 = Structure
 def get_event_bus() -> PerceptionEventBus:
     """端口优先取事件总线：接管 ``event_bus`` 端口 = 换掉全部调用点。
 
@@ -229,6 +243,7 @@ def get_event_bus() -> PerceptionEventBus:
     return factory()
 
 
+# @link:block FnModulesPerceptionEventsBusDefaultEventBus_51683e = Structure
 def _default_event_bus() -> PerceptionEventBus:
     """获取事件总线单例（线程安全）"""
     global _event_bus

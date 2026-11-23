@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional
 
 
+# @link:block FnConfigProvidersBaseExtractReasoningText_17d8f5 = Structure
 def extract_reasoning_text(message: Dict[str, Any]) -> str:
     """从 OpenAI/OpenRouter 的 message/delta 中提取推理文本。
 
@@ -81,6 +82,7 @@ class ProviderBase(ABC):
     #: 会读它；声明在基类是为了让客户端可以无条件注入而不用类型断言。
     openrouter_supplier: str = ""
 
+# @link:block FnConfigProvidersBaseInit_72ab35 = Structure
     def __init__(self, api_key: str, base_url: str, model_name: str):
         self.api_key = api_key
         self.base_url = base_url

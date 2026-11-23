@@ -100,11 +100,23 @@ def test_setup_voice_unavailable(monkeypatch):
 # _window_detector_loop 分支
 # ====================================================================
 
+def _recording_bus():
+    """真实事件总线 + 订阅记录器，断言事件真送达而不是调用次数。"""
+    from modules.perception.events.bus import PerceptionEventBus
+
+    bus = PerceptionEventBus()
+    received = []
+    bus.subscribe(PerceptionEventType.SCREEN_WINDOW, received.append)
+    return bus, received
+
+
 def test_window_detector_loop_publishes(monkeypatch):
     ps = PerceptionSystem()
-    ps.event_bus = MagicMock()
+    bus, received = _recording_bus()
+    ps.event_bus = bus
     det = MagicMock()
-    det.detect.return_value = [PerceptionEvent(event_type=PerceptionEventType.SCREEN_WINDOW)]
+    detected = PerceptionEvent(event_type=PerceptionEventType.SCREEN_WINDOW)
+    det.detect.return_value = [detected]
     ps.window_detector = det
     ps._window_stop_event = threading.Event()
 
@@ -113,13 +125,14 @@ def test_window_detector_loop_publishes(monkeypatch):
 
     with patch("time.sleep", _sleep):
         ps._window_detector_loop()
-    det.detect.assert_called_once()
-    ps.event_bus.publish.assert_called_once()
+    assert received == [detected], "窗口事件必须真经总线送达订阅者"
+    bus.shutdown()
 
 
 def test_window_detector_loop_detect_exception(monkeypatch):
     ps = PerceptionSystem()
-    ps.event_bus = MagicMock()
+    bus, received = _recording_bus()
+    ps.event_bus = bus
     det = MagicMock()
     det.detect.side_effect = RuntimeError("boom")
     ps.window_detector = det
@@ -130,8 +143,8 @@ def test_window_detector_loop_detect_exception(monkeypatch):
 
     with patch("time.sleep", _sleep):
         ps._window_detector_loop()
-    det.detect.assert_called_once()
-    ps.event_bus.publish.assert_not_called()
+    assert received == []
+    bus.shutdown()
 
 
 def test_window_detector_loop_no_detector(monkeypatch):

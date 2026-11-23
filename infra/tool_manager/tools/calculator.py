@@ -19,6 +19,7 @@ ops = {
 }
 
 
+# @link:block FnInfraToolManagerToolsCalculatorCalculate_d8b231 = Structure
 @ToolRegistry.register(
     "calc",
     description="简单二元计算（旧版）。推荐统一用 calc_expr(expression)。",
@@ -42,6 +43,7 @@ def calculate(a: Union[int, float], op: str, b: Union[int, float]) -> str:
         return f"计算错误: {str(e)}"
 
 
+# @link:block FnInfraToolManagerToolsCalculatorAdvancedCalc_204867 = Structure
 @ToolRegistry.register(
     "calc_advanced",
     description="单参数数学函数（旧版）。推荐统一用 calc_expr(expression)。",
@@ -77,6 +79,7 @@ def advanced_calc(func: str, value: Union[int, float]) -> str:
         return f"计算错误: {str(e)}"
 
 
+# @link:block FnInfraToolManagerToolsCalculatorSumNumbers_fae823 = Structure
 @ToolRegistry.register(
     "calc_sum",
     description="逗号分隔求和（旧版）。推荐统一用 calc_expr(expression)。",
@@ -92,6 +95,7 @@ def sum_numbers(numbers: str) -> str:
         return f"解析错误: {str(e)}"
 
 
+# @link:block FnInfraToolManagerToolsCalculatorAvgNumbers_d611ed = Structure
 @ToolRegistry.register(
     "calc_avg",
     description="逗号分隔求平均（旧版）。推荐统一用 calc_expr(expression)。",
@@ -115,6 +119,7 @@ _CALC_FUNCS: Dict[str, Callable[[float], Any]] = {
 _CALC_CONSTS = {"pi": math.pi, "e": math.e}
 
 
+# @link:block FnInfraToolManagerToolsCalculatorCalcExpr_d17ada = Structure
 @ToolRegistry.register(
     "calc_expr",
     description=(
@@ -133,6 +138,7 @@ def calc_expr(expression: str) -> str:
         import ast as _ast
         tree = _ast.parse(expression.strip(), mode="eval")
 
+# @link:block FnInfraToolManagerToolsCalculatorEval_782760 = Structure
         def _eval(node):
             if isinstance(node, _ast.Expression):
                 return _eval(node.body)

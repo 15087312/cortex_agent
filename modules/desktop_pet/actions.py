@@ -70,15 +70,17 @@ for a in ACTIONS:
     _BY_CATEGORY.setdefault(a["category"], []).append(a)
 
 
-# @link:block CovModulesDesktopPetActionsGetAction = Emit
+# @link:block FnModulesDesktopPetActionsGetAction_e3833a = Structure
 def get_action(action_id: str) -> Optional[Dict]:
     return _BY_ID.get(action_id)
 
 
+# @link:block FnModulesDesktopPetActionsActionsByCategory_82b2ea = Structure
 def actions_by_category() -> Dict[str, List[Dict]]:
     return _BY_CATEGORY
 
 
+# @link:block FnModulesDesktopPetActionsPublicActions_25f655 = Structure
 def public_actions() -> List[Dict]:
     """前端圆环菜单 + Chat 图标检测所需"""
     return [

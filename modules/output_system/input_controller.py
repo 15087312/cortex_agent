@@ -21,6 +21,7 @@ class Point:
     x: int
     y: int
     
+# @link:block FnModulesOutputSystemInputControllerOffset_6ee7b1 = Structure
     def offset(self, dx: int = 0, dy: int = 0) -> 'Point':
         return Point(self.x + dx, self.y + dy)
 
@@ -33,6 +34,7 @@ class InputController:
     默认使用 PyAutoGUI 控制器。
     """
     
+# @link:block FnModulesOutputSystemInputControllerInit_e6eed0 = Structure
     def __init__(self, force: bool = False):
         # 仅声明不赋值：赋值会重置标志，破坏"二次 init 幂等"（hasattr 判断首次初始化）
         self._initialized: bool
@@ -47,6 +49,7 @@ class InputController:
     
     # ========== 鼠标操作 ==========
     
+# @link:block FnModulesOutputSystemInputControllerMoveTo_4c575d = Structure
     def move_to(self, x: int, y: int, duration: float = 0.3) -> bool:
         """移动鼠标到指定位置"""
         if self._paused:
@@ -69,18 +72,22 @@ class InputController:
             return False
         return self._controller.click(x, y, button, clicks, interval)
     
+# @link:block FnModulesOutputSystemInputControllerDoubleClick_efee9f = Structure
     def double_click(self, x: int = None, y: int = None, button: str = "left") -> bool:
         """双击"""
         return self.click(x, y, button=button, clicks=2)
     
+# @link:block FnModulesOutputSystemInputControllerRightClick_8e2d4a = Structure
     def right_click(self, x: int = None, y: int = None) -> bool:
         """右键点击"""
         return self.click(x, y, button="right")
     
+# @link:block FnModulesOutputSystemInputControllerMiddleClick_d508b2 = Structure
     def middle_click(self, x: int = None, y: int = None) -> bool:
         """中键点击"""
         return self.click(x, y, button="middle")
     
+# @link:block FnModulesOutputSystemInputControllerScroll_f75113 = Structure
     def scroll(self, clicks: int, x: int = None, y: int = None) -> bool:
         """滚动鼠标"""
         if self._paused:
@@ -88,6 +95,7 @@ class InputController:
             return False
         return self._controller.scroll(clicks, x, y)
     
+# @link:block FnModulesOutputSystemInputControllerDrag_71af5c = Structure
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int, 
              duration: float = 0.5) -> bool:
         """拖拽"""
@@ -96,12 +104,14 @@ class InputController:
             return False
         return self._controller.drag(start_x, start_y, end_x, end_y, duration)
     
+# @link:block FnModulesOutputSystemInputControllerGetCurrentPosition_e7b556 = Structure
     def get_current_position(self) -> Tuple[int, int]:
         """获取当前鼠标位置"""
         return self._controller.get_current_position()
     
     # ========== 键盘操作 ==========
     
+# @link:block FnModulesOutputSystemInputControllerPress_1f9b26 = Structure
     def press(self, key: str) -> bool:
         """按下按键"""
         if self._paused:
@@ -117,6 +127,7 @@ class InputController:
             return False
         return self._controller.type_text(text, interval)
     
+# @link:block FnModulesOutputSystemInputControllerKeyDown_a17a93 = Structure
     def key_down(self, key: str) -> bool:
         """按住按键"""
         if self._paused:
@@ -124,6 +135,7 @@ class InputController:
             return False
         return self._controller.key_down(key)
     
+# @link:block FnModulesOutputSystemInputControllerKeyUp_ec1ab0 = Structure
     def key_up(self, key: str) -> bool:
         """释放按键"""
         if self._paused:
@@ -131,6 +143,7 @@ class InputController:
             return False
         return self._controller.key_up(key)
     
+# @link:block FnModulesOutputSystemInputControllerHotkey_c7cfc0 = Structure
     def hotkey(self, *keys) -> bool:
         """组合键"""
         if self._paused:
@@ -138,6 +151,7 @@ class InputController:
             return False
         return self._controller.hotkey(*keys)
     
+# @link:block FnModulesOutputSystemInputControllerScreenshot_b14a1c = Structure
     def screenshot(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
         """截图"""
         if self._paused:
@@ -147,16 +161,19 @@ class InputController:
     
     # ========== 控制 ==========
     
+# @link:block FnModulesOutputSystemInputControllerPause_15baf6 = Structure
     def pause(self) -> None:
         """暂停所有操作"""
         self._paused = True
         logger.info("输入控制已暂停")
     
+# @link:block FnModulesOutputSystemInputControllerResume_069c13 = Structure
     def resume(self) -> None:
         """恢复操作"""
         self._paused = False
         logger.info("输入控制已恢复")
     
+# @link:block FnModulesOutputSystemInputControllerGetStatus_b4f315 = Structure
     def get_status(self) -> Dict[str, Any]:
         """获取状态"""
         pos = self.get_current_position()
@@ -173,6 +190,7 @@ class InputController:
 _input_controller_instance = None
 _input_controller_lock = _threading.Lock()
 
+# @link:block FnModulesOutputSystemInputControllerGetInputController_baacaf = Structure
 def get_input_controller() -> InputController:
     """Get or create input controller instance (lazy factory)"""
     global _input_controller_instance
@@ -184,6 +202,7 @@ def get_input_controller() -> InputController:
 
 # Backwards compatibility: module-level access via property
 class _InputControllerProxy:
+# @link:block FnModulesOutputSystemInputControllerGetattr_ce033b = Structure
     def __getattr__(self, name):
         return getattr(get_input_controller(), name)
 

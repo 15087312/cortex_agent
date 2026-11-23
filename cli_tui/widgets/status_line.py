@@ -17,11 +17,12 @@ _MODE_LABELS = {
 class StatusLine(Static):
     """底部状态栏（纯文本，无边框）"""
 
+# @link:block FnCliTuiWidgetsStatusLineInit_21e585 = Structure
     def __init__(self, state: AppState):
         super().__init__("")
         self._state = state
 
-# @link:block CovCliTuiWidgetsStatusLineStatusLine = Guard
+# @link:block FnCliTuiWidgetsStatusLineRender_301dd1 = Structure
     def render(self) -> Text:
         s = self._state
         parts = []

@@ -598,7 +598,6 @@ class ThinkingTaskContext:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
-# @link:block CovModulesThinkingCoreControlToolsThinkingControlDecision = Guard
 @dataclass
 class ThinkingControlDecision:
     """模型对当前思考循环的控制决策。"""
@@ -610,6 +609,7 @@ class ThinkingControlDecision:
     delegations: List[Dict[str, Any]] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
 
+# @link:block FnModulesThinkingCoreControlToolsFromPayload_9a2c09 = Structure
     @classmethod
     def from_payload(cls, payload: Dict[str, Any]) -> "ThinkingControlDecision":
         wait_seconds = payload.get("wait_seconds")
@@ -655,10 +655,12 @@ _CONTROL_TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
 
 
 class _ControlToolsProvider:
+# @link:block FnModulesThinkingCoreControlToolsGetControlTools_b2d00b = Structure
     def get_control_tools(self) -> Dict[str, Dict[str, Any]]:
         return _CONTROL_TOOL_SCHEMAS
 
 
+# @link:block FnModulesThinkingCoreControlToolsRegisterControlToolsPort_393e69 = Structure
 def _register_control_tools_port() -> None:
     """登记控制类工具端口（只依赖 infra.ports，不 import 门面——避免与门面成环）。"""
     try:

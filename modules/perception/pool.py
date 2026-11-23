@@ -19,12 +19,14 @@ class PerceptionPool:
     snapshot() → ContextFragment（最近 5 条语义事件）
     """
 
+# @link:block FnModulesPerceptionPoolInit_900a26 = Structure
     def __init__(self, max_items: int = 20, ttl_seconds: float = 30.0):
         self._items: list = []
         self._max_items = max_items
         self._ttl = ttl_seconds
         self._hashes: set = set()
 
+# @link:block FnModulesPerceptionPoolAdd_e386ac = Structure
     def add(self, event_type: str, source: str, description: str, payload: dict = None) -> None:
         # @link:block PerceptionPool_Guard = Guard
         if not description:
@@ -51,6 +53,7 @@ class PerceptionPool:
         cutoff = time.time() - self._ttl
         self._items = [i for i in self._items if i["timestamp"] >= cutoff]
 
+# @link:block FnModulesPerceptionPoolSnapshot_fafd7c = Structure
     def snapshot(self, max_items: int = 5) -> "ContextFragment":  # noqa: F821 - 字符串注解，函数内 import
         # @link:block PerceptionPool_Emit = Emit
         """取最近 N 条语义事件，输出 ContextFragment"""
@@ -121,6 +124,7 @@ class PerceptionPool:
             ttl_turns=1,
         )
 
+# @link:block FnModulesPerceptionPoolClear_9b54ff = Structure
     def clear(self) -> None:
         self._items.clear()
         self._hashes.clear()

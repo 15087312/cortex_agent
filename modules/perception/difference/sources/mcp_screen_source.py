@@ -60,14 +60,17 @@ class ScreenDiffSource(DifferenceSource):
     # stop() 里会显式 discard，不会无限增长。
     _all_instances: "set[ScreenDiffSource]" = set()
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceSourceType_d77f55 = Structure
     @property
     def source_type(self) -> str:
         return "screen"
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceDetect_06ac01 = Structure
     def detect(self):
         """返回最新屏幕差异缓存（但数据流由独立线程通过 ingest() 注入，此方法返回空列表避免双重入库）"""
         return []
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceInit_653aea = Structure
     def __init__(self, server_script: str = "", interval: float = _DEFAULT_INTERVAL):
         super().__init__()
         self._interval = interval
@@ -98,6 +101,7 @@ class ScreenDiffSource(DifferenceSource):
 
         ScreenDiffSource._all_instances.add(self)
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceFindServerScript_5fad = Structure
     @staticmethod
     def _find_server_script() -> str:
         """自动定位 screen_diff_server.py 的路径"""
@@ -114,6 +118,7 @@ class ScreenDiffSource(DifferenceSource):
 
     # ── 生命周期 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceStart_7335fe = Structure
     def start(self) -> None:
         # @link:block ScreenDiff_Guard = Guard
         """启动后台检测线程"""
@@ -130,6 +135,7 @@ class ScreenDiffSource(DifferenceSource):
         self._thread.start()
         logger.info(f"屏幕差异源已启动 (interval={self._interval}s, server={self._server_script})")
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceStop_28db90 = Structure
     def stop(self) -> None:
         """停止检测线程并关闭子进程"""
         self._running = False
@@ -140,28 +146,34 @@ class ScreenDiffSource(DifferenceSource):
         ScreenDiffSource._all_instances.discard(self)
         logger.info(f"屏幕差异源已停止 (已检测 {self._total_changes} 次变化)")
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceIsRunning_bb6234 = Structure
     @property
     def is_running(self) -> bool:
         return self._running
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceInterval_2afc13 = Structure
     @property
     def interval(self) -> float:
         """检测间隔（秒）"""
         return self._interval
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceInterval_7c7449 = Structure
     @interval.setter
     def interval(self, value: float) -> None:
         """设置检测间隔（秒），有效范围 0.1~30"""
         self._interval = max(0.1, min(30.0, value))
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceChangeThreshold_31346 = Structure
     @property
     def change_threshold(self) -> float:
         return self._change_threshold
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceChangeThreshold_6c753 = Structure
     @change_threshold.setter
     def change_threshold(self, value: float) -> None:
         self._change_threshold = max(0.0, min(1.0, value))
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceGetStats_752203 = Structure
     def get_stats(self) -> dict:
         return {
             "running": self._running,
@@ -174,6 +186,7 @@ class ScreenDiffSource(DifferenceSource):
 
     # ── 子进程管理 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceEnsureProcess_2fc784 = Structure
     def _ensure_process(self) -> bool:
         """确保子进程在运行"""
         with self._lock:
@@ -250,6 +263,7 @@ class ScreenDiffSource(DifferenceSource):
                 self._close_process()
                 return False
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceCloseProcess_c254a1 = Structure
     def _close_process(self):
         """关闭子进程"""
         self._reader_running = False
@@ -278,6 +292,7 @@ class ScreenDiffSource(DifferenceSource):
             except Empty:
                 break
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceSendRequest_1a53f0 = Structure
     def _send_request(self, req: dict):
         """发送 JSON-RPC 请求到子进程 stdin"""
         with self._lock:
@@ -288,6 +303,7 @@ class ScreenDiffSource(DifferenceSource):
 
     _req_counter: int = 0
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceCallMcpTool_17d12c = Structure
     def _call_mcp_tool(self, tool_name: str, arguments: dict = None) -> Optional[dict]:
         """调用 MCP 工具的简化封装"""
         ScreenDiffSource._req_counter += 1
@@ -336,6 +352,7 @@ class ScreenDiffSource(DifferenceSource):
                         return {"text": text}
         return None
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceCapture_b094c8 = Structure
     def capture(self) -> Optional[dict]:
         """
         公共 API：手动执行一次屏幕帧差检测。
@@ -347,6 +364,7 @@ class ScreenDiffSource(DifferenceSource):
             return None
         return self._call_mcp_tool("check_screen_changes")
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceCaptureScreenshot_470 = Structure
     def capture_screenshot(self) -> Optional[dict]:
         """
         公共 API：手动截取当前屏幕并返回 base64 编码的图像。
@@ -355,6 +373,7 @@ class ScreenDiffSource(DifferenceSource):
             return None
         return self._call_mcp_tool("capture_screenshot")
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceReadStdoutLoop_5b751a = Structure
     def _read_stdout_loop(self):
         """后台线程：持续读取子进程 stdout 行，放入队列"""
         while self._reader_running:
@@ -370,6 +389,7 @@ class ScreenDiffSource(DifferenceSource):
             except Exception:
                 break
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceReadResponse_96d122 = Structure
     def _read_response(self, timeout: float = 5.0, expected_id: Optional[str] = None) -> Optional[dict]:
         """从队列获取匹配 id 的 JSON 响应（跨平台，无 select）。
 
@@ -401,6 +421,7 @@ class ScreenDiffSource(DifferenceSource):
 
     # ── 检测主循环 ──
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceRunLoop_bf9a42 = Structure
     def _run_loop(self):
         """后台检测主循环"""
         # 先启动子进程
@@ -424,6 +445,7 @@ class ScreenDiffSource(DifferenceSource):
                     return
                 time.sleep(0.1)
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceCheckOnce_d86f81 = Structure
     def _check_once(self):
         """执行一次检测"""
         if not self.enabled:
@@ -477,6 +499,7 @@ class ScreenDiffSource(DifferenceSource):
             self._consecutive_no_change += 1
             self._last_change_ratio = 0.0
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourcePublishScreenDiffEven = Structure
     def _publish_screen_diff_event(self, change_ratio: float,
                                     regions: list, data: dict) -> None:
         # @link:block ScreenDiff_Emit = Guard · Emit
@@ -510,6 +533,7 @@ _instance: Optional[ScreenDiffSource] = None
 _instance_lock = threading.Lock()
 
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceGetScreenDiffSource_0 = Structure
 def get_screen_diff_source() -> ScreenDiffSource:
     """端口优先取屏幕差异源：接管 ``screen_diff_source`` 端口 = 换掉全部调用点。
 
@@ -525,6 +549,7 @@ def get_screen_diff_source() -> ScreenDiffSource:
     return factory()
 
 
+# @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceDefaultScreenDiffSour = Structure
 def _default_screen_diff_source() -> ScreenDiffSource:
     """获取全局 ScreenDiffSource 单例（线程安全）"""
     global _instance

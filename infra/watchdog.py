@@ -43,7 +43,7 @@ _bound_lock = threading.Lock()
 _bound = False
 
 
-# @link:block CovInfraWatchdogParentAlive = Guard
+# @link:block FnInfraWatchdogParentAlive_161c3d = Structure
 def _parent_alive(pid: int) -> bool:
     if pid <= 1:
         return False
@@ -58,6 +58,7 @@ def _parent_alive(pid: int) -> bool:
     return True
 
 
+# @link:block FnInfraWatchdogReadBackendPidFile_742012 = Structure
 def _read_backend_pid_file() -> int:
     """读 ~/.cortex/backend_pid.json，返回后端 PID（缺失/损坏返回 0）"""
     try:
@@ -67,6 +68,7 @@ def _read_backend_pid_file() -> int:
         return 0
 
 
+# @link:block FnInfraWatchdogWriteBackendPidFile_d4abaf = Structure
 def write_backend_pid_file(pid: int) -> None:
     """后端启动时调用：把自身 PID 写入发现文件"""
     try:
@@ -77,6 +79,7 @@ def write_backend_pid_file(pid: int) -> None:
         pass
 
 
+# @link:block FnInfraWatchdogClearBackendPidFile_d274ed = Structure
 def clear_backend_pid_file(pid: int = 0) -> None:
     """后端正常退出时调用：删除发现文件（仅当文件里的 PID 仍是自己时）"""
     try:
@@ -90,6 +93,7 @@ def clear_backend_pid_file(pid: int = 0) -> None:
         pass
 
 
+# @link:block FnInfraWatchdogResolveBackendPid_5ac1c8 = Structure
 def _resolve_backend_pid() -> int:
     """解析要绑定的后端 PID：环境变量优先，其次 PID 文件。0 = 不可用"""
     raw = os.environ.get(_BACKEND_ENV_KEY, "").strip()
@@ -101,6 +105,7 @@ def _resolve_backend_pid() -> int:
     return _read_backend_pid_file()
 
 
+# @link:block FnInfraWatchdogBindWatch_13e70b = Structure
 def _bind_watch(backend_pid: int, interval: float) -> None:
     """绑定线程主体：后端死亡 → 自杀；PID 被复用 → 跟随新 PID"""
     current = backend_pid
@@ -122,6 +127,7 @@ def _bind_watch(backend_pid: int, interval: float) -> None:
         return  # 同上，仅为可测试性
 
 
+# @link:block FnInfraWatchdogBindBackend_382484 = Structure
 def bind_backend(interval: float = _DEFAULT_INTERVAL, fail_after: float = 30.0) -> bool:
     """卫星进程调用：绑定后端进程，后端退出/被强杀时自动退出。
 
@@ -155,6 +161,7 @@ def bind_backend(interval: float = _DEFAULT_INTERVAL, fail_after: float = 30.0) 
     return True
 
 
+# @link:block FnInfraWatchdogEnable_9dea1c = Structure
 def enable(interval: float = _DEFAULT_INTERVAL) -> bool:
     """按 CORTEX_PARENT_PID 环境变量启用父进程监控。已启用则直接返回。"""
     global _started
@@ -170,6 +177,7 @@ def enable(interval: float = _DEFAULT_INTERVAL) -> bool:
     if ppid <= 1 or ppid == os.getpid():
         return False
 
+# @link:block FnInfraWatchdogWatch_6ca69e = Structure
     def _watch() -> None:
         while True:
             time.sleep(interval)
@@ -182,6 +190,7 @@ def enable(interval: float = _DEFAULT_INTERVAL) -> bool:
     return True
 
 
+# @link:block FnInfraWatchdogRequireCortexSysPath_e4161e = Structure
 def require_cortex_sys_path() -> bool:
     """脚本直跑时把项目根加进 sys.path（让 `import cortex` / `import utils` 可用）。
 

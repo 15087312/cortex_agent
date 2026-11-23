@@ -7,7 +7,7 @@ import re
 import datetime
 
 
-# @link:block CovCortexVersionReadVersionFile = Guard
+# @link:block FnCortexVersionReadVersionFile_95440f = Structure
 def _read_version_file() -> str:
     """从 VERSION 文件读取版本号"""
     version_file = Path(__file__).parent.parent / "VERSION"
@@ -20,6 +20,7 @@ def _read_version_file() -> str:
 _VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:-[a-zA-Z0-9][a-zA-Z0-9-]*)?$")
 
 
+# @link:block FnCortexVersionGetVersionName_ed2d6a = Structure
 def _get_version_name(version: str) -> str:
     """根据版本号推导版本名称"""
     if "unknown" in version:
@@ -45,11 +46,13 @@ __version_core__ = _version_parts[0]  # x.y.z
 __version_suffix__ = _version_parts[1] if len(_version_parts) > 1 else None
 
 
+# @link:block FnCortexVersionGetVersionString_745dd6 = Structure
 def get_version_string() -> str:
     """获取完整版本字符串"""
     return f"v{__version__} ({__version_name__})"
 
 
+# @link:block FnCortexVersionGetVersionInfo_09c9f6 = Structure
 def get_version_info() -> dict:
     """获取版本信息字典"""
     return {
@@ -62,6 +65,7 @@ def get_version_info() -> dict:
     }
 
 
+# @link:block FnCortexVersionUpdateVersion_bfb971 = Structure
 def update_version(new_version: str) -> bool:
     """更新版本号（写入 VERSION 文件）
 

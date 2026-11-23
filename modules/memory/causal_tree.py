@@ -24,7 +24,6 @@ class CacheEntry:
     expires_at: float  # 过期时间戳
 
 
-# @link:block CovModulesMemoryCausalTreeCausalChain = Emit · Retrieve
 @dataclass
 class CausalChain:
     """一条因果链（图推理用）"""
@@ -33,6 +32,7 @@ class CausalChain:
     confidence: float = 0.0
     direction: str = "forward"   # forward / backward
 
+# @link:block FnModulesMemoryCausalTreeSummary_39b4d7 = Structure
     def summary(self, max_nodes: int = 5) -> str:
         labels = [n.label for n in self.nodes[:max_nodes]]
         return " → ".join(labels)
@@ -68,6 +68,7 @@ class EvidenceTree:
     child_chains: List[List[CausalNode]] = field(default_factory=list)
     confidence: float = 0.0
 
+# @link:block FnModulesMemoryCausalTreeFormat_e7456c = Structure
     def format(self) -> str:
         lines = [f"【{self.node.label}】(置信度 {self.confidence:.0%})"]
 
@@ -96,12 +97,14 @@ CausalTreeResult = EvidenceTree
 class CausalTree:
     """因果树：抽象节点 → 具体事件的桥梁"""
 
+# @link:block FnModulesMemoryCausalTreeInit_7e0257 = Structure
     def __init__(self, graph: CausalGraph = None):
         self._graph = graph or CausalGraph.get_instance()
         # 缓存：key → CacheEntry(value, version, expires_at)
         self._cache: Dict[str, CacheEntry] = {}
         self._cache_ttl = 300.0  # 5 分钟 TTL
 
+# @link:block FnModulesMemoryCausalTreeGetCacheKey_9a7a56 = Structure
     def _get_cache_key(self, method: str, **kwargs) -> str:
         """生成缓存 key"""
         parts = [method]
@@ -111,6 +114,7 @@ class CausalTree:
             parts.append(f"{k}={v}")
         return ":".join(parts)
 
+# @link:block FnModulesMemoryCausalTreeGetCached_e792f0 = Structure
     def _get_cached(self, key: str, node_version: int) -> Optional[Any]:
         """获取缓存（检查版本号和 TTL）"""
         entry = self._cache.get(key)
@@ -125,6 +129,7 @@ class CausalTree:
             return None
         return entry.value
 
+# @link:block FnModulesMemoryCausalTreeSetCache_95cbde = Structure
     def _set_cache(self, key: str, value: Any, version: int):
         """设置缓存"""
         self._cache[key] = CacheEntry(
@@ -133,6 +138,7 @@ class CausalTree:
             expires_at=time.time() + self._cache_ttl,
         )
 
+# @link:block FnModulesMemoryCausalTreeInvalidateCache_89e218 = Structure
     def invalidate_cache(self, node_ids: Optional[Set[str]] = None):
         """使缓存失效
         
@@ -156,6 +162,7 @@ class CausalTree:
         
         logger.info(f"[CausalTree] 缓存失效：{len(to_delete)} 条")
 
+# @link:block FnModulesMemoryCausalTreeExpandNode_2f971d = Structure
     def expand_node(self, node_id: str, max_evidence: int = 10) -> EvidenceTree:
         """展开一个节点：返回该节点的证据树
 
@@ -197,6 +204,7 @@ class CausalTree:
         self._set_cache(cache_key, result, node.version)
         return result
 
+# @link:block FnModulesMemoryCausalTreeCollectEvidence_22f39b = Structure
     def _collect_evidence(self, node_id: str, limit: int) -> List[EvidenceItem]:
         """收集节点关联的所有具体事件"""
         from modules.memory.event_store import EventStore
@@ -221,6 +229,7 @@ class CausalTree:
         evidence.sort(key=lambda e: e.importance, reverse=True)
         return evidence[:limit]
 
+# @link:block FnModulesMemoryCausalTreeTraceToRoot_afb24f = Structure
     def _trace_to_root(self, node_id: str, max_depth: int = 5) -> List[CausalNode]:
         """从节点向上溯源到根因"""
         path = []
@@ -244,6 +253,7 @@ class CausalTree:
         path.reverse()
         return path
 
+# @link:block FnModulesMemoryCausalTreeTraceToLeaves_a10ee7 = Structure
     def _trace_to_leaves(self, node_id: str, max_depth: int = 5) -> List[List[CausalNode]]:
         """从节点向下追踪到叶节点，返回多条因果链"""
         chains: List[List[CausalNode]] = []
@@ -256,6 +266,7 @@ class CausalTree:
                 seen[key] = chain
         return list(seen.values())
 
+# @link:block FnModulesMemoryCausalTreeDfsDown_f06c21 = Structure
     def _dfs_down(self, node_id: str, path: List[CausalNode],
                   results: List[List[CausalNode]], depth: int, max_depth: int):
         """深度优先遍历下游（用 path 做环路检测，不污染兄弟分支）"""
@@ -276,6 +287,7 @@ class CausalTree:
             self._dfs_down(succ.id, path, results, depth + 1, max_depth)
             path.pop()
 
+# @link:block FnModulesMemoryCausalTreeComputeEvidenceConfidence_bfb33c = Structure
     def _compute_evidence_confidence(self, node: CausalNode,
                                      evidence: List[EvidenceItem],
                                      parent_chain: List[CausalNode]) -> float:
@@ -287,6 +299,7 @@ class CausalTree:
 
     # ── 图推理：沿因果边遍历 ──
 
+# @link:block FnModulesMemoryCausalTreeTraceUp_a9eb50 = Structure
     def trace_up(
         self,
         node_id: str,
@@ -319,6 +332,7 @@ class CausalTree:
             self._set_cache(cache_key, chains, node.version)
         return chains
 
+# @link:block FnModulesMemoryCausalTreeTraceDown_ebdb44 = Structure
     def trace_down(
         self,
         node_id: str,
@@ -351,6 +365,7 @@ class CausalTree:
             self._set_cache(cache_key, chains, node.version)
         return chains
 
+# @link:block FnModulesMemoryCausalTreeDfsUp_6c4b4a = Structure
     def _dfs_up(self, node_id, path_nodes, path_edges, max_depth, min_confidence, results, visited, time_window=None):
         predecessors = self._graph.get_predecessors(node_id, min_confidence)
         if not predecessors or len(path_nodes) >= max_depth:
@@ -397,6 +412,7 @@ class CausalTree:
                 path_edges.pop()
             visited.discard(pred.id)
 
+# @link:block FnModulesMemoryCausalTreeDfsDownLegacy_27fe79 = Structure
     def _dfs_down_legacy(self, node_id, path_nodes, path_edges, max_depth, min_confidence, results, visited, time_window=None):
         successors = self._graph.get_successors(node_id, min_confidence)
         if not successors or len(path_nodes) >= max_depth:
@@ -441,6 +457,7 @@ class CausalTree:
                 path_edges.pop()
             visited.discard(succ.id)
 
+# @link:block FnModulesMemoryCausalTreeWhatIf_576cf4 = Structure
     def what_if(
         self,
         node_id: str,
@@ -523,6 +540,7 @@ class CausalTree:
             self._set_cache(cache_key, chains, node.version)
         return chains
 
+# @link:block FnModulesMemoryCausalTreeDfsWhatIf_b5dcd5 = Structure
     def _dfs_what_if(
         self,
         node_id,
@@ -609,6 +627,7 @@ class CausalTree:
                 path_edges.pop()
             visited.discard(succ.id)
 
+# @link:block FnModulesMemoryCausalTreeCompareLateral_5f2904 = Structure
     def compare_lateral(self, node_ids: List[str], max_depth: int = 3, min_confidence: float = 0.0) -> List[str]:
         """横向对比：找多条链路的共享因子"""
         all_labels = set()

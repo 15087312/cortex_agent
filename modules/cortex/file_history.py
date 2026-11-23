@@ -26,11 +26,13 @@ class FileHistory:
     _instance: Optional["FileHistory"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesCortexFileHistoryInit_27d624 = Structure
     def __init__(self, db_path: str = None):
         self._db_path = str(db_path or _DB_PATH)
         os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
         self._conn: Optional[sqlite3.Connection] = None
 
+# @link:block FnModulesCortexFileHistoryGetInstance_0bddae = Structure
     @classmethod
     def get_instance(cls) -> "FileHistory":
         if cls._instance is None:
@@ -39,6 +41,7 @@ class FileHistory:
                     cls._instance = cls()
         return cls._instance
 
+# @link:block FnModulesCortexFileHistoryGetConn_eca36e = Structure
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -47,6 +50,7 @@ class FileHistory:
             self._init_db()
         return self._conn
 
+# @link:block FnModulesCortexFileHistoryInitDb_6410b2 = Structure
     def _init_db(self):
         conn = self._get_conn()
         conn.execute("""
@@ -67,6 +71,7 @@ class FileHistory:
 
     # ── 写入 ──
 
+# @link:block FnModulesCortexFileHistoryRecordInitial_e3aa45 = Structure
     def record_initial(self, session_id: str, file_path: str, content: str = "") -> str:
         """记录文件的初始状态（AI 修改前），返回版本 ID"""
         conn = self._get_conn()
@@ -165,6 +170,7 @@ class FileHistory:
         ).fetchone()
         return dict(row) if row else None
 
+# @link:block FnModulesCortexFileHistoryGetInitial_006756 = Structure
     def get_initial(self, session_id: str, file_path: str) -> Optional[Dict[str, Any]]:
         """获取文件的初始版本（修改前）"""
         conn = self._get_conn()
@@ -174,6 +180,7 @@ class FileHistory:
         ).fetchone()
         return dict(row) if row else None
 
+# @link:block FnModulesCortexFileHistoryListVersions_ee0c3a = Structure
     def list_versions(self, session_id: str, file_path: str) -> List[Dict[str, Any]]:
         """列出文件的所有版本"""
         conn = self._get_conn()
@@ -183,6 +190,7 @@ class FileHistory:
         ).fetchall()
         return [dict(r) for r in rows]
 
+# @link:block FnModulesCortexFileHistoryListSessionFiles_ce9998 = Structure
     def list_session_files(self, session_id: str) -> List[Dict[str, Any]]:
         """列出会话中所有被修改过的文件（每个文件只返回最新版本）"""
         conn = self._get_conn()
@@ -198,6 +206,7 @@ class FileHistory:
         ).fetchall()
         return [dict(r) for r in rows]
 
+# @link:block FnModulesCortexFileHistoryGetAllVersions_10b18d = Structure
     def get_all_versions(self, session_id: str) -> List[Dict[str, Any]]:
         """获取会话中所有版本记录"""
         conn = self._get_conn()
@@ -209,6 +218,7 @@ class FileHistory:
 
     # ── 回滚 ──
 
+# @link:block FnModulesCortexFileHistoryRollbackFile_295052 = Structure
     def rollback_file(self, session_id: str, file_path: str) -> Optional[str]:
         """将文件回滚到 initial 版本（AI 修改前），返回 initial 内容"""
         initial = self.get_initial(session_id, file_path)
@@ -223,6 +233,7 @@ class FileHistory:
         except Exception:
             return None
 
+# @link:block FnModulesCortexFileHistoryRollbackSession_0afc92 = Structure
     def rollback_session(self, session_id: str) -> Dict[str, str]:
         """回滚会话中所有文件到初始状态，返回 {path: status}"""
         files = self.list_session_files(session_id)
@@ -243,6 +254,7 @@ class FileHistory:
 
     # ── 清理 ──
 
+# @link:block FnModulesCortexFileHistoryDeleteSessionHistory_8a7e18 = Structure
     def delete_session_history(self, session_id: str) -> int:
         """删除会话的所有文件历史，返回删除条数"""
         conn = self._get_conn()
@@ -252,6 +264,7 @@ class FileHistory:
         conn.commit()
         return cur.rowcount
 
+# @link:block FnModulesCortexFileHistoryClose_565947 = Structure
     def close(self):
         if self._conn:
             self._conn.close()
@@ -259,6 +272,7 @@ class FileHistory:
 
 
 # 全局单例
+# @link:block FnModulesCortexFileHistoryGetFileHistory_033769 = Structure
 def get_file_history() -> FileHistory:
     """端口优先取文件历史：接管 ``file_history`` 端口 = 换掉全部调用点。
 
@@ -274,5 +288,6 @@ def get_file_history() -> FileHistory:
     return factory()
 
 
+# @link:block FnModulesCortexFileHistoryDefaultFileHistory_806b3f = Structure
 def _default_file_history() -> FileHistory:
     return FileHistory.get_instance()

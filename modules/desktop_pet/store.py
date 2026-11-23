@@ -22,6 +22,7 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_store")
 
 
+# @link:block FnModulesDesktopPetStoreWlToJson_f4713c = Structure
 def _wl_to_json(value) -> str:
     """工具白名单归一为 JSON 字符串（空 list → ''，表示用默认白名单）。"""
     if isinstance(value, str):
@@ -50,12 +51,14 @@ class PetStore:
     _instance: Optional["PetStore"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetStoreInit_b6419c = Structure
     def __init__(self, db_path: str = PET_DB_PATH):
         self._db_path = db_path
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self._init_schema()
         self._ensure_default()
 
+# @link:block FnModulesDesktopPetStoreGetInstance_69b209 = Structure
     @classmethod
     def get_instance(cls) -> "PetStore":
         """端口优先取桌宠数据存储：接管 ``pet_store`` 端口 = 换掉全部调用点。
@@ -71,6 +74,7 @@ class PetStore:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesDesktopPetStoreBuiltinInstance_8749db = Structure
     @classmethod
     def _builtin_instance(cls) -> "PetStore":
         if cls._instance is None:
@@ -81,12 +85,14 @@ class PetStore:
 
     # ── 连接 ──
 
+# @link:block FnModulesDesktopPetStoreConnect_0af126 = Structure
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
 
+# @link:block FnModulesDesktopPetStoreInitSchema_4c798a = Structure
     def _init_schema(self) -> None:
         conn = self._connect()
         try:
@@ -148,6 +154,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreMigrate_f6e939 = Structure
     def _migrate(self, conn: sqlite3.Connection) -> None:
         """旧库迁移：pet_config 缺新列时补列（不重建表）"""
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(pet_config)")}
@@ -224,6 +231,7 @@ class PetStore:
         "voice_enabled", "realtime_voice", "active_persona_id", "tools_whitelist",
     ]
 
+# @link:block FnModulesDesktopPetStoreGetConfig_597da0 = Structure
     def get_config(self) -> Dict[str, Any]:
         conn = self._connect()
         try:
@@ -259,6 +267,7 @@ class PetStore:
             out["tools_whitelist"] = self._default_tools_whitelist()
         return out
 
+# @link:block FnModulesDesktopPetStoreDefaultToolsWhitelist_b9a362 = Structure
     @staticmethod
     def _default_tools_whitelist() -> list:
         """默认桌宠工具白名单（= 现有 PET_TOOL_WHITELIST 的排序列表）。"""
@@ -268,6 +277,7 @@ class PetStore:
         except Exception:
             return ["web_search", "web_fetch", "calc", "list_directory", "understand_screen"]
 
+# @link:block FnModulesDesktopPetStoreEnsureDefault_9ef5bd = Structure
     def _ensure_default(self) -> None:
         conn = self._connect()
         try:
@@ -284,6 +294,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreUpdateConfig_84ba85 = Structure
     def update_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         """更新配置（仅更新传入字段），返回合并后的完整配置"""
         cur = self.get_config()
@@ -391,6 +402,7 @@ class PetStore:
 
     # ── 人设 ──
 
+# @link:block FnModulesDesktopPetStoreListPersonas_bc066e = Structure
     def list_personas(self) -> List[Dict[str, Any]]:
         conn = self._connect()
         try:
@@ -401,6 +413,7 @@ class PetStore:
             conn.close()
         return [dict(r) for r in rows]
 
+# @link:block FnModulesDesktopPetStoreGetActivePersonaId_f2bef8 = Structure
     def get_active_persona_id(self) -> int:
         """当前人设 id；配置缺失/指向已删除人设时回退到最早的一个。"""
         conn = self._connect()
@@ -417,6 +430,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreGetPersona_393da7 = Structure
     def get_persona(self, pid: int) -> Optional[Dict[str, Any]]:
         conn = self._connect()
         try:
@@ -428,6 +442,7 @@ class PetStore:
             conn.close()
         return dict(row) if row else None
 
+# @link:block FnModulesDesktopPetStoreAddPersona_fe024b = Structure
     def add_persona(self, name: str, prompt: str = "") -> Optional[Dict[str, Any]]:
         name = (name or "").strip() or "新人设"
         prompt = (prompt or "").strip() or DEFAULT_PERSONA
@@ -448,6 +463,7 @@ class PetStore:
             conn.close()
         return self.get_persona(pid) if pid is not None else None
 
+# @link:block FnModulesDesktopPetStoreUpdatePersona_a21768 = Structure
     def update_persona(self, pid: int, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         cur = self.get_persona(pid)
         if not cur:
@@ -479,6 +495,7 @@ class PetStore:
             conn.close()
         return self.get_persona(pid)
 
+# @link:block FnModulesDesktopPetStoreSetActivePersona_80d3cb = Structure
     def set_active_persona(self, pid: int) -> Optional[Dict[str, Any]]:
         persona = self.get_persona(pid)
         if not persona:
@@ -494,6 +511,7 @@ class PetStore:
             conn.close()
         return persona
 
+# @link:block FnModulesDesktopPetStoreDeletePersona_af5f48 = Structure
     def delete_persona(self, pid: int) -> bool:
         """删除人设及其专属会话；禁止删除最后一个人设。"""
         personas = self.list_personas()
@@ -528,6 +546,7 @@ class PetStore:
 
     # ── 记忆提炼计数（按人设累计用户对话轮次，达阈值才提炼） ──
 
+# @link:block FnModulesDesktopPetStoreGetMemoryExtractState_44c4c2 = Structure
     def get_memory_extract_state(self, persona_id: int) -> Dict[str, Any]:
         """读取人设的记忆提炼计数状态（不存在返回默认）。"""
         conn = self._connect()
@@ -547,6 +566,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreBumpMemoryExtractCount_76ac3b = Structure
     def bump_memory_extract_count(self, persona_id: int, history_id: int) -> int:
         """累加人设的待提炼对话轮次；同一个 history_id 不重复计数。
 
@@ -576,6 +596,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreResetMemoryExtractCount_b3b5fe = Structure
     def reset_memory_extract_count(self, persona_id: int, last_history_id: int = 0) -> None:
         """提炼完成后清零计数并推进水位线。"""
         conn = self._connect()
@@ -589,6 +610,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreGetHistoryAfterId_52781e = Structure
     def get_history_after_id(self, persona_id: int, after_id: int,
                              limit: int = 500) -> List[Dict[str, Any]]:
         """读取人设 id 严格大于 after_id 的对话（正序），用于按水位线取未提炼的对话。"""
@@ -617,6 +639,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreGetHistory_6006c5 = Structure
     def get_history(self, limit: int = 20, persona_id: Optional[int] = None) -> List[Dict[str, Any]]:
         """某个人设的最近对话（默认当前人设），含 id 供前端逐条删除。
 
@@ -636,6 +659,7 @@ class PetStore:
             conn.close()
         return [dict(r) for r in rows]
 
+# @link:block FnModulesDesktopPetStoreDeleteHistory_8c406f = Structure
     def delete_history(self, mid: int) -> bool:
         """删除一条桌宠对话（按 pet_history.id）；不存在返回 False"""
         conn = self._connect()
@@ -646,6 +670,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreClearHistory_69ab1a = Structure
     def clear_history(self, persona_id: Optional[int] = None) -> None:
         """清空指定人设（默认当前人设）的对话历史。"""
         pid = int(persona_id) if persona_id else self.get_active_persona_id()
@@ -658,6 +683,7 @@ class PetStore:
 
     # ── 独立记忆 ──
 
+# @link:block FnModulesDesktopPetStoreAddMemory_af3e08 = Structure
     def add_memory(self, kind: str, text: str, persona_id: Optional[int] = None) -> Dict[str, Any]:
         pid = int(persona_id) if persona_id else self.get_active_persona_id()
         conn = self._connect()
@@ -672,6 +698,7 @@ class PetStore:
             conn.close()
         return {"id": mid, "kind": kind or "fact", "text": text, "persona_id": pid}
 
+# @link:block FnModulesDesktopPetStoreListMemory_eb1a12 = Structure
     def list_memory(self, limit: int = 50, persona_id: Optional[int] = None) -> List[Dict[str, Any]]:
         pid = int(persona_id) if persona_id else self.get_active_persona_id()
         conn = self._connect()
@@ -685,6 +712,7 @@ class PetStore:
             conn.close()
         return [dict(r) for r in rows]
 
+# @link:block FnModulesDesktopPetStoreDeleteMemory_56501e = Structure
     def delete_memory(self, mid: int) -> bool:
         conn = self._connect()
         try:
@@ -694,6 +722,7 @@ class PetStore:
         finally:
             conn.close()
 
+# @link:block FnModulesDesktopPetStoreSearchMemory_11d683 = Structure
     def search_memory(self, limit: int = 3, persona_id: Optional[int] = None) -> List[Dict[str, Any]]:
         """某个人设的最近记忆候选池（向量排序由 memory.py 完成）。"""
         pid = int(persona_id) if persona_id else self.get_active_persona_id()

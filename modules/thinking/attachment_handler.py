@@ -31,7 +31,7 @@ ALLOWED_VIDEO_EXT = {
 }
 
 
-# @link:block CovModulesThinkingAttachmentHandlerIsVideo = Guard
+# @link:block FnModulesThinkingAttachmentHandlerIsVideo_f033b0 = Structure
 def _is_video(att: dict) -> bool:
     """判断附件是否为视频（MIME video/* 或扩展名白名单[某些客户端不传 video MIME]）"""
     atype = str(att.get("type") or "")
@@ -42,6 +42,7 @@ def _is_video(att: dict) -> bool:
     return dot > 0 and name[dot:].lower() in ALLOWED_VIDEO_EXT
 
 
+# @link:block FnModulesThinkingAttachmentHandlerAnalyzeVideoAttachment_ef5406 = Structure
 async def _analyze_video_attachment(att: dict) -> str:
     """视频附件 → 分段采样识别 → 一行时间轴描述文本（供任一注入路径复用）
 
@@ -82,6 +83,7 @@ async def _analyze_video_attachment(att: dict) -> str:
         return f"{label}（视频解析失败: {e}）"
 
 
+# @link:block FnModulesThinkingAttachmentHandlerValidateAttachments_6e030c = Structure
 def validate_attachments(value) -> str:
     """校验 WS input.attachments 形状，返回错误描述（空字符串表示合法）。
 
@@ -103,6 +105,7 @@ def validate_attachments(value) -> str:
     return ""
 
 
+# @link:block FnModulesThinkingAttachmentHandlerParseAttachments_32ba8a = Structure
 async def parse_attachments(attachments) -> str:
     """解析附件列表为文本描述（追加到用户消息）
 
@@ -146,6 +149,7 @@ async def parse_attachments(attachments) -> str:
     return "\n".join(parts)
 
 
+# @link:block FnModulesThinkingAttachmentHandlerExtractImages_467ccc = Structure
 def extract_images(attachments) -> List[str]:
     """提取图片附件为 dataURL 列表（直连多模态模式用，不调用视觉模型）"""
     if not attachments:
@@ -161,6 +165,7 @@ def extract_images(attachments) -> List[str]:
     return images
 
 
+# @link:block FnModulesThinkingAttachmentHandlerSummarizeAttachments_d73981 = Structure
 async def summarize_attachments(attachments) -> str:
     """不调视觉模型的轻量标注（直连多模态模式用）
 

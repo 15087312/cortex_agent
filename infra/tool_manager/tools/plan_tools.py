@@ -17,15 +17,17 @@ logger = setup_logger("plan_tools")
 PLANS_DIR = Path.home() / ".cortex" / "plans"
 
 
+# @link:block FnInfraToolManagerToolsPlanToolsEnsureDir_47e08d = Structure
 def _ensure_dir():
     PLANS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-# @link:block CovInfraToolManagerToolsPlanToolsPlanPath = Emit
+# @link:block FnInfraToolManagerToolsPlanToolsPlanPath_07f8e8 = Structure
 def _plan_path(plan_id: str) -> Path:
     return PLANS_DIR / f"{plan_id}.json"
 
 
+# @link:block FnInfraToolManagerToolsPlanToolsPlan_d187d1 = Structure
 @ToolRegistry.register(
     "plan",
     description=(

@@ -30,6 +30,7 @@ class PerceptionEvent:
     roi_name: Optional[str] = None           # 关联的 ROI 区域名
     event_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
+# @link:block FnModulesPerceptionEventsTypesToDict_dcfe2a = Structure
     def to_dict(self) -> Dict[str, Any]:
         # @link:block PerceptionEvent_Emit = Emit
         """转换为字典（用于序列化/日志）"""
@@ -44,6 +45,7 @@ class PerceptionEvent:
             "roi_name": self.roi_name,
         }
 
+# @link:block FnModulesPerceptionEventsTypesShortRepr_1d55a7 = Structure
     def short_repr(self) -> str:
         """简短表示，用于日志"""
         payload_preview = str(self.payload)[:80] if self.payload else "{}"

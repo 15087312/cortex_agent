@@ -22,22 +22,27 @@ logger = setup_logger("frontend_channel")
 import modules.thinking.api_stream as _api_stream  # noqa: E402
 
 
+# @link:block FnModulesThinkingFrontendChannelConnections_adeb50 = Structure
 def _connections():
     return _api_stream.connection_manager
 
 
+# @link:block FnModulesThinkingFrontendChannelBuildEvent_e80967 = Structure
 def _build_event(*args, **kwargs):
     return _api_stream._build_event(*args, **kwargs)
 
 
+# @link:block FnModulesThinkingFrontendChannelGetThinkingSystem_cad7d4 = Structure
 def _get_thinking_system():
     return _api_stream.get_thinking_system()
 
 
+# @link:block FnModulesThinkingFrontendChannelMainEventLoop_523aa4 = Structure
 def _main_event_loop():
     return _api_stream._main_event_loop
 
 
+# @link:block FnModulesThinkingFrontendChannelResolvePersistIdentity_7bfb07 = Structure
 def _resolve_persist_identity(role: str, explicit: str = "") -> str:
     """消息落库时确定「发言当时」的身份名。
 
@@ -61,6 +66,7 @@ def _resolve_persist_identity(role: str, explicit: str = "") -> str:
         return ""
 
 
+# @link:block FnModulesThinkingFrontendChannelStreamSessions_f73d7e = Structure
 def _stream_sessions(cm=None) -> list:
     """SSE 订阅中的会话——与 WebSocket 并列的第二个前端出口。
 
@@ -76,6 +82,7 @@ def _stream_sessions(cm=None) -> list:
         return []
 
 
+# @link:block FnModulesThinkingFrontendChannelChannels_c43650 = Structure
 def _channels(cm=None) -> list:
     """所有可推送的会话出口（WebSocket 连接 ∪ SSE 订阅），去重保序。"""
     cm = cm or _connections()
@@ -86,6 +93,7 @@ def _channels(cm=None) -> list:
     return out
 
 
+# @link:block FnModulesThinkingFrontendChannelConfirmFrontendConnection_c0736b = Structure
 def confirm_frontend_connection(session_id: str = None) -> bool:
     """LLM 调用前握手：确认前端 WS 推送链路可达。
 
@@ -121,6 +129,7 @@ def confirm_frontend_connection(session_id: str = None) -> bool:
         return False
 
 
+# @link:block FnModulesThinkingFrontendChannelConfirmAsync_038b9d = Structure
 async def _confirm_async(session_id: str = None) -> bool:
     """async 握手确认：在事件循环内 await 发送，避免 run_coroutine_threadsafe 自锁。"""
     cm = _connections()
@@ -145,13 +154,16 @@ async def _confirm_async(session_id: str = None) -> bool:
     return False
 
 
+# @link:block FnModulesThinkingFrontendChannelRunAsync_763337 = Structure
 def _run_async(coro):
     """在独立线程中同步执行异步协程（不阻塞主事件循环）"""
+# @link:block FnModulesThinkingFrontendChannelRunTaskWrapped_e081b6 = Structure
     async def _run_task_wrapped():
         return await asyncio.create_task(coro)
     return asyncio.run(_run_task_wrapped())
 
 
+# @link:block FnModulesThinkingFrontendChannelPersistMessage_cd3151 = Structure
 async def _persist_message(session_id: Optional[str], role: str, content: str,
                            identity_name: str = "") -> str:
     """连续持久化：无条件写入会话历史（agent 内存会话或 chatonly DB），返回消息 id。
@@ -254,6 +266,7 @@ async def push_content(
     return sent_any
 
 
+# @link:block FnModulesThinkingFrontendChannelGenerateAndPush_8560c2 = Structure
 async def generate_and_push(
     session_id: Optional[str],
     llm_fn: Callable[[], Awaitable[str]],

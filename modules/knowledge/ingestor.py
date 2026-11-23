@@ -42,6 +42,7 @@ _ROOT_SPLIT = re.compile(r"[\n,;]+")
 # 根目录白名单
 # ---------------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeIngestorParseRoots_07b8c6 = Structure
 def parse_roots(spec: Optional[str] = None) -> List[Path]:
     """把配置串解析为绝对路径列表（不去重、不校验存在性）。"""
     raw = settings.KNOWLEDGE_ROOTS if spec is None else spec
@@ -58,6 +59,7 @@ def parse_roots(spec: Optional[str] = None) -> List[Path]:
     return roots
 
 
+# @link:block FnModulesKnowledgeIngestorResolveKnowledgeRoots_c78a7c = Structure
 def resolve_knowledge_roots(spec: Optional[str] = None, warn: bool = True) -> List[Path]:
     """解析并过滤出真实存在的白名单根（保序去重）。"""
     seen, roots = set(), []
@@ -72,6 +74,7 @@ def resolve_knowledge_roots(spec: Optional[str] = None, warn: bool = True) -> Li
     return roots
 
 
+# @link:block FnModulesKnowledgeIngestorIsPathAllowed_6faf64 = Structure
 def is_path_allowed(path: str | Path, roots: Optional[Sequence[Path]] = None) -> bool:
     """路径是否落在白名单内（单个文件条目按全等匹配，目录条目按子孙匹配）。"""
     try:
@@ -90,6 +93,7 @@ def is_path_allowed(path: str | Path, roots: Optional[Sequence[Path]] = None) ->
     return False
 
 
+# @link:block FnModulesKnowledgeIngestorDisplayPath_906268 = Structure
 def _display_path(path: Path) -> str:
     """库内 source_path：项目内用相对路径，项目外保留绝对路径。"""
     try:
@@ -98,6 +102,7 @@ def _display_path(path: Path) -> str:
         return str(path.resolve())
 
 
+# @link:block FnModulesKnowledgeIngestorIterFiles_53401a = Structure
 def _iter_files(root: Path):
     if root.is_file():
         yield root
@@ -110,6 +115,7 @@ def _iter_files(root: Path):
             yield Path(dirpath) / name
 
 
+# @link:block FnModulesKnowledgeIngestorReadText_ea8cc6 = Structure
 def _read_text(path: Path) -> Optional[str]:
     """读文本文件；含 NUL 视为二进制返回 None。"""
     data = path.read_bytes()
@@ -126,19 +132,23 @@ def _read_text(path: Path) -> Optional[str]:
 class KnowledgeIngestor:
     """文件摄取器（扫描 / 增量 / 删除 / 重建）"""
 
+# @link:block FnModulesKnowledgeIngestorInit_aa995d = Structure
     def __init__(self, store: Optional[KnowledgeStore] = None, roots: Optional[str] = None):
         self._store = store
         self._roots_spec = roots
 
+# @link:block FnModulesKnowledgeIngestorStore_c01e92 = Structure
     @property
     def store(self) -> KnowledgeStore:
         if self._store is None:
             self._store = KnowledgeStore.get_instance()
         return self._store
 
+# @link:block FnModulesKnowledgeIngestorRoots_a1f389 = Structure
     def roots(self) -> List[Path]:
         return resolve_knowledge_roots(self._roots_spec)
 
+# @link:block FnModulesKnowledgeIngestorScan_b8f069 = Structure
     def scan(self) -> List[Path]:
         """列出白名单内所有受支持的文件。"""
         files: List[Path] = []
@@ -186,6 +196,7 @@ class KnowledgeIngestor:
             self._ingest_one(f, result)
         return result
 
+# @link:block FnModulesKnowledgeIngestorIngestRoots_29d55a = Structure
     def ingest_roots(self) -> IngestResult:
         """按白名单全量增量摄取（未变化的文件自动跳过）。"""
         result = IngestResult()
@@ -284,6 +295,7 @@ class KnowledgeIngestor:
             f"({len(chunks)} 块, {embedded} 向量, v{doc.version})"
         )
 
+# @link:block FnModulesKnowledgeIngestorEmbedChunks_09c4be = Structure
     def _embed_chunks(self, chunks: Sequence[KnowledgeChunk], title: str) -> int:
         if not chunks:
             return 0
@@ -302,9 +314,11 @@ class KnowledgeIngestor:
     # 删除 / 重建
     # ------------------------------------------------------------------
 
+# @link:block FnModulesKnowledgeIngestorDelete_467901 = Structure
     def delete(self, doc_id: str) -> Dict[str, Any]:
         return self.store.delete_document(doc_id)
 
+# @link:block FnModulesKnowledgeIngestorReindex_5cba55 = Structure
     def reindex(self, full: bool = False) -> Dict[str, Any]:
         """full=False：按哈希做增量摄取；full=True：清空向量后整库重嵌。"""
         if not full:
@@ -322,6 +336,7 @@ class KnowledgeIngestor:
         return {"mode": "full", "documents": len(docs), "vectors": total_vec}
 
 
+# @link:block FnModulesKnowledgeIngestorGetIngestor_8e8024 = Structure
 def get_ingestor() -> KnowledgeIngestor:
     return KnowledgeIngestor()
 

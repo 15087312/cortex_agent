@@ -47,7 +47,7 @@ _COMMON_TOOL_DIRS = (
 _EXTRA_TOOL_DIRS: List[str] = []   # 运行时可追加（测试/嵌入环境）
 
 
-# @link:block CovInfraDataProcessCoreVideoAnalyzerBundledToolDirs = Guard
+# @link:block FnInfraDataProcessCoreVideoAnalyzerBundledToolDirs_223e05 = Structure
 def bundled_tool_dirs() -> List[str]:
     """自带/下载的 ffmpeg 候选目录。
 
@@ -66,6 +66,7 @@ def bundled_tool_dirs() -> List[str]:
     return dirs
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerFindFfmpegTool_ebb14c = Structure
 def find_ffmpeg_tool(tool: str) -> Optional[str]:
     """定位 ffmpeg/ffprobe 可执行文件：配置目录 → 应用内自带 → PATH → 常见目录。
 
@@ -98,12 +99,14 @@ def find_ffmpeg_tool(tool: str) -> Optional[str]:
     return None
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerFfmpegAvailable_619e82 = Structure
 def ffmpeg_available() -> bool:
     return bool(find_ffmpeg_tool("ffmpeg") and find_ffmpeg_tool("ffprobe"))
 
 
 # ── 可 monkeypatch 的系统调用出口 ──
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerRunFfprobe_5d5df6 = Structure
 def _run_ffprobe(args: List[str]) -> str:
     proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
@@ -111,12 +114,14 @@ def _run_ffprobe(args: List[str]) -> str:
     return proc.stdout
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerRunFfmpeg_43ec6a = Structure
 def _run_ffmpeg(args: List[str]) -> None:
     proc = subprocess.run(args, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg 失败: {proc.stderr.strip()[:200]}")
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerAnalyzeImageBundle_e597a8 = Structure
 async def _analyze_image_bundle(image_bytes: bytes, prompt: str) -> Dict[str, Any]:
     """调现有图片视觉后端（段拼图）。独立函数便于单测替换。"""
     from infra.data_process.core.image_analyzer import ImageAnalyzer
@@ -137,6 +142,7 @@ class SamplePlan:
     truncated: bool = False         # 原视频超出 max_duration 被截断
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerVideoSettings_9b37fd = Structure
 def _video_settings():
     from config.settings import settings
     return (
@@ -150,6 +156,7 @@ def _video_settings():
     )
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerComputeSamplingPlan_5ccb17 = Structure
 def compute_sampling_plan(duration: float) -> SamplePlan:
     """按设置参数推导采样计划（纯函数，单测核心）"""
     seg_s, fns, max_dur, max_frames, _w, _q, _d = _video_settings()
@@ -182,6 +189,7 @@ def compute_sampling_plan(duration: float) -> SamplePlan:
     )
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerProbeVideo_688fc9 = Structure
 def probe_video(path: str) -> Dict[str, Any]:
     """ffprobe 探测视频元数据：时长/宽高/fps"""
     ffprobe = find_ffmpeg_tool("ffprobe")
@@ -213,6 +221,7 @@ def probe_video(path: str) -> Dict[str, Any]:
     return {"duration": duration, "width": width, "height": height, "fps": fps}
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerExtractFrames_30b49f = Structure
 def extract_frames(path: str, plan: SamplePlan, out_dir: str) -> List[Tuple[float, str]]:
     """按计划均匀抽帧 → [(时间戳, jpg路径)]（时间戳 = 帧序号/采样率）"""
     ffmpeg = find_ffmpeg_tool("ffmpeg")
@@ -237,6 +246,7 @@ def extract_frames(path: str, plan: SamplePlan, out_dir: str) -> List[Tuple[floa
     return frames
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerComposeSegmentGrid_dafbe3 = Structure
 def compose_segment_grid(frames: List[Tuple[float, str]], max_cols: int = 2) -> Optional[bytes]:
     """把一段的帧拼成带时间戳烙印的网格图 → JPEG bytes
 
@@ -246,6 +256,7 @@ def compose_segment_grid(frames: List[Tuple[float, str]], max_cols: int = 2) -> 
         return None
     from PIL import Image, ImageDraw
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerFmtTs_583055 = Structure
     def _fmt_ts(t: float) -> str:
         m, s = divmod(t, 60)
         h, m = divmod(int(m), 60)
@@ -284,6 +295,7 @@ def compose_segment_grid(frames: List[Tuple[float, str]], max_cols: int = 2) -> 
     return buf.getvalue()
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerGroupFramesBySegment_37c804 = Structure
 def _group_frames_by_segment(
     plan: SamplePlan, frames: List[Tuple[float, str]]
 ) -> List[Tuple[float, float, List[Tuple[float, str]]]]:
@@ -296,6 +308,7 @@ def _group_frames_by_segment(
     return grouped
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerFmtTs_7d38e3 = Structure
 def _fmt_ts(t: float) -> str:
     m, s = divmod(t, 60)
     h, m = divmod(int(m), 60)
@@ -305,6 +318,7 @@ def _fmt_ts(t: float) -> str:
 class VideoAnalyzer:
     """视频分析器：ffmpeg 采样 → 图片视觉模型 → 时间轴聚合"""
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerAnalyzeVideoBytes_392287 = Structure
     async def analyze_video_bytes(
         self, video_bytes: bytes, name: str = "", vision_prompt: str = ""
     ) -> Dict[str, Any]:
@@ -384,16 +398,19 @@ class VideoAnalyzer:
 
 # ── 线程外包装：Blocking 调用丢线程池，避免卡 event loop ──
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerRunProbe_da5923 = Structure
 async def _run_probe(video_path: str) -> Dict[str, Any]:
     import asyncio
     return await asyncio.to_thread(probe_video, video_path)
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerSubprocessFreePlan_c4bdbc = Structure
 def subprocess_free_plan(duration: float) -> SamplePlan:
     """计划推导 — 名字保留纯函数语义（不触碰 subprocess）"""
     return compute_sampling_plan(duration)
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerRunExtract_a93985 = Structure
 async def _run_extract(video_path: str, plan: SamplePlan, out_dir: str) -> List[Tuple[float, str]]:
     import asyncio
     return await asyncio.to_thread(extract_frames, video_path, plan, out_dir)
@@ -404,6 +421,7 @@ async def _run_extract(video_path: str, plan: SamplePlan, out_dir: str) -> List[
 _analyzer: Optional[VideoAnalyzer] = None
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerGetVideoAnalyzer_e1ee2e = Structure
 def get_video_analyzer() -> VideoAnalyzer:
     """端口优先取视频分析器：接管 ``video_analyzer`` 端口 = 换掉全部调用点。
 
@@ -419,6 +437,7 @@ def get_video_analyzer() -> VideoAnalyzer:
     return factory()
 
 
+# @link:block FnInfraDataProcessCoreVideoAnalyzerDefaultVideoAnalyzer_a70153 = Structure
 def _default_video_analyzer() -> VideoAnalyzer:
     global _analyzer
     if _analyzer is None:

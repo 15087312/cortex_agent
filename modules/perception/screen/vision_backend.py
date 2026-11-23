@@ -15,10 +15,11 @@ logger = setup_logger("vision_backend")
 class VisionBackend:
     """视觉模型后端"""
 
+# @link:block FnModulesPerceptionScreenVisionBackendInit_6a2c7c = Structure
     def __init__(self):
         self._analyzer = None
 
-# @link:block CovModulesPerceptionScreenVisionBackendVisionBackend = Emit
+# @link:block FnModulesPerceptionScreenVisionBackendIsAvailable_e27bd2 = Structure
     def is_available(self) -> bool:
         """检查视觉模型是否可用"""
         try:
@@ -27,6 +28,7 @@ class VisionBackend:
         except ImportError:
             return False
 
+# @link:block FnModulesPerceptionScreenVisionBackendDetect_c565ca = Structure
     async def detect(self, app: str = "", prompt: str = "") -> ScreenContext:
         """截图 + 视觉模型分析"""
         import base64
@@ -76,6 +78,7 @@ class VisionBackend:
         result.elapsed_ms = (time.time() - t0) * 1000
         return result
 
+# @link:block FnModulesPerceptionScreenVisionBackendParseElementsFromDescription_37545 = Structure
     def _parse_elements_from_description(self, description: str) -> list:
         """从视觉模型描述中提取 UI 元素（简化版）"""
         import re

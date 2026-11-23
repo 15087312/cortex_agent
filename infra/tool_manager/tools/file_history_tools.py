@@ -11,18 +11,20 @@ from infra.tool_manager.tool_registry import ToolRegistry
 from infra.tool_manager.service_registry import get_capability
 
 
-# @link:block CovInfraToolManagerToolsFileHistoryToolsGetHistory = Emit
+# @link:block FnInfraToolManagerToolsFileHistoryToolsGetHistory_5cb86c = Structure
 def _get_history() -> Any:
     """从能力端口获取 file_history 服务；未注册返回 None"""
     factory = get_capability("file_history")
     return factory() if factory is not None else None
 
 
+# @link:block FnInfraToolManagerToolsFileHistoryToolsGetSessionId_c7bb60 = Structure
 def _get_session_id(**kwargs) -> str:
     """从工具参数中获取 session_id"""
     return kwargs.get("_session_id", "default")
 
 
+# @link:block FnInfraToolManagerToolsFileHistoryToolsRecordFileChange_ee5c89 = Structure
 @ToolRegistry.register(
     "record_file_change",
     description="记录文件修改。在编辑/写入文件前后调用：先 record_file_change(action='before') 记录原始内容，"
@@ -66,6 +68,7 @@ def record_file_change(action: str, file_path: str, content: str = "", **kwargs)
     return {"success": False, "error": f"未知操作: {action}，支持 before/after"}
 
 
+# @link:block FnInfraToolManagerToolsFileHistoryToolsRollbackFile_5bd85f = Structure
 @ToolRegistry.register(
     "rollback_file",
     description="将文件回滚到 AI 修改前的状态（initial 版本）",
@@ -99,6 +102,7 @@ def rollback_file(file_path: str, **kwargs) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsFileHistoryToolsRollbackSessionFiles_a1f92f = Structure
 @ToolRegistry.register(
     "rollback_session_files",
     description="回滚当前会话中所有被 AI 修改过的文件到初始状态",
@@ -118,6 +122,7 @@ def rollback_session_files(**kwargs) -> Dict[str, Any]:
     return {"success": True, "restored": restored, "total": len(results), "details": results}
 
 
+# @link:block FnInfraToolManagerToolsFileHistoryToolsListFileVersions_0b1358 = Structure
 @ToolRegistry.register(
     "list_file_versions",
     description="列出文件的历史版本",

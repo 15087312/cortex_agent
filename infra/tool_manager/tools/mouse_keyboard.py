@@ -15,6 +15,7 @@ logger = setup_logger("mouse_keyboard")
 _controller = PyAutoGUIController()
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardMouseMove_931420 = Structure
 @ToolRegistry.register(
     "mouse_move",
     description="移动鼠标到指定坐标",
@@ -29,6 +30,7 @@ def mouse_move(x: int, y: int, duration: float = 0.3) -> str:
     return "鼠标移动失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardMouseClick_d657d3 = Structure
 @ToolRegistry.register(
     "mouse_click",
     description="点击鼠标。结合 detect_ui_elements 使用：先用 detect_ui_elements 获取元素坐标，再用 mouse_click(x=center_x, y=center_y) 点击",
@@ -49,6 +51,7 @@ def mouse_click(x: int = None, y: int = None, button: str = "left", clicks: int 
     return "鼠标点击失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardMouseDoubleClick_d436e2 = Structure
 @ToolRegistry.register(
     "mouse_double_click",
     description="双击鼠标",
@@ -64,6 +67,7 @@ def mouse_double_click(x: int = None, y: int = None, button: str = "left") -> st
     return "双击失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardMouseScroll_cf7c7b = Structure
 @ToolRegistry.register(
     "mouse_scroll",
     description="滚动鼠标滚轮",
@@ -79,6 +83,7 @@ def mouse_scroll(clicks: int, x: int = None, y: int = None) -> str:
     return "滚动失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardMouseDrag_0900c0 = Structure
 @ToolRegistry.register(
     "mouse_drag",
     description="拖拽鼠标",
@@ -99,6 +104,7 @@ def mouse_drag(start_x: int, start_y: int, end_x: int, end_y: int, duration: flo
     return "拖拽失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardKeyboardType_ccd1a2 = Structure
 @ToolRegistry.register(
     "keyboard_type",
     description="输入文本。先用 mouse_click 聚焦输入框，再用此工具输入。中文自动使用剪贴板粘贴。",
@@ -124,6 +130,7 @@ def keyboard_type(text: str, interval: float = 0.05) -> str:
         return "文本输入失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardTypeViaClipboard_b8b5d0 = Structure
 def _type_via_clipboard(text: str) -> str:
     """通过剪贴板输入文本：复制到剪贴板 → 粘贴快捷键
 
@@ -173,6 +180,7 @@ def _type_via_clipboard(text: str) -> str:
         return "文本输入失败"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardKeyboardPress_a0b77c = Structure
 @ToolRegistry.register(
     "keyboard_press",
     description="按下键盘按键，如 enter、tab、escape 等",
@@ -199,6 +207,7 @@ def keyboard_press(key: str = None, keys: list = None) -> str:
     return f"按键 {key} 失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardKeyboardHotkey_14988e = Structure
 @ToolRegistry.register(
     "keyboard_hotkey",
     description="按下组合键，如 keyboard_hotkey(keys=['command', 'c']) 复制、['command', 'v'] 粘贴",
@@ -224,6 +233,7 @@ def keyboard_hotkey(keys: list = None, key: str = None) -> str:
     return f"组合键 {'+'.join(keys)} 失败，请检查硬件控制器状态"
 
 
+# @link:block FnInfraToolManagerToolsMouseKeyboardGetMousePosition_e7e034 = Structure
 @ToolRegistry.register(
     "get_mouse_position",
     description="获取当前鼠标位置",

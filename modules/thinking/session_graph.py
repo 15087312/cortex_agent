@@ -20,6 +20,7 @@ _MAX_NODES = 40       # 每会话最多节点数
 
 
 class SessionGraphStore:
+# @link:block FnModulesThinkingSessionGraphInit_2da838 = Structure
     def __init__(self):
         self._graphs: Dict[str, dict] = {}
         self._lock = threading.RLock()
@@ -72,6 +73,7 @@ class SessionGraphStore:
                 self._touch_edge(edges, "__user__", model_id, "呼唤", ts, "")
                 self._touch_edge(edges, model_id, "__user__", "回复", ts, content)
 
+# @link:block FnModulesThinkingSessionGraphTouchEdge_4980e7 = Structure
     @staticmethod
     def _touch_edge(edges: dict, frm: str, to: str, etype: str, ts: float, content: str) -> None:
         key = f"{frm}|{to}|{etype}"
@@ -87,6 +89,7 @@ class SessionGraphStore:
 
     # ── 查询 ──────────────────────────────────────────────────────────
 
+# @link:block FnModulesThinkingSessionGraphGetGraph_d9df9e = Structure
     def get_graph(self, session_id: str) -> dict:
         """返回会话图谱 {nodes: [...], edges: [...]}（按 tier 排序节点）"""
         with self._lock:
@@ -98,16 +101,19 @@ class SessionGraphStore:
             edges = sorted(g["edges"].values(), key=lambda e: (e["from"], e["to"], e["type"]))
             return {"nodes": nodes, "edges": edges}
 
+# @link:block FnModulesThinkingSessionGraphReset_92c427 = Structure
     def reset(self, session_id: str) -> None:
         with self._lock:
             self._graphs.pop(session_id, None)
 
     # ── 持久化到会话 metadata ─────────────────────────────────────────
 
+# @link:block FnModulesThinkingSessionGraphSnapshot_fbcdf7 = Structure
     def snapshot(self, session_id: str) -> dict:
         """返回可持久化的图谱快照（含节点/边）"""
         return self.get_graph(session_id)
 
+# @link:block FnModulesThinkingSessionGraphRestore_bbfe3f = Structure
     def restore(self, session_id: str, data: dict) -> None:
         """从 metadata 快照恢复图谱"""
         if not data or not isinstance(data, dict):
@@ -128,6 +134,7 @@ _store: Optional[SessionGraphStore] = None
 _store_lock = threading.Lock()
 
 
+# @link:block FnModulesThinkingSessionGraphGetSessionGraphStore_3cfe6d = Structure
 def get_session_graph_store() -> SessionGraphStore:
     """端口优先取会话图谱存储：接管 ``session_graph_store`` 端口 = 换掉全部调用点。
 
@@ -143,6 +150,7 @@ def get_session_graph_store() -> SessionGraphStore:
     return factory()
 
 
+# @link:block FnModulesThinkingSessionGraphDefaultSessionGraphStore_e3754f = Structure
 def _default_session_graph_store() -> SessionGraphStore:
     global _store
     if _store is None:

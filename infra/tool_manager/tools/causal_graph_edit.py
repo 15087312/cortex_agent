@@ -15,7 +15,7 @@ from utils.logger import setup_logger
 logger = setup_logger("causal_graph_edit")
 
 
-# @link:block CovInfraToolManagerToolsCausalGraphEditResolveNodes = Guard
+# @link:block FnInfraToolManagerToolsCausalGraphEditResolveNodes_5ca21e = Structure
 def _resolve_nodes(graph, label: str):
     """按标签模糊查找节点，返回节点列表（可能多个匹配）"""
     if not label or not label.strip():
@@ -23,6 +23,7 @@ def _resolve_nodes(graph, label: str):
     return graph.find_nodes_by_label(label.strip())
 
 
+# @link:block FnInfraToolManagerToolsCausalGraphEditCleanEventsOfNodes_286b2a = Structure
 def _clean_events_of_nodes(removed_ids: set) -> int:
     """解除事件与被删除节点的因果关联，返回清理的事件数"""
     from infra.tool_manager.service_registry import get_capability
@@ -41,6 +42,7 @@ def _clean_events_of_nodes(removed_ids: set) -> int:
     return cleaned
 
 
+# @link:block FnInfraToolManagerToolsCausalGraphEditCausalGraphEdit_6a7e26 = Structure
 @ToolRegistry.register(
     name="causal_graph_edit",
     description=(
@@ -136,6 +138,7 @@ def causal_graph_edit(action: str = "", from_label: str = "", to_label: str = ""
         logger.warning(f"[causal_graph_edit] 失败: {e}")
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
+# @link:block FnInfraToolManagerToolsCausalGraphEditNodeLabel_044ea6 = Structure
 def _node_label(graph, node_id):
     """取节点 label；不存在返回原始 id（避免 mypy union-attr）"""
     node = graph.get_node(node_id)

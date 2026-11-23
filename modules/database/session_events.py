@@ -37,7 +37,7 @@ _MAX_DATA_CHARS = 20000       # data JSON 上限（工具结果预览已在上�
 _MAX_LIST_LIMIT = 2000        # 单次读取上限，避免一帧过大
 
 
-# @link:block CovModulesDatabaseSessionEventsUtcnow = Emit
+# @link:block FnModulesDatabaseSessionEventsUtcnow_44665d = Structure
 def _utcnow() -> datetime:
     """naive UTC now（与 chat_models 一致）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -65,14 +65,17 @@ class SessionEvent(Base):
 class SessionEventRepository:
     """事件写入与读取。seq 由服务端分配，按 session 隔离。"""
 
+# @link:block FnModulesDatabaseSessionEventsInit_5dd7bf = Structure
     def __init__(self):
         self._db = get_db_manager()
         self._lock = threading.Lock()
         self._next: Dict[str, int] = {}   # session_id → 下一个可用 seq
 
+# @link:block FnModulesDatabaseSessionEventsSession_080298 = Structure
     def _session(self):
         return self._db.get_session()
 
+# @link:block FnModulesDatabaseSessionEventsMaxSeq_bf2a68 = Structure
     def _max_seq(self, session_id: str) -> int:
         with self._session() as s:
             value = s.query(func.max(SessionEvent.seq)).filter(
@@ -80,6 +83,7 @@ class SessionEventRepository:
             ).scalar()
         return int(value or 0)
 
+# @link:block FnModulesDatabaseSessionEventsReserveSeq_0ab612 = Structure
     def _reserve_seq(self, session_id: str) -> int:
         """在当前进程内预留 seq（跨进程写入时由主键冲突兜底重试）。"""
         with self._lock:
@@ -89,6 +93,7 @@ class SessionEventRepository:
             self._next[session_id] = nxt + 1
             return nxt
 
+# @link:block FnModulesDatabaseSessionEventsNextSeq_434357 = Structure
     def next_seq(self, session_id: str) -> int:
         """分配下一个 seq，不写事件。
 
@@ -97,6 +102,7 @@ class SessionEventRepository:
         """
         return self._reserve_seq(session_id)
 
+# @link:block FnModulesDatabaseSessionEventsAppend_ee92fa = Structure
     def append(
         self,
         session_id: str,
@@ -144,6 +150,7 @@ class SessionEventRepository:
                 assigned = self._reserve_seq(session_id)
         return assigned
 
+# @link:block FnModulesDatabaseSessionEventsAppendEnvelope_fb5b80 = Structure
     def append_envelope(self, session_id: str, envelope: Dict[str, Any],
                         persist: Optional[bool] = None) -> int:
         """给 WS envelope 分配 seq，必要时落库，返回 seq（并写回 envelope['_seq']）。"""
@@ -168,12 +175,14 @@ class SessionEventRepository:
                 logger.warning(f"[SessionEvent] 事件落库失败 (刷新回放会缺该帧): {e}")
         return seq
 
+# @link:block FnModulesDatabaseSessionEventsLastSeq_d8a45b = Structure
     def last_seq(self, session_id: str) -> int:
         """已分配的最大 seq（含尚未落库的瞬态事件）。"""
         with self._lock:
             reserved = self._next.get(session_id, 1) - 1
         return max(reserved, self._max_seq(session_id))
 
+# @link:block FnModulesDatabaseSessionEventsListEvents_5ac836 = Structure
     def list_events(self, session_id: str, after_seq: int = 0,
                     limit: int = 500) -> List[Dict[str, Any]]:
         """按 seq 升序读取事件，返回与 WS 帧同构的 envelope 列表。"""
@@ -198,6 +207,7 @@ class SessionEventRepository:
                 })
         return out
 
+# @link:block FnModulesDatabaseSessionEventsClear_1c732d = Structure
     def clear(self, session_id: str) -> int:
         """删除会话的全部事件（会话删除时调用），返回删除条数。"""
         with self._lock:
@@ -212,6 +222,7 @@ class SessionEventRepository:
             return 0
 
 
+# @link:block FnModulesDatabaseSessionEventsLoads_93a6c8 = Structure
 def _loads(raw: Any) -> Dict[str, Any]:
     if not raw:
         return {}
@@ -226,6 +237,7 @@ _event_repo: Optional[SessionEventRepository] = None
 _event_repo_lock = threading.Lock()
 
 
+# @link:block FnModulesDatabaseSessionEventsGetSessionEventRepo_011aff = Structure
 def get_session_event_repo() -> SessionEventRepository:
     """端口优先取会话事件仓储：接管 ``session_event_repo`` 端口 = 换掉全部调用点。
 
@@ -241,6 +253,7 @@ def get_session_event_repo() -> SessionEventRepository:
     return factory()
 
 
+# @link:block FnModulesDatabaseSessionEventsDefaultSessionEventRepo_89025b = Structure
 def _default_session_event_repo() -> SessionEventRepository:
     """获取全局 SessionEventRepository 单例"""
     global _event_repo
@@ -251,6 +264,7 @@ def _default_session_event_repo() -> SessionEventRepository:
     return _event_repo
 
 
+# @link:block FnModulesDatabaseSessionEventsResetSessionEventRepo_82dd35 = Structure
 def reset_session_event_repo() -> None:
     """测试用：重置单例"""
     global _event_repo

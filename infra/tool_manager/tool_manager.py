@@ -19,6 +19,7 @@ from .tool_registry import ToolRegistry
 
 
 logger = setup_logger(__name__)
+# @link:block FnInfraToolManagerToolManagerExtractJson_e93625 = Structure
 def extract_json(raw_output: str) -> Dict[str, Any]:
     """从模型输出里提取纯净JSON"""
     if not raw_output:
@@ -53,6 +54,7 @@ def extract_json(raw_output: str) -> Dict[str, Any]:
 _blackbox = None
 
 
+# @link:block FnInfraToolManagerToolManagerGetBlackbox_3f3f0d = Structure
 def _get_blackbox():
     global _blackbox
     if _blackbox is not None:
@@ -75,6 +77,7 @@ class ToolManager:
     - 统一错误处理
     """
     
+# @link:block FnInfraToolManagerToolManagerInit_c6fe33 = Structure
     def __init__(self):
         self.logger = setup_logger("tool_manager")
         self._tool_events = deque(maxlen=2000)
@@ -83,6 +86,7 @@ class ToolManager:
 
         self._load_builtin_tools()
 
+# @link:block FnInfraToolManagerToolManagerGetMcpService_f3dcd0 = Structure
     def _get_mcp_service(self):
         """Lazy MCP-shaped tool service."""
         if self._mcp_service is None:
@@ -95,6 +99,7 @@ class ToolManager:
     def _use_mcp_for_lookup(self) -> bool:
         return True
 
+# @link:block FnInfraToolManagerToolManagerLoadBuiltinTools_6c9d6f = Structure
     def _load_builtin_tools(self):
         """加载内置工具 — tools/__init__.py 自动扫描所有模块"""
         from infra.tool_manager.tool_registry import ToolRegistry
@@ -103,6 +108,7 @@ class ToolManager:
         count = len(ToolRegistry._tools) - count_before
         self.logger.info(f"内置工具加载完成，新增 {count} 个，共 {len(ToolRegistry._tools)} 个")
 
+# @link:block FnInfraToolManagerToolManagerRecordToolEvent_2fdca3 = Structure
     def _record_tool_event(
         self,
         tool_name: str,
@@ -148,6 +154,7 @@ class ToolManager:
 
         return event
 
+# @link:block FnInfraToolManagerToolManagerCallMcpSync_45b1ca = Structure
     def _call_mcp_sync(self, tool_name: str, params: Dict[str, Any],
                        caller_role: str, caller_model_id: str = "",
                        source: str = "sync", timeout: float = 30) -> Dict[str, Any]:
@@ -174,6 +181,7 @@ class ToolManager:
         )
         return result.to_legacy_dict()
 
+# @link:block FnInfraToolManagerToolManagerCallTool_6e1b7d = Structure
     async def call_tool(self, tool_name: str, params: Dict[str, Any] = None,
                         caller_role: str = "expert",
                         caller_model_id: str = "") -> Dict[str, Any]:
@@ -190,6 +198,7 @@ class ToolManager:
         """
         return self._call_mcp_sync(tool_name, params or {}, caller_role, caller_model_id, source="async")
 
+# @link:block FnInfraToolManagerToolManagerCallToolSync_3b7039 = Structure
     def call_tool_sync(self, tool_name: str, params: Dict[str, Any] = None,
                        caller_role: str = "expert", max_retries: int = 3,
                        caller_model_id: str = "") -> Dict[str, Any]:
@@ -204,6 +213,7 @@ class ToolManager:
         """
         return self._call_mcp_sync(tool_name, params or {}, caller_role, caller_model_id, source="sync")
 
+# @link:block FnInfraToolManagerToolManagerCallFromJson_dab777 = Structure
     def call_from_json(self, json_str: str, caller_role: str = "expert") -> Dict[str, Any]:
         """从JSON字符串调用工具
 
@@ -223,6 +233,7 @@ class ToolManager:
         result["source"] = "json"
         return result
 
+# @link:block FnInfraToolManagerToolManagerGetToolEvents_533776 = Structure
     def get_tool_events(
         self,
         limit: int = 50,
@@ -245,6 +256,7 @@ class ToolManager:
             return events[-limit:]
         return events
 
+# @link:block FnInfraToolManagerToolManagerGetToolEventStats_f51509 = Structure
     def get_tool_event_stats(self) -> Dict[str, Any]:
         """获取工具事件统计"""
         with self._event_lock:
@@ -273,6 +285,7 @@ class ToolManager:
             "latest": events[-1] if events else None
         }
 
+# @link:block FnInfraToolManagerToolManagerClearToolEvents_1ef4d9 = Structure
     def clear_tool_events(self) -> int:
         """清空工具事件历史"""
         with self._event_lock:
@@ -280,6 +293,7 @@ class ToolManager:
             self._tool_events.clear()
         return count
 
+# @link:block FnInfraToolManagerToolManagerListAvailableTools_efe6e2 = Structure
     def list_available_tools(self, source: str = None) -> Dict[str, Dict[str, Any]]:
         """列出所有可用工具"""
         tools = ToolRegistry.list_tools(source=source)
@@ -294,6 +308,7 @@ class ToolManager:
                 self.logger.debug(f"MCP 工具列出来源异常: {e}")
         return tools
 
+# @link:block FnInfraToolManagerToolManagerListBySource_33542b = Structure
     def list_by_source(self) -> Dict[str, List[str]]:
         """按来源分组列出工具"""
         by_source = ToolRegistry.list_by_source()
@@ -311,6 +326,7 @@ class ToolManager:
                 self.logger.debug(f"MCP 工具列表获取失败: {e}")
         return by_source
     
+# @link:block FnInfraToolManagerToolManagerGetToolInfo_ea2c78 = Structure
     def get_tool_info(self, tool_name: str) -> Optional[Dict[str, Any]]:
         """获取工具信息"""
         tool = ToolRegistry.get_tool(tool_name)
@@ -334,6 +350,7 @@ class ToolManager:
             "registered_at": tool.registered_at
         }
     
+# @link:block FnInfraToolManagerToolManagerGetStatus_ec3641 = Structure
     def get_status(self) -> Dict[str, Any]:
         """获取工具管理器状态"""
         by_source = self.list_by_source()

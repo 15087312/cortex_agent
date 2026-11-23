@@ -24,6 +24,7 @@ class LargeModelClient(BaseModelClient):
     # 类级默认：__new__ 绕过 __init__ 构造的实例（测试/反序列化）也能安全读取
     reasoning_effort = ""
 
+# @link:block FnInfraModelLargeModelClientInit_8c909d = Structure
     def __init__(
         self,
         api_key: str = None,
@@ -62,11 +63,13 @@ class LargeModelClient(BaseModelClient):
             f"[LargeModelClient] API 格式: {self._api_format}, URL: {self._chat_url[:60]}..."
         )
 
+# @link:block FnInfraModelLargeModelClientFromConfig_b95b53 = Structure
     @classmethod
     def from_config(cls) -> 'LargeModelClient':
         """从配置创建实例"""
         return cls()
 
+# @link:block FnInfraModelLargeModelClientDetectApiFormat_599e5b = Structure
     @staticmethod
     def _detect_api_format(url: str) -> str:
         """从 URL 自动检测 API 格式"""
@@ -430,6 +433,7 @@ class LargeModelClient(BaseModelClient):
 
         raise last_error or Exception("Stream chat failed after all retries")
 
+# @link:block FnInfraModelLargeModelClientParseOpenaiStream_f03629 = Structure
     async def _parse_openai_stream(
         self, response: aiohttp.ClientResponse, on_token: Optional[Callable],
         on_reasoning: Optional[Callable] = None,
@@ -517,6 +521,7 @@ class LargeModelClient(BaseModelClient):
             finish_reason=finish_reason,
         )
 
+# @link:block FnInfraModelLargeModelClientParseAnthropicStream_350b7e = Structure
     async def _parse_anthropic_stream(
         self, response: aiohttp.ClientResponse, on_token: Optional[Callable],
         on_reasoning: Optional[Callable] = None,
@@ -594,6 +599,7 @@ class LargeModelClient(BaseModelClient):
             finish_reason=finish_reason,
         )
 
+# @link:block FnInfraModelLargeModelClientParseDashscopeStream_500cba = Structure
     async def _parse_dashscope_stream(
         self, response: aiohttp.ClientResponse, on_token: Optional[Callable],
         on_reasoning: Optional[Callable] = None,
@@ -654,6 +660,7 @@ class LargeModelClient(BaseModelClient):
     # 消息格式转换
     # ------------------------------------------------------------------
 
+# @link:block FnInfraModelLargeModelClientMessagesToApi_ba22d4 = Structure
     def _messages_to_api(self, messages: List[ChatMessage]) -> List[Dict]:
         """将内部 ChatMessage 列表转为目标 API 消息格式"""
         fmt = self._api_format
@@ -771,6 +778,7 @@ class LargeModelClient(BaseModelClient):
 
         return result
 
+# @link:block FnInfraModelLargeModelClientParseImageDataurl_c46037 = Structure
     @staticmethod
     def _parse_image_dataurl(dataurl: str) -> tuple:
         """把 dataURL 拆成 (media_type, base64)；非 dataURL 视为裸 base64。"""
@@ -783,6 +791,7 @@ class LargeModelClient(BaseModelClient):
                 return "image/jpeg", dataurl
         return "image/jpeg", dataurl
 
+# @link:block FnInfraModelLargeModelClientParseChatResponse_46c5cc = Structure
     def _parse_chat_response(self, data: Dict, tools: Optional[List[Dict]] = None) -> ChatResponse:
         """解析 API 响应为 ChatResponse。
 
@@ -915,6 +924,7 @@ class LargeModelClient(BaseModelClient):
             finish_reason="stop",
         )
 
+# @link:block FnInfraModelLargeModelClientGenerateStream_04ed55 = Structure
     async def generate_stream(self, prompt: str, **kwargs) -> AsyncGenerator[str, None]:
         """流式生成 - 支持 Qwen API"""
         import json
@@ -972,6 +982,7 @@ class LargeModelClient(BaseModelClient):
         except asyncio.TimeoutError:
             raise Exception("Large model stream timeout")
     
+# @link:block FnInfraModelLargeModelClientHealthCheck_8b3a3a = Structure
     async def health_check(self) -> bool:
         """健康检查 - 简单检查 API 连通性"""
         try:

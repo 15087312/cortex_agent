@@ -35,6 +35,7 @@ class ValueSystem:
     - 保存价值观（AI 自我修改）
     """
 
+# @link:block FnConfigValuesStoreInit_fb0cc7 = Structure
     def __init__(self, values_file: str = None):
         self.values_file = Path(values_file) if values_file else self._get_default_path()
         self.values_file.parent.mkdir(parents=True, exist_ok=True)
@@ -42,11 +43,13 @@ class ValueSystem:
         if not self.values_file.exists():
             self._init_default_values()
 
+# @link:block FnConfigValuesStoreGetDefaultPath_387a0a = Structure
     @staticmethod
     def _get_default_path() -> Path:
         project_root = Path(__file__).resolve().parent.parent
         return project_root / "data" / "values" / "core_values.txt"
 
+# @link:block FnConfigValuesStoreInitDefaultValues_a6116f = Structure
     def _init_default_values(self):
         default = """# AI 核心价值观（可自我修改）
 # 这是 AI 的行为准则，会在每次思考时加载
@@ -173,6 +176,7 @@ class ValueSystem:
 
         self.save("\n".join(new_lines))
 
+# @link:block FnConfigValuesStoreUpdateRule_891377 = Structure
     def update_rule(self, section: str, old_rule: str, new_rule: str):
         content = self.load()
         new_content = content.replace(f"- {old_rule}", f"- {new_rule}")
@@ -208,6 +212,7 @@ class ValueSystem:
         self._init_default_values()
         logger.info("价值观已重置为默认值")
 
+# @link:block FnConfigValuesStoreIsValidRule_c5dcf6 = Structure
     @staticmethod
     def _is_valid_rule(rule: str) -> bool:
         if len(rule) < 8:
@@ -218,6 +223,7 @@ class ValueSystem:
             return False
         return True
 
+# @link:block FnConfigValuesStoreRulesTooSimilar_96ee3f = Structure
     @staticmethod
     def _rules_too_similar(a: str, b: str, threshold: float = 0.75) -> bool:
         set_a, set_b = set(a), set(b)
@@ -231,6 +237,7 @@ class ValueSystem:
 value_system = ValueSystem()
 
 
+# @link:block FnConfigValuesStoreGetValueSystem_b39139 = Structure
 def get_value_system() -> ValueSystem:
     """端口优先取价值体系：接管 ``value_system`` 端口 = 换掉全部调用点。
 
@@ -246,5 +253,6 @@ def get_value_system() -> ValueSystem:
     return factory()
 
 
+# @link:block FnConfigValuesStoreDefaultValueSystem_af9f73 = Structure
 def _default_value_system() -> ValueSystem:
     return value_system

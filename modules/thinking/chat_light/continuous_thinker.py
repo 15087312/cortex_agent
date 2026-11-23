@@ -24,6 +24,7 @@ logger = setup_logger("continuous_thinker")
 class ContinuousThinker:
     """Single-model thinking loop."""
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerInit_12bd97 = Structure
     def __init__(self):
         self._runner = ModelRunner()
         self._slicer = ContextSlicer()
@@ -32,6 +33,7 @@ class ContinuousThinker:
         self._session_locks: Dict[str, asyncio.Lock] = {}
         self._session_locks_guard = threading.Lock()
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerSessionLock_72be2e = Structure
     def _session_lock(self, session_id: str) -> asyncio.Lock:
         with self._session_locks_guard:
             lock = self._session_locks.get(session_id)
@@ -40,6 +42,7 @@ class ContinuousThinker:
                 self._session_locks[session_id] = lock
             return lock
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerModelParams_147ac4 = Structure
     def _model_params(self) -> dict:
         """解析激活的编排大模型角色的 model_params，供请求覆盖全局默认温度/最大token。
         与 agent 模式一致（resolve_active_large_role）；纯对话此前忽略这些参数。"""
@@ -178,6 +181,7 @@ class ContinuousThinker:
                 # 4. Stream response
                 full_response = []
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerOnToken_131108 = Structure
                 def on_token(token: str):
                     full_response.append(token)
                     try:
@@ -221,6 +225,7 @@ class ContinuousThinker:
                 logger.error(f"Thinking failed: {e}")
                 await message_queue.put({"type": "error", "content": str(e)})
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerRecallKnowledge_4ab59e = Structure
     def _recall_knowledge(self, query: str) -> str:
         """知识库自动召回（M6）— 仅知识型意图命中时返回【参考资料】块。
 
@@ -305,6 +310,7 @@ class ContinuousThinker:
             logger.debug(f"Memory recall failed: {e}")
             return ""
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerExtractMemory_9f0acc = Structure
     async def _extract_memory(self, session_id: str) -> None:
         """兼容旧调用：显式对整段对话提炼一次（生产自动触发已改为阈值机制，见 threshold_extract）。"""
         # 门控与 agent 模式一致：UI「记忆提炼」开关（MEMORY_SUMMARY_ENABLED）同样生效；
@@ -341,6 +347,7 @@ class ContinuousThinker:
         except Exception as e:
             logger.warning(f"Memory extraction failed: {e}")
 
+# @link:block FnModulesThinkingChatLightContinuousThinkerIsNewTopic_de255e = Structure
     @staticmethod
     def _is_new_topic(new_msg, history):
         """Compare keyword overlap with last user message. <30% = new topic."""
@@ -352,6 +359,7 @@ class ContinuousThinker:
                 break
         if not last_user:
             return False
+# @link:block FnModulesThinkingChatLightContinuousThinkerWords_bc7422 = Structure
         def words(text):
             return set(re.findall(r'[\u4e00-\u9fff]{2,}', text.lower()))
         a = words(new_msg)

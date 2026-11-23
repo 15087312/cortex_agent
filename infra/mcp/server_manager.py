@@ -17,6 +17,7 @@ logger = setup_logger("mcp_server_manager")
 class MCPServerManager:
     """管理所有 MCP server 连接的生命周期（含自动重连）"""
 
+# @link:block FnInfraMcpServerManagerInit_eb0c4a = Structure
     def __init__(self, servers: List[MCPServerConfig]):
         self._transports: Dict[str, MCPStdioTransport | MCPSseTransport | MCPStreamableHttpTransport] = {}
         self._tools_index: Dict[str, MCPToolDef] = {}  # tool_name → tool_def
@@ -61,6 +62,7 @@ class MCPServerManager:
             if transport:
                 self._transports[cfg.name] = transport
 
+# @link:block FnInfraMcpServerManagerStartAll_ade0df = Structure
     async def start_all(self) -> int:
         """启动所有已配置的 MCP server 连接"""
         count = 0
@@ -86,6 +88,7 @@ class MCPServerManager:
 
     # ── 自动重连（断线指数退避，等价 dsh startConnection）──
 
+# @link:block FnInfraMcpServerManagerStartReconnectWatch_18a8b4 = Structure
     def _start_reconnect_watch(self, name: str, cfg) -> None:
         """连接成功后启动断线监控任务（cfg.reconnect 时）。"""
         if not cfg.reconnect:
@@ -98,6 +101,7 @@ class MCPServerManager:
         )
         logger.info(f"[MCP] 已启动断线自动重连监控: {name}")
 
+# @link:block FnInfraMcpServerManagerWatchConnection_07a626 = Structure
     async def _watch_connection(self, name: str, cfg) -> None:
         """后台监控：周期性检查连接，断线则指数退避重连 + 刷新工具索引。"""
         stop = self._stop_events.get(name)
@@ -118,6 +122,7 @@ class MCPServerManager:
                 else:
                     logger.warning(f"[MCP] {name} 重连失败（{cfg.reconnect_max_retries} 次），等待下轮")
 
+# @link:block FnInfraMcpServerManagerReconnectWithBackoff_938b31 = Structure
     async def _reconnect_with_backoff(self, name: str, cfg) -> bool:
         """指数退避重连：base_delay × 2^(attempt-1)。"""
         t = self._transports.get(name)
@@ -137,6 +142,7 @@ class MCPServerManager:
                 await asyncio.sleep(cfg.reconnect_base_delay * (2 ** (attempt - 1)))
         return False
 
+# @link:block FnInfraMcpServerManagerRefreshTools_896b98 = Structure
     async def _refresh_tools(self, name: str) -> None:
         """重连成功后刷新工具索引：先摘旧工具，再重新 list_tools。"""
         for tname in [t for t, s in self._tool_to_server.items() if s == name]:
@@ -153,6 +159,7 @@ class MCPServerManager:
             except Exception as e:
                 logger.warning(f"[MCP] {name} 重连后 list_tools 失败: {e}")
 
+# @link:block FnInfraMcpServerManagerStopReconnectWatch_0c6bc4 = Structure
     async def _stop_reconnect_watch(self, name: str) -> None:
         """停止指定 server 的重连监控（remove/关闭时调用，防后台任务遗留）。"""
         stop = self._stop_events.pop(name, None)
@@ -166,10 +173,12 @@ class MCPServerManager:
             except asyncio.CancelledError as _swallowed_err:
                 logger.debug(f"[_stop_reconnect_watch] ignored asyncio.CancelledError: {_swallowed_err}")
 
+# @link:block FnInfraMcpServerManagerStopAllReconnectWatches_fe0f4f = Structure
     async def _stop_all_reconnect_watches(self) -> None:
         for name in list(self._watch_tasks):
             await self._stop_reconnect_watch(name)
 
+# @link:block FnInfraMcpServerManagerAddServer_72b9b1 = Structure
     async def add_server(self, name: str, command: Optional[str] = None,
                          args: list = None, env: dict = None,
                          url: str = "",
@@ -218,14 +227,17 @@ class MCPServerManager:
             self._transports.pop(name, None)
         return ok
 
+# @link:block FnInfraMcpServerManagerGetAllTools_70af80 = Structure
     def get_all_tools(self) -> Dict[str, MCPToolDef]:
         """获取所有 MCP server 暴露的工具"""
         return dict(self._tools_index)
 
+# @link:block FnInfraMcpServerManagerGetTool_45da86 = Structure
     def get_tool(self, name: str) -> Optional[MCPToolDef]:
         """按名查找工具"""
         return self._tools_index.get(name)
 
+# @link:block FnInfraMcpServerManagerGetServerForTool_8bc4ed = Structure
     def get_server_for_tool(self, tool_name: str) -> Optional[str]:
         """返回工具对应的 server 名"""
         return self._tool_to_server.get(tool_name)
@@ -241,6 +253,7 @@ class MCPServerManager:
             return {"isError": True, "content": [{"type": "text", "text": f"MCP server {server_name} 不在运行"}]}
         return await transport.call_tool(tool_name, arguments)
 
+# @link:block FnInfraMcpServerManagerGetServerStatus_520a98 = Structure
     def get_server_status(self) -> List[Dict]:
         """获取所有 server 状态"""
         return [
@@ -294,6 +307,7 @@ class MCPServerManager:
         await self.remove_server(name)
         return await self.add_server(name, command, args, env, url)
 
+# @link:block FnInfraMcpServerManagerShutdown_c5811b = Structure
     async def shutdown(self):
         """关闭所有连接（先停止全部重连监控，避免后台任务遗留）"""
         await self._stop_all_reconnect_watches()

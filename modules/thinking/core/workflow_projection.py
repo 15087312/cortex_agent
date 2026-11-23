@@ -18,13 +18,14 @@ PROJECTION_KEY_WORKFLOW = "workflow"
 class WorkflowTopologyProjector:
     """工作流拓扑与状态投影器"""
 
+# @link:block FnModulesThinkingCoreWorkflowProjectionInit_36d6c9 = Structure
     def __init__(self, session_id: str) -> None:
         self.session_id = session_id
         self._node_states: Dict[str, Dict[str, Any]] = {}
         self._edges: List[Dict[str, str]] = []
         self._active_node: Optional[str] = None
 
-# @link:block CovModulesThinkingCoreWorkflowProjectionWorkflowTopologyProjector = Guard
+# @link:block FnModulesThinkingCoreWorkflowProjectionSetTopology_35d232 = Structure
     def set_topology(self, nodes: List[str], edges: List[Dict[str, str]]) -> None:
         """注册静态图拓扑"""
         self._edges = edges
@@ -37,6 +38,7 @@ class WorkflowTopologyProjector:
                     "updated_at": time.time(),
                 }
 
+# @link:block FnModulesThinkingCoreWorkflowProjectionOnNodeStart_7976a1 = Structure
     def on_node_start(self, node_id: str) -> Optional[Dict[str, Any]]:
         """节点开始执行"""
         self._active_node = node_id
@@ -49,6 +51,7 @@ class WorkflowTopologyProjector:
         })
         return self._emit()
 
+# @link:block FnModulesThinkingCoreWorkflowProjectionOnNodeEnd_f13ea0 = Structure
     def on_node_end(self, node_id: str, duration_ms: float = 0) -> Optional[Dict[str, Any]]:
         """节点正常完成"""
         if node_id in self._node_states:
@@ -61,6 +64,7 @@ class WorkflowTopologyProjector:
             self._active_node = None
         return self._emit()
 
+# @link:block FnModulesThinkingCoreWorkflowProjectionOnNodeSuspended_c78488 = Structure
     def on_node_suspended(self, node_id: str, delegation_id: str = "") -> Optional[Dict[str, Any]]:
         """节点因跨模型委托挂起"""
         if node_id in self._node_states:
@@ -71,6 +75,7 @@ class WorkflowTopologyProjector:
             })
         return self._emit()
 
+# @link:block FnModulesThinkingCoreWorkflowProjectionGetSnapshot_b2c66b = Structure
     def get_snapshot(self) -> Dict[str, Any]:
         """获取当前工作流状态快照"""
         return {
@@ -80,6 +85,7 @@ class WorkflowTopologyProjector:
             "timestamp": time.time(),
         }
 
+# @link:block FnModulesThinkingCoreWorkflowProjectionEmit_9ef1cc = Structure
     def _emit(self) -> Optional[Dict[str, Any]]:
         """触发 session_projection 发射"""
         try:

@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 
-# @link:block CovModulesThinkingSkillsSkillSkill = Guard
 @dataclass
 class Skill:
     """技能说明书 — 提示词文档 + 可选工具约束"""
@@ -34,6 +33,7 @@ class Skill:
     path: str = ""            # 源文件绝对路径（编辑/删除用）
     raw_content: str = ""     # 源文件原始文本（编辑回填）
 
+# @link:block FnModulesThinkingSkillsSkillToPromptBlock_2e168d = Structure
     def to_prompt_block(self) -> str:
         """生成技能说明书 prompt 块"""
         parts = [f"══════ 技能: {self.name} ══════"]
@@ -42,6 +42,7 @@ class Skill:
         parts.append("══════ 技能结束 ══════")
         return "\n\n".join(parts)
 
+# @link:block FnModulesThinkingSkillsSkillToSuggestionBlock_55d926 = Structure
     def to_suggestion_block(self) -> str:
         """生成简短的匹配建议 prompt 块"""
         return (

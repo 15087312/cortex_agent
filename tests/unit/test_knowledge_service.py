@@ -103,11 +103,16 @@ def test_search_text_empty_when_disabled(svc, parts, disabled):
     retrieval.search.assert_not_called()
 
 
-def test_should_retrieve_delegates(monkeypatch):
-    monkeypatch.setattr(svc_mod, "should_retrieve", lambda q: q == "怎么部署")
+def test_should_retrieve_real_intent_detection(monkeypatch):
+    # 此前把 should_retrieve 本尊换成 lambda，再断言 lambda 的结果——假绿。
+    # 真判定是纯函数（无 IO），只固定开关即可用真实实现。
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "KNOWLEDGE_ENABLED", True, raising=False)
+    monkeypatch.setattr(settings, "KNOWLEDGE_AUTO_INJECT", True, raising=False)
     s = KnowledgeService(store=MagicMock(), ingestor=MagicMock(), retrieval=MagicMock())
-    assert s.should_retrieve("怎么部署") is True
-    assert s.should_retrieve("你好") is False
+    assert s.should_retrieve("这个接口怎么部署") is True
+    assert s.should_retrieve("今天午饭吃什么") is False
 
 
 def test_list_docs_serializes(parts):

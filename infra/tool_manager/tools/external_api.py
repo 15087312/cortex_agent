@@ -12,6 +12,7 @@ from utils.logger import setup_logger
 logger = setup_logger("external_api")
 
 
+# @link:block FnInfraToolManagerToolsExternalApiIsPrivateIp_897066 = Structure
 def _is_private_ip(url: str) -> bool:
     """检查 URL 是否指向私有/内部 IP（防 SSRF）。
 
@@ -55,6 +56,7 @@ def http_get(url: str, headers: Optional[str] = None, timeout: Optional[int] = 3
     except Exception as e: return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsExternalApiHttpPost_38b5a1 = Structure
 @ToolRegistry.register("http_post", description="发送 HTTP POST（同步）。模型链路优先用异步非阻塞的 web_fetch。", params={
     "url": "请求的 URL",
     "data": "可选，请求体数据",
@@ -81,6 +83,7 @@ def http_post(url: str, data: Optional[str] = None, headers: Optional[str] = Non
     except Exception as e: return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsExternalApiCallExternalApi_143d8b = Structure
 @ToolRegistry.register("call_external_api", description=(
     "调用外部 API（HIGH 风险，由外层安全门决定是否审批）。"
     "真正按 method 发送 GET/POST/PUT/PATCH/DELETE，不会静默改成 POST。"

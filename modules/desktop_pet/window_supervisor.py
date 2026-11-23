@@ -37,19 +37,22 @@ _MAX_DEATH_STREAK = 5
 _DEATH_WINDOW = 600.0
 
 
-# @link:block CovModulesDesktopPetWindowSupervisorProjectRoot = Emit
+# @link:block FnModulesDesktopPetWindowSupervisorProjectRoot_274a1b = Structure
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorPidFile_17c01a = Structure
 def _pid_file() -> Path:
     return Path.home() / ".cortex" / "pet_window_pid.json"
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorLogFile_aff832 = Structure
 def _log_file() -> Path:
     return Path.home() / ".cortex" / "pet_window.log"
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorPidAlive_743555 = Structure
 def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -58,6 +61,7 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorSettingsPetEnabled_f74c46 = Structure
 def _settings_pet_enabled() -> bool:
     """持久化的桌宠总开关（~/.cortex/settings.json，缺省 True）。
 
@@ -71,6 +75,7 @@ def _settings_pet_enabled() -> bool:
         return True
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorPidIsPet_715915 = Structure
 def _pid_is_pet(pid: int) -> bool:
     """校验 PID 确为桌宠进程（防 PID 复用误杀），失败时保守返回 False。"""
     try:
@@ -83,6 +88,7 @@ def _pid_is_pet(pid: int) -> bool:
         return False
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorTerminatePid_900b2b = Structure
 def _terminate_pid(pid: int, timeout: float = _STOP_TIMEOUT) -> bool:
     """SIGTERM → 等待 → SIGKILL，返回是否已死。"""
     import signal as _signal
@@ -109,6 +115,7 @@ class PetWindowSupervisor:
     _instance: Optional["PetWindowSupervisor"] = None
     _instance_lock = threading.Lock()
 
+# @link:block FnModulesDesktopPetWindowSupervisorInit_223949 = Structure
     def __init__(self):
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None  # 本监管器拉起的进程
@@ -123,6 +130,7 @@ class PetWindowSupervisor:
         self._monitor_started = False
         self._monitor_stop = threading.Event()
 
+# @link:block FnModulesDesktopPetWindowSupervisorGetInstance_af7ece = Structure
     @classmethod
     def get_instance(cls) -> "PetWindowSupervisor":
         """端口优先取桌宠窗口守护：接管 ``pet_window_supervisor`` 端口 = 换掉全部调用点。
@@ -138,6 +146,7 @@ class PetWindowSupervisor:
             return factory()
         return cls._builtin_instance()
 
+# @link:block FnModulesDesktopPetWindowSupervisorBuiltinInstance_fe9a8c = Structure
     @classmethod
     def _builtin_instance(cls) -> "PetWindowSupervisor":
         if cls._instance is None:
@@ -148,11 +157,13 @@ class PetWindowSupervisor:
 
     # ── 查询 ──
 
+# @link:block FnModulesDesktopPetWindowSupervisorCurrentPid_d458f0 = Structure
     def _current_pid(self) -> Optional[int]:
         if self._proc is not None:
             return self._proc.pid
         return self._adopted_pid
 
+# @link:block FnModulesDesktopPetWindowSupervisorAliveLocked_4f0791 = Structure
     def _alive_locked(self) -> bool:
         if self._proc is not None:
             return self._proc.poll() is None
@@ -160,6 +171,7 @@ class PetWindowSupervisor:
             return _pid_alive(self._adopted_pid)
         return False
 
+# @link:block FnModulesDesktopPetWindowSupervisorStatus_5d91af = Structure
     def status(self) -> Dict[str, Any]:
         """进程状态（每次调用顺带收编/清理，保持自洽）。"""
         with self._lock:
@@ -189,6 +201,7 @@ class PetWindowSupervisor:
 
     # ── 启动 / 停止 ──
 
+# @link:block FnModulesDesktopPetWindowSupervisorStart_9f460a = Structure
     def start(self) -> Dict[str, Any]:
         """确保桌宠窗口进程运行（已在跑则直接返回）。"""
         if os.environ.get("CORTEX_DISABLE_PET", "0") == "1":
@@ -221,6 +234,7 @@ class PetWindowSupervisor:
             logger.info(f"[PetWindow] 已拉起桌宠窗口进程 pid={proc.pid}")
             return {"ok": True, "already_running": False, "pid": proc.pid}
 
+# @link:block FnModulesDesktopPetWindowSupervisorStop_b6dd2f = Structure
     def stop(self) -> Dict[str, Any]:
         """停止桌宠窗口进程（用户主动关闭，不再自动重启）。"""
         with self._lock:
@@ -255,6 +269,7 @@ class PetWindowSupervisor:
 
     # ── 内部 ──
 
+# @link:block FnModulesDesktopPetWindowSupervisorAdoptIfNeededLocked_779492 = Structure
     def _adopt_if_needed_locked(self) -> None:
         """无句柄时尝试经 PID 文件收编存活的老窗口（后端重启/外部拉起）。"""
         if self._proc is not None or self._adopted_pid is not None:
@@ -279,6 +294,7 @@ class PetWindowSupervisor:
             except Exception:
                 pass
 
+# @link:block FnModulesDesktopPetWindowSupervisorSpawnLocked_44b013 = Structure
     def _spawn_locked(self) -> Optional[subprocess.Popen]:
         script = _project_root() / "frontend" / _PET_SCRIPT
         if not script.is_file():
@@ -320,6 +336,7 @@ class PetWindowSupervisor:
             except Exception:
                 pass
 
+# @link:block FnModulesDesktopPetWindowSupervisorWritePidFileLocked_63dfae = Structure
     def _write_pid_file_locked(self, pid: int) -> None:
         try:
             p = _pid_file()
@@ -331,6 +348,7 @@ class PetWindowSupervisor:
         except Exception as e:
             logger.warning(f"[PetWindow] PID 文件写入失败: {e}")
 
+# @link:block FnModulesDesktopPetWindowSupervisorClearPidFileLocked_99f4da = Structure
     def _clear_pid_file_locked(self, pid: Optional[int]) -> None:
         try:
             p = _pid_file()
@@ -348,6 +366,7 @@ class PetWindowSupervisor:
 
     # ── 崩溃看护 ──
 
+# @link:block FnModulesDesktopPetWindowSupervisorEnsureMonitor_7c5e8e = Structure
     def _ensure_monitor(self) -> None:
         with self._lock:
             if self._monitor_started:
@@ -356,6 +375,7 @@ class PetWindowSupervisor:
         t = threading.Thread(target=self._monitor_loop, daemon=True, name="pet-window-monitor")
         t.start()
 
+# @link:block FnModulesDesktopPetWindowSupervisorMonitorLoop_4001fe = Structure
     def _monitor_loop(self) -> None:
         while not self._monitor_stop.is_set():
             time.sleep(_MONITOR_INTERVAL)
@@ -364,6 +384,7 @@ class PetWindowSupervisor:
             except Exception as e:
                 logger.debug(f"[PetWindow] 监控 tick 异常 (非致命): {e}")
 
+# @link:block FnModulesDesktopPetWindowSupervisorMonitorTick_5d35eb = Structure
     def _monitor_tick(self) -> None:
         with self._lock:
             if not self._expected or self._gave_up:
@@ -410,11 +431,13 @@ class PetWindowSupervisor:
             except Exception:
                 pass
 
+# @link:block FnModulesDesktopPetWindowSupervisorShutdown_cd6fb8 = Structure
     def shutdown(self) -> None:
         """后端退出时调用：停监控 + 终止窗口（幂等）。"""
         self._monitor_stop.set()
         self.stop()
 
 
+# @link:block FnModulesDesktopPetWindowSupervisorGetPetWindowSupervisor_6d38c6 = Structure
 def get_pet_window_supervisor() -> PetWindowSupervisor:
     return PetWindowSupervisor.get_instance()

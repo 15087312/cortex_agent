@@ -1,6 +1,6 @@
 """thinking/core/delegation_port 测试（此前 44% 覆盖）：委托分发适配器"""
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 from modules.thinking.core.delegation_port import (
     DelegationRequest,
@@ -104,18 +104,22 @@ def test_delegate_think_timeout_passed(monkeypatch):
     ppm.validate_probe_start.return_value = None
     monkeypatch.setattr(pp, "get_probe_permission_manager", lambda: ppm)
     monkeypatch.setattr(ident_mod, "get_identities", lambda: {"code_writer": {"tier": "expert"}})
-    bus = MagicMock()
-    bus.send = AsyncMock()
+    # 真 MessageBus：结论是 probe_started 真送达本会话的 manager 通道，
+    # 假 bus 的 send.call_args 只能证明"造了个消息"，证明不了投递。
+    from modules.thinking.communication.message_bus import ModelMessageBus
+    from modules.thinking.communication.addressing import runner_manager_channel
+    bus = ModelMessageBus()
     monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
 
     a = _adapter()
     result = asyncio.run(a.delegate(_req(role="code_writer", task_id="t1", wait_seconds=150)))
     assert result.success is True
-    sent = bus.send.call_args.args[0]
+    got = asyncio.run(bus.receive(runner_manager_channel("s1")))
+    assert len(got) == 1
+    sent = got[0]
     content = sent.content
     assert content["think_timeout"] == 150
     # 回归：recipient 必须按完整 session_id 隔离（曾截断到 [:8] 导致同前缀串台）
-    from modules.thinking.communication.addressing import runner_manager_channel
     assert sent.recipient == runner_manager_channel("s1")
 
 
@@ -131,15 +135,17 @@ def test_delegate_think_timeout_fallback(monkeypatch):
     ppm.validate_probe_start.return_value = None
     monkeypatch.setattr(pp, "get_probe_permission_manager", lambda: ppm)
     monkeypatch.setattr(ident_mod, "get_identities", lambda: {"code_writer": {"tier": "expert"}})
-    bus = MagicMock()
-    bus.send = AsyncMock()
+    from modules.thinking.communication.message_bus import ModelMessageBus
+    from modules.thinking.communication.addressing import runner_manager_channel
+    bus = ModelMessageBus()
     monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
 
     a = _adapter()
     result = asyncio.run(a.delegate(_req(role="code_writer", task_id="t1", wait_seconds=None)))
     assert result.success is True
-    content = bus.send.call_args.args[0].content
-    assert content["think_timeout"] == dp.DEFAULT_DELEGATE_THINK_TIMEOUT
+    got = asyncio.run(bus.receive(runner_manager_channel("s1")))
+    assert len(got) == 1
+    assert got[0].content["think_timeout"] == dp.DEFAULT_DELEGATE_THINK_TIMEOUT
 
 
 def test_resolve_role_dynamic_identity_fallback(monkeypatch):

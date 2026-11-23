@@ -52,6 +52,7 @@ class ProbePermissionManager:
         "expert": [],
     }
 
+# @link:block FnModulesThinkingProbesProbePermissionResolveTier_90444d = Structure
     def _resolve_tier(self, tier: str) -> str:
         """规范化 tier 名称"""
         tier = (tier or "").lower().strip()
@@ -59,10 +60,12 @@ class ProbePermissionManager:
             return ""
         return tier
 
+# @link:block FnModulesThinkingProbesProbePermissionGetTierLevel_57a907 = Structure
     def get_tier_level(self, tier: str) -> int:
         """获取 tier 的数值等级"""
         return self.TIER_HIERARCHY.get(self._resolve_tier(tier), 0)
 
+# @link:block FnModulesThinkingProbesProbePermissionCanControl_c3428a = Structure
     def can_control(self, caller_tier: str, target_tier: str) -> bool:
         """检查 caller 是否可以启停 target 的探针
 
@@ -90,6 +93,7 @@ class ProbePermissionManager:
             )
         return allowed
 
+# @link:block FnModulesThinkingProbesProbePermissionCanModifyMemory_907084 = Structure
     def can_modify_memory(self, caller_tier: str, target_tier: str) -> bool:
         """检查 caller 是否可以修改 target 的记忆/人格
 
@@ -113,6 +117,7 @@ class ProbePermissionManager:
             )
         return allowed
 
+# @link:block FnModulesThinkingProbesProbePermissionValidateProbeStart_028ad2 = Structure
     def validate_probe_start(
         self, caller_tier: str, target_tier: str, identity_key: str
     ) -> Optional[str]:
@@ -142,6 +147,7 @@ class ProbePermissionManager:
 
         return None
 
+# @link:block FnModulesThinkingProbesProbePermissionValidateProbeStartWithPermissions_ = Structure
     def validate_probe_start_with_permissions(
         self,
         caller_permissions: "ModelPermissions",
@@ -196,6 +202,7 @@ class ProbePermissionManager:
 
         return None
 
+# @link:block FnModulesThinkingProbesProbePermissionValidateProbeStopWithPermissions_a = Structure
     def validate_probe_stop_with_permissions(
         self,
         caller_permissions: "ModelPermissions",
@@ -221,6 +228,7 @@ class ProbePermissionManager:
 
         return None
 
+# @link:block FnModulesThinkingProbesProbePermissionCanModifyMemoryWithPermissions_97b = Structure
     def can_modify_memory_with_permissions(
         self,
         caller_permissions: "ModelPermissions",
@@ -242,6 +250,7 @@ class ProbePermissionManager:
 _permission_manager: Optional[ProbePermissionManager] = None
 
 
+# @link:block FnModulesThinkingProbesProbePermissionGetProbePermissionManager_706824 = Structure
 def get_probe_permission_manager() -> ProbePermissionManager:
     """端口优先取探针权限管理器：接管 ``probe_permission_manager`` 端口 = 换掉全部调用点。
 
@@ -257,6 +266,7 @@ def get_probe_permission_manager() -> ProbePermissionManager:
     return factory()
 
 
+# @link:block FnModulesThinkingProbesProbePermissionDefaultProbePermissionManager_99f2 = Structure
 def _default_probe_permission_manager() -> ProbePermissionManager:
     """获取全局探针权限管理器"""
     global _permission_manager

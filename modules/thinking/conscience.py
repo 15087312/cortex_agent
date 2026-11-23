@@ -65,12 +65,14 @@ class ConscienceGuidance:
 class Conscience:
     """良知系统 — 基于因果图的经验决策"""
 
+# @link:block FnModulesThinkingConscienceInit_e46b82 = Structure
     def __init__(self, model_client=None):
         self._model_client = model_client
         # 心理活动对话缓存按 session 隔离（owner_id/session_id → buffer），
         # 避免切换会话后心理活动仍引用其它会话的"最近对话"导致跨会话累计
         self._dialog_buffers: Dict[str, list] = {}
 
+# @link:block FnModulesThinkingConscienceAddToDialog_4b37b8 = Structure
     def add_to_dialog(self, role: str, text: str, session_id: str = "large_primary"):
         if role in ("user", "assistant") and text:
             key = session_id or "large_primary"
@@ -79,15 +81,18 @@ class Conscience:
             if len(buf) > 20:
                 del buf[:len(buf) - 20]
 
+# @link:block FnModulesThinkingConscienceClearSession_0b78b9 = Structure
     def clear_session(self, session_id: str) -> None:
         """清除指定会话的心理活动对话缓存（会话删除/切换时调用，防无界增长）"""
         key = session_id or "large_primary"
         self._dialog_buffers.pop(key, None)
 
+# @link:block FnModulesThinkingConscienceClearAllDialogs_9ced73 = Structure
     def clear_all_dialogs(self) -> None:
         """清空所有会话的心理活动对话缓存"""
         self._dialog_buffers.clear()
 
+# @link:block FnModulesThinkingConscienceResolveRole_187c1f = Structure
     def _resolve_role(self, owner_id: str) -> dict:
         """从 model_id 推断角色（orchestrator 总指挥 / supervisor 主管 / expert 专家）。
 
@@ -111,6 +116,7 @@ class Conscience:
             return roles.get("code_writer", {})
         return roles.get("orchestrator", {})
 
+# @link:block FnModulesThinkingConscienceBuildRoleContext_10acad = Structure
     def _build_role_context(self, owner_id: str) -> tuple:
         """构建角色人设上下文（intro + 人设 + 角色名）。
 
@@ -139,6 +145,7 @@ class Conscience:
             persona = "\n".join(lines)
         return f"你是{name}", persona, name
 
+# @link:block FnModulesThinkingConscienceGetCausalKnowledge_b0b5ac = Structure
     def _get_causal_knowledge(self, user_input: str, owner_id: str = "large_primary") -> str:
         """从因果图中提取与当前输入相关的经验知识
 
@@ -201,6 +208,7 @@ class Conscience:
             logger.warning(f"[Conscience] 因果知识提取失败: {e}", exc_info=True)
             return "（暂无相关因果经验）"
 
+# @link:block FnModulesThinkingConscienceGetNodeIdsFromEvents_a5f75d = Structure
     def _get_node_ids_from_events(self, user_input: str, owner_id: str = "large_primary") -> List[str]:
         """从 EventRetrieval 检索事件（按 owner_id 隔离），提取 causal_node_ids
 
@@ -242,6 +250,7 @@ class Conscience:
             logger.warning(f"[Conscience] 事件检索失败: {e}", exc_info=True)
             return []
 
+# @link:block FnModulesThinkingConscienceExtractKeywords_783709 = Structure
     @staticmethod
     def _extract_keywords(text: str) -> List[str]:
         """提取中英文关键词"""
@@ -261,6 +270,7 @@ class Conscience:
                         keywords.add(bigram)
         return list(keywords)[:10]
 
+# @link:block FnModulesThinkingConscienceThink_07ed41 = Structure
     async def think(self, user_input: str, owner_id: str = "large_primary") -> str:
         """生成良知内心独白
 
@@ -393,7 +403,7 @@ _mental_client = None
 _mental_client_key = None
 
 
-# @link:block CovModulesThinkingConscienceConscience = Guard
+# @link:block FnModulesThinkingConscienceGetMentalModelClient_4cad76 = Structure
 def get_mental_model_client():
     """心理活动专用模型客户端。
 
@@ -494,6 +504,7 @@ def get_mental_model_client():
 _conscience_instance: Optional[Conscience] = None
 
 
+# @link:block FnModulesThinkingConscienceGetConscience_9100b6 = Structure
 def get_conscience() -> Conscience:
     """端口优先取良知：接管 ``conscience`` 端口 = 换掉全部调用点。
 
@@ -509,6 +520,7 @@ def get_conscience() -> Conscience:
     return factory()
 
 
+# @link:block FnModulesThinkingConscienceDefaultConscience_07d992 = Structure
 def _default_conscience() -> Conscience:
     global _conscience_instance
     if _conscience_instance is None:

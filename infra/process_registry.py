@@ -18,7 +18,7 @@ _lock = threading.Lock()
 _children: List[Tuple[str, subprocess.Popen]] = []
 
 
-# @link:block CovInfraProcessRegistryRegister = Guard
+# @link:block FnInfraProcessRegistryRegister_38116f = Structure
 def register(name: str, proc: Optional[subprocess.Popen]) -> None:
     """登记一个后端拉起的子进程（重复名字覆盖旧登记）"""
     if proc is None:
@@ -28,17 +28,20 @@ def register(name: str, proc: Optional[subprocess.Popen]) -> None:
         _children.append((name, proc))
 
 
+# @link:block FnInfraProcessRegistryUnregister_c78054 = Structure
 def unregister(name: str) -> None:
     """取消登记（子进程被正常终止时）"""
     with _lock:
         _children[:] = [(n, p) for n, p in _children if n != name]
 
 
+# @link:block FnInfraProcessRegistrySnapshot_83ff60 = Structure
 def snapshot() -> List[Tuple[str, subprocess.Popen]]:
     with _lock:
         return list(_children)
 
 
+# @link:block FnInfraProcessRegistryShutdownAllChildren_5bd0f4 = Structure
 def shutdown_all_children(timeout: float = 3.0) -> None:
     """终止所有登记的子进程（先 SIGTERM，超时 SIGKILL）。幂等。"""
     with _lock:

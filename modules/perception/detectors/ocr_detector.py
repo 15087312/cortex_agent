@@ -30,6 +30,7 @@ class OCRDetector(PerceptionDetector):
 
     _all_instances: "weakref.WeakSet[OCRDetector]" = weakref.WeakSet()
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorInit_989c52 = Structure
     def __init__(self, threshold: float = OCR_TRIGGER_THRESHOLD, cooldown: float = 5.0):
         self._threshold = threshold
         OCRDetector._all_instances.add(self)
@@ -42,10 +43,12 @@ class OCRDetector(PerceptionDetector):
         self._event_bus = None
         self._lock = threading.Lock()
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorDetectorType_4a6d4d = Structure
     @property
     def detector_type(self) -> str:
         return "ocr"
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorIsAvailable_fc8acc = Structure
     def is_available(self) -> bool:
         try:
             from rapidocr_onnxruntime import RapidOCR  # noqa: F401
@@ -53,6 +56,7 @@ class OCRDetector(PerceptionDetector):
         except ImportError:
             return False
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorStart_579202 = Structure
     def start(self, event_bus=None) -> None:
         # @link:block OCR_Guard = Guard
         """启动 OCR 检测器，订阅 SCREEN_DIFF 事件"""
@@ -69,6 +73,7 @@ class OCRDetector(PerceptionDetector):
         self._running = True
         logger.info(f"OCR 检测器: 已启动 (阈值={self._threshold:.0%}, 冷却={self._cooldown}s)")
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorStop_12ea25 = Structure
     def stop(self) -> None:
         self._running = False
         if self._event_bus and self._sub_id:
@@ -77,6 +82,7 @@ class OCRDetector(PerceptionDetector):
         OCRDetector._all_instances.discard(self)
         logger.info("OCR 检测器: 已停止")
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorOnScreenDiff_9227c8 = Structure
     def _on_screen_diff(self, event) -> None:
         """屏幕变化事件回调"""
         change_ratio = event.payload.get("change_ratio", 0)
@@ -97,6 +103,7 @@ class OCRDetector(PerceptionDetector):
             name="ocr-trigger",
         ).start()
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorRunOcr_493d65 = Structure
     def _run_ocr(self) -> None:
         from utils.screen_capture import capture_screen
 
@@ -115,6 +122,7 @@ class OCRDetector(PerceptionDetector):
             self._last_texts = texts
             self._publish_event(new_texts, removed_texts, texts)
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorOcr_f11e8e = Structure
     def _ocr识别(self, screenshot_b64: str) -> List[str]:
         import base64
         import tempfile
@@ -150,6 +158,7 @@ class OCRDetector(PerceptionDetector):
             logger.debug(f"OCR 识别失败: {e}")
             return []
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorPublishEvent_062067 = Structure
     def _publish_event(self, new_texts: List[str], removed_texts: List[str], all_texts: List[str]) -> None:
         from modules.perception.events.bus import get_event_bus
 
@@ -180,6 +189,7 @@ class OCRDetector(PerceptionDetector):
         except Exception as _swallowed_err:
             logger.debug(f"[_publish_event] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorDetect_8f150f = Structure
     def detect(self, roi_image: np.ndarray, roi_name: str, context: Optional[Dict] = None) -> List[PerceptionEvent]:
         return []
 
@@ -187,6 +197,7 @@ class OCRDetector(PerceptionDetector):
 _detector: Optional[OCRDetector] = None
 
 
+# @link:block FnModulesPerceptionDetectorsOcrDetectorGetOcrDetector_d04fdd = Structure
 def get_ocr_detector() -> OCRDetector:
     global _detector
     if _detector is None:

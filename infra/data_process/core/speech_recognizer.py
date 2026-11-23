@@ -14,6 +14,7 @@ logger = setup_logger("speech_recognizer")
 class SpeechRecognizer:
     """语音识别器"""
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerInit_5fc805 = Structure
     def __init__(
         self,
         model_name: str = "base",
@@ -34,6 +35,7 @@ class SpeechRecognizer:
         self.model: Any = None
         self._initialized = False
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerInitialize_e5164a = Structure
     async def initialize(self):
         """初始化模型"""
         if self._initialized:
@@ -47,6 +49,7 @@ class SpeechRecognizer:
         self._initialized = True
         logger.info(f"语音识别器初始化完成 (模型: {self.model_name})")
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerLoadWhisper_084558 = Structure
     async def _load_whisper(self):
         """加载本地Whisper模型"""
         try:
@@ -59,6 +62,7 @@ class SpeechRecognizer:
             )
 
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerRecognize_4bc88f = Structure
     async def recognize(
         self,
         audio_data: bytes,
@@ -86,6 +90,7 @@ class SpeechRecognizer:
         else:
             return await self._recognize_mock(audio_data)
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerRecognizeWithWhisper_040819 = Structure
     async def _recognize_with_whisper(
         self,
         audio_data: bytes,
@@ -122,6 +127,7 @@ class SpeechRecognizer:
         finally:
             os.unlink(temp_path)
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerRecognizeMock_2f5167 = Structure
     async def _recognize_mock(self, audio_data: bytes) -> Dict[str, Any]:
         """模拟识别（用于测试）"""
         await asyncio.sleep(0.1)
@@ -132,6 +138,7 @@ class SpeechRecognizer:
             "duration": 2.5
         }
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerCalculateConfidence_3bec0e = Structure
     def _calculate_confidence(self, result: Dict) -> float:
         """计算置信度"""
         segments = result.get("segments", [])
@@ -142,6 +149,7 @@ class SpeechRecognizer:
         confidence = min(1.0, max(0.0, (avg_prob + 1) / 2 + 0.5))
         return round(confidence, 3)
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerRecognizeFile_c9320f = Structure
     async def recognize_file(
         self,
         file_path: str,
@@ -152,6 +160,7 @@ class SpeechRecognizer:
             audio_data = f.read()
         return await self.recognize(audio_data, language)
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerRecognizeBase64_9c7183 = Structure
     async def recognize_base64(
         self,
         audio_b64: str,
@@ -162,6 +171,7 @@ class SpeechRecognizer:
         audio_data = base64.b64decode(audio_b64)
         return await self.recognize(audio_data, language)
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerRecognizeStream_7f501b = Structure
     async def recognize_stream(self, audio_stream):
         """流式语音识别"""
         buffer = b""
@@ -171,6 +181,7 @@ class SpeechRecognizer:
                 yield await self.recognize(buffer)
                 buffer = b""
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerClose_194804 = Structure
     async def close(self):
         """关闭模型"""
         if self.model is not None:
@@ -182,6 +193,7 @@ class SpeechRecognizer:
 _default_recognizer: Optional[SpeechRecognizer] = None
 
 
+# @link:block FnInfraDataProcessCoreSpeechRecognizerGetDefaultRecognizer_a14776 = Structure
 async def get_default_recognizer() -> SpeechRecognizer:
     """获取默认识别器单例"""
     global _default_recognizer

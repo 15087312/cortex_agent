@@ -37,12 +37,14 @@ logger = setup_logger("tool_security_gate")
 _security_event_callback: Optional[Callable[[Dict[str, Any]], None]] = None
 
 
+# @link:block FnModulesSecuritySystemToolSecurityGateSetSecurityEventCallback_3ca5f8 = Structure
 def set_security_event_callback(callback: Callable[[Dict[str, Any]], None]):
     """设置安全事件回调（由 stream 系统调用）"""
     global _security_event_callback
     _security_event_callback = callback
 
 
+# @link:block FnModulesSecuritySystemToolSecurityGateEmitSecurityEvent_67e74e = Structure
 def _emit_security_event(
     event_type: str,
     tool_name: str,
@@ -82,16 +84,19 @@ def _emit_security_event(
 
 # ── 从 ToolRegistry 动态读取风险等级和写操作工具（消除硬编码集合） ──
 
+# @link:block FnModulesSecuritySystemToolSecurityGateGetHighRiskTools_8e9c3d = Structure
 def _get_high_risk_tools() -> set:
     """HIGH + CRITICAL 风险工具（需要审批）"""
     from infra.tool_manager.tool_registry import ToolRegistry
     return ToolRegistry.get_tools_by_risk("HIGH") | ToolRegistry.get_tools_by_risk("CRITICAL")
 
+# @link:block FnModulesSecuritySystemToolSecurityGateGetMediumRiskTools_239816 = Structure
 def _get_medium_risk_tools() -> set:
     """MEDIUM 风险工具（快速路径检查）"""
     from infra.tool_manager.tool_registry import ToolRegistry
     return ToolRegistry.get_tools_by_risk("MEDIUM")
 
+# @link:block FnModulesSecuritySystemToolSecurityGateGetMutationTools_ce87f0 = Structure
 def _get_mutation_tools() -> set:
     """写操作工具（category 为 mutation 或 admin 的工具）"""
     from infra.tool_manager.tool_registry import ToolRegistry
@@ -137,6 +142,7 @@ _EXTREME_DANGER_PATTERNS_RAW = [
 _EXTREME_DANGER_RE = [_re.compile(p, _re.IGNORECASE) for p in _EXTREME_DANGER_PATTERNS_RAW]
 
 
+# @link:block FnModulesSecuritySystemToolSecurityGateCheckExtremeDanger_29caa8 = Structure
 def _check_extreme_danger(tool_name: str, tool_params: Dict[str, Any]) -> Optional[str]:
     """绝对危害性检测 — 匹配则硬阻断，无论执行模式
 
@@ -173,6 +179,7 @@ class ToolSecurityGate:
     # request_id → session_id：前端断开时按会话批量拒绝待审批（防止 future 永久挂起）
     _pending_review_sessions: Dict[str, str] = {}
 
+# @link:block FnModulesSecuritySystemToolSecurityGateInit_d78379 = Structure
     def __init__(self, lite_model=None):
         self._lite_model = lite_model
         self._model_available = lite_model is not None
@@ -183,10 +190,12 @@ class ToolSecurityGate:
             f"ToolSecurityGate 初始化 (LLM={'可用' if self._model_available else '不可用'})"
         )
 
+# @link:block FnModulesSecuritySystemToolSecurityGateSetActiveBlackboard_e2f89b = Structure
     def set_active_blackboard(self, blackboard) -> None:
         """注入当前活跃的 Blackboard（由编排层调用）"""
         self._active_blackboard = blackboard
 
+# @link:block FnModulesSecuritySystemToolSecurityGateExecutionMode_e882ef = Structure
     @property
     def _execution_mode(self) -> str:
         """获取当前执行模式（陪伴模式强制 plan）"""
@@ -480,6 +489,7 @@ class ToolSecurityGate:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return True, "LOW 风险工具，直接放行"
 
+# @link:block FnModulesSecuritySystemToolSecurityGateCheckHighRisk_800cb3 = Structure
     async def _check_high_risk(
         self,
         tool_name: str,
@@ -522,6 +532,7 @@ class ToolSecurityGate:
         logger.warning("[安全门控] LLM 不可用，拒绝 HIGH 风险操作")
         return False, "安全专家不可用，拒绝 HIGH 风险操作"
 
+# @link:block FnModulesSecuritySystemToolSecurityGateCheckUserReview_6fa1a2 = Structure
     async def _check_user_review(
         self,
         tool_name: str,
@@ -601,6 +612,7 @@ class ToolSecurityGate:
             self._pending_reviews.pop(request_id, None)
             self._pending_review_sessions.pop(request_id, None)
 
+# @link:block FnModulesSecuritySystemToolSecurityGateCheckLlmReview_0ed40a = Structure
     async def _check_llm_review(
         self,
         tool_name: str,
@@ -638,6 +650,7 @@ class ToolSecurityGate:
             logger.error(f"[安全门控] 安全专家异常，降级拒绝: {e}")
             return False, "安全专家异常，降级拒绝"
 
+# @link:block FnModulesSecuritySystemToolSecurityGateResolveReview_9ec697 = Structure
     @classmethod
     def resolve_review(
         cls, request_id: str, approved: bool, reason: str = "", session_id: str = "",
@@ -660,6 +673,7 @@ class ToolSecurityGate:
             return True
         return False
 
+# @link:block FnModulesSecuritySystemToolSecurityGateRejectSessionReviews_99981a = Structure
     @classmethod
     def reject_session_reviews(cls, session_id: str, reason: str = "前端连接已断开，审批已自动拒绝") -> int:
         """前端断开时批量拒绝该会话所有待审批（工具审批 + 模式切换审批）。
@@ -684,6 +698,7 @@ class ToolSecurityGate:
             )
         return rejected
 
+# @link:block FnModulesSecuritySystemToolSecurityGateBuildReviewPrompt_0ab8f4 = Structure
     @staticmethod
     def _build_review_prompt(
         tool_name: str,
@@ -716,6 +731,7 @@ class ToolSecurityGate:
             '"guidance": "如果拒绝，告诉调用者应该怎么调整（用什么工具、改什么参数）"}'
         )
 
+# @link:block FnModulesSecuritySystemToolSecurityGateParseReviewResult_132781 = Structure
     @staticmethod
     def _parse_review_result(result: str, tool_name: str) -> Tuple[bool, str]:
         """解析安全专家审批结果"""
@@ -756,6 +772,7 @@ class ToolSecurityGate:
 _tool_security_gate: Optional[ToolSecurityGate] = None
 
 
+# @link:block FnModulesSecuritySystemToolSecurityGateGetToolSecurityGate_44c6ba = Structure
 def get_tool_security_gate() -> ToolSecurityGate:
     """获取工具安全门控单例"""
     global _tool_security_gate

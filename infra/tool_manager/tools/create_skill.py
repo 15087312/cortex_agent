@@ -12,6 +12,7 @@ from utils.logger import setup_logger
 logger = setup_logger("create_skill_tool")
 
 
+# @link:block FnInfraToolManagerToolsCreateSkillCreateSkill_760141 = Structure
 @ToolRegistry.register(
     "create_skill",
     description="创建一个新的技能（Skill）。技能定义了角色、规章、流程和工具范围。激活技能后，模型进入对应角色并只看到 skill 允许的工具。",

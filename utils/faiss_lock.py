@@ -20,7 +20,6 @@ except ImportError:  # Windows 等无 fcntl 平台退化为仅线程锁
     fcntl = None  # type: ignore[assignment]
 
 
-# @link:block CovUtilsFaissLockPathLock = Guard · Write
 class _PathLock:
     """单个锁文件路径的锁：进程内可重入，跨进程 flock 互斥。
 
@@ -28,6 +27,7 @@ class _PathLock:
     绝不以可写模式打开数据文件本身（避免截断索引/映射文件）。
     """
 
+# @link:block FnUtilsFaissLockInit_f958a6 = Structure
     def __init__(self, path: str):
         # 独立锁文件路径：数据文件 events_faiss.index → 锁文件 events_faiss.index.lock
         self.lock_path = path + ".lock"
@@ -35,6 +35,7 @@ class _PathLock:
         self._depth = 0
         self._fd = None
 
+# @link:block FnUtilsFaissLockAcquire_17c52b = Structure
     def acquire(self):
         with self._rlock:
             if self._depth == 0:
@@ -50,6 +51,7 @@ class _PathLock:
                 self._fd = fd
             self._depth += 1
 
+# @link:block FnUtilsFaissLockRelease_516dec = Structure
     def release(self):
         with self._rlock:
             self._depth -= 1
@@ -66,6 +68,7 @@ _registry: dict = {}
 _registry_lock = threading.Lock()
 
 
+# @link:block FnUtilsFaissLockGetPathLock_aa1bbd = Structure
 def _get_path_lock(lock_path: str) -> _PathLock:
     key = os.path.abspath(lock_path)
     with _registry_lock:
@@ -74,6 +77,7 @@ def _get_path_lock(lock_path: str) -> _PathLock:
         return _registry[key]
 
 
+# @link:block FnUtilsFaissLockFaissFileLock_628c72 = Structure
 @contextlib.contextmanager
 def faiss_file_lock(lock_path: str):
     """对指定锁文件加互斥锁（进程内可重入 + 跨进程 flock）。

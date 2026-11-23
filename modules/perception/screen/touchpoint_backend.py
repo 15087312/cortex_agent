@@ -14,6 +14,7 @@ logger = setup_logger("touchpoint_backend")
 class TouchpointBackend:
     """macOS 无障碍 API 后端"""
 
+# @link:block FnModulesPerceptionScreenTouchpointBackendInit_ceb78c = Structure
     def __init__(self):
         self._available = False
         try:
@@ -22,9 +23,11 @@ class TouchpointBackend:
         except ImportError:
             logger.debug("touchpoint 未安装")
 
+# @link:block FnModulesPerceptionScreenTouchpointBackendIsAvailable_f9f8a9 = Structure
     def is_available(self) -> bool:
         return self._available
 
+# @link:block FnModulesPerceptionScreenTouchpointBackendDetect_424aae = Structure
     def detect(self, app: str = "", depth: int = 3, named_only: bool = True) -> ScreenContext:
         # @link:block TouchpointBackend_Guard = Guard
         """检测当前窗口的 UI 元素"""

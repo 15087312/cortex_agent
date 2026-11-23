@@ -16,11 +16,12 @@ TOOL_COLORS = {
 class ToolPanel(Static):
     """工具调用追踪和统计面板"""
 
+# @link:block FnCliTuiWidgetsToolPanelInit_cce54f = Structure
     def __init__(self, state: AppState):
         super().__init__("")
         self._state = state
 
-# @link:block CovCliTuiWidgetsToolPanelToolPanel = Guard
+# @link:block FnCliTuiWidgetsToolPanelRender_9c8489 = Structure
     def render(self) -> Panel:
         s = self._state
 

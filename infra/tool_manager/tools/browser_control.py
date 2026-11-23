@@ -25,7 +25,7 @@ _pages: Dict[str, Any] = {}
 _ref_map: Dict[str, Dict[str, str]] = {}  # page_id -> {ref: selector}
 
 
-# @link:block CovInfraToolManagerToolsBrowserControlEnsureBrowser = Guard
+# @link:block FnInfraToolManagerToolsBrowserControlEnsureBrowser_5d3eea = Structure
 def _ensure_browser():
     """惰性启动 chromium（headless）"""
     global _playwright, _browser
@@ -38,6 +38,7 @@ def _ensure_browser():
     return _browser
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlGetPage_f5fc64 = Structure
 def _get_page(page_id: str = "default"):
     browser = _ensure_browser()
     if page_id not in _pages or _pages[page_id].is_closed():
@@ -45,6 +46,7 @@ def _get_page(page_id: str = "default"):
     return _pages[page_id]
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBuildSnapshot_deed1e = Structure
 def _build_snapshot(page, page_id: str, max_nodes: int = 100) -> str:
     """DOM 快照：可交互元素 → eN 引用（抄 Cherry snapshot 思路）"""
     js = """() => {
@@ -81,6 +83,7 @@ def _build_snapshot(page, page_id: str, max_nodes: int = 100) -> str:
     return "\n".join(lines) if lines else "(页面无可交互元素)"
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlResolve_1d8940 = Structure
 def _resolve(page_id: str, ref_or_selector: str) -> str:
     """ref（如 e3）→ selector；否则原样当 selector 用"""
     if ref_or_selector in _ref_map.get(page_id, {}):
@@ -88,6 +91,7 @@ def _resolve(page_id: str, ref_or_selector: str) -> str:
     return ref_or_selector
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserOpen_bd7062 = Structure
 @ToolRegistry.register(
     "browser_open",
     description="浏览器打开 URL（CDP 直驱，无需截屏识别）。返回页面标题+快照。",
@@ -107,6 +111,7 @@ def browser_open(url: str, page_id: str = "default") -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserSnapshot_4e973a = Structure
 @ToolRegistry.register(
     "browser_snapshot",
     description="取当前页面可交互元素快照（eN 引用，供 click/type 等用）。",
@@ -122,6 +127,7 @@ def browser_snapshot(page_id: str = "default") -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserClick_d43a10 = Structure
 @ToolRegistry.register(
     "browser_click",
     description="点击元素（用 snapshot 的 eN 引用或 CSS selector，无需坐标）。",
@@ -138,6 +144,7 @@ def browser_click(target: str, page_id: str = "default") -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserType_0b7142 = Structure
 @ToolRegistry.register(
     "browser_type",
     description="向输入框输入文本（先清空再输入，可选回车提交）。",
@@ -163,6 +170,7 @@ def browser_type(target: str, text: str, submit: bool = False, page_id: str = "d
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserPressKey_3cc860 = Structure
 @ToolRegistry.register(
     "browser_press_key",
     description="按键（如 Enter / Escape / Tab / ArrowDown 等）。",
@@ -179,6 +187,7 @@ def browser_press_key(key: str, page_id: str = "default") -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserSelect_c6dd71 = Structure
 @ToolRegistry.register(
     "browser_select",
     description="下拉框选值。",
@@ -197,6 +206,7 @@ def browser_select(target: str, values: Any, page_id: str = "default") -> Dict[s
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserScroll_7617ec = Structure
 @ToolRegistry.register(
     "browser_scroll",
     description="滚动页面（pages：页数，正数向下）。",
@@ -213,6 +223,7 @@ def browser_scroll(pages: float = 1.0, page_id: str = "default") -> Dict[str, An
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserNavigate_c014a4 = Structure
 @ToolRegistry.register(
     "browser_navigate",
     description="后退 / 前进。",
@@ -232,6 +243,7 @@ def browser_navigate(direction: str, page_id: str = "default") -> Dict[str, Any]
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserWait_751a65 = Structure
 @ToolRegistry.register(
     "browser_wait",
     description="等待文本出现 / 元素出现 / 消失（抄 Cherry wait_for）。",
@@ -263,6 +275,7 @@ def browser_wait(text: str = "", selector: str = "", gone: bool = False,
         return {"error": f"等待超时或失败: {e}"}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserExecute_3bf602 = Structure
 @ToolRegistry.register(
     "browser_execute",
     description="执行任意 JS 并返回结果（兜底Everything，低成本直调）。",
@@ -279,6 +292,7 @@ def browser_execute(code: str, page_id: str = "default") -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserText_88892c = Structure
 @ToolRegistry.register(
     "browser_text",
     description="提取页面正文（去标签，截断）。",
@@ -296,6 +310,7 @@ def browser_text(max_chars: int = 5000, page_id: str = "default") -> Dict[str, A
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsBrowserControlBrowserClose_38cd38 = Structure
 @ToolRegistry.register(
     "browser_close",
     description="关闭页面 / 浏览器。",

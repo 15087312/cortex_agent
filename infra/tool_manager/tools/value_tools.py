@@ -15,12 +15,14 @@ from utils.logger import setup_logger
 logger = setup_logger("value_tools")
 
 
+# @link:block FnInfraToolManagerToolsValueToolsGetValueSystem_fdc386 = Structure
 def _get_value_system():
     # 经访问器取，不在这里抓模块级实例：接管 value_system 端口才换得掉本文件的行为。
     from config.values_store import get_value_system
     return get_value_system()
 
 
+# @link:block FnInfraToolManagerToolsValueToolsGetFormatter_9fdcbf = Structure
 def _get_formatter():
     factory = get_capability("value_formatter")
     return factory() if factory is not None else None
@@ -180,6 +182,7 @@ def modify_value_system(
         return f"❌ 执行出错: {str(e)}"
 
 
+# @link:block FnInfraToolManagerToolsValueToolsGetCurrentValues_5c2122 = Structure
 @ToolRegistry.register(
     "get_current_values",
     description="查看当前的 AI 行为规则（任何角色可调用）",

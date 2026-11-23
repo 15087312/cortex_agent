@@ -27,7 +27,7 @@ class ModelTier(str, Enum):
 _merged_identities: Optional[Dict[str, dict]] = None
 
 
-# @link:block CovModulesThinkingIdentityGetIdentities = Guard
+# @link:block FnModulesThinkingIdentityGetIdentities_27d823 = Structure
 def get_identities() -> Dict[str, dict]:
     """端口优先取身份表：接管 ``identities`` 端口 = 换掉角色模板的来源。
 
@@ -43,6 +43,7 @@ def get_identities() -> Dict[str, dict]:
     return factory()
 
 
+# @link:block FnModulesThinkingIdentityDefaultIdentities_bd21de = Structure
 def _default_identities() -> Dict[str, dict]:
     """获取合并后的身份字典（config/prompts/roles.yaml + 外部覆盖）"""
     global _merged_identities
@@ -59,12 +60,14 @@ _TEMPLATE_KEY_ALIASES: Dict[str, str] = {
 }
 
 
+# @link:block FnModulesThinkingIdentityResolveTemplateKey_2e8479 = Structure
 def resolve_template_key(template_key: str) -> str:
     """将别名模板键归一化为 roles.yaml 中的真实模板键。"""
     key = (template_key or "").strip()
     return _TEMPLATE_KEY_ALIASES.get(key, key or "query_supervisor")
 
 
+# @link:block FnModulesThinkingIdentityRegisterDynamicIdentity_f91917 = Structure
 def register_dynamic_identity(identity_key: str, data: dict) -> None:
     """将运行期动态创建的主管/角色写入身份表，使 delegate_task 可直接按角色名检索。"""
     global _merged_identities
@@ -73,6 +76,7 @@ def register_dynamic_identity(identity_key: str, data: dict) -> None:
     _merged_identities[identity_key] = dict(data)
 
 
+# @link:block FnModulesThinkingIdentityLoadFromYaml_80c7a0 = Structure
 def _load_from_yaml() -> Dict[str, dict]:
     """从 config/prompts/roles.yaml 加载角色模板，并合并 personas.yaml 的自定义 agent"""
     try:
@@ -112,6 +116,7 @@ def _load_from_yaml() -> Dict[str, dict]:
     return roles
 
 
+# @link:block FnModulesThinkingIdentityLoadExternalIdentities_d85809 = Structure
 def load_external_identities(directory: str = None) -> Dict[str, dict]:
     """端口优先取刷新实现：接管 ``external_identities`` 端口 = 换掉身份刷新的来源。
 
@@ -127,11 +132,13 @@ def load_external_identities(directory: str = None) -> Dict[str, dict]:
     return factory()(directory)
 
 
+# @link:block FnModulesThinkingIdentityDefaultExternalIdentities_2d9591 = Structure
 def _default_external_identities():
     """内置 provider：交出刷新**函数本身**，不调用它（端口取到的是可调用物）。"""
     return _builtin_load_external_identities
 
 
+# @link:block FnModulesThinkingIdentityBuiltinLoadExternalIdentities_80a790 = Structure
 def _builtin_load_external_identities(directory: str = None) -> Dict[str, dict]:
     """加载外部 YAML 配置并合并"""
     global _merged_identities
@@ -167,10 +174,12 @@ DEFAULT_SKILL_IDS: Dict[str, str] = {
 }
 
 
+# @link:block FnModulesThinkingIdentityGetStartupMode_a9216f = Structure
 def get_startup_mode(template_key: str) -> str:
     return DEFAULT_STARTUP_MODES.get(template_key, "on_demand")
 
 
+# @link:block FnModulesThinkingIdentityListPersistentExperts_41b2ef = Structure
 def list_persistent_experts() -> list:
     return [k for k, v in DEFAULT_STARTUP_MODES.items() if v == "persistent"]
 
@@ -192,12 +201,15 @@ class ModelPermissions:
     max_instances: int = 1
     max_concurrent_runners: int = 1
 
+# @link:block FnModulesThinkingIdentityCanControlTier_b6c966 = Structure
     def can_control_tier(self, target_tier: str) -> bool:
         return target_tier in self.controllable_tiers
 
+# @link:block FnModulesThinkingIdentityCanDelegateTo_b4c9c6 = Structure
     def can_delegate_to(self, target_tier: str) -> bool:
         return self.can_delegate and target_tier in self.delegatable_tiers
 
+# @link:block FnModulesThinkingIdentityCanUseToolCategory_b8a8d0 = Structure
     def can_use_tool_category(self, category: str) -> bool:
         return category in self.allowed_tool_categories
 
@@ -284,6 +296,7 @@ DEFAULT_PERMISSIONS: Dict[str, ModelPermissions] = {
 }
 
 
+# @link:block FnModulesThinkingIdentityGetPermissions_f16f61 = Structure
 def get_permissions(template_key: str) -> ModelPermissions:
     if template_key in DEFAULT_PERMISSIONS:
         return DEFAULT_PERMISSIONS[template_key]
@@ -322,6 +335,7 @@ class ModelIdentity:
     api_url: Optional[str] = None
     context_length: int = 0  # 输入上下文长度（token 数）；0 = 用模型层级全局配置
 
+# @link:block FnModulesThinkingIdentityFromTemplate_9992e2 = Structure
     @classmethod
     def from_template(cls, template_key: str, **overrides) -> "ModelIdentity":
         """从 YAML 模板创建身份，支持字段覆盖"""
@@ -384,10 +398,12 @@ class ModelIdentity:
             logger.debug(f"[from_template] ignored Exception: {_swallowed_err}")
         return cls(**data)
 
+# @link:block FnModulesThinkingIdentityTierLabel_268d20 = Structure
     def _tier_label(self) -> str:
         labels = {"large": "大模型层", "supervisor": "主管模型层", "expert": "专家模型层"}
         return labels.get(self.tier, self.tier)
 
+# @link:block FnModulesThinkingIdentityToDict_4559fa = Structure
     def to_dict(self) -> dict:
         return {
             "model_id": self.model_id,
@@ -414,15 +430,18 @@ class _IdentityProvider:
 
     ModelPermissions = ModelPermissions
 
+# @link:block FnModulesThinkingIdentityGetIdentities_c14854 = Structure
     @staticmethod
     def get_identities() -> Dict[str, dict]:
         return get_identities()
 
+# @link:block FnModulesThinkingIdentityGetPermissions_8b06bc = Structure
     @staticmethod
     def get_permissions(template_key: str):
         return get_permissions(template_key)
 
 
+# @link:block FnModulesThinkingIdentityRegisterIdentityPort_956272 = Structure
 def _register_identity_port() -> None:
     """登记身份端口。
 

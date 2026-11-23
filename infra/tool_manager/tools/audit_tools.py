@@ -16,6 +16,7 @@ AUDIT_LOG = str(Path.home() / ".hermes" / "audit_log.jsonl")
 CHANGE_LOG = str(Path.home() / ".hermes" / "changes.jsonl")
 
 
+# @link:block FnInfraToolManagerToolsAuditToolsLogEntry_0bf6b3 = Structure
 def _log_entry(log_file: str, entry: dict):
     try:
         os.makedirs(os.path.dirname(log_file), exist_ok=True)
@@ -42,6 +43,7 @@ def log_tool_call(tool_name: str, caller_role: str = "unknown", params: Optional
     return {"success": True}
 
 
+# @link:block FnInfraToolManagerToolsAuditToolsGenerateAuditReport_22007e = Structure
 @ToolRegistry.register("generate_audit_report", description="生成任务的完整审计报告。返回最近工具调用日志的汇总。", params={"limit": "可选，返回最近记录数（默认50）"}, risk_level="LOW", category="query")
 def generate_audit_report(limit: int = 50) -> Dict[str, Any]:
     limit = min(max(limit, 1), 500)
@@ -67,6 +69,7 @@ def generate_audit_report(limit: int = 50) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsAuditToolsTrackChanges_2ffae0 = Structure
 @ToolRegistry.register("track_changes", description="跟踪代码修改记录，支持一键回滚。记录文件的每次修改。", params={
     "action": "操作: log（记录修改）或 history（查看历史）或 rollback（回滚）",
     "file_path": "文件路径",
@@ -101,6 +104,7 @@ def track_changes(action: str = "history", file_path: Optional[str] = None, cont
     return {"error": f"不支持的操作: {action}"}
 
 
+# @link:block FnInfraToolManagerToolsAuditToolsVerifyIntegrity_1894ea = Structure
 @ToolRegistry.register("verify_integrity", description="验证代码文件完整性，检测是否被篡改（基于 Git 状态）。", params={"path": "可选，要验证的文件或目录"}, risk_level="LOW", category="query")
 def verify_integrity(path: Optional[str] = None) -> Dict[str, Any]:
     workdir = Path(path).expanduser() if path else Path.cwd()

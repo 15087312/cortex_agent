@@ -34,7 +34,7 @@ from modules.database.chat_models import (  # noqa: E402
 )
 
 
-# @link:block CovScriptsImportDeepseekChatsParseTs = Guard
+# @link:block FnScriptsImportDeepseekChatsParseTs_80ee79 = Structure
 def parse_ts(value):
     """DeepSeek ISO 时间（UTC，带 Z）→ naive UTC datetime（与本项目 DB 一致）。"""
     if not value:
@@ -48,6 +48,7 @@ def parse_ts(value):
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+# @link:block FnScriptsImportDeepseekChatsActiveChain_1707be = Structure
 def active_chain(doc):
     """沿 current_message_id → parent_id 回溯，返回正序的当前分支消息。"""
     msgs = doc.get("messages") or []
@@ -66,10 +67,12 @@ def active_chain(doc):
     return chain
 
 
+# @link:block FnScriptsImportDeepseekChatsFragments_9f2ee4 = Structure
 def _fragments(msg, ftype):
     return [f for f in (msg.get("fragments") or []) if f.get("type") == ftype]
 
 
+# @link:block FnScriptsImportDeepseekChatsJoinFragments_361001 = Structure
 def _join_fragments(msg, ftype):
     parts = [
         (f.get("content") or "").strip()
@@ -79,6 +82,7 @@ def _join_fragments(msg, ftype):
     return "\n\n".join(parts)
 
 
+# @link:block FnScriptsImportDeepseekChatsBuildRows_093103 = Structure
 def build_rows(doc):
     """当前分支 → [(role, content, tier, metadata, source_ts, round_num)]"""
     rows = []
@@ -134,6 +138,7 @@ def build_rows(doc):
     return out
 
 
+# @link:block FnScriptsImportDeepseekChatsImportFile_cd5c98 = Structure
 def import_file(path, db, replace=False, dry_run=False):
     doc = json.loads(path.read_text(encoding="utf-8"))
     orig_id = str(doc.get("id") or "").strip()
@@ -188,6 +193,7 @@ def import_file(path, db, replace=False, dry_run=False):
     return "imported", f"{path.name}: 「{title}」{len(rows)} 行"
 
 
+# @link:block FnScriptsImportDeepseekChatsMain_313562 = Structure
 def main():
     ap = argparse.ArgumentParser(description="导入 DeepSeek 导出的对话记录到 cortex 会话库")
     ap.add_argument("--dir", default="~/Downloads/deepseek/chat_sessions",

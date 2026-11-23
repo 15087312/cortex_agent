@@ -29,7 +29,7 @@ logger = get_logger("plugin_authoring_tools")
 __all__ = ["mount_plugin", "unmount_plugin", "list_plugins", "delete_plugin"]
 
 
-# @link:block CovModulesSharedPluginAuthoringToolsRun = Emit
+# @link:block FnModulesSharedPluginAuthoringToolsRun_26d069 = Structure
 def _run(coro) -> Any:
     """在同步工具面里跑一个协程：没有循环就自己开，有循环就换线程开。"""
     try:
@@ -40,12 +40,14 @@ def _run(coro) -> Any:
         return pool.submit(asyncio.run, coro).result()
 
 
+# @link:block FnModulesSharedPluginAuthoringToolsPayload_b9103e = Structure
 def _payload(exc: BaseException) -> str:
     """报错文本 + traceback。迭代插件的人要的是自己那一段代码里的哪一行。"""
     info = pa.failure(exc)
     return f"{info['error']}\n{info['traceback']}"
 
 
+# @link:block FnModulesSharedPluginAuthoringToolsClaims_23f60b = Structure
 def _claims(mount: pa.Mount) -> str:
     tools = ", ".join(sorted(mount.tools)) or "无"
     caps = ", ".join(sorted(mount.capabilities)) or "无"
@@ -53,6 +55,7 @@ def _claims(mount: pa.Mount) -> str:
     return f"工具[{tools}]、能力[{caps}]、横切端口[{ports}]"
 
 
+# @link:block FnModulesSharedPluginAuthoringToolsMountPlugin_a2b08f = Structure
 @ToolRegistry.register(
     name="mount_plugin",
     description=(
@@ -130,6 +133,7 @@ def mount_plugin(name: str, source: str, trial: Any = "", replace: bool = False)
     )
 
 
+# @link:block FnModulesSharedPluginAuthoringToolsUnmountPlugin_5d7787 = Structure
 @ToolRegistry.register(
     name="unmount_plugin",
     description=(
@@ -157,6 +161,7 @@ def unmount_plugin(name: str) -> str:
     return f"✅ 插件 {name} 已卸载；盘上的源码仍在，重启后会回来。要彻底删走 delete_plugin。"
 
 
+# @link:block FnModulesSharedPluginAuthoringToolsListPlugins_b18cb8 = Structure
 @ToolRegistry.register(
     name="list_plugins",
     description=(
@@ -190,6 +195,7 @@ def list_plugins() -> str:
     return "\n".join(lines)
 
 
+# @link:block FnModulesSharedPluginAuthoringToolsDeletePlugin_4a0608 = Structure
 @ToolRegistry.register(
     name="delete_plugin",
     description=(

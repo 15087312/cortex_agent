@@ -1,4 +1,3 @@
-# @link:block CovModulesThinkingCoreContinuousThinkerModule = Structure
 """连续思考内核 (v0.2.0 工作流版)
 
 v0.1.0 传统阻塞循环实现已归档至 git tag `v0.1.0`。
@@ -29,6 +28,7 @@ logger = logging.getLogger(__name__)
 class ContinuousThinker(WorkflowThinker):
     """连续思考内核 (v0.2.0 工作流实现)"""
 
+# @link:block FnModulesThinkingCoreContinuousThinkerInit_fe2ef0 = Structure
     def __init__(
         self,
         think_fn: Optional[Callable[[str], Awaitable[str]]] = None,

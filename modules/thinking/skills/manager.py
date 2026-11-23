@@ -16,7 +16,7 @@ logger = setup_logger("skill_manager")
 _SKILLS_DIR = None
 
 
-# @link:block CovModulesThinkingSkillsManagerGetSkillsDir = Guard
+# @link:block FnModulesThinkingSkillsManagerGetSkillsDir_b409dd = Structure
 def _get_skills_dir() -> Path:
     global _SKILLS_DIR
     if _SKILLS_DIR is None:
@@ -27,10 +27,12 @@ def _get_skills_dir() -> Path:
 class SkillManager:
     """技能管理器 — 加载 & 检索技能说明书"""
 
+# @link:block FnModulesThinkingSkillsManagerInit_1c41cb = Structure
     def __init__(self):
         self._skills: Dict[str, Skill] = {}
         self._loaded = False
 
+# @link:block FnModulesThinkingSkillsManagerLoadSkills_a603c9 = Structure
     def load_skills(self, directory: Optional[str] = None) -> int:
         """从 skills/ 目录加载 SKILL.md 和 YAML 技能文件（含 learned/ 子目录）"""
         skills_dir = Path(directory) if directory else _get_skills_dir()
@@ -78,22 +80,26 @@ class SkillManager:
         logger.debug(f"[技能] 共加载 {count} 个技能")
         return count
 
+# @link:block FnModulesThinkingSkillsManagerReload_bfa1da = Structure
     def reload(self) -> int:
         """重新加载全部技能（增删改后调用）"""
         self._skills = {}
         self._loaded = False
         return self.load_skills()
 
+# @link:block FnModulesThinkingSkillsManagerGetSkill_05cd04 = Structure
     def get_skill(self, skill_id: str) -> Optional[Skill]:
         if not self._loaded:
             self.load_skills()
         return self._skills.get(skill_id)
 
+# @link:block FnModulesThinkingSkillsManagerListSkills_375e12 = Structure
     def list_skills(self) -> List[Skill]:
         if not self._loaded:
             self.load_skills()
         return list(self._skills.values())
 
+# @link:block FnModulesThinkingSkillsManagerMatchSkill_3dadee = Structure
     def match_skill(self, user_input: str, role: str = "") -> Optional[Skill]:
         """根据用户输入自动匹配最合适的技能（不区分大小写）
 
@@ -155,6 +161,7 @@ class SkillManager:
             return best_skill
         return None
 
+# @link:block FnModulesThinkingSkillsManagerSearchSkills_b683d7 = Structure
     def search_skills(self, query: str) -> List[Skill]:
         """关键词搜索技能（供 list_skills 工具做模糊搜索）"""
         if not self._loaded:
@@ -172,6 +179,7 @@ class SkillManager:
 
     # ── 管理支持：CRUD / 启用 / per-role 可见性 ──────────────────────────
 
+# @link:block FnModulesThinkingSkillsManagerToListing_9f19cd = Structure
     def to_listing(self) -> List[dict]:
         """全部技能的管理列表（含 enabled/path/source）"""
         if not self._loaded:
@@ -191,6 +199,7 @@ class SkillManager:
             for s in self._skills.values()
         ]
 
+# @link:block FnModulesThinkingSkillsManagerListSkillsForRole_4e5fbb = Structure
     def list_skills_for_role(self, role: str = "") -> List[Skill]:
         """返回某角色可见的已启用技能（per-agent 白名单过滤）
 
@@ -208,6 +217,7 @@ class SkillManager:
             return skills
         return [s for s in skills if s.id in visible]
 
+# @link:block FnModulesThinkingSkillsManagerCreateSkill_1c6494 = Structure
     def create_skill(self, skill_id: str, name: str, description: str = "",
                      keywords=None, trigger=None, tool_rules=None) -> "tuple[bool, str]":
         """创建新技能（写 skills/<id>/SKILL.md 并重载）"""
@@ -241,6 +251,7 @@ class SkillManager:
         self.reload()
         return True, ""
 
+# @link:block FnModulesThinkingSkillsManagerUpdateSkill_d01861 = Structure
     def update_skill(self, skill_id: str, name=None, description=None, keywords=None,
                      trigger=None, tool_rules=None, enabled=None) -> "tuple[bool, str]":
         """更新技能（改 frontmatter/正文并重载）。None 表示不修改，"" 表示清空。"""
@@ -285,9 +296,11 @@ class SkillManager:
         self.reload()
         return True, ""
 
+# @link:block FnModulesThinkingSkillsManagerSetEnabled_778d31 = Structure
     def set_enabled(self, skill_id: str, enabled: bool) -> "tuple[bool, str]":
         return self.update_skill(skill_id, enabled=enabled)
 
+# @link:block FnModulesThinkingSkillsManagerDeleteSkill_cfbacc = Structure
     def delete_skill(self, skill_id: str) -> "tuple[bool, str]":
         """删除技能（保护 builtin 与 learned 技能文件）"""
         skill = self._skills.get(skill_id)
@@ -311,6 +324,7 @@ class SkillManager:
         self.reload()
         return True, ""
 
+# @link:block FnModulesThinkingSkillsManagerLoadYaml_5c0941 = Structure
     def _load_yaml(self, file_path: Path) -> Optional[Skill]:
         try:
             import yaml
@@ -335,6 +349,7 @@ class SkillManager:
             raw_content=file_path.read_text(encoding="utf-8"),
         )
 
+# @link:block FnModulesThinkingSkillsManagerLoadSkillMd_a6ce91 = Structure
     def _load_skill_md(self, file_path: Path) -> Optional[Skill]:
         """加载 SKILL.md（YAML front matter + Markdown 正文）"""
         try:

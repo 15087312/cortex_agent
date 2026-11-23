@@ -4,10 +4,10 @@
 from infra.context_types import ContextFragment
 
 
-# @link:block CovModulesThinkingContextSourcesPerceptionSourcePerceptionSource = Guard
 class PerceptionSource:
     """从 PerceptionPool 取快照 → ContextFragment"""
 
+# @link:block FnModulesThinkingContextSourcesPerceptionSourceCollect_da2018 = Structure
     async def collect(self) -> ContextFragment:
         # 经端口取用感知整合器，避免 thinking → perception 模块边
         from infra.ports import resolve

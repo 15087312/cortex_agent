@@ -3,10 +3,30 @@ import asyncio
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from modules.perception.detectors.window_detector import WindowDetector
 from modules.perception.detectors.ocr_detector import OCRDetector
 from modules.perception.detectors.voice_detector import VoiceDetector, extract_instruction
 from modules.perception.detectors.touchpoint_detector import TouchpointDetector
+
+
+@pytest.fixture
+def perception_bus(monkeypatch):
+    """真实感知事件总线 + 同步订阅记录器。
+
+    替换"用 lambda 顶掉 _publish_event 再断言 lambda 收到参数"的假绿模式：
+    这里事件必须真经 get_event_bus().publish() 分发到订阅者。
+    """
+    from modules.perception.events import bus as bus_mod
+    from modules.perception.events.types import PerceptionEventType
+
+    bus = bus_mod.PerceptionEventBus()
+    received = []
+    bus.subscribe(PerceptionEventType.SCREEN_OCR, received.append)
+    monkeypatch.setattr(bus_mod, "get_event_bus", lambda: bus)
+    yield received, bus
+    bus.shutdown()
 
 
 # ── window_detector ──
@@ -113,23 +133,31 @@ def test_ocr_run_no_screenshot(monkeypatch):
     d._run_ocr()
 
 
-def test_ocr_run_publishes(monkeypatch):
+def test_ocr_run_publishes(monkeypatch, perception_bus):
     d = _ocr()
     import utils.screen_capture as sc_mod
+    from modules.perception.events.types import PerceptionEventType
+
+    received, bus = perception_bus
     monkeypatch.setattr(sc_mod, "capture_screen", lambda: "shot")
     monkeypatch.setattr(d, "_ocr识别", lambda b64: ["文本1"])
-    published = []
-    monkeypatch.setattr(d, "_publish_event", lambda a, b, c: published.append((a, b, c)))
     d._run_ocr()
-    assert published and published[0][0] == ["文本1"]
+    assert len(received) == 1, "OCR 事件必须真送达事件总线的订阅者"
+    event = received[0]
+    assert event.event_type == PerceptionEventType.SCREEN_OCR
+    assert event.payload["new_texts"] == ["文本1"]
 
 
-def test_ocr_run_no_texts(monkeypatch):
+def test_ocr_run_no_texts(monkeypatch, perception_bus):
     d = _ocr()
     import utils.screen_capture as sc_mod
+
+    received, bus = perception_bus
     monkeypatch.setattr(sc_mod, "capture_screen", lambda: "shot")
     monkeypatch.setattr(d, "_ocr识别", lambda b64: [])
     d._run_ocr()  # 不发布
+    assert received == []
+    assert bus.get_stats()["total_events"] == 0
 
 
 # ── voice_detector ──

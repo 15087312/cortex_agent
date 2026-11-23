@@ -30,6 +30,7 @@ class GeminiProvider(ProviderBase):
     # 消息/工具转换
     # ------------------------------------------------------------------
 
+# @link:block FnConfigProvidersGeminiRoleToGemini_21eeac = Structure
     @staticmethod
     def _role_to_gemini(role: str) -> str:
         if role == "assistant":
@@ -38,6 +39,7 @@ class GeminiProvider(ProviderBase):
             return "user"  # system 单独提取，不进入 contents
         return role  # user / tool → user（工具结果也归入 user）
 
+# @link:block FnConfigProvidersGeminiMessagesToContents_07c85f = Structure
     def _messages_to_contents(self, messages: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], List[str]]:
         contents: List[Dict[str, Any]] = []
         system_texts: List[str] = []
@@ -69,6 +71,7 @@ class GeminiProvider(ProviderBase):
             contents.append({"role": self._role_to_gemini(role), "parts": parts})
         return contents, system_texts
 
+# @link:block FnConfigProvidersGeminiToolsToGemini_6086ff = Structure
     def _tools_to_gemini(self, tools: List[Dict]) -> Optional[List[Dict]]:
         declarations = []
         for t in tools:
@@ -174,6 +177,7 @@ class GeminiProvider(ProviderBase):
             "reasoning_content": self._extract_reasoning(candidates),
         }
 
+# @link:block FnConfigProvidersGeminiExtractReasoning_0addef = Structure
     @staticmethod
     def _extract_reasoning(candidates: List[Dict]) -> Optional[str]:
         try:
@@ -185,6 +189,7 @@ class GeminiProvider(ProviderBase):
             logger.debug(f"[_extract_reasoning] ignored Exception: {_swallowed_err}")
         return None
 
+# @link:block FnConfigProvidersGeminiParseStreamLine_a6afce = Structure
     def parse_stream_line(self, line: str) -> Optional[Dict[str, Any]]:
         if not line.startswith("data:"):
             return None

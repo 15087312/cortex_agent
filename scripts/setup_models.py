@@ -51,7 +51,7 @@ COMPONENTS = {
 }
 
 
-# @link:block CovScriptsSetupModelsCheckHuggingfaceCli = Emit
+# @link:block FnScriptsSetupModelsCheckHuggingfaceCli_bcb559 = Structure
 def check_huggingface_cli():
     """检查 hf CLI 是否可用"""
     try:
@@ -65,6 +65,7 @@ def check_huggingface_cli():
     return None
 
 
+# @link:block FnScriptsSetupModelsInstallHuggingfaceCli_090982 = Structure
 def install_huggingface_cli():
     """安装 huggingface-hub（含 hf CLI）"""
     print("正在安装 huggingface-hub...")
@@ -74,6 +75,7 @@ def install_huggingface_cli():
     )
 
 
+# @link:block FnScriptsSetupModelsDownloadComponent_8dbbba = Structure
 def download_component(key: str, project_root: str):
     """下载单个组件"""
     comp = COMPONENTS[key]
@@ -123,6 +125,7 @@ def download_component(key: str, project_root: str):
     return True
 
 
+# @link:block FnScriptsSetupModelsInteractiveSelect_495ba0 = Structure
 def interactive_select():
     """交互式选择要下载的组件"""
     print("\n可下载组件:\n")
@@ -163,6 +166,7 @@ def interactive_select():
     return selected
 
 
+# @link:block FnScriptsSetupModelsMain_9d905e = Structure
 def main():
     parser = argparse.ArgumentParser(description="下载可选模型组件")
     parser.add_argument(

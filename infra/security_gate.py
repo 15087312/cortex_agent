@@ -66,7 +66,7 @@ except Exception:  # pragma: no cover - 日志非功能性依赖
     logger = _logging.getLogger("security_gate")
 
 
-# @link:block CovInfraSecurityGateInstallDispatcher = Guard
+# @link:block FnInfraSecurityGateInstallDispatcher_3a8ce3 = Structure
 def _install_dispatcher() -> None:
     """把固定分发器装到 tsg（幂等一次）。
 
@@ -90,6 +90,7 @@ def _install_dispatcher() -> None:
         logger.warning(f"[安全事件] 安装固定分发器失败: {e}", exc_info=True)
 
 
+# @link:block FnInfraSecurityGateRegisterEventCallbackInstaller_409024 = Structure
 def register_event_callback_installer(
     fn: Optional[Callable[[Optional[Callable[..., None]]], None]],
 ) -> None:
@@ -109,18 +110,22 @@ def register_event_callback_installer(
 # --------------------------------------------------------------------------
 # 提供方注册（由 security_system / thinking 在模块加载时调用）
 # --------------------------------------------------------------------------
+# @link:block FnInfraSecurityGateRegisterGate_29fbe7 = Structure
 def register_gate(provider: Any) -> None:
     ports.register(PORT_GATE, provider)
 
 
+# @link:block FnInfraSecurityGateRegisterPermissionController_0cfb6b = Structure
 def register_permission_controller(provider: Any) -> None:
     ports.register(PORT_PERMISSION, provider)
 
 
+# @link:block FnInfraSecurityGateRegisterApi_2a8bfd = Structure
 def register_api(provider: Any) -> None:
     ports.register(PORT_API, provider)
 
 
+# @link:block FnInfraSecurityGateRegisterEventEmitter_315a60 = Structure
 def register_event_emitter(fn: Callable[..., None]) -> None:
     """安全系统安装事件发射器；此后思考侧的 _emit_security_event 走它。"""
     global _raw_emitter
@@ -128,15 +133,18 @@ def register_event_emitter(fn: Callable[..., None]) -> None:
         _raw_emitter = fn
 
 
+# @link:block FnInfraSecurityGateRegisterIdentities_c84791 = Structure
 def register_identities(provider: Any) -> None:
     ports.register(PORT_IDENTITIES, provider)
 
 
+# @link:block FnInfraSecurityGateRegisterProvider_4ca6ca = Structure
 def register_provider(name: str, provider: Any) -> None:
     """通用登记入口（供 thinking 侧登记 control_tools 等）。"""
     ports.register(name, provider)
 
 
+# @link:block FnInfraSecurityGateRegisterModelFactory_39f10e = Structure
 def register_model_factory(provider: Any) -> None:
     ports.register(PORT_MODEL_FACTORY, provider)
 
@@ -144,6 +152,7 @@ def register_model_factory(provider: Any) -> None:
 # --------------------------------------------------------------------------
 # 消费侧入口 —— 工具门控
 # --------------------------------------------------------------------------
+# @link:block FnInfraSecurityGateGetToolSecurityGate_609ba2 = Structure
 def get_tool_security_gate() -> Any:
     """返回工具安全门控单例；缺失时返回一个 fail-closed 的替身。"""
     gate = ports.resolve(PORT_GATE)
@@ -152,6 +161,7 @@ def get_tool_security_gate() -> Any:
     return gate
 
 
+# @link:block FnInfraSecurityGateGetToolSecurityGateCls_4ffdc4 = Structure
 def get_tool_security_gate_cls() -> Any:
     """返回门控**类**（思考侧需要访问 _pending_reviews 等类级状态）。
 
@@ -170,6 +180,7 @@ def get_tool_security_gate_cls() -> Any:
         return _DeniedGate
 
 
+# @link:block FnInfraSecurityGateGetDelegateWriteKeywords_ad9ffb = Structure
 def get_delegate_write_keywords() -> set:
     """plan 模式下拦截写操作委派的关键词集合。"""
     from infra import ports as _ports
@@ -186,15 +197,19 @@ def get_delegate_write_keywords() -> set:
 class _LazyKeywords:
     """`DELEGATE_WRITE_KEYWORDS` 的惰性代理：迭代时向端口取当前集合。"""
 
+# @link:block FnInfraSecurityGateIter_ee1bc9 = Structure
     def __iter__(self):
         return iter(get_delegate_write_keywords())
 
+# @link:block FnInfraSecurityGateContains_832dff = Structure
     def __contains__(self, item: object) -> bool:
         return item in get_delegate_write_keywords()
 
+# @link:block FnInfraSecurityGateLen_00c887 = Structure
     def __len__(self) -> int:
         return len(get_delegate_write_keywords())
 
+# @link:block FnInfraSecurityGateBool_c1dff5 = Structure
     def __bool__(self) -> bool:
         return bool(get_delegate_write_keywords())
 
@@ -213,9 +228,11 @@ class _DeniedGate:
     _pending_reviews: Dict[str, Any] = {}
     _pending_review_sessions: Dict[str, str] = {}
 
+# @link:block FnInfraSecurityGateCheck_9df8a9 = Structure
     async def check(self, tool_name: str = "", **kwargs: Any) -> Tuple[bool, str]:
         return False, f"安全门控不可用，已拒绝工具 {tool_name or '<unknown>'}"
 
+# @link:block FnInfraSecurityGateResolveReview_0f3465 = Structure
     @classmethod
     def resolve_review(
         cls, request_id: str, approved: bool, reason: str = "", session_id: str = "",
@@ -223,14 +240,17 @@ class _DeniedGate:
         """无门控时无从决议；返回 False 表示「未处理」。"""
         return False
 
+# @link:block FnInfraSecurityGateRejectSessionReviews_a53519 = Structure
     @classmethod
     def reject_session_reviews(cls, session_id: str) -> int:
         return 0
 
+# @link:block FnInfraSecurityGateGetattr_e2779a = Structure
     def __getattr__(self, item: str) -> Any:  # pragma: no cover - 兜底
         raise AttributeError(f"安全门控不可用，无法访问 {item}")
 
 
+# @link:block FnInfraSecurityGateSecurityEventDispatcher_05acc8 = Structure
 def _security_event_dispatcher(*args: Any, **kwargs: Any) -> None:
     """装到 tsg 的固定分发器（只装一次）：把事件按 session_id 精确路由。
 
@@ -316,6 +336,7 @@ def _security_event_dispatcher(*args: Any, **kwargs: Any) -> None:
                 logger.warning(f"[安全事件] 订阅者回调异常: {e}", exc_info=True)
 
 
+# @link:block FnInfraSecurityGateEmitSecurityEvent_74ce80 = Structure
 def emit_security_event(
     event_type: str = "",
     tool_name: str = "",
@@ -364,6 +385,7 @@ def emit_security_event(
     )
 
 
+# @link:block FnInfraSecurityGateSetSecurityEventCallback_31075a = Structure
 def set_security_event_callback(
     callback: Callable[[Dict[str, Any]], None],
     session_id: str = "",
@@ -384,12 +406,14 @@ def set_security_event_callback(
     _install_dispatcher()
 
 
+# @link:block FnInfraSecurityGateUnsetSecurityEventCallback_fac58c = Structure
 def unset_security_event_callback(session_id: str) -> None:
     """会话结束时注销该会话的回调（防止已结束会话继续接收交互事件）。"""
     with _LOCK:
         _session_callbacks.pop(session_id, None)
 
 
+# @link:block FnInfraSecurityGateClearSecurityEventSubscribers_a82e1c = Structure
 def clear_security_event_subscribers() -> None:
     """清空全部订阅（测试用；生产应按会话用 unset，别全清）。"""
     global _dispatcher_installed
@@ -403,6 +427,7 @@ def clear_security_event_subscribers() -> None:
 # --------------------------------------------------------------------------
 # 消费侧入口 —— 事件订阅者列表（安全侧读取，替代反向 import）
 # --------------------------------------------------------------------------
+# @link:block FnInfraSecurityGateGetEventSubscribers_0c35c2 = Structure
 def get_event_subscribers() -> List[Callable[[Dict[str, Any]], None]]:
     with _LOCK:
         return list(_event_subscribers)
@@ -411,12 +436,14 @@ def get_event_subscribers() -> List[Callable[[Dict[str, Any]], None]]:
 # --------------------------------------------------------------------------
 # 消费侧入口 —— 权限控制器
 # --------------------------------------------------------------------------
+# @link:block FnInfraSecurityGateGetToolPermissionController_1c37d8 = Structure
 def get_tool_permission_controller() -> Any:
     from infra import ports as _ports
 
     return _ports.resolve(PORT_PERMISSION)
 
 
+# @link:block FnInfraSecurityGateNarrowing_e7e3f0 = Structure
 def _narrowing():
     """取 AI 工具收窄的提供方。
 
@@ -432,16 +459,19 @@ def _narrowing():
     return provider
 
 
+# @link:block FnInfraSecurityGateSetAiNarrowedTools_2d72e2 = Structure
 def set_ai_narrowed_tools(model_id: str, tools: Optional[Set[str]] = None,
                           session_id: str = "", task_id: str = "") -> None:
     _narrowing().set_ai_narrowed_tools(model_id, tools, session_id, task_id)
 
 
+# @link:block FnInfraSecurityGateGetAiNarrowedTools_1c218f = Structure
 def get_ai_narrowed_tools(model_id: str, session_id: str = "",
                           task_id: str = "") -> Optional[Set[str]]:
     return _narrowing().get_ai_narrowed_tools(model_id, session_id, task_id)
 
 
+# @link:block FnInfraSecurityGateClearAiNarrowedTools_170e73 = Structure
 def clear_ai_narrowed_tools(model_id: str, session_id: str = "",
                             task_id: str = "") -> None:
     _narrowing().clear_ai_narrowed_tools(model_id, session_id, task_id)
@@ -450,12 +480,14 @@ def clear_ai_narrowed_tools(model_id: str, session_id: str = "",
 # --------------------------------------------------------------------------
 # 消费侧入口 —— 安全 API（输入校验）
 # --------------------------------------------------------------------------
+# @link:block FnInfraSecurityGateGetSecurityApi_9e6bcf = Structure
 def get_security_api() -> Any:
     from infra import ports as _ports
 
     return _ports.resolve(PORT_API)
 
 
+# @link:block FnInfraSecurityGateValidateInput_2c69d1 = Structure
 def validate_input(user_input: str) -> Tuple[bool, str]:
     """校验输入；安全 API 缺席时拒绝（fail-closed）。"""
     api = get_security_api()
@@ -470,6 +502,7 @@ def validate_input(user_input: str) -> Tuple[bool, str]:
 # --------------------------------------------------------------------------
 # 消费侧入口 —— 身份/权限查询（security_system 调用，替代反向 import）
 # --------------------------------------------------------------------------
+# @link:block FnInfraSecurityGateGetIdentities_64ad8c = Structure
 def get_identities() -> Dict[str, Any]:
     from infra import ports as _ports
 
@@ -482,6 +515,7 @@ def get_identities() -> Dict[str, Any]:
         return {}
 
 
+# @link:block FnInfraSecurityGateIdentityProvider_6ac6c9 = Structure
 def _identity_provider():
     """取身份提供方；缺席时尝试一次性自举。
 
@@ -507,6 +541,7 @@ def _identity_provider():
     return _ports.resolve(PORT_IDENTITIES)
 
 
+# @link:block FnInfraSecurityGateGetPermissions_fe335a = Structure
 def get_permissions(model_id: str) -> Any:
     """按 template_key 取权限。
 
@@ -531,16 +566,20 @@ class _MinimalPermissions:
 
     __slots__ = ("allowed_tool_categories",)
 
+# @link:block FnInfraSecurityGateInit_165de5 = Structure
     def __init__(self):
         self.allowed_tool_categories = ["query"]
 
+# @link:block FnInfraSecurityGateCanUseToolCategory_b9f4df = Structure
     def can_use_tool_category(self, category: str) -> bool:
         return category in self.allowed_tool_categories
 
+# @link:block FnInfraSecurityGateRepr_5e9c61 = Structure
     def __repr__(self) -> str:
         return "_MinimalPermissions(allowed_tool_categories=['query'])"
 
 
+# @link:block FnInfraSecurityGateGetModelPermissionsCls_67bed7 = Structure
 def get_model_permissions_cls() -> Any:
     """返回 ModelPermissions 类型；缺失时返回 None。"""
     from infra import ports as _ports
@@ -551,6 +590,7 @@ def get_model_permissions_cls() -> Any:
     return getattr(provider, "ModelPermissions", None)
 
 
+# @link:block FnInfraSecurityGateGetModelFactory_058cef = Structure
 def get_model_factory() -> Any:
     """取模型工厂实例。
 
@@ -574,6 +614,7 @@ def get_model_factory() -> Any:
     return provider
 
 
+# @link:block FnInfraSecurityGateGetControlTools_de1ba8 = Structure
 def get_control_tools() -> Dict[str, Dict[str, Any]]:
     """控制类工具 schema 字典（security_system 读取，替代反向 import）。
 

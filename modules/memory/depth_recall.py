@@ -48,34 +48,44 @@ _INTENT_PATTERNS: Dict[str, List[str]] = {
 # ── 限流常量（从 settings 读取，支持运行时修改）──
 from config.settings import settings as _settings
 
+# @link:block FnModulesMemoryDepthRecallGetMaxAnchors_9b2fd8 = Structure
 def _get_max_anchors() -> int:
     return getattr(_settings, "CAUSAL_MAX_ANCHORS", 3)
 
+# @link:block FnModulesMemoryDepthRecallGetMaxNeighbors_3b2d7d = Structure
 def _get_max_neighbors() -> int:
     return getattr(_settings, "CAUSAL_MAX_NEIGHBORS_PER_HOP", 10)
 
+# @link:block FnModulesMemoryDepthRecallGetMaxTreeDepth_c4e648 = Structure
 def _get_max_tree_depth() -> int:
     return getattr(_settings, "CAUSAL_MAX_TREE_DEPTH", 4)
 
+# @link:block FnModulesMemoryDepthRecallGetMaxEventsRecall_b700d3 = Structure
 def _get_max_events_recall() -> int:
     return getattr(_settings, "CAUSAL_MAX_EVENTS_RECALL", 30)
 
+# @link:block FnModulesMemoryDepthRecallGetMinConfidence_68003d = Structure
 def _get_min_confidence() -> float:
     return getattr(_settings, "CAUSAL_MIN_CONFIDENCE", 0.2)
 
+# @link:block FnModulesMemoryDepthRecallGetHotCacheTtl_b4507f = Structure
 def _get_hot_cache_ttl() -> float:
     return float(getattr(_settings, "CAUSAL_HOT_CACHE_TTL", 300))
 
+# @link:block FnModulesMemoryDepthRecallGetConfidenceBoostDelta_5552e2 = Structure
 def _get_confidence_boost_delta() -> float:
     return float(getattr(_settings, "CAUSAL_CONFIDENCE_BOOST_DELTA", 0.05))
 
+# @link:block FnModulesMemoryDepthRecallGetConfidenceMax_3b688c = Structure
 def _get_confidence_max() -> float:
     return float(getattr(_settings, "CAUSAL_CONFIDENCE_MAX", 0.99))
 
+# @link:block FnModulesMemoryDepthRecallGetMinAnchorConfidence_246ba2 = Structure
 def _get_min_anchor_confidence() -> float:
     """锚点置信度下限：低于此值视为无关查询，深度回忆回退"""
     return float(getattr(_settings, "CAUSAL_MIN_ANCHOR_CONFIDENCE", 0.50))
 
+# @link:block FnModulesMemoryDepthRecallGetMinEventRelevance_d4eec2 = Structure
 def _get_min_event_relevance() -> float:
     """佐证事件最低因果关联度：低于此值不入佐证、不挂链"""
     return float(getattr(_settings, "CAUSAL_MIN_EVENT_RELEVANCE", 0.35))
@@ -85,6 +95,7 @@ _intent_cache: Dict[str, Tuple[str, float]] = {}
 _intent_cache_ttl: float = 60.0
 
 
+# @link:block FnModulesMemoryDepthRecallClassifyIntent_fd14cb = Structure
 def classify_intent(query: str) -> str:
     """判断查询意图: trace / predict / generalize / counterfactual / shallow"""
     now = time.time()
@@ -103,6 +114,7 @@ def classify_intent(query: str) -> str:
     return "shallow"
 
 
+# @link:block FnModulesMemoryDepthRecallShouldTriggerDeepRecall_5c7881 = Structure
 def should_trigger_deep_recall(
     query: str,
     shallow_confidence: Optional[float] = None,
@@ -145,6 +157,7 @@ class DeepRecallResult:
     fallback: bool = False       # 是否回退到浅层检索
     error: str = ""
 
+# @link:block FnModulesMemoryDepthRecallFormat_68f9e3 = Structure
     def format(self, max_events: int = 5) -> str:
         if self.fallback or not self.success:
             return ""
@@ -176,6 +189,7 @@ class DeepRecallResult:
 class DepthRecallScheduler:
     """深度回忆调度器"""
 
+# @link:block FnModulesMemoryDepthRecallInit_80df73 = Structure
     def __init__(
         self,
         graph: CausalGraph = None,
@@ -201,6 +215,7 @@ class DepthRecallScheduler:
 
     # ── 主入口 ──
 
+# @link:block FnModulesMemoryDepthRecallDeepRecall_55c10e = Structure
     async def deep_recall(
         self,
         query: str,
@@ -431,6 +446,7 @@ class DepthRecallScheduler:
 
         return supporting, counter
 
+# @link:block FnModulesMemoryDepthRecallCausalRelevance_80d3d7 = Structure
     def _causal_relevance(self, event: MemoryEvent, causal_node_ids: set) -> float:
         """计算事件与因果节点集合的关联度
 
@@ -506,6 +522,7 @@ class DepthRecallScheduler:
         # 同链关联：基础 0.4 + 文本匹配调节
         return min(1.0, 0.4 + 0.6 * text_score) if connected else text_score
 
+# @link:block FnModulesMemoryDepthRecallNodeConnectedToSet_d06a47 = Structure
     def _node_connected_to_set(self, node_id: str, target: set, depth: int = 1) -> bool:
         """判断节点是否与目标节点集合在图上有邻接关系（同一因果链）
 
@@ -520,6 +537,7 @@ class DepthRecallScheduler:
         except Exception:
             return False
 
+# @link:block FnModulesMemoryDepthRecallTimeDecay_a13eb5 = Structure
     @staticmethod
     def _time_decay(iso_time: str) -> float:
         import math
@@ -535,6 +553,7 @@ class DepthRecallScheduler:
 
     # ── 结论构建 ──
 
+# @link:block FnModulesMemoryDepthRecallBuildConclusion_957017 = Structure
     @staticmethod
     def _build_conclusion(chains: List[CausalChain], shared_factors: List[str]) -> str:
         if not chains:
@@ -621,6 +640,7 @@ class DepthRecallScheduler:
 
     # ── 回退 ──
 
+# @link:block FnModulesMemoryDepthRecallFallback_45906a = Structure
     def _fallback(self, query: str, max_results: int, reason: str) -> DeepRecallResult:
         result = DeepRecallResult(
             success=False, fallback=True, error=reason, intent="shallow",
@@ -630,6 +650,7 @@ class DepthRecallScheduler:
 
     # ── 工具 ──
 
+# @link:block FnModulesMemoryDepthRecallInvalidateCache_b38c16 = Structure
     def invalidate_cache(self, query: str = None):
         if query:
             self._hot_cache.pop(f"{query}:1", None)

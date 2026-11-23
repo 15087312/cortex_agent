@@ -13,7 +13,7 @@ from utils.logger import setup_logger
 logger = setup_logger("model_client")
 
 
-# @link:block CovInfraModelBaseModelNormalizeApiKey = Guard
+# @link:block FnInfraModelBaseModelNormalizeApiKey_273184 = Structure
 def _normalize_api_key(key: str) -> str:
     """规范化 API key — 去掉手工配置时多写的 "Bearer " 前缀。
 
@@ -41,6 +41,7 @@ class ToolCall:
     arguments: str = "{}"
     type: str = "function"
 
+# @link:block FnInfraModelBaseModelToDict_bba214 = Structure
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -49,6 +50,7 @@ class ToolCall:
             "type": self.type,
         }
 
+# @link:block FnInfraModelBaseModelFromDict_a59662 = Structure
     @classmethod
     def from_dict(cls, d: dict) -> "ToolCall":
         return cls(
@@ -70,6 +72,7 @@ class ChatMessage:
     reasoning_content: Optional[str] = None  # thinking模式下的推理内容
     is_context_summary: bool = False  # 内部标记：该 system 消息是滚动摘要（不参与再总结/不回传 API）
 
+# @link:block FnInfraModelBaseModelToDict_281374 = Structure
     def to_dict(self) -> dict:
         d: dict = {
             "role": self.role,
@@ -84,6 +87,7 @@ class ChatMessage:
             d["is_context_summary"] = True
         return d
 
+# @link:block FnInfraModelBaseModelFromDict_a5d767 = Structure
     @classmethod
     def from_dict(cls, d: dict) -> "ChatMessage":
         tool_calls = None
@@ -111,6 +115,7 @@ class ChatResponse:
 class BaseModelClient(ABC):
     """模型调用基类"""
     
+# @link:block FnInfraModelBaseModelInit_7f4be5 = Structure
     def __init__(self, api_key: str, api_url: str, timeout: int = 30, allow_empty: bool = False):
         if not allow_empty and not api_key:
             raise ValueError("API key 不能为空")
@@ -126,6 +131,7 @@ class BaseModelClient(ABC):
         self._total_tokens_used = 0
         self.supports_native_tools: bool = False
     
+# @link:block FnInfraModelBaseModelGenerate_135852 = Structure
     @abstractmethod
     async def generate(self, prompt: str, **kwargs) -> str:
         """生成响应（纯文本，无工具支持）
@@ -142,6 +148,7 @@ class BaseModelClient(ABC):
         """
         pass
 
+# @link:block FnInfraModelBaseModelChat_04e88f = Structure
     async def chat(
         self,
         messages: List[ChatMessage],
@@ -184,6 +191,7 @@ class BaseModelClient(ABC):
             message=ChatMessage(role="assistant", content=text),
         )
 
+# @link:block FnInfraModelBaseModelChatStream_dd980b = Structure
     async def chat_stream(
         self,
         messages: List[ChatMessage],
@@ -210,6 +218,7 @@ class BaseModelClient(ABC):
             on_token(response.message.content)
         return response
 
+# @link:block FnInfraModelBaseModelHealthCheck_dce4bd = Structure
     @abstractmethod
     async def health_check(self) -> bool:
         """健康检查
@@ -219,6 +228,7 @@ class BaseModelClient(ABC):
         """
         pass
     
+# @link:block FnInfraModelBaseModelCreateSslContext_92bf4e = Structure
     @staticmethod
     def _create_ssl_context() -> ssl.SSLContext:
         """创建兼容的 SSL 上下文。
@@ -258,6 +268,7 @@ class BaseModelClient(ABC):
 
         return ctx
 
+# @link:block FnInfraModelBaseModelGetSession_1588c7 = Structure
     async def _get_session(self) -> aiohttp.ClientSession:
         """获取或创建 HTTP session"""
         if self._session is None or self._session.closed:
@@ -278,6 +289,7 @@ class BaseModelClient(ABC):
             )
         return self._session
 
+# @link:block FnInfraModelBaseModelResetSession_fd0f49 = Structure
     def _reset_session(self):
         """关闭并重置 session，用于 SSL 等连接错误后重建"""
         if self._session and not self._session.closed:
@@ -290,6 +302,7 @@ class BaseModelClient(ABC):
                 logger.debug(f"[_reset_session] ignored Exception: {_swallowed_err}")
         self._session = None
     
+# @link:block FnInfraModelBaseModelClose_5c36e1 = Structure
     async def close(self):
         """关闭连接"""
         if self._session and not self._session.closed:
@@ -300,6 +313,7 @@ class BaseModelClient(ABC):
     # API 格式检测 + Anthropic 共享辅助方法
     # ------------------------------------------------------------------
 
+# @link:block FnInfraModelBaseModelDetectApiFormat_817a09 = Structure
     @staticmethod
     def detect_api_format(url: str) -> str:
         """从 URL 自动检测 API 格式: dashscope / openai / anthropic"""
@@ -314,6 +328,7 @@ class BaseModelClient(ABC):
             return "openai"
         return "openai"
 
+# @link:block FnInfraModelBaseModelBuildHeaders_61982e = Structure
     def _build_headers(self, api_format: str) -> Dict[str, str]:
         """按 API 格式构建请求头"""
         if api_format == "anthropic":
@@ -327,6 +342,7 @@ class BaseModelClient(ABC):
             "Content-Type": "application/json",
         }
 
+# @link:block FnInfraModelBaseModelMessagesToAnthropic_b46a7c = Structure
     def _messages_to_anthropic(self, messages: List[ChatMessage]) -> tuple:
         """将 ChatMessage 列表转为 Anthropic 格式。
 
@@ -365,6 +381,7 @@ class BaseModelClient(ABC):
                 result.append({"role": m.role, "content": m.content or ""})
         return system_text, result
 
+# @link:block FnInfraModelBaseModelParseAnthropicResponse_8b82ae = Structure
     @staticmethod
     def _parse_anthropic_response(data: Dict) -> ChatResponse:
         """解析 Anthropic API 响应为 ChatResponse"""
@@ -405,6 +422,7 @@ class BaseModelClient(ABC):
             } if usage else None,
         )
 
+# @link:block FnInfraModelBaseModelToolsToAnthropic_91c335 = Structure
     def _tools_to_anthropic(self, tools: List[Dict]) -> List[Dict]:
         """将 OpenAI 格式工具列表转为 Anthropic 格式"""
         result = []
@@ -417,6 +435,7 @@ class BaseModelClient(ABC):
             })
         return result
     
+# @link:block FnInfraModelBaseModelUpdateUsageStats_baa737 = Structure
     def _update_usage_stats(self, tokens_used: int = 0):
         """更新使用统计信息
         
@@ -427,6 +446,7 @@ class BaseModelClient(ABC):
         self._last_request_time = datetime.now()
         self._total_tokens_used += tokens_used
 
+# @link:block FnInfraModelBaseModelLogRequest_94eac3 = Structure
     def _log_request(self, method: str, url: str, payload_size: int = 0):
         """记录每次模型 API 请求（POST 日志）"""
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
@@ -435,6 +455,7 @@ class BaseModelClient(ABC):
             f"{method} {url} | payload={payload_size}B"
         )
 
+# @link:block FnInfraModelBaseModelLogPayload_21613a = Structure
     def _log_payload(self, payload: dict):
         """记录完整请求体（INFO 级别）
 
@@ -458,16 +479,19 @@ class BaseModelClient(ABC):
         else:
             logger.info(f"[API PAYLOAD #{self._request_count + 1}]\n{main_part}")
 
+# @link:block FnInfraModelBaseModelLogResponseBody_b51a31 = Structure
     def _log_response_body(self, status: int, elapsed_ms: float, text: str, tokens: int = 0):
         """记录完整响应体（INFO 级别）"""
         logger.info(f"[API RESPONSE #{self._request_count + 1}] status={status} elapsed={elapsed_ms:.0f}ms tokens={tokens}\n{text}")
 
+# @link:block FnInfraModelBaseModelLogResponse_5e0666 = Structure
     def _log_response(self, status: int, elapsed_ms: float, tokens: int = 0):
         logger.info(
             f"[API RESPONSE #{self._request_count}] "
             f"status={status} elapsed={elapsed_ms:.0f}ms tokens={tokens}"
         )
     
+# @link:block FnInfraModelBaseModelGetUsageStats_c11e4b = Structure
     def get_usage_stats(self) -> Dict[str, Any]:
         """获取使用统计信息
         
@@ -480,14 +504,17 @@ class BaseModelClient(ABC):
             "total_tokens_used": self._total_tokens_used
         }
     
+# @link:block FnInfraModelBaseModelResetUsageStats_9f1a71 = Structure
     def reset_usage_stats(self):
         """重置使用统计信息"""
         self._request_count = 0
         self._last_request_time = None
         self._total_tokens_used = 0
     
+# @link:block FnInfraModelBaseModelAenter_cf31a4 = Structure
     async def __aenter__(self):
         return self
     
+# @link:block FnInfraModelBaseModelAexit_1b6731 = Structure
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.close()

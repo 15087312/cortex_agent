@@ -33,6 +33,7 @@ class PetReactLoop(ABC):
 
     name: str = "base"
 
+# @link:block FnModulesDesktopPetReactLoopRun_513825 = Structure
     @abstractmethod
     async def run(
         self,
@@ -63,6 +64,7 @@ class DirectLoop(PetReactLoop):
 
     name = "direct"
 
+# @link:block FnModulesDesktopPetReactLoopRun_155ac9 = Structure
     async def run(
         self,
         engine: "PetEngine",
@@ -126,6 +128,7 @@ class CustomLoop(PetReactLoop):
     # 可通过配置 idle_backoff_max 覆盖（≥1，设 1 = 关闭退避）；循环永不因空拍终止。
     IDLE_BACKOFF_MAX_DEFAULT = 8
 
+# @link:block FnModulesDesktopPetReactLoopIdleBackoffMult_8b79d9 = Structure
     @staticmethod
     def _idle_backoff_mult(empty_streak: int, cap: float = IDLE_BACKOFF_MAX_DEFAULT) -> float:
         """空拍退避倍率：连续空输出 n 次 → 2^n（封顶 cap）。
@@ -153,6 +156,7 @@ class CustomLoop(PetReactLoop):
         "sleep",
     }
 
+# @link:block FnModulesDesktopPetReactLoopAllowedTools_fa219d = Structure
     @staticmethod
     def _allowed_tools(config: Optional[Dict]) -> set:
         """从配置读取允许的工具集；空/未配置时回退到类默认白名单。
@@ -195,6 +199,7 @@ class CustomLoop(PetReactLoop):
     _TOOL_JSON_RE = re.compile(r"\{\s*\"tool\"\s*:\s*\"([^\"}]+)\"", re.S)
     _TOOL_BRACKET_RE = re.compile(r"\[tool\s*:\s*([A-Za-z0-9_\-]+)\s*\]", re.I)
 
+# @link:block FnModulesDesktopPetReactLoopInit_d77142 = Structure
     def __init__(self):
         self._last_think_end = 0.0  # 上次思考结束时刻（跨 chat 生效）
         # 用户连续无回复计数：用户说了话、本轮却没产出任何回复 → +1；
@@ -424,6 +429,7 @@ class CustomLoop(PetReactLoop):
             total += len(getattr(m, "content", "") or "")
         return total > budget_chars
 
+# @link:block FnModulesDesktopPetReactLoopMessagesChars_702caa = Structure
     @staticmethod
     def _messages_chars(messages) -> int:
         """对话累计字符数（8k 预算粗估用）"""
@@ -431,6 +437,7 @@ class CustomLoop(PetReactLoop):
 
     # ── 观察（工具结果归一化，进入下一轮思考） ──
 
+# @link:block FnModulesDesktopPetReactLoopObserve_348227 = Structure
     @staticmethod
     def _observe(raw: str) -> str:
         """观察：截断/归一化工具结果，控制 8k 上下文占用"""
@@ -441,6 +448,7 @@ class CustomLoop(PetReactLoop):
 
     # ── 思考（单轮） ──
 
+# @link:block FnModulesDesktopPetReactLoopThink_b1bd96 = Structure
     async def _think(
         self,
         engine: "PetEngine",
@@ -472,6 +480,7 @@ class CustomLoop(PetReactLoop):
                 msgs.append(_tool_message(f"【工具观察】{obs}"))
         collected: list = []
 
+# @link:block FnModulesDesktopPetReactLoopEmitToken_ae3620 = Structure
         def _emit_token(t: str) -> None:
             collected.append(t)
             if on_token:
@@ -530,6 +539,7 @@ class CustomLoop(PetReactLoop):
 
     # ── 工具执行（独立管控：白名单 + 模板按需查询） ──
 
+# @link:block FnModulesDesktopPetReactLoopRunTool_a28be5 = Structure
     async def _run_tool(self, engine: "PetEngine", tool_name: str, params: Optional[Dict]) -> str:
         if tool_name == "sleep":
             return self._handle_sleep_tool(params)
@@ -566,6 +576,7 @@ class CustomLoop(PetReactLoop):
             logger.error(f"[Pet] 工具 {tool_name} 执行失败: {e}")
             return f"工具 {tool_name} 执行失败：{e}"
 
+# @link:block FnModulesDesktopPetReactLoopHandleSleepTool_5bc45c = Structure
     def _handle_sleep_tool(self, params: Optional[Dict]) -> str:
         """处理桌宠自主休眠工具：在用户基础思考间隔之上额外增加休眠秒数。"""
         params = params or {}
@@ -594,6 +605,7 @@ class CustomLoop(PetReactLoop):
             f"（累计额外休眠 {self._extra_sleep:g} 秒，将在用户设定的基础思考间隔之上叠加）{reason_part}。"
         )
 
+# @link:block FnModulesDesktopPetReactLoopFmtResult_5f0ee3 = Structure
     @staticmethod
     def _fmt_result(tool_name: str, result: Dict) -> str:
         """工具结果截断为观察（≤800 字符，控制 8k 上下文占用）"""
@@ -613,6 +625,7 @@ class CustomLoop(PetReactLoop):
 
     # ── 工具清单 / 原生 tools 数组 ──
 
+# @link:block FnModulesDesktopPetReactLoopToolListing_86970b = Structure
     @classmethod
     def _tool_listing(cls) -> str:
         allowed = getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
@@ -643,6 +656,7 @@ class CustomLoop(PetReactLoop):
               "params 可省略（参数说明在执行时才提供）。不需要工具时直接回答。"
         )
 
+# @link:block FnModulesDesktopPetReactLoopNativeTools_6e45a0 = Structure
     @classmethod
     def _native_tools(cls) -> list:
         """构建完整 OpenAI tools 数组（白名单内工具，含 JSON Schema 参数）。
@@ -687,6 +701,7 @@ class CustomLoop(PetReactLoop):
 
     # ── 输出解析（文本协议兑底：模型未走原生 tool_calls 时） ──
 
+# @link:block FnModulesDesktopPetReactLoopParseToolCall_127fe8 = Structure
     def _parse_tool_call(self, raw: str) -> Optional[Dict]:
         """解析模型输出中的工具调用：只认工具名（不预置完整模板）"""
         m = self._TOOL_JSON_RE.search(raw)
@@ -705,6 +720,7 @@ class CustomLoop(PetReactLoop):
         return None
 
 
+# @link:block FnModulesDesktopPetReactLoopToolMessage_7ca9a8 = Structure
 def _tool_message(content: str):
     from infra.model.base_model import ChatMessage
     return ChatMessage(role="user", content=content)
@@ -718,12 +734,14 @@ _REGISTRY: Dict[str, Type[PetReactLoop]] = {
 }
 
 
+# @link:block FnModulesDesktopPetReactLoopRegisterLoop_9d993f = Structure
 def register_loop(loop_cls: Type[PetReactLoop]) -> Type[PetReactLoop]:
     """注册自定义循环（用户设计好后在此挂载）"""
     _REGISTRY[loop_cls.name] = loop_cls
     return loop_cls
 
 
+# @link:block FnModulesDesktopPetReactLoopBuildReactLoop_116007 = Structure
 def build_react_loop(loop_type: str = "direct") -> PetReactLoop:
     """按 PetConfig.loop_type 实例化循环；未注册时回退直答"""
     cls = _REGISTRY.get(loop_type or "direct")

@@ -23,6 +23,7 @@ _logger_cache: dict[str, logging.Logger] = {}
 
 
 class _JsonFormatter(logging.Formatter):
+# @link:block FnUtilsLoggerFormat_1f2007 = Structure
     def format(self, record: logging.LogRecord) -> str:
         log_entry = {
             "timestamp": self.formatTime(record, self.datefmt),
@@ -35,6 +36,7 @@ class _JsonFormatter(logging.Formatter):
         return json.dumps(log_entry, ensure_ascii=False)
 
 
+# @link:block FnUtilsLoggerMakeFormatter_93f5ae = Structure
 def _make_formatter(use_json: bool) -> logging.Formatter:
     if use_json:
         return _JsonFormatter(datefmt='%Y-%m-%d %H:%M:%S')
@@ -44,6 +46,7 @@ def _make_formatter(use_json: bool) -> logging.Formatter:
     )
 
 
+# @link:block FnUtilsLoggerMakeFileFormatter_7df662 = Structure
 def _make_file_formatter(use_json: bool) -> logging.Formatter:
     if use_json:
         return _JsonFormatter(datefmt='%Y-%m-%d %H:%M:%S')
@@ -55,6 +58,7 @@ def _make_file_formatter(use_json: bool) -> logging.Formatter:
 
 _third_party_configured = False
 
+# @link:block FnUtilsLoggerConfigureThirdPartyLoggers_24340c = Structure
 def _configure_third_party_loggers():
     global _third_party_configured
     if _third_party_configured:
@@ -143,6 +147,7 @@ def setup_logger(
     return logger
 
 
+# @link:block FnUtilsLoggerGetLogger_236d64 = Structure
 def get_logger(name: str, log_level: str = "INFO") -> logging.Logger:
     """获取日志器（带缓存，防止重复初始化）。"""
     if name in _logger_cache:
@@ -154,6 +159,7 @@ def get_logger(name: str, log_level: str = "INFO") -> logging.Logger:
 
 _default_logger = None
 
+# @link:block FnUtilsLoggerGetDefaultLogger_588d7e = Structure
 def get_default_logger():
     global _default_logger
     if _default_logger is None:

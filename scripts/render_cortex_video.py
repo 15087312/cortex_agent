@@ -56,13 +56,14 @@ SUBTITLES = [
     (42.00, 45.83, "立刻探索项目，开启多模型协作未来！"),
 ]
 
-# @link:block CovScriptsRenderCortexVideoGetCurrentSubtitle = Guard
+# @link:block FnScriptsRenderCortexVideoGetCurrentSubtitle_5f6eda = Structure
 def get_current_subtitle(t):
     for st, et, txt in SUBTITLES:
         if st <= t < et:
             return txt
     return ""
 
+# @link:block FnScriptsRenderCortexVideoDrawHeaderAndBg_3a0317 = Structure
 def draw_header_and_bg(draw, t):
     progress = min(1.0, t / TOTAL_DURATION)
     
@@ -84,6 +85,7 @@ def draw_header_and_bg(draw, t):
     if prog_w > 70:
         draw.line([(70, 210), (prog_w, 210)], fill=(0, 240, 255), width=4)
 
+# @link:block FnScriptsRenderCortexVideoDrawSubtitleBox_53d4f9 = Structure
 def draw_subtitle_box(draw, text):
     if not text:
         return
@@ -102,6 +104,7 @@ def draw_subtitle_box(draw, text):
     draw.text((x0 + pad_x, y0 + pad_y - 4), text, font=f_sub, fill=(255, 255, 255))
 
 # ==================== SCENE 1 ====================
+# @link:block FnScriptsRenderCortexVideoRenderScene1_a7def0 = Structure
 def render_scene_1(draw, t, frame_in_scene):
     # Top title
     draw.text((70, 250), "传统单模型 VS 多智能体协作", font=f_title, fill=(255, 255, 255))
@@ -130,6 +133,7 @@ def render_scene_1(draw, t, frame_in_scene):
     draw.text((105, 1315), "🚀 真正让大模型协同爆发超强生产力的工程体系", font=f_h2, fill=(52, 211, 153))
 
 # ==================== SCENE 2 ====================
+# @link:block FnScriptsRenderCortexVideoRenderScene2_e744fd = Structure
 def render_scene_2(draw, t, frame_in_scene):
     draw.text((70, 250), "核心三层编排与认知黑板", font=f_title, fill=(255, 255, 255))
     
@@ -182,6 +186,7 @@ def render_scene_2(draw, t, frame_in_scene):
     draw.text((105, 1335), "⚡ 架构级解耦，支撑千步级复杂自动化任务稳健运转", font=f_body_bold, fill=(0, 240, 255))
 
 # ==================== SCENE 3 ====================
+# @link:block FnScriptsRenderCortexVideoRenderScene3_1e4dc0 = Structure
 def render_scene_3(draw, t, frame_in_scene):
     draw.text((70, 250), "连续思考引擎与因果记忆树", font=f_title, fill=(255, 255, 255))
     
@@ -227,6 +232,7 @@ def render_scene_3(draw, t, frame_in_scene):
     draw.text((105, 1315), "🚀 具备真正严谨逻辑推理与自主纠错的下一代大脑", font=f_h2, fill=(0, 240, 255))
 
 # ==================== SCENE 4 ====================
+# @link:block FnScriptsRenderCortexVideoRenderScene4_e4760e = Structure
 def render_scene_4(draw, t, frame_in_scene):
     draw.text((70, 250), "全端覆盖与工业级工程底座", font=f_title, fill=(255, 255, 255))
     
@@ -263,6 +269,7 @@ def render_scene_4(draw, t, frame_in_scene):
     draw.text((105, 1320), "💎 经得起真实生产环境考验的硬核 AI 基础设施", font=f_h2, fill=(0, 240, 255))
 
 # ==================== SCENE 5 ====================
+# @link:block FnScriptsRenderCortexVideoRenderScene5_3f40f5 = Structure
 def render_scene_5(draw, t, frame_in_scene):
     # Brand Outro
     # Glowing Logo Box (y = 300 ~ 680)
@@ -300,6 +307,7 @@ def render_scene_5(draw, t, frame_in_scene):
     # Footer Note (y = 1300 ~ 1400)
     draw.text((120, 1320), "✦ 严谨工程架构 · 6700+ 测试守护 · 极客自研开源 ✦", font=f_card_title, fill=(52, 211, 153))
 
+# @link:block FnScriptsRenderCortexVideoMain_cab4fa = Structure
 def main():
     print(f"Starting video rendering: {TOTAL_FRAMES} frames ({TOTAL_DURATION:.2f}s) at {FPS} FPS...")
     start_time = time.time()

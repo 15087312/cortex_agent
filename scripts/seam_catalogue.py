@@ -72,7 +72,7 @@ BUSINESS_SYSTEM = "业务"
 PORTS_SYSTEM = "门面"
 
 
-# @link:block CovScriptsSeamCatalogueDocPath = Emit
+# @link:block FnScriptsSeamCatalogueDocPath_40e6a0 = Structure
 def _doc_path() -> Path:
     """生成物落在 ``docs/SEAMS.md``。做成函数而不是常量：测试要把 ROOT 换到临时树。"""
     return ROOT / "docs" / "SEAMS.md"
@@ -81,11 +81,13 @@ def _doc_path() -> Path:
 SEP = ":"
 
 
+# @link:block FnScriptsSeamCatalogueBootstrapPath_3b181e = Structure
 def _bootstrap_path() -> Path:
     pkg = ROOT / "bootstrap" / "__init__.py"
     return pkg if pkg.exists() else ROOT / "bootstrap.py"
 
 
+# @link:block FnScriptsSeamCatalogueRel_c15b6d = Structure
 def _rel(path: Path) -> str:
     try:
         return path.relative_to(ROOT).as_posix()
@@ -93,6 +95,7 @@ def _rel(path: Path) -> str:
         return path.as_posix()
 
 
+# @link:block FnScriptsSeamCatalogueSources_a03fb6 = Structure
 def _sources() -> List[Path]:
     files: List[Path] = []
     for name in SCAN_DIRS:
@@ -106,6 +109,7 @@ def _sources() -> List[Path]:
     return sorted(files)
 
 
+# @link:block FnScriptsSeamCatalogueModuleId_8dc677 = Structure
 def _module_id(path: Path) -> str:
     """``modules/thinking/x.py`` -> ``modules.thinking.x``（``__init__`` 归到包名）。"""
     parts = list(path.relative_to(ROOT).parts)
@@ -116,6 +120,7 @@ def _module_id(path: Path) -> str:
     return ".".join(parts)
 
 
+# @link:block FnScriptsSeamCataloguePkgBase_105849 = Structure
 def _pkg_base(path: Path) -> str:
     """文件所在目录的 dotted 名 —— 相对导入的起点。
 
@@ -127,10 +132,12 @@ def _pkg_base(path: Path) -> str:
     return ".".join(parts)
 
 
+# @link:block FnScriptsSeamCatalogueSymbol_80af41 = Structure
 def _symbol(module: str, member: str) -> str:
     return f"{module}{SEP}{member}"
 
 
+# @link:block FnScriptsSeamCatalogueIsClassmethod_c6c65c = Structure
 def _is_classmethod(fn: ast.FunctionDef) -> bool:
     return any(
         (isinstance(dec, ast.Name) and dec.id == "classmethod")
@@ -139,6 +146,7 @@ def _is_classmethod(fn: ast.FunctionDef) -> bool:
     )
 
 
+# @link:block FnScriptsSeamCatalogueDotted_c70bc4 = Structure
 def _dotted(node: ast.AST) -> Optional[str]:
     """``a.b.c`` -> ``"a.b.c"``；根不是裸名字时返回 None（对象属性，不归本工具管）。"""
     parts: List[str] = []
@@ -152,6 +160,7 @@ def _dotted(node: ast.AST) -> Optional[str]:
     return ".".join(reversed(parts))
 
 
+# @link:block FnScriptsSeamCatalogueOwnerSymbols_bda5e3 = Structure
 def _owner_symbols(node: ast.AST, parent: dict, module: str) -> List[str]:
     """这个引用所在的**每一层**函数，从最里层往外：``Cls.method`` / ``func``。
 
@@ -177,6 +186,7 @@ def _owner_symbols(node: ast.AST, parent: dict, module: str) -> List[str]:
         cur = parent.get(cur)
     return [_symbol(module, name) for name in out]
 
+# @link:block FnScriptsSeamCatalogueLocalBindings_17eef4 = Structure
 def _local_bindings(fn: ast.FunctionDef) -> Set[str]:
     """函数内自己绑住的名字：参数、赋值目标、for/with/as/推导式/walrus 的目标。
 
@@ -200,6 +210,7 @@ def _local_bindings(fn: ast.FunctionDef) -> Set[str]:
     return bound - declared
 
 
+# @link:block FnScriptsSeamCatalogueCapabilityLiterals_216f5b = Structure
 def _capability_literals(fn: ast.FunctionDef) -> Set[str]:
     """函数体里以字面量端口名调用的 ``get_capability(...)``。
 
@@ -222,6 +233,7 @@ def _capability_literals(fn: ast.FunctionDef) -> Set[str]:
     return out
 
 
+# @link:block FnScriptsSeamCatalogueAnnotationNodes_fd0be8 = Structure
 def _annotation_nodes(tree: ast.AST) -> Set[int]:
     """类型标注子树里的节点 id 集合。
 
@@ -258,6 +270,7 @@ class Accessor:
     file: str
     kind: str            # module_singleton / class_get_instance / port_first
 
+# @link:block FnScriptsSeamCatalogueSymbol_49ee60 = Structure
     @property
     def symbol(self) -> str:
         return _symbol(self.module, self.member)
@@ -272,6 +285,7 @@ class Scanner:
     地方说成「已经可切换」。
     """
 
+# @link:block FnScriptsSeamCatalogueInit_fe3522 = Structure
     def __init__(self, known_modules: Set[str]) -> None:
         self._known_modules = known_modules
         self.by_symbol: Dict[str, Accessor] = {}
@@ -295,6 +309,7 @@ class Scanner:
 
     # ── 绑定 ─────────────────────────────────────────────────────────
 
+# @link:block FnScriptsSeamCatalogueBind_186be8 = Structure
     def _bind(self, node: ast.AST, base: str) -> None:
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -313,6 +328,7 @@ class Scanner:
                     child if child in self._known_modules else _symbol(origin, alias.name)
                 )
 
+# @link:block FnScriptsSeamCatalogueFileBindings_199f6d = Structure
     def _file_bindings(self, tree: ast.AST, base: str) -> Dict[str, str]:
         saved, self._bindings = self._bindings, {}
         for node in ast.walk(tree):
@@ -322,6 +338,7 @@ class Scanner:
         self._bindings = saved
         return out
 
+# @link:block FnScriptsSeamCatalogueCanon_799c99 = Structure
     def _canon(self, symbol: str) -> str:
         """跟着包的转口走一跳：``from pkg import name`` 用的是 ``pkg`` 里那个名字，
         真正定义在别的模块。不追这一跳，经包名取用的读者就全丢了，而它们和直接
@@ -332,6 +349,7 @@ class Scanner:
             symbol = self.reexports[symbol]
         return symbol
 
+# @link:block FnScriptsSeamCatalogueIndexReexports_e323c6 = Structure
     def index_reexports(self, path: Path) -> None:
         """先把每个 ``__init__.py`` 的转口表建起来，再扫读者（读者归属要用它）。"""
         if path.name != "__init__.py":
@@ -343,6 +361,7 @@ class Scanner:
             if SEP in target and target.split(SEP, 1)[0] != module:
                 self.reexports[_symbol(module, local)] = target
 
+# @link:block FnScriptsSeamCatalogueIndexStrConsts_f15c5d = Structure
     def index_str_consts(self, path: Path) -> None:
         """模块级 ``NAME = "字符串"``。点号端口的名字常写成这种常量再传给 register/resolve。
 
@@ -368,6 +387,7 @@ class Scanner:
             if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                 self.str_consts[_symbol(module, target.id)] = node.value.value
 
+# @link:block FnScriptsSeamCatalogueResolve_098778 = Structure
     def _resolve(self, dotted: str) -> Optional[str]:
         """调用目标 -> 符号（已跟过包转口）；解析不出来返回 None。
 
@@ -404,6 +424,7 @@ class Scanner:
 
     # ── 单文件 ───────────────────────────────────────────────────────
 
+# @link:block FnScriptsSeamCatalogueScanFile_7cb832 = Structure
     def scan_file(self, path: Path) -> None:
         text = path.read_text(encoding="utf-8")
         try:
@@ -474,6 +495,7 @@ class Scanner:
                         self.snapshots[_symbol(module, target.id)] = called
         self._record_uses(tree, here, module)
 
+# @link:block FnScriptsSeamCatalogueModuleAccessor_0c8315 = Structure
     @staticmethod
     def _module_accessor(
         node: ast.FunctionDef, module: str, here: str, top_names: Set[str]
@@ -494,11 +516,13 @@ class Scanner:
             return None
         return Accessor(module=module, member=node.name, file=here, kind="module_singleton")
 
+# @link:block FnScriptsSeamCatalogueAdd_0baed2 = Structure
     def _add(self, acc: Accessor) -> None:
         self.by_symbol.setdefault(acc.symbol, acc)
 
     # ── 第二套端口：infra/ports.py 的点号端口 ────────────────────────────
 
+# @link:block FnScriptsSeamCataloguePortsFn_14d507 = Structure
     def _ports_fn(self, func: ast.AST) -> Optional[str]:
         """这个调用的被调方是不是 ``infra.ports.register`` / ``.resolve``。
 
@@ -526,6 +550,7 @@ class Scanner:
             return target.split(SEP, 1)[1]
         return None
 
+# @link:block FnScriptsSeamCatalogueModuleOfChain_890d58 = Structure
     def _module_of_chain(self, chain: str) -> Optional[str]:
         """``ports`` / ``_ports`` / ``infra.ports`` -> 模块 id；绑的不是模块则 None。
 
@@ -539,6 +564,7 @@ class Scanner:
             return None
         return ".".join([target, *parts[1:]])
 
+# @link:block FnScriptsSeamCataloguePortName_41cfc6 = Structure
     def _port_name(self, node: ast.AST) -> Optional[str]:
         """端口名：字面量，或指向字符串常量的名字（``PORT_GATE`` 这种）。
 
@@ -562,6 +588,7 @@ class Scanner:
                 return value
         return None
 
+# @link:block FnScriptsSeamCatalogueRecordPortsCall_8b48f4 = Structure
     def _record_ports_call(self, node: ast.Call, here: str) -> None:
         """把 ``ports.register/resolve`` 记成端口接线与取用。
 
@@ -605,6 +632,7 @@ class Scanner:
             shown = previous[0] if ref in previous[0].split(", ") else f"{previous[0]}, {ref}"
             self.port_registrations[name] = (shown, previous[1] | symbols)
 
+# @link:block FnScriptsSeamCataloguePortLiterals_141d7c = Structure
     def _port_literals(self, fn: ast.AST) -> Set[str]:
         """函数体里取用的点号端口名（``ports.resolve(PORT_GATE)``）。
 
@@ -626,6 +654,7 @@ class Scanner:
                 out.add(name)
         return out
 
+# @link:block FnScriptsSeamCatalogueRecordUses_037e5b = Structure
     def _record_uses(self, tree: ast.AST, here: str, module: str) -> None:
         """引用点先记成边，不在这里归属。
 
@@ -695,6 +724,7 @@ class Scanner:
 
     # ── bootstrap 的端口 ───────────────────────────────────────────────
 
+# @link:block FnScriptsSeamCatalogueScanBootstrap_e889d9 = Structure
     def scan_bootstrap(self) -> None:
         tree = ast.parse(_bootstrap_path().read_text(encoding="utf-8"))
         # provider 是 ``register_business_capabilities()`` 里的**嵌套** ``def _x()``，
@@ -715,6 +745,7 @@ class Scanner:
             # 匹配不上，端口就永远显示「没包装任何东西」。
             self.port_factories[port.value] = (ref, self._factory_symbols(defs.get(ref, node.args[1])))
 
+# @link:block FnScriptsSeamCatalogueFactorySymbols_76c94d = Structure
     def _factory_symbols(self, node: ast.AST) -> Set[str]:
         """provider 体里 import / 引用到的符号：这条端口包的就是它们。"""
         saved, self._bindings = self._bindings, {}
@@ -737,6 +768,7 @@ class Scanner:
         return symbols
 
 
+# @link:block FnScriptsSeamCatalogueRelativeOrigin_1e7891 = Structure
 def _relative_origin(base: str, level: int, module: Optional[str]) -> str:
     """``from .x import y`` / ``from ..pkg import y`` 的绝对 origin。
 
@@ -754,11 +786,13 @@ def _relative_origin(base: str, level: int, module: Optional[str]) -> str:
     return head or (module or "")
 
 
+# @link:block FnScriptsSeamCatalogueOwners_e97d79 = Structure
 def _owners(records: List[str]) -> List[str]:
     """长符号在前：一条边落到**最具体**的那个记录，父子记录不重复计同一个读者。"""
     return sorted(records, key=lambda s: (-len(s), s))
 
 
+# @link:block FnScriptsSeamCatalogueMatch_6ce045 = Structure
 def _match(edge: str, owners: List[str]) -> Optional[str]:
     for key in owners:
         if edge == key or edge.startswith(f"{key}."):
@@ -766,6 +800,7 @@ def _match(edge: str, owners: List[str]) -> Optional[str]:
     return None
 
 
+# @link:block FnScriptsSeamCatalogueBuild_b450ec = Structure
 def build() -> Dict[str, object]:
     files = _sources()
     scanner = Scanner({_module_id(p) for p in files})
@@ -827,6 +862,7 @@ def build() -> Dict[str, object]:
     # 「只接了一半」说成「已经可切换」。
     records: Dict[str, Dict[str, object]] = {}
 
+# @link:block FnScriptsSeamCatalogueNewRecord_a38bd0 = Structure
     def _new_record(symbol: str, kind: str, **extra: object) -> None:
         record = {
             "symbol": symbol,
@@ -970,6 +1006,7 @@ def build() -> Dict[str, object]:
 # ── 渲染 ──────────────────────────────────────────────────────────────
 
 
+# @link:block FnScriptsSeamCatalogueRenderMarkdown_18703d = Structure
 def render_markdown(data: Dict[str, object]) -> str:
     ports = data["ports"]
     seams = data["seams"]
@@ -1153,10 +1190,12 @@ def render_markdown(data: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+# @link:block FnScriptsSeamCatalogueFileCell_4f902a = Structure
 def _file_cell(seam: Dict[str, object]) -> str:
     return f"`{seam['file']}`" if seam["file"] else "—（扫描范围外）"
 
 
+# @link:block FnScriptsSeamCatalogueKindCell_692d02 = Structure
 def _kind_cell(seam: Dict[str, object]) -> str:
     if seam["resolves_to"]:
         return "端口访问器"
@@ -1168,6 +1207,7 @@ def _kind_cell(seam: Dict[str, object]) -> str:
     return "访问器"
 
 
+# @link:block FnScriptsSeamCatalogueReadersCell_bc1b3f = Structure
 def _readers_cell(seam: Dict[str, object]) -> str:
     readers = seam["readers"]
     if not readers:
@@ -1178,11 +1218,13 @@ def _readers_cell(seam: Dict[str, object]) -> str:
     return cell
 
 
+# @link:block FnScriptsSeamCatalogueAnnCell_b00225 = Structure
 def _ann_cell(seam: Dict[str, object]) -> str:
     """⚠️ 表里那一列只给个数：绕过与否看上一列，这里只是「名字还写死了几处」。"""
     return str(len(seam["ann_readers"])) if seam["ann_readers"] else "—"
 
 
+# @link:block FnScriptsSeamCatalogueAnnFilesCell_b3bd10 = Structure
 def _ann_files_cell(seam: Dict[str, object]) -> str:
     readers = seam["ann_readers"]
     if not readers:
@@ -1193,6 +1235,7 @@ def _ann_files_cell(seam: Dict[str, object]) -> str:
     return cell
 
 
+# @link:block FnScriptsSeamCatalogueMain_119758 = Structure
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="seam_catalogue", description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")

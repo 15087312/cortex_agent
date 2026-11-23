@@ -45,6 +45,7 @@ _sessions = {}
 _seq = 0
 
 
+# @link:block FnToolsMockBackendNewSession_85582e = Structure
 def _new_session():
     global _seq
     _seq += 1
@@ -81,11 +82,13 @@ async def trace_http(request: Request, call_next):
 # ── HTTP：chat 页实际用到的接口 ────────────────────────────────────────────
 
 
+# @link:block FnToolsMockBackendHealth_0a5a8f = Structure
 @app.get("/health")
 async def health():
     return {"status": "ok"}
 
 
+# @link:block FnToolsMockBackendListSessions_f5fd1b = Structure
 @app.get("/stream/sessions")
 async def list_sessions():
     data = [
@@ -101,6 +104,7 @@ async def list_sessions():
     return {"success": True, "data": data}
 
 
+# @link:block FnToolsMockBackendCreateSession_0dcab5 = Structure
 @app.post("/stream/session")
 async def create_session(req: Request):
     sid = _new_session()
@@ -110,6 +114,7 @@ async def create_session(req: Request):
     return {"success": True, "data": {"session_id": sid}}
 
 
+# @link:block FnToolsMockBackendSessionDialog_ff4ac3 = Structure
 @app.get("/management/sessions/{sid}/dialog")
 async def session_dialog(sid: str, limit: int = 100):
     s = _sessions.get(sid, {})
@@ -118,6 +123,7 @@ async def session_dialog(sid: str, limit: int = 100):
     return {"success": True, "data": {"dialog": dialog}}
 
 
+# @link:block FnToolsMockBackendThinkingStatus_0607dd = Structure
 @app.get("/management/thinking")
 async def thinking_status():
     return {"success": True, "data": {"models": {"large": True, "supervisor": True, "expert": True}}}
@@ -126,6 +132,7 @@ async def thinking_status():
 # ── 兜底：其他页面接口返回空成功，避免一堆 404 toast ─────────────────────────
 
 
+# @link:block FnToolsMockBackendCatchAll_b1b5ba = Structure
 @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def catch_all(full_path: str, request: Request):
     log("MOCK (catch-all)", request.method, full_path)
@@ -189,6 +196,7 @@ async def chat_ws(websocket: WebSocket, session_id: str):
         log("WS EXC:", session_id, repr(e))
 
 
+# @link:block FnToolsMockBackendEnv_41132c = Structure
 def _env(msg_type: str, event: str, content: str, role: str, data=None):
     return {
         "type": msg_type,

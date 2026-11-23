@@ -16,6 +16,7 @@ from textual import on
 class ApprovalOption(Static):
     """单个选项行"""
 
+# @link:block FnCliTuiWidgetsApprovalSelectInit_ee68e7 = Structure
     def __init__(self, label: str, value: str, index: int, **kwargs):
         super().__init__(**kwargs)
         self.label_text = label
@@ -23,10 +24,12 @@ class ApprovalOption(Static):
         self.index = index
         self._focused = False
 
+# @link:block FnCliTuiWidgetsApprovalSelectSetFocused_330cac = Structure
     def set_focused(self, focused: bool):
         self._focused = focused
         self.refresh()
 
+# @link:block FnCliTuiWidgetsApprovalSelectRender_ccb788 = Structure
     def render(self):
         pointer = "▸" if self._focused else " "
         style = "bold green" if self._focused else "dim"
@@ -92,6 +95,7 @@ class ApprovalSelect(Widget):
     focus_index: reactive[int] = reactive(0)
     input_mode: reactive[bool] = reactive(False)
 
+# @link:block FnCliTuiWidgetsApprovalSelectInit_8f9427 = Structure
     def __init__(
         self,
         tool_name: str,
@@ -116,6 +120,7 @@ class ApprovalSelect(Widget):
         self._detail_widget: Optional[Static] = None
         self._hint_widget: Optional[Static] = None
 
+# @link:block FnCliTuiWidgetsApprovalSelectCompose_b0784b = Structure
     def compose(self) -> ComposeResult:
         self._title_widget = Static(
             f"🔒 [bold]安全审批[/bold] — [red]{self.tool_name}[/red]",
@@ -139,9 +144,11 @@ class ApprovalSelect(Widget):
         )
         yield self._hint_widget
 
+# @link:block FnCliTuiWidgetsApprovalSelectOnMount_14ff25 = Structure
     def on_mount(self):
         self._update_focus()
 
+# @link:block FnCliTuiWidgetsApprovalSelectRebuildOptions_fb6d45 = Structure
     def rebuild_options(self, new_options: List[dict], new_title: str = "", new_detail: str = ""):
         """动态重建选项列表（安全审批 → 模式切换 → 用户意图 复用同一组件）"""
         self.options = new_options
@@ -175,23 +182,28 @@ class ApprovalSelect(Widget):
 
         self._update_focus()
 
+# @link:block FnCliTuiWidgetsApprovalSelectWatchFocusIndex_0a82c8 = Structure
     def watch_focus_index(self, old: int, new: int):
         self._update_focus()
 
+# @link:block FnCliTuiWidgetsApprovalSelectUpdateFocus_a1d1a0 = Structure
     def _update_focus(self):
         for i, w in enumerate(self._option_widgets):
             w.set_focused(i == self.focus_index)
 
+# @link:block FnCliTuiWidgetsApprovalSelectActionPrevious_09ea88 = Structure
     def action_previous(self):
         if self.input_mode:
             return
         self.focus_index = (self.focus_index - 1) % len(self.options)
 
+# @link:block FnCliTuiWidgetsApprovalSelectActionNext_d3da9d = Structure
     def action_next(self):
         if self.input_mode:
             return
         self.focus_index = (self.focus_index + 1) % len(self.options)
 
+# @link:block FnCliTuiWidgetsApprovalSelectActionConfirm_50bac6 = Structure
     def action_confirm(self):
         if self.input_mode:
             return  # 输入模式下由 Input 的 on_submit 处理
@@ -199,6 +211,7 @@ class ApprovalSelect(Widget):
         if self._on_confirm:
             self._on_confirm(value, "")
 
+# @link:block FnCliTuiWidgetsApprovalSelectActionCancel_4c7d79 = Structure
     def action_cancel(self):
         if self.input_mode:
             self.input_mode = False
@@ -206,6 +219,7 @@ class ApprovalSelect(Widget):
         if self._on_cancel:
             self._on_cancel()
 
+# @link:block FnCliTuiWidgetsApprovalSelectActionToggleInput_b84947 = Structure
     def action_toggle_input(self):
         self.input_mode = not self.input_mode
         if self.input_mode:
@@ -214,6 +228,7 @@ class ApprovalSelect(Widget):
         else:
             self._hide_input()
 
+# @link:block FnCliTuiWidgetsApprovalSelectShowInput_1d081e = Structure
     def _show_input(self):
         # 移除已有的 input（如果有）
         self._hide_input()
@@ -221,10 +236,12 @@ class ApprovalSelect(Widget):
         self.mount(inp)
         inp.focus()
 
+# @link:block FnCliTuiWidgetsApprovalSelectHideInput_d84e37 = Structure
     def _hide_input(self):
         for w in self.query(".approval-input"):
             w.remove()
 
+# @link:block FnCliTuiWidgetsApprovalSelectOnCustomInput_74b3e7 = Structure
     @on(Input.Submitted, ".approval-input")
     def _on_custom_input(self, event: Input.Submitted):
         text = event.value.strip()
@@ -233,6 +250,7 @@ class ApprovalSelect(Widget):
         elif self._on_cancel:
             self._on_cancel()
 
+# @link:block FnCliTuiWidgetsApprovalSelectOnKey_ba9a2b = Structure
     def on_key(self, event):
         """处理数字键直接选择"""
         event.stop()  # 防止事件冒泡到父 Screen（避免双重处理）

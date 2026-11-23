@@ -33,6 +33,7 @@ class PerceptionSystem:
 
     _all_instances: "weakref.WeakSet[PerceptionSystem]" = weakref.WeakSet()
 
+# @link:block FnModulesPerceptionSetupInit_87a661 = Structure
     def __init__(self) -> None:
         PerceptionSystem._all_instances.add(self)
         self.world_state: Any = None
@@ -44,6 +45,7 @@ class PerceptionSystem:
         self._window_stop_event = threading.Event()
         self._started = False
 
+# @link:block FnModulesPerceptionSetupSetup_bf2f8f = Structure
     def setup(self, **overrides) -> None:
         if self._started:
             self.stop()
@@ -99,6 +101,7 @@ class PerceptionSystem:
 
         logger.info("感知系统组装完成")
 
+# @link:block FnModulesPerceptionSetupSetupVoiceDetector_dfb8eb = Structure
     def _setup_voice_detector(self, cfg: dict):
         mode = cfg.get("voice_mode", "hotkey")
         if mode == "hotkey":
@@ -135,6 +138,7 @@ class PerceptionSystem:
             logger.warning("语音检测器: 依赖不可用")
             self.voice_detector = None
 
+# @link:block FnModulesPerceptionSetupSetupWindowDetector_3e0b0c = Structure
     def _setup_window_detector(self) -> None:
         """启动窗口检测器后台线程，定时 publish SCREEN_WINDOW 到事件总线"""
         self._window_stop_event.clear()
@@ -156,6 +160,7 @@ class PerceptionSystem:
             self.window_detector = None
             logger.debug(f"窗口检测器初始化失败 (非致命): {e}")
 
+# @link:block FnModulesPerceptionSetupWindowDetectorLoop_8c0e9e = Structure
     def _window_detector_loop(self) -> None:
         """窗口检测器后台循环"""
         import time
@@ -183,6 +188,7 @@ class PerceptionSystem:
                     return
                 time.sleep(0.1)
 
+# @link:block FnModulesPerceptionSetupSetupOcrDetector_10789b = Structure
     def _setup_ocr_detector(self) -> None:
         """启动 OCR 检测器，订阅 SCREEN_DIFF 事件"""
         try:
@@ -198,6 +204,7 @@ class PerceptionSystem:
             self.ocr_detector = None
             logger.debug(f"OCR 检测器初始化失败 (非致命): {e}")
 
+# @link:block FnModulesPerceptionSetupStart_975ec8 = Structure
     def start(self) -> None:
         # @link:block PerceptionSetup_Emit = Guard
         if self._started:
@@ -210,6 +217,7 @@ class PerceptionSystem:
         # 定时任务是**思考侧**的生命周期，不该由感知启动顺带拉起 ——
         # 与桌宠启动上移同一个理由（见 api/main.py 装配处注释）。
 
+# @link:block FnModulesPerceptionSetupStop_860a18 = Structure
     def stop(self) -> None:
         if not self._started:
             return
@@ -226,6 +234,7 @@ class PerceptionSystem:
         PerceptionSystem._all_instances.discard(self)
         logger.info("感知系统已停止")
 
+# @link:block FnModulesPerceptionSetupGetStatus_be2c54 = Structure
     def get_status(self) -> dict:
         return {
             "started": self._started,
@@ -243,6 +252,7 @@ _system: Optional[PerceptionSystem] = None
 _system_lock = threading.Lock()
 
 
+# @link:block FnModulesPerceptionSetupGetPerceptionSystem_e3697c = Structure
 def get_perception_system() -> PerceptionSystem:
     """端口优先取感知系统：接管 ``perception_system`` 端口 = 换掉全部调用点。
 
@@ -258,6 +268,7 @@ def get_perception_system() -> PerceptionSystem:
     return factory()
 
 
+# @link:block FnModulesPerceptionSetupDefaultPerceptionSystem_ba0a0d = Structure
 def _default_perception_system() -> PerceptionSystem:
     """获取感知系统全局单例（线程安全，双重检查锁）"""
     global _system

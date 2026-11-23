@@ -11,6 +11,7 @@ logger = setup_logger("thinking_adapters")
 class DifferenceDetectorActivityNotifier:
     """由感知系统支持的活动通知器 — 通知 idle timer 用户正在活动"""
 
+# @link:block FnModulesThinkingAdaptersNotifyActivity_4823ba = Structure
     def notify_activity(self) -> None:
         try:
             # 经端口取用：避免 thinking → perception 模块边（notify 是旁路通知，
@@ -27,6 +28,7 @@ class DifferenceDetectorActivityNotifier:
 class SecurityApiAdapter:
     """由 SecurityAPI 支持的安全端口。"""
 
+# @link:block FnModulesThinkingAdaptersValidateInput_31d1fc = Structure
     def validate_input(self, user_input: str) -> Tuple[bool, str]:
         try:
             from infra.security_gate import get_security_api
@@ -42,6 +44,7 @@ class SecurityApiAdapter:
 class PreGenExpertGuidanceAdapter:
     """由良知系统支持的指导端口。"""
 
+# @link:block FnModulesThinkingAdaptersRun_dca5d8 = Structure
     async def run(self, user_input: str, owner_id: str = "large_primary") -> Dict[str, Any]:
         try:
             from modules.thinking.conscience import get_conscience, get_mental_model_client
@@ -59,6 +62,7 @@ class PreGenExpertGuidanceAdapter:
 class OutputSystemReviewAdapter:
     """由 OutputSystem 支持的输出审查端口。"""
 
+# @link:block FnModulesThinkingAdaptersReview_d52635 = Structure
     async def review(self, raw_response: str, user_input: str = "") -> str:
         """只做输出清洗（格式化），不做安全拦截。
 

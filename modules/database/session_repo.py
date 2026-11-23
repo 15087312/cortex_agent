@@ -5,7 +5,7 @@
 from datetime import datetime, timedelta, timezone
 
 
-# @link:block CovModulesDatabaseSessionRepoUtcnow = Emit
+# @link:block FnModulesDatabaseSessionRepoUtcnow_0e3324 = Structure
 def _utcnow():
     """naive UTC now（替代弃用的 datetime.utcnow）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -27,6 +27,7 @@ _boot_spoken_lock = threading.Lock()
 _boot_has_spoken = False
 
 
+# @link:block FnModulesDatabaseSessionRepoGetBootHasSpoken_358f8c = Structure
 def get_boot_has_spoken() -> bool:
     """本次进程启动后是否真正发过消息（进程级标志，重启自动归零）。"""
     with _boot_spoken_lock:
@@ -36,12 +37,15 @@ def get_boot_has_spoken() -> bool:
 class SessionRepository:
     """会话持久化仓库"""
 
+# @link:block FnModulesDatabaseSessionRepoInit_679702 = Structure
     def __init__(self):
         self._db = get_db_manager()
 
+# @link:block FnModulesDatabaseSessionRepoSession_f4c533 = Structure
     def _session(self):
         return self._db.get_session()
 
+# @link:block FnModulesDatabaseSessionRepoMessageDict_c8bb50 = Structure
     @staticmethod
     def _message_dict(r: ChatMessage) -> Dict[str, Any]:
         """消息行 → 前端/上下文通用字典（统一分页与增量读取的字段口径）"""
@@ -58,6 +62,7 @@ class SessionRepository:
 
     # ── 记忆提炼计数（按 owner_id 累计消息数，达阈值才总结） ──
 
+# @link:block FnModulesDatabaseSessionRepoGetMessagesAfterId_533fa1 = Structure
     def get_messages_after_id(self, session_id: str, after_id: str,
                               limit: int = 0) -> List[Dict[str, Any]]:
         """读取某会话中 id 严格晚于 after_id 的消息（正序），用于按水位线取新增消息。
@@ -81,6 +86,7 @@ class SessionRepository:
                 rows = rows[-limit:]
             return [self._message_dict(r) for r in rows]
 
+# @link:block FnModulesDatabaseSessionRepoGetMemMessagesForOwner_c0254b = Structure
     def get_mem_messages_for_owner(self, owner_id: str, after_message_id: str = "",
                                    limit: int = 1000) -> List[Dict[str, Any]]:
         """跨会话读取某 owner 的新增消息（按 metadata.identity_name 归属）。
@@ -113,6 +119,7 @@ class SessionRepository:
                 out.append(self._message_dict(r))  # 在 session 内读取所有字段，避免 detached
             return out[-limit:] if limit > 0 else out
 
+# @link:block FnModulesDatabaseSessionRepoGetMemoryExtractState_cd7863 = Structure
     def get_memory_extract_state(self, owner_id: str) -> Dict[str, Any]:
         """读取 owner 的提炼计数状态（不存在返回默认）。"""
         with self._session() as s:
@@ -128,6 +135,7 @@ class SessionRepository:
                 "last_extract_time": row.last_extract_time,
             }
 
+# @link:block FnModulesDatabaseSessionRepoBumpMemoryExtractCount_72740a = Structure
     def bump_memory_extract_count(self, owner_id: str, count: int,
                                   counted_message_id: str = "") -> int:
         """增加 owner 的待总结消息数。
@@ -150,6 +158,7 @@ class SessionRepository:
             s.flush()
             return int(row.pending_count or 0)
 
+# @link:block FnModulesDatabaseSessionRepoResetMemoryExtractCount_a6f787 = Structure
     def reset_memory_extract_count(self, owner_id: str, last_message_id: str = "") -> None:
         """总结完成后清零计数（可同时推进水位线）。"""
         with self._session() as s:
@@ -164,6 +173,7 @@ class SessionRepository:
 
     # ── 会话 ──
 
+# @link:block FnModulesDatabaseSessionRepoCreateSession_a9cd53 = Structure
     def create_session(self, session_id: str, execution_mode: str = "edit") -> None:
         """创建会话记录（幂等）"""
         with self._session() as s:
@@ -177,6 +187,7 @@ class SessionRepository:
                     execution_mode=execution_mode,
                 ))
 
+# @link:block FnModulesDatabaseSessionRepoTouchSession_f69efa = Structure
     def touch_session(self, session_id: str) -> None:
         """更新会话最后活跃时间"""
         with self._session() as s:
@@ -184,6 +195,7 @@ class SessionRepository:
             if row:
                 row.last_active = _utcnow()
 
+# @link:block FnModulesDatabaseSessionRepoCloseSession_e0b084 = Structure
     def close_session(self, session_id: str) -> None:
         """标记会话为非活跃"""
         with self._session() as s:
@@ -191,6 +203,7 @@ class SessionRepository:
             if row:
                 row.is_active = False
 
+# @link:block FnModulesDatabaseSessionRepoSetSessionTitle_66f8fe = Structure
     def set_session_title(self, session_id: str, title: str) -> None:
         """设置会话标题（覆盖旧标题，支持重命名）"""
         with self._session() as s:
@@ -198,6 +211,7 @@ class SessionRepository:
             if row:
                 row.title = (title or "")[:200]
 
+# @link:block FnModulesDatabaseSessionRepoGetSessionMetadata_3be647 = Structure
     def get_session_metadata(self, session_id: str) -> dict:
         """读取会话 metadata_json（不存在返回 {}）"""
         import json as _json
@@ -210,6 +224,7 @@ class SessionRepository:
             except Exception:
                 return {}
 
+# @link:block FnModulesDatabaseSessionRepoSetSessionMetadata_a390c2 = Structure
     def set_session_metadata(self, session_id: str, metadata: dict) -> bool:
         """覆盖写入会话 metadata_json（合并写，保留其他键）"""
         import json as _json
@@ -226,12 +241,14 @@ class SessionRepository:
             row.metadata_json = _json.dumps(current, ensure_ascii=False)
             return True
 
+# @link:block FnModulesDatabaseSessionRepoGetScheduledTasks_8a86e2 = Structure
     def get_scheduled_tasks(self, session_id: str) -> dict:
         """读取会话的定时任务配置（未配置返回 {"tasks": []}）"""
         meta = self.get_session_metadata(session_id)
         cfg = meta.get("scheduled_tasks") or {}
         return cfg if isinstance(cfg, dict) else {"tasks": []}
 
+# @link:block FnModulesDatabaseSessionRepoSetScheduledTasks_5889ab = Structure
     def set_scheduled_tasks(self, session_id: str, config: dict) -> bool:
         """写入会话的定时任务配置 {"tasks": [{"id","time","enabled","action","prompt"}]}"""
         if not isinstance(config, dict):
@@ -239,6 +256,7 @@ class SessionRepository:
         config.setdefault("tasks", [])
         return self.set_session_metadata(session_id, {"scheduled_tasks": config})
 
+# @link:block FnModulesDatabaseSessionRepoParseMetadata_6675eb = Structure
     @staticmethod
     def _parse_metadata(metadata_json) -> dict:
         import json as _json
@@ -247,6 +265,7 @@ class SessionRepository:
         except Exception:
             return {}
 
+# @link:block FnModulesDatabaseSessionRepoGetAllSessions_99c718 = Structure
     def get_all_sessions(self, limit: int = 50) -> List[Dict[str, Any]]:
         """获取所有会话（按最后活跃时间倒序）"""
         with self._session() as s:
@@ -262,6 +281,7 @@ class SessionRepository:
                 "metadata": self._parse_metadata(r.metadata_json),
             } for r in rows]
 
+# @link:block FnModulesDatabaseSessionRepoGetActiveSessions_019072 = Structure
     def get_active_sessions(self) -> List[Dict[str, Any]]:
         """获取活跃会话"""
         with self._session() as s:
@@ -279,6 +299,7 @@ class SessionRepository:
 
     # ── 消息 ──
 
+# @link:block FnModulesDatabaseSessionRepoSaveMessage_1bde5d = Structure
     def save_message(self, session_id: str, role: str, content: str,
                      round_num: int = 0, tier: str = "", metadata: dict = None) -> str:
         """保存单条消息，返回消息 ID"""
@@ -309,6 +330,7 @@ class SessionRepository:
                     session_row.title = content[:200]
             return msg.id
 
+# @link:block FnModulesDatabaseSessionRepoDeleteMessage_e7160a = Structure
     def delete_message(self, session_id: str, message_id: str,
                        include_thoughts: bool = False) -> bool:
         """删除单条消息（同步更新会话消息计数）。
@@ -383,6 +405,7 @@ class SessionRepository:
                 session_row.last_active = _utcnow()
             return True
 
+# @link:block FnModulesDatabaseSessionRepoClearMessages_a15e99 = Structure
     def clear_messages(self, session_id: str) -> int:
         """清空会话全部消息（保留会话本身），返回删除条数"""
         with self._session() as s:
@@ -394,6 +417,7 @@ class SessionRepository:
                 session_row.last_active = _utcnow()
             return count
 
+# @link:block FnModulesDatabaseSessionRepoUpdateMessage_3b4854 = Structure
     def update_message(self, session_id: str, message_id: str, content: str) -> bool:
         """修改单条消息内容"""
         if not content or not content.strip():
@@ -413,6 +437,7 @@ class SessionRepository:
                 session_row.last_active = _utcnow()
             return True
 
+# @link:block FnModulesDatabaseSessionRepoGetMessages_72aaf5 = Structure
     def get_messages(self, session_id: str, limit: int = 100,
                      before_id: str = None) -> List[Dict[str, Any]]:
         """获取会话消息（按时间正序返回）
@@ -451,6 +476,7 @@ class SessionRepository:
             rows.reverse()  # 正序
             return [self._message_dict(r) for r in rows]
 
+# @link:block FnModulesDatabaseSessionRepoGetMessagesAfter_87b5fa = Structure
     def get_messages_after(self, session_id: str,
                            after_created_at=None,
                            after_id: str = "",
@@ -512,6 +538,7 @@ class SessionRepository:
 
     # ── 上下文滚动摘要（跨轮复用） ──
 
+# @link:block FnModulesDatabaseSessionRepoGetContextSummary_74c980 = Structure
     def get_context_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
         """读取会话的上下文滚动摘要与水位线；不存在返回 None。"""
         if not session_id:
@@ -541,6 +568,7 @@ class SessionRepository:
             logger.debug(f"[SessionRepo] 读取上下文摘要失败 (非致命): {e}")
             return None
 
+# @link:block FnModulesDatabaseSessionRepoSaveContextSummary_fe26cc = Structure
     def save_context_summary(self, session_id: str, summary: str,
                              summarized_until_id: str = "",
                              summarized_until_created_at=None,
@@ -576,6 +604,7 @@ class SessionRepository:
             logger.debug(f"[SessionRepo] 保存上下文摘要失败 (非致命): {e}")
             return False
 
+# @link:block FnModulesDatabaseSessionRepoClearContextSummary_6db1ab = Structure
     def clear_context_summary(self, session_id: str) -> int:
         """清除会话滚动摘要（消息被编辑/删除/清空时失效）。"""
         if not session_id:
@@ -589,6 +618,7 @@ class SessionRepository:
             logger.debug(f"[SessionRepo] 清除上下文摘要失败 (非致命): {e}")
             return 0
 
+# @link:block FnModulesDatabaseSessionRepoClearContextSummaryInSession_3a48cc = Structure
     def _clear_context_summary_in_session(self, s, session_id: str) -> None:
         """在已打开的事务里清除摘要（供 update/delete 复用）。"""
         try:
@@ -598,6 +628,7 @@ class SessionRepository:
         except Exception as e:
             logger.debug(f"[SessionRepo] 清除上下文摘要失败 (非致命): {e}")
 
+# @link:block FnModulesDatabaseSessionRepoGetRecentMessages_1f9e48 = Structure
     def get_recent_messages(self, session_id: str, limit: int = 20) -> List[Dict[str, Any]]:
         """获取最近 N 条消息（用于重连时恢复上下文）"""
         import json as _json
@@ -616,6 +647,7 @@ class SessionRepository:
                 "metadata": _json.loads(r.metadata_json or "{}") if r.metadata_json else {},
             } for r in rows]
 
+# @link:block FnModulesDatabaseSessionRepoGetSessionSummary_b170cb = Structure
     def get_session_summary(self, session_id: str) -> Optional[Dict[str, Any]]:
         """获取会话摘要（元数据 + 最近消息）"""
         with self._session() as s:
@@ -632,6 +664,7 @@ class SessionRepository:
                 "execution_mode": session_row.execution_mode,
             }
 
+# @link:block FnModulesDatabaseSessionRepoDeleteSession_911c9e = Structure
     def delete_session(self, session_id: str) -> bool:
         """删除会话及其所有消息"""
         with self._session() as s:
@@ -644,6 +677,7 @@ class SessionRepository:
                 return True
             return False
 
+# @link:block FnModulesDatabaseSessionRepoDeleteEmptySessions_15bb9e = Structure
     def delete_empty_sessions(self, exclude_ids: Optional[List[str]] = None,
                               min_idle_minutes: int = 10) -> int:
         """自动清理没有任何消息（0 对话）的空会话
@@ -675,6 +709,7 @@ class SessionRepository:
                 logger.info(f"[SessionRepo] 自动清理 {deleted} 个空会话（voice 残留/闲置超 {min_idle_minutes} 分钟）")
             return deleted
 
+# @link:block FnModulesDatabaseSessionRepoCopyMessagesToSession_16c40d = Structure
     def copy_messages_to_session(self, source_id: str, target_id: str) -> int:
         """将源会话的所有消息复制到目标会话，返回复制条数"""
         with self._session() as s:
@@ -705,6 +740,7 @@ class SessionRepository:
 _session_repo: Optional[SessionRepository] = None
 
 
+# @link:block FnModulesDatabaseSessionRepoGetSessionRepo_72d9c7 = Structure
 def get_session_repo() -> SessionRepository:
     """端口优先取会话仓储：接管 ``session_repo`` 端口 = 换掉全部调用点。
 
@@ -720,6 +756,7 @@ def get_session_repo() -> SessionRepository:
     return factory()
 
 
+# @link:block FnModulesDatabaseSessionRepoDefaultSessionRepo_f5dbfe = Structure
 def _default_session_repo() -> SessionRepository:
     global _session_repo
     if _session_repo is None:

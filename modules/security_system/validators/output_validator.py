@@ -6,11 +6,13 @@ from typing import Tuple
 
 
 class OutputValidator:
+# @link:block FnModulesSecuritySystemValidatorsOutputValidatorInit_c4f02e = Structure
     def __init__(self):
         # 拦截所有 C0 控制字符（\x00-\x1f）除了 \n(0x0a) \r(0x0d) \t(0x09)
         # 以及 DEL(\x7f) 和 ANSI 转义序列起始 \x1b
         self._allowed_control = {'\n', '\r', '\t'}
 
+# @link:block FnModulesSecuritySystemValidatorsOutputValidatorValidate_d68dec = Structure
     def validate(self, content: str) -> Tuple[bool, str]:
         for char in content:
             code = ord(char)

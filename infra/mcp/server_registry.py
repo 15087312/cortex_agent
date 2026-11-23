@@ -20,25 +20,30 @@ logger = setup_logger("mcp_server_registry")
 class MCPServerRegistry:
     """Stores configured MCP servers by name."""
 
+# @link:block FnInfraMcpServerRegistryInit_fdf98b = Structure
     def __init__(self, servers: Optional[Iterable[MCPServerConfig]] = None):
         self._servers: Dict[str, MCPServerConfig] = {}
         for server in servers or []:
             self.register(server)
 
+# @link:block FnInfraMcpServerRegistryRegister_55b09b = Structure
     def register(self, server: MCPServerConfig) -> None:
         if not server.name:
             raise ValueError("MCP server name is required")
         self._servers[server.name] = server
 
+# @link:block FnInfraMcpServerRegistryGet_f30ad8 = Structure
     def get(self, name: str) -> Optional[MCPServerConfig]:
         return self._servers.get(name)
 
+# @link:block FnInfraMcpServerRegistryList_6d393b = Structure
     def list(self, enabled_only: bool = False) -> List[MCPServerConfig]:
         servers = list(self._servers.values())
         if enabled_only:
             servers = [server for server in servers if server.enabled]
         return servers
 
+# @link:block FnInfraMcpServerRegistryStatus_b27a1c = Structure
     def status(self) -> Dict[str, Dict]:
         return {
             name: {
@@ -51,7 +56,7 @@ class MCPServerRegistry:
         }
 
 
-# @link:block CovInfraMcpServerRegistryMCPServerRegistry = Guard
+# @link:block FnInfraMcpServerRegistryParseMcpServers_8cfc0f = Structure
 def parse_mcp_servers(raw: str) -> List[MCPServerConfig]:
     """Parse MCP server config from JSON string.
 
@@ -98,6 +103,7 @@ def parse_mcp_servers(raw: str) -> List[MCPServerConfig]:
     return servers
 
 
+# @link:block FnInfraMcpServerRegistryResolveMcpScriptPath_78c46e = Structure
 def _resolve_mcp_script_path(config: MCPServerConfig) -> Optional[MCPServerConfig]:
     """将 MCP server args 中的相对脚本路径解析为项目根目录的绝对路径。
 

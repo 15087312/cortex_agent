@@ -18,7 +18,6 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_mic_listener")
 
 
-# @link:block CovModulesDesktopPetVoiceMicListenerBackendMicListener = Guard · Emit · Throttle
 class BackendMicListener:
     """后端常驻麦克风监听
 
@@ -33,6 +32,7 @@ class BackendMicListener:
     MIN_VOICED_FRAMES = 8    # 一段话至少 240ms 有声，否则丢弃（滤掉噪音气泡）
     NOISE_EMA = 0.05         # 噪声底跟踪系数（仅非语音帧更新，~0.6s 收敛）
 
+# @link:block FnModulesDesktopPetVoiceMicListenerInit_374425 = Structure
     def __init__(
         self,
         on_utterance: Callable[[str], None],
@@ -91,14 +91,17 @@ class BackendMicListener:
 
     # ── 属性 ──
 
+# @link:block FnModulesDesktopPetVoiceMicListenerRunning_e94e0c = Structure
     @property
     def running(self) -> bool:
         return self._running
 
+# @link:block FnModulesDesktopPetVoiceMicListenerState_d31c90 = Structure
     @property
     def state(self) -> str:
         return self._state
 
+# @link:block FnModulesDesktopPetVoiceMicListenerStatus_7417a1 = Structure
     def status(self) -> dict:
         return {
             "running": self._running,
@@ -113,6 +116,7 @@ class BackendMicListener:
 
     # ── 生命周期 ──
 
+# @link:block FnModulesDesktopPetVoiceMicListenerStart_6e3be7 = Structure
     def start(self) -> bool:
         """打开麦克风并开始监听；失败返回 False（原因见 last_error）"""
         with self._lock:
@@ -159,6 +163,7 @@ class BackendMicListener:
             )
             return True
 
+# @link:block FnModulesDesktopPetVoiceMicListenerStop_cf1714 = Structure
     def stop(self) -> None:
         with self._lock:
             if not self._running:
@@ -208,6 +213,7 @@ class BackendMicListener:
 
     # ── 采集线程 ──
 
+# @link:block FnModulesDesktopPetVoiceMicListenerRms_b07535 = Structure
     def _rms(self, data: bytes) -> float:
         try:
             import numpy as np
@@ -218,6 +224,7 @@ class BackendMicListener:
         except Exception:
             return 0.0
 
+# @link:block FnModulesDesktopPetVoiceMicListenerThreshold_836d9a = Structure
     def _threshold(self) -> float:
         # 自适应：噪声底 ×2.2 与配置下限取大者，既能安静房间灵敏，
         # 也不至于把风扇/键盘当成人声（上限 8000 防开局就有人说话时锁死）
@@ -225,6 +232,7 @@ class BackendMicListener:
             return self._energy_threshold
         return max(self._energy_threshold, min(self._noise_floor * 2.2, 8000.0))
 
+# @link:block FnModulesDesktopPetVoiceMicListenerCaptureLoop_7e6e89 = Structure
     def _capture_loop(self) -> None:
         frame_bytes = self._frame * 2
         preroll_frames = max(1, int(self.PREROLL_MS / self.FRAME_MS))
@@ -326,6 +334,7 @@ class BackendMicListener:
 
     # ── 识别线程 ──
 
+# @link:block FnModulesDesktopPetVoiceMicListenerAsrLoop_343dde = Structure
     def _asr_loop(self) -> None:
         from modules.desktop_pet.voice.asr import transcribe_pcm
 

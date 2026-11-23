@@ -64,13 +64,14 @@ SEARCH_TOOLS = frozenset({"search_files", "grep", "rg", "knowledge_search", "too
 
 # ── 取值与截断 ──────────────────────────────────────────────────────────────
 
-# @link:block CovModulesThinkingToolViewText = Guard
+# @link:block FnModulesThinkingToolViewText_9ef272 = Structure
 def _text(value: Any) -> str:
     if value is None:
         return ""
     return value if isinstance(value, str) else str(value)
 
 
+# @link:block FnModulesThinkingToolViewShort_1c6ee8 = Structure
 def _short(value: Any, limit: int) -> str:
     """单行化 + 截断（标题/摘要用：换行会把卡片撑高）。"""
     text = " ".join(_text(value).split())
@@ -79,6 +80,7 @@ def _short(value: Any, limit: int) -> str:
     return text[:limit] + "…"
 
 
+# @link:block FnModulesThinkingToolViewPathOf_003c22 = Structure
 def _path_of(args: Dict[str, Any]) -> str:
     return _text(
         args.get("path") or args.get("file_path") or args.get("filepath")
@@ -86,11 +88,13 @@ def _path_of(args: Dict[str, Any]) -> str:
     )
 
 
+# @link:block FnModulesThinkingToolViewBasename_d42bb9 = Structure
 def _basename(path: str) -> str:
     name = os.path.basename(str(path or "").replace("\\", "/").rstrip("/"))
     return name or str(path or "")
 
 
+# @link:block FnModulesThinkingToolViewToInt_cfd6a5 = Structure
 def _to_int(value: Any) -> Optional[int]:
     try:
         return int(value)
@@ -98,6 +102,7 @@ def _to_int(value: Any) -> Optional[int]:
         return None
 
 
+# @link:block FnModulesThinkingToolViewParsePayload_fb3cce = Structure
 def _parse_payload(result: Any) -> Optional[Any]:
     """把工具结果还原成结构体。
 
@@ -122,6 +127,7 @@ def _parse_payload(result: Any) -> Optional[Any]:
 
 # ── meta：卡片需要、结果预览装不下的数据 ─────────────────────────────────────
 
+# @link:block FnModulesThinkingToolViewTerminalMeta_ed207f = Structure
 def _terminal_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     command = _text(args.get("command") or args.get("cmd") or args.get("code"))
     cwd = _text(args.get("workdir") or args.get("cwd"))
@@ -149,6 +155,7 @@ def _terminal_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, An
     }
 
 
+# @link:block FnModulesThinkingToolViewReadMeta_bed89f = Structure
 def _read_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     path = _path_of(args)
     content = ""
@@ -173,6 +180,7 @@ def _read_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnModulesThinkingToolViewWriteMeta_6f7e67 = Structure
 def _write_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     path = _path_of(args)
     action = ""
@@ -203,6 +211,7 @@ def _write_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     }
 
 
+# @link:block FnModulesThinkingToolViewWebSearchMeta_e8d286 = Structure
 def _web_search_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     query = _text(args.get("query") or args.get("q"))
     sources: List[Dict[str, str]] = []
@@ -233,6 +242,7 @@ def _web_search_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, 
     }
 
 
+# @link:block FnModulesThinkingToolViewWebFetchMeta_ee2dac = Structure
 def _web_fetch_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     url = _text(args.get("url"))
     excerpt = ""
@@ -254,6 +264,7 @@ def _web_fetch_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, A
     }
 
 
+# @link:block FnModulesThinkingToolViewSearchMeta_a08b27 = Structure
 def _search_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]:
     query = _text(args.get("query") or args.get("q") or args.get("pattern"))
     matches: List[Dict[str, Any]] = []
@@ -290,6 +301,7 @@ def _search_meta(args: Dict[str, Any], parsed: Any, text: str) -> Dict[str, Any]
     }
 
 
+# @link:block FnModulesThinkingToolViewBounded_d7ebd0 = Structure
 def _bounded(meta: Dict[str, Any]) -> Dict[str, Any]:
     """meta 上限：先砍长列表，再退化为只保留短字段（保证 data JSON 可解析）。"""
     try:
@@ -318,6 +330,7 @@ def _bounded(meta: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in data.items() if k in keep}
 
 
+# @link:block FnModulesThinkingToolViewBuildMeta_632c6c = Structure
 def build_meta(name: str, args: Any, result: Any = None, status: str = "ok") -> Optional[Dict[str, Any]]:
     """结果落库前压出有界 meta；未知工具返回 None（不写冗余字段）。"""
     name = _text(name)
@@ -345,6 +358,7 @@ def build_meta(name: str, args: Any, result: Any = None, status: str = "ok") -> 
 
 # ── view：实时与回放共用的卡片 ────────────────────────────────────────────────
 
+# @link:block FnModulesThinkingToolViewTerminalView_64e907 = Structure
 def _terminal_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     command = _text(meta.get("command")) or _short(
         args.get("command") or args.get("cmd") or args.get("code") or "", MAX_COMMAND
@@ -359,6 +373,7 @@ def _terminal_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]
     }
 
 
+# @link:block FnModulesThinkingToolViewReadView_726b80 = Structure
 def _read_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     path = _text(meta.get("path")) or _path_of(args)
     return {
@@ -372,6 +387,7 @@ def _read_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# @link:block FnModulesThinkingToolViewDiffView_9e4e99 = Structure
 def _diff_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     lines = meta.get("diff_lines") or []
     if not lines:
@@ -388,6 +404,7 @@ def _diff_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Optional[Dict[str,
     }
 
 
+# @link:block FnModulesThinkingToolViewWebView_74390b = Structure
 def _web_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     kind = _text(meta.get("kind")) or "search"
     if kind == "page":
@@ -414,6 +431,7 @@ def _web_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# @link:block FnModulesThinkingToolViewSearchView_b33d6a = Structure
 def _search_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     query = _text(meta.get("query")) or _short(
         args.get("query") or args.get("q") or args.get("pattern") or "", 200
@@ -428,6 +446,7 @@ def _search_view(meta: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# @link:block FnModulesThinkingToolViewPresentCall_f9d706 = Structure
 def present_call(name: str, args: Any) -> Optional[Dict[str, Any]]:
     """调用瞬间的卡片骨架（此时还没有结果）。"""
     name = _text(name)
@@ -460,6 +479,7 @@ def present_call(name: str, args: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+# @link:block FnModulesThinkingToolViewPresentResult_ee629a = Structure
 def present_result(
     name: str,
     args: Any = None,

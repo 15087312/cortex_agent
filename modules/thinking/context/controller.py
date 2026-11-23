@@ -30,7 +30,6 @@ from utils.logger import setup_logger
 logger = setup_logger("context_controller")
 
 
-# @link:block CovModulesThinkingContextControllerContextController = Guard
 class ContextController:
     """Token 计算器 — 单例
 
@@ -45,6 +44,7 @@ class ContextController:
     # gpt-3.5-turbo-0301 为 4，其余（gpt-4 / gpt-4o 等）为 3。
     TOKENS_PER_MESSAGE = 3
 
+# @link:block FnModulesThinkingContextControllerInit_0b9b43 = Structure
     def __init__(self):
         self._injected_hashes: Set[str] = set()
         self._mode = "edit"
@@ -55,6 +55,7 @@ class ContextController:
 
     # ── token 计数（核心能力） ─────────────────────────────────────────
 
+# @link:block FnModulesThinkingContextControllerResolveEncoding_762de1 = Structure
     def _resolve_encoding(self, model: str = "") -> Any:
         """解析并缓存 tiktoken 编码。model 为空时用默认编码。
 
@@ -76,6 +77,7 @@ class ContextController:
             self._encodings[name] = enc
         return enc
 
+# @link:block FnModulesThinkingContextControllerCountTokens_180e90 = Structure
     def count_tokens(self, text: str, model: str = "") -> int:
         """精确统计文本 token 数（tiktoken，本地分词，无粗估回退）。
 
@@ -96,11 +98,13 @@ class ContextController:
         encoding = self._resolve_encoding(model)
         return len(encoding.encode(text))
 
+# @link:block FnModulesThinkingContextControllerEstimateTokens_a1ae15 = Structure
     def estimate_tokens(self, text: str) -> int:
         """count_tokens 的便捷别名（与 CompressionEngine.estimate_tokens 同名，
         便于新旧调用方平滑迁移）。默认编码，不区分模型。"""
         return self.count_tokens(text)
 
+# @link:block FnModulesThinkingContextControllerTokenize_4a9e2e = Structure
     def tokenize(self, text: str, model: str = "") -> List[int]:
         """返回 tokens 的整数 id 列表（供调试/更细粒度分析）。
 
@@ -111,6 +115,7 @@ class ContextController:
         encoding = self._resolve_encoding(model)
         return encoding.encode(text)
 
+# @link:block FnModulesThinkingContextControllerCountMessagesTokens_386432 = Structure
     def count_messages_tokens(self, messages: List[Dict[str, Any]], model: str = "") -> int:
         """统计 OpenAI 风格消息列表（messages）的 token 数，含每消息固定开销。
 
@@ -133,6 +138,7 @@ class ContextController:
 
     # ── 向后兼容（原 ContextController 接口） ──────────────────────────
 
+# @link:block FnModulesThinkingContextControllerSetMode_e9c846 = Structure
     def set_mode(self, mode: str) -> None:
         """设置当前执行模式"""
         if mode not in ("plan", "edit", "yolo", "control"):
@@ -143,10 +149,12 @@ class ContextController:
             self._injected_hashes.clear()
         logger.info(f"ContextController 模式: {mode}")
 
+# @link:block FnModulesThinkingContextControllerMode_20c7c5 = Structure
     @property
     def mode(self) -> str:
         return self._mode
 
+# @link:block FnModulesThinkingContextControllerBuildTimeContext_a80396 = Structure
     def build_time_context(self, user_name: str = "", last_msg_time: float = 0.0) -> str:
         """构建时间感知块"""
         now = datetime.datetime.now()
@@ -158,6 +166,7 @@ class ContextController:
             parts.append(f"【上次对话】{user_name}{elapsed:.0f}分钟前说过话")
         return "\n".join(parts)
 
+# @link:block FnModulesThinkingContextControllerClear_c19b40 = Structure
     def clear(self) -> None:
         """清空去重缓存（新对话开始时调用）"""
         with self._lock:
@@ -169,6 +178,7 @@ _instance: Optional[ContextController] = None
 _init_lock = threading.Lock()
 
 
+# @link:block FnModulesThinkingContextControllerGetContextController_432a4a = Structure
 def get_context_controller() -> ContextController:
     """端口优先取上下文控制器：接管 ``context_controller`` 端口 = 换掉全部调用点。
 
@@ -184,6 +194,7 @@ def get_context_controller() -> ContextController:
     return factory()
 
 
+# @link:block FnModulesThinkingContextControllerDefaultContextController_c68aaa = Structure
 def _default_context_controller() -> ContextController:
     """获取全局 ContextController（token 计算器）实例"""
     global _instance

@@ -29,6 +29,7 @@ _COMMAND_LIKE_PREFIXES = (
 
 
 class CoreValidator:
+# @link:block FnModulesSecuritySystemValidatorsCoreValidatorModeNocheck_951074 = Structure
     @staticmethod
     def _mode_nocheck() -> bool:
         """读取执行模式是否为 nocheck（完全放行），读取失败按默认模式处理。"""
@@ -39,6 +40,7 @@ class CoreValidator:
             logger.debug(f"[_mode_nocheck] ignored Exception: {_swallowed_err}")
             return False
 
+# @link:block FnModulesSecuritySystemValidatorsCoreValidatorLooksLikeSystemCommand_53e = Structure
     @staticmethod
     def _looks_like_system_command(text: str) -> bool:
         """判断自由文本中是否存在命令语境行（行首匹配常见 shell/系统操作前缀）。"""
@@ -53,6 +55,7 @@ class CoreValidator:
                     return True
         return False
 
+# @link:block FnModulesSecuritySystemValidatorsCoreValidatorValidateSystemCommand_6611 = Structure
     @staticmethod
     def validate_system_command(content: str) -> Tuple[bool, str]:
         """命令字符串严格校验（含聊天文本绕不过的子串黑名单），供命令执行语境直接调用。"""
@@ -63,6 +66,7 @@ class CoreValidator:
                 return False, f"[L0核心拦截] 检测到高危系统指令「{cmd}」，禁止执行"
         return True, content
 
+# @link:block FnModulesSecuritySystemValidatorsCoreValidatorValidateCodeSafety_d24671 = Structure
     @staticmethod
     def validate_code_safety(code: str) -> Tuple[bool, str]:
         # SEC-10: Use AST-based static analysis for robust code checking
@@ -79,6 +83,7 @@ class CoreValidator:
 
         return True, code
 
+# @link:block FnModulesSecuritySystemValidatorsCoreValidatorValidateAll_d38704 = Structure
     @staticmethod
     def validate_all(content: str) -> Tuple[bool, str]:
         # ── nocheck 模式：用户显式开启的完全放行模式，跳过全部 L0 校验（含 AST 兜底） ──

@@ -655,11 +655,15 @@ class TestDifferenceDetector:
         assert sources[0]["source_type"] == "time"
 
     def test_notify_activity_calls_time_source(self):
-        mock_source = MagicMock()
-        mock_source.source_type = "time"
-        self.detector.registry.register(mock_source)
+        # 用真 time source 断言状态真被重置；只断言 mock 被调用无法发现
+        # notify_activity 找错 source 或没更新 _last_activity。
+        import time as _time
+
+        time_source = self.detector.registry.get("time")
+        time_source._last_activity = _time.time() - 1000
+        assert time_source.idle_seconds > 500
         self.detector.notify_activity()
-        mock_source.notify_activity.assert_called_once()
+        assert time_source.idle_seconds < 5
 
     def test_ingest_creates_difference(self):
         diff = self.detector.ingest("file", "created", target="/tmp/test")

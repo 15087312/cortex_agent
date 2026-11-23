@@ -10,6 +10,7 @@ logger = setup_logger("switch_manager")
 
 
 class SecuritySwitchManager:
+# @link:block FnModulesSecuritySystemSwitchManagerInit_3027ea = Structure
     def __init__(self):
         self._switch_state: Dict[SecurityLevel, bool] = {
             SecurityLevel.CORE: True,
@@ -18,9 +19,11 @@ class SecuritySwitchManager:
         }
         logger.info("安全开关管理器初始化完成")
 
+# @link:block FnModulesSecuritySystemSwitchManagerGetSwitchState_8a5faa = Structure
     def get_switch_state(self, level: SecurityLevel) -> bool:
         return self._switch_state.get(level, False)
 
+# @link:block FnModulesSecuritySystemSwitchManagerSetSwitch_3cb4eb = Structure
     def set_switch(self, level: SecurityLevel, enable: bool, user_auth: bool = False) -> bool:
         if level == SecurityLevel.CORE:
             logger.warning("[安全拦截] L0核心安全层不可关闭，已拒绝操作")
@@ -35,9 +38,11 @@ class SecuritySwitchManager:
         logger.info(f"[安全开关] {level.value}级安全已{status}")
         return True
 
+# @link:block FnModulesSecuritySystemSwitchManagerGetAllState_be72fb = Structure
     def get_all_state(self) -> Dict[str, bool]:
         return {level.value: state for level, state in self._switch_state.items()}
 
+# @link:block FnModulesSecuritySystemSwitchManagerIsEnabled_45cb3e = Structure
     def is_enabled(self, level: SecurityLevel) -> bool:
         if level == SecurityLevel.CORE:
             return True

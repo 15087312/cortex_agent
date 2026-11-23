@@ -11,6 +11,7 @@ from utils.logger import setup_logger
 logger = setup_logger("open_app_tool")
 
 
+# @link:block FnInfraToolManagerToolsOpenAppOpenApp_95564c = Structure
 @ToolRegistry.register(
     "open_app",
     description="打开或切换到指定的桌面应用。如果应用已运行则切换到其窗口，未运行则启动。支持 macOS 上的常见应用名（如 Safari、Chrome、微信、Terminal 等）和应用路径。",

@@ -31,6 +31,7 @@ MAX_HISTORY_SCAN = 2000
 _MAX_SINGLE_MESSAGE_CHARS = 6000
 
 
+# @link:block FnModulesThinkingContextDialogMemoryContextConfig_70ea56 = Structure
 def context_config() -> Dict[str, Any]:
     """读取上下文控制配置（缺失/异常时回落到 ratio 80%）。
 
@@ -52,6 +53,7 @@ def context_config() -> Dict[str, Any]:
         return {"mode": "ratio", "max_messages": 0, "max_tokens": 0, "ratio": 0.8}
 
 
+# @link:block FnModulesThinkingContextDialogMemoryHistoryReadLimit_874b48 = Structure
 def history_read_limit() -> int:
     """端口优先取对话历史读取条数上限：接管 ``context_history_read_limit`` 端口 = 换掉全部调用点。
 
@@ -67,6 +69,7 @@ def history_read_limit() -> int:
     return factory()
 
 
+# @link:block FnModulesThinkingContextDialogMemoryDefaultHistoryReadLimit_c9362a = Structure
 def _default_history_read_limit() -> int:
     """DB 读取条数上限。
 
@@ -80,6 +83,7 @@ def _default_history_read_limit() -> int:
     return MAX_HISTORY_SCAN
 
 
+# @link:block FnModulesThinkingContextDialogMemoryContextWindowSize_cd6cac = Structure
 def _context_window_size() -> int:
     """解析大模型输入上下文窗口（token 数），未配置返回 0（表示不截断）"""
     try:
@@ -96,6 +100,7 @@ def _context_window_size() -> int:
         return 0
 
 
+# @link:block FnModulesThinkingContextDialogMemoryLoadDialogFromDb_bc02d4 = Structure
 def load_dialog_from_db(
     session_id: str,
     limit: Optional[int] = None,
@@ -205,6 +210,7 @@ def _keep_from_newest(messages: List[Dict[str, Any]], threshold: int) -> List[Di
     return kept
 
 
+# @link:block FnModulesThinkingContextDialogMemoryBudgetTrim_a5640a = Structure
 def budget_trim(
     messages: List[Dict[str, Any]],
     ratio: Optional[float] = None,
@@ -263,6 +269,7 @@ def budget_trim(
     return kept
 
 
+# @link:block FnModulesThinkingContextDialogMemoryGetDialog_b28353 = Structure
 def get_dialog(
     session_id: str,
     fallback: Optional[List[Dict[str, Any]]] = None,

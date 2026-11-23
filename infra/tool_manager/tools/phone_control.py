@@ -45,7 +45,7 @@ class PhoneUnavailable(Exception):
 # ── 依赖与设备探测 ──
 
 
-# @link:block CovInfraToolManagerToolsPhoneControlImportUiautomator2 = Emit
+# @link:block FnInfraToolManagerToolsPhoneControlImportUiautomator2_453873 = Structure
 def _import_uiautomator2():
     """惰性导入 uiautomator2，缺失时给出安装指引。"""
     try:
@@ -57,6 +57,7 @@ def _import_uiautomator2():
         )
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlListAdbDevices_5a33c5 = Structure
 def _list_adb_devices() -> List[str]:
     """列出 adb 已连接的设备序列号。"""
     import subprocess
@@ -94,6 +95,7 @@ def _list_adb_devices() -> List[str]:
     return serials
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlEnsureDevice_1a610d = Structure
 def _ensure_device(serial: Optional[str] = None):
     """获取（或建立）设备连接，返回 uiautomator2 Device。"""
     global _device, _device_serial
@@ -124,6 +126,7 @@ def _ensure_device(serial: Optional[str] = None):
         raise PhoneUnavailable("连接设备 {} 失败：{}".format(target, str(e)[:200]))
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlBuildSnapshot_2c86e4 = Structure
 def _build_snapshot(device, serial: str, max_nodes: int = 120) -> str:
     """UI 树快照：可交互元素 → eN 引用。
 
@@ -149,6 +152,7 @@ def _build_snapshot(device, serial: str, max_nodes: int = 120) -> str:
         "android.widget.Spinner", "android.widget.SeekBar",
     }
 
+# @link:block FnInfraToolManagerToolsPhoneControlWalk_a488ac = Structure
     def _walk(node, depth=0):
         if len(lines) >= max_nodes:
             return
@@ -187,6 +191,7 @@ def _build_snapshot(device, serial: str, max_nodes: int = 120) -> str:
     return "\n".join(lines) if lines else "(当前界面无可见可交互元素)"
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlResolve_bfc380 = Structure
 def _resolve(serial: str, ref_or_selector: str) -> str:
     """把 eN 引用解析成 XPath；非引用则原样当选择器用。"""
     refs = _ref_map.get(serial, {})
@@ -195,6 +200,7 @@ def _resolve(serial: str, ref_or_selector: str) -> str:
     return ref_or_selector
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlDeviceResult_9966bb = Structure
 def _device_result(serial: Optional[str] = None):
     """统一的设备获取 + 错误包装。"""
     try:
@@ -207,6 +213,7 @@ def _device_result(serial: Optional[str] = None):
 # ── 工具定义 ──
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneDevices_fae19c = Structure
 @ToolRegistry.register(
     "phone_devices",
     description="列出已连接的 Android 设备（adb devices）。用于确认手机是否可用。",
@@ -227,6 +234,7 @@ def phone_devices() -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneConnect_c35fda = Structure
 @ToolRegistry.register(
     "phone_connect",
     description="连接指定设备（多设备时用）。不传 serial 则自动连第一台。",
@@ -249,6 +257,7 @@ def phone_connect(serial: Optional[str] = None) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneInfo_a81c39 = Structure
 @ToolRegistry.register(
     "phone_info",
     description="取当前设备信息（型号/系统版本/屏幕分辨率/当前前台应用）。",
@@ -276,6 +285,7 @@ def phone_info(serial: Optional[str] = None) -> Dict[str, Any]:
         return {"error": "读取设备信息失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneSnapshot_f0dfae = Structure
 @ToolRegistry.register(
     "phone_snapshot",
     description="取当前界面的可交互元素快照（eN 引用，供 click/type 等用）。不截屏，成本低。",
@@ -299,6 +309,7 @@ def phone_snapshot(serial: Optional[str] = None, max_nodes: int = 120) -> Dict[s
         return {"error": "snapshot 失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneClick_455af5 = Structure
 @ToolRegistry.register(
     "phone_click",
     description="点击元素（用 snapshot 的 eN 引用，或 text=文本 / XPath / 坐标 x,y）。无需手算坐标。",
@@ -337,6 +348,7 @@ def phone_click(target: str, serial: Optional[str] = None) -> Dict[str, Any]:
         return {"error": "点击失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneType_4b680d = Structure
 @ToolRegistry.register(
     "phone_type",
     description="向输入框输入文本。target 用 eN 引用或 XPath；clear=True 先清空。",
@@ -372,6 +384,7 @@ def phone_type(target: str = "", text: str = "", clear: bool = True,
         return {"error": "输入失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhonePress_ee18d1 = Structure
 @ToolRegistry.register(
     "phone_press",
     description="按键。key 可选：back / home / enter / delete / volume_up / volume_down / power / recent。",
@@ -400,6 +413,7 @@ def phone_press(key: str = "back", serial: Optional[str] = None) -> Dict[str, An
         return {"error": "按键失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneSwipe_de741d = Structure
 @ToolRegistry.register(
     "phone_swipe",
     description="滑动屏幕。direction 或自定义坐标（x1,y1,x2,y2）。常用于翻页/刷视频。",
@@ -444,6 +458,7 @@ def phone_swipe(direction: str = "up", scale: float = 0.5,
         return {"error": "滑动失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneWait_e391fe = Structure
 @ToolRegistry.register(
     "phone_wait",
     description="等待元素出现/消失，或等待指定秒数。用于等加载完成。",
@@ -481,6 +496,7 @@ def phone_wait(target: str = "", timeout: float = 10.0, gone: bool = False,
         return {"error": "等待失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneText_57ef0e = Structure
 @ToolRegistry.register(
     "phone_text",
     description="取当前界面的全部文本内容（用于阅读理解界面，比 snapshot 全）。",
@@ -499,6 +515,7 @@ def phone_text(max_chars: int = 3000, serial: Optional[str] = None) -> Dict[str,
         texts: List[str] = []
         seen = set()
 
+# @link:block FnInfraToolManagerToolsPhoneControlWalk_a36e1e = Structure
         def _walk(node):
             t = (node.get("text") or "").strip()
             d = (node.get("content-desc") or "").strip()
@@ -520,6 +537,7 @@ def phone_text(max_chars: int = 3000, serial: Optional[str] = None) -> Dict[str,
         return {"error": "读取文本失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneAppStart_7e81ee = Structure
 @ToolRegistry.register(
     "phone_app_start",
     description="启动应用。package 传包名（如 com.ss.android.ugc.aweme 抖音）。",
@@ -539,6 +557,7 @@ def phone_app_start(package: str, serial: Optional[str] = None) -> Dict[str, Any
         return {"error": "启动 {} 失败：{}".format(package, str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneAppStop_310d1f = Structure
 @ToolRegistry.register(
     "phone_app_stop",
     description="停止应用（强制退出）。",
@@ -557,6 +576,7 @@ def phone_app_stop(package: str, serial: Optional[str] = None) -> Dict[str, Any]
         return {"error": "停止 {} 失败：{}".format(package, str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneAppList_14b434 = Structure
 @ToolRegistry.register(
     "phone_app_list",
     description="列出设备上已安装的应用（包名）。用于找目标 App。",
@@ -578,6 +598,7 @@ def phone_app_list(keyword: str = "", serial: Optional[str] = None) -> Dict[str,
         return {"error": "列出应用失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneScreenshot_c24db6 = Structure
 @ToolRegistry.register(
     "phone_screenshot",
     description="截屏保存到本地文件。仅在需要视觉信息时用（比 snapshot 贵，优先用 snapshot）。",
@@ -599,6 +620,7 @@ def phone_screenshot(path: str = "", serial: Optional[str] = None) -> Dict[str, 
         return {"error": "截屏失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneShell_72c74d = Structure
 @ToolRegistry.register(
     "phone_shell",
     description="在设备上执行 adb shell 命令（兜底复杂操作，如 dumpsys / am start / input）。",
@@ -634,6 +656,7 @@ def phone_shell(command: str, serial: Optional[str] = None) -> Dict[str, Any]:
         return {"error": "执行失败：{}".format(str(e)[:200])}
 
 
+# @link:block FnInfraToolManagerToolsPhoneControlPhoneClose_ebab73 = Structure
 @ToolRegistry.register(
     "phone_close",
     description="断开设备连接并释放资源。任务结束时可调用。",

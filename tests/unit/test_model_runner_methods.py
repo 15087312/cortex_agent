@@ -28,6 +28,31 @@ def _make_runner(monkeypatch, tier="large", tool_names=None):
     return r
 
 
+@pytest.fixture
+def security_events():
+    """记录经生产门面（infra.security_gate）按会话路由的真实安全事件。
+
+    这些交互用例此前 patch 的是 modules.security_system.tool_security_gate
+    的局部 ``_emit_security_event``，而生产 _wait_for_user_response /
+    _handle_mode_change_request  import 的是 infra.security_gate.emit_security_event，
+    旧桩完全打空（见 §133「门面重构后 mock 目标打空」）。
+    """
+    from infra.security_gate import (
+        clear_security_event_subscribers,
+        set_security_event_callback,
+    )
+
+    clear_security_event_subscribers()
+    events = []
+    set_security_event_callback(events.append, session_id="s1")
+    yield events
+    clear_security_event_subscribers()
+
+
+def _request_ids(events):
+    return {e["payload"]["request_id"] for e in events}
+
+
 # ── _has_required_tool_args / _missing_required_tool_args ───────────────────
 
 def test_has_required_tool_args_all_present():
@@ -131,11 +156,9 @@ def test_resolve_user_response_unknown_id_no_error():
 
 
 @pytest.mark.asyncio
-async def test_wait_for_user_response_and_resolve(monkeypatch):
+async def test_wait_for_user_response_and_resolve(monkeypatch, security_events):
     r = _make_runner(None)
     r.session_id = "s1"
-    import modules.security_system.tool_security_gate as tsg
-    monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
     import modules.thinking.communication.message_bus as mb
     bus = MagicMock()
     bus.broadcast = AsyncMock()
@@ -151,14 +174,13 @@ async def test_wait_for_user_response_and_resolve(monkeypatch):
     result = await asyncio.wait_for(task, timeout=2)
     assert result["response"] == "选项A"
     assert rid not in r._pending_user_responses  # 清理
+    assert rid in _request_ids(security_events), "交互事件必须真经门面按会话送达"
 
 
 @pytest.mark.asyncio
-async def test_wait_for_user_response_timeout(monkeypatch):
+async def test_wait_for_user_response_timeout(monkeypatch, security_events):
     r = _make_runner(None)
     r.model_id = "m1"
-    import modules.security_system.tool_security_gate as tsg
-    monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
     import modules.thinking.communication.message_bus as mb
     bus = MagicMock()
     bus.broadcast = AsyncMock()
@@ -166,10 +188,12 @@ async def test_wait_for_user_response_timeout(monkeypatch):
     r._pending_user_responses = {}
     result = await r._wait_for_user_response("user_intent_request", {"question": "q"}, timeout=0.1)
     assert result.get("timeout") is True
+    assert len(security_events) == 1
+    assert security_events[0]["payload"]["question"] == "q"
 
 
 @pytest.mark.asyncio
-async def test_wait_for_user_response_default_timeout_configurable(monkeypatch):
+async def test_wait_for_user_response_default_timeout_configurable(monkeypatch, security_events):
     """不显式传 timeout 时用可配置上限（默认 30 分钟，环境变量可改）。"""
     import modules.thinking.core.model_runner as mr
     from utils.suspension import Suspension
@@ -177,8 +201,6 @@ async def test_wait_for_user_response_default_timeout_configurable(monkeypatch):
     r = _make_runner(None)
     r.model_id = "m1"
     r.session_id = "s1"
-    import modules.security_system.tool_security_gate as tsg
-    monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
     import modules.thinking.communication.message_bus as mb
     bus = MagicMock()
     bus.broadcast = AsyncMock()
@@ -189,16 +211,15 @@ async def test_wait_for_user_response_default_timeout_configurable(monkeypatch):
     monkeypatch.setattr(mr, "USER_INTERACTION_TIMEOUT", 0.1)
     result = await r._wait_for_user_response("user_intent_request", {"question": "q"})
     assert result.get("timeout") is True
+    assert len(security_events) == 1
     assert not Suspension.is_suspended(), "超时后必须释放全局挂起"
     Suspension.reset()
 
 
 @pytest.mark.asyncio
-async def test_handle_ask_user_intent(monkeypatch):
+async def test_handle_ask_user_intent(monkeypatch, security_events):
     r = _make_runner(None)
     r.model_id = "m1"
-    import modules.security_system.tool_security_gate as tsg
-    monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
     import modules.thinking.communication.message_bus as mb
     bus = MagicMock()
     bus.broadcast = AsyncMock()
@@ -211,19 +232,19 @@ async def test_handle_ask_user_intent(monkeypatch):
     r.resolve_user_response(rid, {"answer": "B"})
     result = await asyncio.wait_for(task, timeout=2)
     assert "B" in result
+    assert len(security_events) == 1
+    assert security_events[0]["payload"]["question"] == "选哪个"
 
 
 @pytest.mark.asyncio
-async def test_handle_mode_change_approved(monkeypatch):
+async def test_handle_mode_change_approved(monkeypatch, security_events):
     from config.settings import settings as cfg
     orig_mode = cfg.EXECUTION_MODE
     try:
         r = _make_runner(None)
         r.model_id = "m1"
-        import modules.security_system.tool_security_gate as tsg
         from modules.security_system.tool_security_gate import ToolSecurityGate
         ToolSecurityGate._pending_reviews.clear()
-        monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
         monkeypatch.setattr(cfg, "EXECUTION_MODE", "plan")
 
         task = asyncio.create_task(r._handle_mode_change_request("需要写代码", "edit"))
@@ -233,21 +254,20 @@ async def test_handle_mode_change_approved(monkeypatch):
         result = await asyncio.wait_for(task, timeout=2)
         assert "同意切换到" in result
         assert cfg.EXECUTION_MODE == "edit"
+        assert rid in _request_ids(security_events), "审批横幅事件必须真按会话送达"
     finally:
         object.__setattr__(cfg, "EXECUTION_MODE", orig_mode)
 
 
 @pytest.mark.asyncio
-async def test_handle_mode_change_rejected(monkeypatch):
+async def test_handle_mode_change_rejected(monkeypatch, security_events):
     from config.settings import settings as cfg
     orig_mode = cfg.EXECUTION_MODE
     try:
         r = _make_runner(None)
         r.model_id = "m1"
-        import modules.security_system.tool_security_gate as tsg
         from modules.security_system.tool_security_gate import ToolSecurityGate
         ToolSecurityGate._pending_reviews.clear()
-        monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
 
         task = asyncio.create_task(r._handle_mode_change_request("原因", "edit"))
         await asyncio.sleep(0.05)
@@ -255,6 +275,7 @@ async def test_handle_mode_change_rejected(monkeypatch):
         ToolSecurityGate.resolve_review(rid, False, "用户拒绝")
         result = await asyncio.wait_for(task, timeout=2)
         assert "拒绝" in result
+        assert rid in _request_ids(security_events)
     finally:
         object.__setattr__(cfg, "EXECUTION_MODE", orig_mode)
 
@@ -371,9 +392,8 @@ def test_push_reasoning_empty():
 
 
 @pytest.mark.asyncio
-async def test_handle_mode_change_timeout_releases_suspension(monkeypatch):
+async def test_handle_mode_change_timeout_releases_suspension(monkeypatch, security_events):
     """回归：模式切换审批失联时必须超时拒绝并释放全局挂起，不能永久冻结。"""
-    import modules.security_system.tool_security_gate as tsg
     from modules.security_system.tool_security_gate import ToolSecurityGate
     from utils.suspension import Suspension
     from config.settings import settings as cfg
@@ -385,7 +405,6 @@ async def test_handle_mode_change_timeout_releases_suspension(monkeypatch):
         ToolSecurityGate._pending_reviews.clear()
         ToolSecurityGate._pending_review_sessions.clear()
         Suspension.reset()
-        monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
         monkeypatch.setattr(cfg, "EXECUTION_MODE", "plan")
         monkeypatch.setattr(ToolSecurityGate, "REVIEW_TIMEOUT", 0.05)
 
@@ -393,6 +412,8 @@ async def test_handle_mode_change_timeout_releases_suspension(monkeypatch):
             r._handle_mode_change_request("原因", "edit"), timeout=2,
         )
         assert "拒绝" in result
+        assert len(security_events) == 1
+        assert security_events[0]["payload"]["request_id"].startswith("review_mode_change_")
         assert not Suspension.is_suspended(), "超时后挂起引用计数必须归零"
         assert not ToolSecurityGate._pending_reviews
         assert not ToolSecurityGate._pending_review_sessions

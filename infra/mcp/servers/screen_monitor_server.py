@@ -37,11 +37,13 @@ _MAX_ANALYZE_WIDTH = 1280
 _SLOW_STAGE_THRESHOLD = 2.0
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerLogWarn_a829b4 = Structure
 def _log_warn(msg: str):
     sys.stderr.write(f"[screen_monitor_server] {msg}\n")
     sys.stderr.flush()
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerInit_f7e1eb = Structure
 def _init():
     global _cv2, _ocr, _available
     try:
@@ -63,12 +65,14 @@ def _init():
 _init()
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerSend_b95be1 = Structure
 def _send(msg: dict):
     line = json.dumps(msg, ensure_ascii=False)
     sys.stdout.write(line + "\n")
     sys.stdout.flush()
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerHandleInitialize_cc45a7 = Structure
 def _handle_initialize(req: dict):
     _send({
         "jsonrpc": "2.0",
@@ -81,6 +85,7 @@ def _handle_initialize(req: dict):
     })
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerHandleListTools_d24172 = Structure
 def _handle_list_tools(req: dict):
     tools = [
         {
@@ -133,6 +138,7 @@ def _handle_list_tools(req: dict):
     })
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerCaptureScreen_68a8bb = Structure
 def _capture_screen():
     """截图并返回 numpy array (BGR)
 
@@ -175,6 +181,7 @@ def _capture_screen():
     return None
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerDetectElements_e74442 = Structure
 def _detect_elements(img, detect_buttons=True, extract_text=True, confidence=0.3):
     """检测屏幕中的 UI 元素"""
     elements = []
@@ -366,6 +373,7 @@ _TOOL_HANDLERS = {
 }
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerHandleCallTool_1d0f07 = Structure
 def _handle_call_tool(req: dict):
     params = req.get("params", {})
     name = params.get("name", "")
@@ -393,6 +401,7 @@ def _handle_call_tool(req: dict):
     })
 
 
+# @link:block FnInfraMcpServersScreenMonitorServerMain_6d944d = Structure
 def main():
     # 防残留: 绑定后端进程（env > ~/.cortex/backend_pid.json），后端退出则自动退出。
     # 正常路径靠 stdin EOF 退出，此处兜底 stdin 被重定向/未关闭的场景。

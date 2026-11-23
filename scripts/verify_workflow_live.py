@@ -16,7 +16,7 @@ from modules.thinking.core.workflow_streaming import (
 from modules.thinking.core.workflow_react import ReActSubflow
 from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager, CheckpointStatus
 
-# @link:block CovScriptsVerifyWorkflowLiveDemonstrateLiveWorkflow = Guard
+# @link:block FnScriptsVerifyWorkflowLiveDemonstrateLiveWorkflow_eb9732 = Structure
 async def demonstrate_live_workflow():
     print("=" * 68)
     print("🚀 [1/4] 实机运行：WorkflowThinker 多轮思考与状态机流转")
@@ -48,6 +48,7 @@ async def demonstrate_live_workflow():
     ]
     current_round = 0
 
+# @link:block FnScriptsVerifyWorkflowLiveMockLlmThinkFn_eba303 = Structure
     async def mock_llm_think_fn(prompt: str):
         nonlocal current_round
         idx = min(current_round, len(round_outputs) - 1)
@@ -123,15 +124,18 @@ async def demonstrate_live_workflow():
     react_step = 0
 
     class MockMsg:
+# @link:block FnScriptsVerifyWorkflowLiveInit_056847 = Structure
         def __init__(self, content="", reasoning="", tool_calls=None):
             self.content = content
             self.reasoning_content = reasoning
             self.tool_calls = tool_calls or []
 
     class MockResp:
+# @link:block FnScriptsVerifyWorkflowLiveInit_342096 = Structure
         def __init__(self, msg):
             self.message = msg
 
+# @link:block FnScriptsVerifyWorkflowLiveMockChat_46b478 = Structure
     async def mock_chat(**kwargs):
         nonlocal react_step
         react_step += 1
@@ -155,6 +159,7 @@ async def demonstrate_live_workflow():
     mock_runner._extract_control_decision.return_value = None
     mock_runner._extract_delegation_call.return_value = None
 
+# @link:block FnScriptsVerifyWorkflowLiveMockExecSingleTool_365eff = Structure
     async def mock_exec_single_tool(call, tools):
         print(f"  🛠️ [工具执行节点] 成功调度执行: {call.function.name}({call.function.arguments})")
         await asyncio.sleep(0.04)

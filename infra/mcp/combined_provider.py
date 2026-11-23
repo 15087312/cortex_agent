@@ -20,6 +20,7 @@ logger = setup_logger("mcp_combined")
 _ASYNC_TOOL_POOL: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
 
+# @link:block FnInfraMcpCombinedProviderGetAsyncPool_cf1bd6 = Structure
 def _get_async_pool() -> concurrent.futures.ThreadPoolExecutor:
     """获取全局共享线程池（最多 4 个并发异步工具）"""
     global _ASYNC_TOOL_POOL
@@ -36,12 +37,14 @@ def _get_async_pool() -> concurrent.futures.ThreadPoolExecutor:
 MAX_TOOL_RESULT_CHARS = 4000
 
 
+# @link:block FnInfraMcpCombinedProviderTruncateText_0a01ec = Structure
 def _truncate_text(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n...[已截断 {len(text) - limit} 字符]"
 
 
+# @link:block FnInfraMcpCombinedProviderLimitToolResult_1d2490 = Structure
 def _limit_tool_result(result: Any, limit: int = MAX_TOOL_RESULT_CHARS) -> Any:
     """字段级限制单工具返回大小，避免超大文本进入上层上下文。"""
     if isinstance(result, str):
@@ -53,6 +56,7 @@ def _limit_tool_result(result: Any, limit: int = MAX_TOOL_RESULT_CHARS) -> Any:
     return result
 
 
+# @link:block FnInfraMcpCombinedProviderRunAsyncInThread_f8bf69 = Structure
 def _run_async_in_thread(func, kwargs) -> Any:
     """在独立线程 + 专用事件循环中运行异步工具函数。
 
@@ -87,9 +91,11 @@ def _run_async_in_thread(func, kwargs) -> Any:
 class CombinedToolProvider(ToolProviderPort):
     """合并本地 ToolRegistry + 远程 MCP server 的工具"""
 
+# @link:block FnInfraMcpCombinedProviderInit_fed1df = Structure
     def __init__(self, server_manager: MCPServerManager):
         self._server_manager = server_manager
 
+# @link:block FnInfraMcpCombinedProviderListTools_c83b92 = Structure
     def list_tools(self, source: Optional[str] = None) -> Dict[str, ToolSpec]:
         """列出所有工具"""
         from infra.tool_manager.tool_registry import ToolRegistry
@@ -129,10 +135,12 @@ class CombinedToolProvider(ToolProviderPort):
 
         return tools
 
+# @link:block FnInfraMcpCombinedProviderGetTool_8d8175 = Structure
     def get_tool(self, tool_name: str) -> Optional[ToolSpec]:
         """获取单个工具定义"""
         return self.list_tools().get(tool_name)
 
+# @link:block FnInfraMcpCombinedProviderGetToolsForApi_8f81cd = Structure
     def get_tools_for_api(self, tool_whitelist: Optional[List[str]] = None,
                           core_only: bool = False) -> List[Dict]:
         """返回给模型的 tools 数组（本地 + MCP 远程工具）"""
@@ -192,6 +200,7 @@ class CombinedToolProvider(ToolProviderPort):
 class CombinedToolExecutor(ToolExecutorPort):
     """路由执行：本地工具走本地函数，MCP 工具走 transport"""
 
+# @link:block FnInfraMcpCombinedProviderInit_95c602 = Structure
     def __init__(self, server_manager: MCPServerManager):
         self._server_manager = server_manager
 
@@ -313,6 +322,7 @@ class CombinedToolExecutor(ToolExecutorPort):
         from infra.workspace import apply_workspace_defaults
         effective_params = apply_workspace_defaults(request.tool_name, request.params)
 
+# @link:block FnInfraMcpCombinedProviderCall_7306a0 = Structure
         async def _call():
             return await self._server_manager.call_tool(request.tool_name, effective_params)
 

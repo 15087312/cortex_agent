@@ -18,7 +18,7 @@ import io
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-# @link:block CovScriptsTestVisionRunVision = Guard
+# @link:block FnScriptsTestVisionRunVision_d25874 = Structure
 async def run_vision():
     from utils.screen_capture import capture_screen
     from mlx_vlm import load, generate
@@ -64,6 +64,7 @@ async def run_vision():
     os.unlink(tmp)
 
 
+# @link:block FnScriptsTestVisionMain_78b172 = Structure
 def main():
     parser = argparse.ArgumentParser(description="视觉理解测试")
     parser.add_argument("--loop", action="store_true", help="循环测试")

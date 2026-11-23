@@ -22,6 +22,7 @@ RRF_K = 60
 _MAX_OVERLAP_SCAN = 400
 
 
+# @link:block FnModulesKnowledgeRetrievalReciprocalRankFusion_2b4aca = Structure
 def reciprocal_rank_fusion(rankings: Sequence[Sequence[str]], k: int = RRF_K) -> Dict[str, float]:
     """多路名次融合：score = Σ 1/(k + rank)，rank 从 1 开始。"""
     scores: Dict[str, float] = {}
@@ -31,6 +32,7 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[str]], k: int = RRF_K) ->
     return scores
 
 
+# @link:block FnModulesKnowledgeRetrievalMergeTexts_29d7c4 = Structure
 def _merge_texts(left: str, right: str) -> str:
     """拼接相邻块，去掉块间重叠（按字符最长后缀=前缀匹配）。"""
     limit = min(len(left), len(right), _MAX_OVERLAP_SCAN)
@@ -43,9 +45,11 @@ def _merge_texts(left: str, right: str) -> str:
 class KnowledgeRetrieval:
     """知识检索器（无状态；存储可注入便于测试）"""
 
+# @link:block FnModulesKnowledgeRetrievalInit_958396 = Structure
     def __init__(self, store: Optional[KnowledgeStore] = None):
         self._store = store
 
+# @link:block FnModulesKnowledgeRetrievalStore_8e35a9 = Structure
     @property
     def store(self) -> KnowledgeStore:
         if self._store is None:
@@ -110,6 +114,7 @@ class KnowledgeRetrieval:
         hits = self._limit_per_doc(hits, int(getattr(settings, "KNOWLEDGE_MAX_CHUNKS_PER_DOC", 3)))
         return self._fit_budget(hits, top_k)
 
+# @link:block FnModulesKnowledgeRetrievalMergeAdjacent_7a1a5d = Structure
     def _merge_adjacent(self, hits: List[KnowledgeHit]) -> List[KnowledgeHit]:
         """合并同一文档内 seq 连续的命中，避免返回半句话。"""
         by_doc: Dict[str, List[KnowledgeHit]] = {}
@@ -134,6 +139,7 @@ class KnowledgeRetrieval:
         merged.sort(key=lambda h: h.score, reverse=True)
         return merged
 
+# @link:block FnModulesKnowledgeRetrievalLimitPerDoc_fcbb3a = Structure
     @staticmethod
     def _limit_per_doc(hits: List[KnowledgeHit], per_doc: int) -> List[KnowledgeHit]:
         counts: Dict[str, int] = {}
@@ -145,6 +151,7 @@ class KnowledgeRetrieval:
             kept.append(h)
         return kept
 
+# @link:block FnModulesKnowledgeRetrievalFitBudget_d819ac = Structure
     @staticmethod
     def _fit_budget(hits: List[KnowledgeHit], top_k: int) -> List[KnowledgeHit]:
         """按 token 预算裁剪（至少保留一条，避免查询必然返回空）。"""
@@ -184,10 +191,12 @@ class KnowledgeRetrieval:
         return "\n".join(lines)
 
 
+# @link:block FnModulesKnowledgeRetrievalFormatHits_dce0b7 = Structure
 def format_hits(hits: Sequence[KnowledgeHit]) -> str:
     return KnowledgeRetrieval().format(hits)
 
 
+# @link:block FnModulesKnowledgeRetrievalShouldRetrieve_2dc788 = Structure
 def should_retrieve(query: str) -> bool:
     """知识型意图判定：避免「午饭吃什么」也去查文档。
 

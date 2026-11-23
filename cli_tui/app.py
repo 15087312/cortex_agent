@@ -16,6 +16,7 @@ class AICLIApp(App):
         ("ctrl+q", "quit", "退出"),
     ]
 
+# @link:block FnCliTuiAppInit_fd4592 = Structure
     def __init__(self, api_url: str = "http://localhost:8080", api_key: str = ""):
         super().__init__()
         self.api_url = api_url
@@ -31,6 +32,7 @@ class AICLIApp(App):
             REPL(self.app_state, self.ws_client, self.api_client)
         )
 
+# @link:block FnCliTuiAppActionQuit_dfab2a = Structure
     def action_quit(self):
         """退出应用"""
         self.app_state.connected = False

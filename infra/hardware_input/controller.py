@@ -16,41 +16,53 @@ logger = setup_logger("hardware_input")
 class HardwareInputController:
     """硬件输入控制器基类"""
     
+# @link:block FnInfraHardwareInputControllerInit_e43e5a = Structure
     def __init__(self):
         self._initialized = False
     
+# @link:block FnInfraHardwareInputControllerMoveTo_4fbbcd = Structure
     def move_to(self, x: int, y: int, duration: float = 0.3) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerClick_1ab253 = Structure
     def click(self, x: int = None, y: int = None, button: str = "left", 
               clicks: int = 1, interval: float = 0.1) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerScroll_2755aa = Structure
     def scroll(self, clicks: int, x: int = None, y: int = None) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerDrag_b1932f = Structure
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int, 
              duration: float = 0.5) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerGetCurrentPosition_84e39f = Structure
     def get_current_position(self) -> Tuple[int, int]:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerPressKey_031987 = Structure
     def press_key(self, key: str) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerTypeText_996409 = Structure
     def type_text(self, text: str, interval: float = 0.05) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerKeyDown_20c070 = Structure
     def key_down(self, key: str) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerKeyUp_77a9be = Structure
     def key_up(self, key: str) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerHotkey_669d49 = Structure
     def hotkey(self, *keys) -> bool:
         raise NotImplementedError
     
+# @link:block FnInfraHardwareInputControllerScreenshot_1d7f27 = Structure
     def screenshot(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
         raise NotImplementedError
 
@@ -58,6 +70,7 @@ class HardwareInputController:
 class PyAutoGUIController(HardwareInputController):
     """PyAutoGUI 控制器"""
     
+# @link:block FnInfraHardwareInputControllerInit_6dafc8 = Structure
     def __init__(self):
         super().__init__()
         try:
@@ -71,12 +84,13 @@ class PyAutoGUIController(HardwareInputController):
             logger.error("pyautogui 未安装")
             self._initialized = False
     
-# @link:block CovInfraHardwareInputControllerPyAutoGUIController = Emit
+# @link:block FnInfraHardwareInputControllerApplyRandomness_773073 = Structure
     def _apply_randomness(self, x: int, y: int) -> Tuple[int, int]:
         rx = x + random.randint(-3, 3)
         ry = y + random.randint(-3, 3)
         return rx, ry
     
+# @link:block FnInfraHardwareInputControllerMoveTo_5df791 = Structure
     def move_to(self, x: int, y: int, duration: float = 0.3) -> bool:
         if not self._initialized:
             return False
@@ -88,6 +102,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"鼠标移动失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerClick_254ec4 = Structure
     def click(self, x: int = None, y: int = None, button: str = "left",
               clicks: int = 1, interval: float = 0.1) -> bool:
         if not self._initialized:
@@ -109,6 +124,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"鼠标点击失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerScroll_f667cf = Structure
     def scroll(self, clicks: int, x: int = None, y: int = None) -> bool:
         if not self._initialized:
             return False
@@ -121,6 +137,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"滚动失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerDrag_797790 = Structure
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int,
              duration: float = 0.5) -> bool:
         if not self._initialized:
@@ -137,6 +154,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"拖拽失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerGetCurrentPosition_d8e555 = Structure
     def get_current_position(self) -> Tuple[int, int]:
         if not self._initialized:
             return (0, 0)
@@ -146,6 +164,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.warning(f"获取鼠标位置失败: {e}")
             return (0, 0)
     
+# @link:block FnInfraHardwareInputControllerPressKey_02ea0e = Structure
     def press_key(self, key: str) -> bool:
         if not self._initialized:
             return False
@@ -156,6 +175,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"按键失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerTypeText_568969 = Structure
     def type_text(self, text: str, interval: float = 0.05) -> bool:
         if not self._initialized:
             return False
@@ -166,6 +186,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"文本输入失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerKeyDown_7e500c = Structure
     def key_down(self, key: str) -> bool:
         if not self._initialized:
             return False
@@ -176,6 +197,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"按下按键失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerKeyUp_2606c4 = Structure
     def key_up(self, key: str) -> bool:
         if not self._initialized:
             return False
@@ -186,6 +208,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"释放按键失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerHotkey_077379 = Structure
     def hotkey(self, *keys) -> bool:
         if not self._initialized:
             return False
@@ -196,6 +219,7 @@ class PyAutoGUIController(HardwareInputController):
             logger.error(f"组合键失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerScreenshot_00b643 = Structure
     def screenshot(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
         if not self._initialized:
             return None
@@ -212,6 +236,7 @@ class PyAutoGUIController(HardwareInputController):
 class SerialController(HardwareInputController):
     """单片机串口控制器"""
     
+# @link:block FnInfraHardwareInputControllerInit_1616ff = Structure
     def __init__(self, port: str = 'COM3', baudrate: int = 115200):
         super().__init__()
         self._port = port
@@ -227,6 +252,7 @@ class SerialController(HardwareInputController):
         except Exception as e:
             logger.error(f"串口初始化失败: {e}")
     
+# @link:block FnInfraHardwareInputControllerSendCommand_31d455 = Structure
     def _send_command(self, command: str) -> bool:
         if not self._serial:
             return False
@@ -237,38 +263,49 @@ class SerialController(HardwareInputController):
             logger.error(f"发送命令失败: {e}")
             return False
     
+# @link:block FnInfraHardwareInputControllerMoveTo_5700f5 = Structure
     def move_to(self, x: int, y: int, duration: float = 0.3) -> bool:
         return self._send_command(f"MOVE:{x},{y}")
     
+# @link:block FnInfraHardwareInputControllerClick_15419f = Structure
     def click(self, x: int = None, y: int = None, button: str = "left",
               clicks: int = 1, interval: float = 0.1) -> bool:
         return self._send_command(f"CLICK:{button}")
     
+# @link:block FnInfraHardwareInputControllerScroll_1ee077 = Structure
     def scroll(self, clicks: int, x: int = None, y: int = None) -> bool:
         return self._send_command(f"SCROLL:{clicks}")
     
+# @link:block FnInfraHardwareInputControllerDrag_cf4211 = Structure
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int,
              duration: float = 0.5) -> bool:
         return self._send_command(f"DRAG:{start_x},{start_y},{end_x},{end_y}")
     
+# @link:block FnInfraHardwareInputControllerGetCurrentPosition_642932 = Structure
     def get_current_position(self) -> Tuple[int, int]:
         return (0, 0)
     
+# @link:block FnInfraHardwareInputControllerPressKey_c05541 = Structure
     def press_key(self, key: str) -> bool:
         return self._send_command(f"KEY:{key}")
     
+# @link:block FnInfraHardwareInputControllerTypeText_7269bc = Structure
     def type_text(self, text: str, interval: float = 0.05) -> bool:
         return self._send_command(f"TYPE:{text}")
     
+# @link:block FnInfraHardwareInputControllerKeyDown_a22914 = Structure
     def key_down(self, key: str) -> bool:
         return self._send_command(f"KEYDOWN:{key}")
     
+# @link:block FnInfraHardwareInputControllerKeyUp_72a13f = Structure
     def key_up(self, key: str) -> bool:
         return self._send_command(f"KEYUP:{key}")
     
+# @link:block FnInfraHardwareInputControllerHotkey_3dbd0c = Structure
     def hotkey(self, *keys) -> bool:
         keys_str = "+".join(keys)
         return self._send_command(f"HOTKEY:{keys_str}")
     
+# @link:block FnInfraHardwareInputControllerScreenshot_8f0d97 = Structure
     def screenshot(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
         return None

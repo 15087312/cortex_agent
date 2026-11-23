@@ -16,6 +16,7 @@ _IS_MAC = platform.system() == "Darwin"
 class TouchpointDetector:
     """应用路径查找 + Electron 检测工具"""
 
+# @link:block FnModulesPerceptionDetectorsTouchpointDetectorFindAppPath_7651da = Structure
     @staticmethod
     def _find_app_path(app_name: str) -> Optional[str]:
         # @link:block Touchpoint_Guard = Guard · Loop(Tool · Guard)
@@ -79,6 +80,7 @@ class TouchpointDetector:
 
         return None
 
+# @link:block FnModulesPerceptionDetectorsTouchpointDetectorIsElectronApp_667242 = Structure
     @staticmethod
     def _is_electron_app(app_path: str) -> bool:
         """检测 .app 是否为 Electron/CEF 应用"""

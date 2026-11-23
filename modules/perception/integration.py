@@ -15,6 +15,7 @@ logger = setup_logger("perception_integration")
 class PerceptionIntegrator:
     """感知集成器 — 桥接事件总线与 PerceptionPool"""
 
+# @link:block FnModulesPerceptionIntegrationInit_ee3d06 = Structure
     def __init__(self):
         from modules.perception.pool import PerceptionPool
         self._auto_monitoring = True
@@ -23,6 +24,7 @@ class PerceptionIntegrator:
         self.pool = PerceptionPool()
         logger.info("感知集成器初始化完成")
 
+# @link:block FnModulesPerceptionIntegrationStart_04a08d = Structure
     def start(self) -> None:
         # @link:block Integrator_Guard = Guard
         if self._auto_monitoring:
@@ -34,6 +36,7 @@ class PerceptionIntegrator:
             self._subscribe_events()
             logger.info("感知监控已启动，已订阅感知事件")
 
+# @link:block FnModulesPerceptionIntegrationSubscribeEvents_b65a3e = Structure
     def _subscribe_events(self) -> None:
         try:
             from modules.perception.events.bus import get_event_bus
@@ -55,6 +58,7 @@ class PerceptionIntegrator:
         except Exception as e:
             logger.debug(f"订阅感知事件失败 (非致命): {e}")
 
+# @link:block FnModulesPerceptionIntegrationOnPerceptionEvent_7138cf = Structure
     def _on_perception_event(self, event) -> None:
         try:
             payload = event.payload if hasattr(event, 'payload') else {}
@@ -67,6 +71,7 @@ class PerceptionIntegrator:
         except Exception as e:
             logger.debug(f"处理感知事件异常 (非致命): {e}")
 
+# @link:block FnModulesPerceptionIntegrationFormatDescription_fcfae3 = Structure
     @staticmethod
     def _format_description(event_type: str, payload: Dict[str, Any]) -> str:
         try:
@@ -116,6 +121,7 @@ class PerceptionIntegrator:
         except Exception:
             return ""
 
+# @link:block FnModulesPerceptionIntegrationStop_6ed832 = Structure
     def stop(self) -> None:
         from modules.perception import get_perception_system
         ps = get_perception_system()
@@ -134,6 +140,7 @@ _perception_integrator_instance = None
 _perception_integrator_lock = threading.Lock()
 
 
+# @link:block FnModulesPerceptionIntegrationGetPerceptionIntegrator_3bbb6a = Structure
 def get_perception_integrator() -> PerceptionIntegrator:
     """端口优先取感知整合器：接管 ``perception_integrator`` 端口 = 换掉全部调用点。
 
@@ -149,6 +156,7 @@ def get_perception_integrator() -> PerceptionIntegrator:
     return factory()
 
 
+# @link:block FnModulesPerceptionIntegrationDefaultPerceptionIntegrator_e812c0 = Structure
 def _default_perception_integrator() -> PerceptionIntegrator:
     global _perception_integrator_instance
     if _perception_integrator_instance is None:

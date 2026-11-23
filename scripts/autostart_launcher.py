@@ -10,7 +10,7 @@ import sys
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-# @link:block CovScriptsAutostartLauncherStartBackend = Tool
+# @link:block FnScriptsAutostartLauncherStartBackend_acf245 = Structure
 def _start_backend():
     port = os.environ.get("SERVER_PORT", "8080")
     # 默认只绑定本机回环（安全）：局域网/公网访问需显式设置 SERVER_HOST=0.0.0.0
@@ -24,6 +24,7 @@ def _start_backend():
     )
 
 
+# @link:block FnScriptsAutostartLauncherStartFrontend_cac103 = Structure
 def _start_frontend():
     main_py = os.path.join(PROJECT_ROOT, "frontend", "main.py")
     if os.path.exists(main_py):
@@ -34,6 +35,7 @@ def _start_frontend():
         )
 
 
+# @link:block FnScriptsAutostartLauncherMain_bd4821 = Structure
 def main():
     _start_backend()
     _start_frontend()

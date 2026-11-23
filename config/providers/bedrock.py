@@ -34,6 +34,7 @@ class BedrockProvider(AnthropicProvider):
     service = "bedrock"
     region = "us-east-1"
 
+# @link:block FnConfigProvidersBedrockInit_fd5855 = Structure
     def __init__(self, api_key: str, base_url: str, model_name: str):
         super().__init__(api_key, base_url, model_name)
         self.access_key = self.api_key or os.getenv("AWS_ACCESS_KEY_ID", "")
@@ -78,6 +79,7 @@ class BedrockProvider(AnthropicProvider):
     # 若上层走 aiohttp session.post(headers=headers)，请把 sign() 的输出并入。
     # 保持向后兼容：build_headers() 仍返回基础头，供未启用签名时降级使用。
 
+# @link:block FnConfigProvidersBedrockBuildHeaders_c853e5 = Structure
     def build_headers(self) -> Dict[str, str]:
         return {
             "Content-Type": "application/json",
@@ -119,6 +121,7 @@ class BedrockProvider(AnthropicProvider):
             f"{hashlib.sha256(canonical_request.encode()).hexdigest()}"
         )
 
+# @link:block FnConfigProvidersBedrockHmac_bb3b01 = Structure
         def _hmac(key: bytes, msg: str) -> bytes:
             return hmac.new(key, msg.encode(), hashlib.sha256).digest()
 
@@ -145,6 +148,7 @@ class BedrockProvider(AnthropicProvider):
         return headers
 
     # ------------------------------------------------------------------ 流式
+# @link:block FnConfigProvidersBedrockParseStreamLine_c337d3 = Structure
     def parse_stream_line(self, line: str) -> Optional[Dict[str, Any]]:
         # Bedrock 流式事件为 data: {"type":"content_block_delta",...}（与 Anthropic 一致）
         return super().parse_stream_line(line)

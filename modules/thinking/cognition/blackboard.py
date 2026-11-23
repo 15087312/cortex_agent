@@ -86,11 +86,13 @@ class DialogEntry:
     timestamp: float = field(default_factory=time.time)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+# @link:block FnModulesThinkingCognitionBlackboardPostInit_237e08 = Structure
     def __post_init__(self):
         import uuid
         if not self.entry_id:
             self.entry_id = f"dlg_{int(self.timestamp)}_{uuid.uuid4().hex[:6]}"
 
+# @link:block FnModulesThinkingCognitionBlackboardToDict_3c8164 = Structure
     def to_dict(self) -> dict:
         return {
             "entry_id": self.entry_id,
@@ -132,6 +134,7 @@ class CognitiveBlackboard:
     # 委托链节点上限：超过则清理最旧的「已完成/过期」委托，防长时间运行无界增长
     MAX_DELEGATIONS = 100
 
+# @link:block FnModulesThinkingCognitionBlackboardInit_350541 = Structure
     def __init__(self, session_id: str, turn_id: str, blackboard_id: Optional[str] = None):
         self._session_id = session_id
         self._turn_id = turn_id
@@ -178,6 +181,7 @@ class CognitiveBlackboard:
 
     # ── 生命周期 ──
 
+# @link:block FnModulesThinkingCognitionBlackboardClearTurnState_258551 = Structure
     def clear_turn_state(self) -> None:
         """新一轮开始时清空状态"""
         with self._lock:
@@ -198,16 +202,19 @@ class CognitiveBlackboard:
 
     # ── 写入接口 ──
 
+# @link:block FnModulesThinkingCognitionBlackboardSetGoal_e05a2f = Structure
     def set_goal(self, goal: str) -> None:
         """设置对话目标"""
         with self._lock:
             self.goal = goal
 
+# @link:block FnModulesThinkingCognitionBlackboardSetPlan_990f20 = Structure
     def set_plan(self, plan: List[Dict[str, Any]]) -> None:
         """更新执行计划"""
         with self._lock:
             self.current_plan = plan
 
+# @link:block FnModulesThinkingCognitionBlackboardAddObservation_114492 = Structure
     def add_observation(
         self,
         tier: str,
@@ -245,6 +252,7 @@ class CognitiveBlackboard:
         logger.debug(f"[CognitiveBlackboard] 添加观察: {observation_id}")
         return observation_id
 
+# @link:block FnModulesThinkingCognitionBlackboardWriteDelegation_a0a0fa = Structure
     def write_delegation(
         self,
         role: str,
@@ -311,6 +319,7 @@ class CognitiveBlackboard:
         logger.debug(f"[CognitiveBlackboard] 创建委托: {did} → {role}")
         return did
 
+# @link:block FnModulesThinkingCognitionBlackboardTrimDelegations_6ae86c = Structure
     def _trim_delegations(self, count: int) -> None:
         """清理最旧的已完成/过期委托（pending/running 保留），防委托链无界增长"""
         removable = sorted(
@@ -323,6 +332,7 @@ class CognitiveBlackboard:
         for k in removable:
             del self.delegations[k]
 
+# @link:block FnModulesThinkingCognitionBlackboardClearDelegations_3e70fc = Structure
     def clear_delegations(self, keep: int = 0) -> int:
         """清理全部已完成/过期委托（可保留最近 keep 条），返回清理数"""
         with self._lock:
@@ -337,6 +347,7 @@ class CognitiveBlackboard:
                 del self.delegations[k]
             return len(removable)
 
+# @link:block FnModulesThinkingCognitionBlackboardUpdateDelegationStatus_17e98b = Structure
     def update_delegation_status(
         self,
         delegation_id: str,
@@ -360,6 +371,7 @@ class CognitiveBlackboard:
         logger.debug(f"[CognitiveBlackboard] 委托 {delegation_id} 状态更新: {status}")
         return True
 
+# @link:block FnModulesThinkingCognitionBlackboardUpdateDelegationProgress_b06a6a = Structure
     def update_delegation_progress(
         self,
         delegation_id: str,
@@ -385,6 +397,7 @@ class CognitiveBlackboard:
         logger.debug(f"[CognitiveBlackboard] 委托 {delegation_id} 进度更新: {progress[:60]}")
         return True
 
+# @link:block FnModulesThinkingCognitionBlackboardGetDelegation_a1c5d5 = Structure
     def get_delegation(self, delegation_id: str) -> Optional[Dict[str, Any]]:
         """获取单个委托（序列化视图，供工具返回）"""
         with self._lock:
@@ -396,6 +409,7 @@ class CognitiveBlackboard:
             view["status"] = d.status
             return view
 
+# @link:block FnModulesThinkingCognitionBlackboardGetDelegationChain_d56f9d = Structure
     def get_delegation_chain(self, delegation_id: str) -> List[Dict[str, Any]]:
         """获取委托链：从根（父）到叶子（子）的完整序列化列表"""
         from dataclasses import asdict
@@ -426,6 +440,7 @@ class CognitiveBlackboard:
                 stack.extend(child.child_delegation_ids)
             return chain
 
+# @link:block FnModulesThinkingCognitionBlackboardBuildDelegationContext_fec4b7 = Structure
     def build_delegation_context(
         self,
         delegation_id: str,
@@ -460,6 +475,7 @@ class CognitiveBlackboard:
                 text = text[:context_limit] + f"...[已截断，共{len(text)}字符]"
             return text
 
+# @link:block FnModulesThinkingCognitionBlackboardWriteExpertFinding_9cef8c = Structure
     def write_expert_finding(
         self,
         source_tier: str,
@@ -484,11 +500,13 @@ class CognitiveBlackboard:
         logger.debug(f"[CognitiveBlackboard] 专家发现: {finding_id} from {role}")
         return finding_id
 
+# @link:block FnModulesThinkingCognitionBlackboardSetRuntimeState_2b876b = Structure
     def set_runtime_state(self, state: Dict[str, Any]) -> None:
         """更新运行时状态"""
         with self._lock:
             self.runtime_state.update(state)
 
+# @link:block FnModulesThinkingCognitionBlackboardSetFinalResponse_9f763e = Structure
     def set_final_response(self, content: str) -> None:
         """设置最终回复"""
         with self._lock:
@@ -499,6 +517,7 @@ class CognitiveBlackboard:
         # 最终回复是终态，落库保证可恢复
         self.persist()
 
+# @link:block FnModulesThinkingCognitionBlackboardSetSecurityBlock_3bc04f = Structure
     def set_security_block(self, category: str, description: str, risk_level: str = "high") -> None:
         """设置安全拦截信号（由 SecurityMonitor 调用）"""
         with self._lock:
@@ -509,16 +528,19 @@ class CognitiveBlackboard:
             }
         logger.warning(f"[CognitiveBlackboard] 安全拦截: {category} - {description[:80]}")
 
+# @link:block FnModulesThinkingCognitionBlackboardHasSecurityBlock_95b727 = Structure
     def has_security_block(self) -> bool:
         """是否有安全拦截信号"""
         with self._lock:
             return self._security_block is not None
 
+# @link:block FnModulesThinkingCognitionBlackboardGetSecurityBlock_3d3884 = Structure
     def get_security_block(self) -> Optional[Dict[str, Any]]:
         """获取安全拦截信息"""
         with self._lock:
             return self._security_block
 
+# @link:block FnModulesThinkingCognitionBlackboardClearSecurityBlock_1bdf70 = Structure
     def clear_security_block(self) -> None:
         """清除安全拦截信号"""
         with self._lock:
@@ -526,10 +548,12 @@ class CognitiveBlackboard:
 
     # ── 对话框写入（替代 SharedDialog）──
 
+# @link:block FnModulesThinkingCognitionBlackboardOnChange_b51793 = Structure
     def on_change(self, callback: Callable[[str], None]) -> None:
         """注册变更回调 — 每次写入新 dialog entry 时调用"""
         self._change_callbacks.append(callback)
 
+# @link:block FnModulesThinkingCognitionBlackboardNotifyChange_b31794 = Structure
     def _notify_change(self) -> None:
         for cb in self._change_callbacks:
             try:
@@ -537,6 +561,7 @@ class CognitiveBlackboard:
             except Exception as e:
                 logger.debug(f"[CognitiveBlackboard] 变更回调异常: {e}")
 
+# @link:block FnModulesThinkingCognitionBlackboardBroadcast_c09d21 = Structure
     def _broadcast(self, entry: DialogEntry) -> None:
         """通过 MessageBus 广播到所有订阅者（fire-and-forget）"""
         try:
@@ -612,6 +637,7 @@ class CognitiveBlackboard:
         self._broadcast(entry)
         return entry
 
+# @link:block FnModulesThinkingCognitionBlackboardWriteUserInput_fc07dd = Structure
     def write_user_input(self, content: str) -> DialogEntry:
         """写入用户输入"""
         content_str = str(content)
@@ -653,6 +679,7 @@ class CognitiveBlackboard:
                 filtered = filtered[-limit:]
             return [e.to_dict() for e in filtered]
 
+# @link:block FnModulesThinkingCognitionBlackboardReadDialogByModel_d28ebd = Structure
     def read_dialog_by_model(
         self,
         model_id: str,
@@ -675,6 +702,7 @@ class CognitiveBlackboard:
             ]
         return filtered[-limit:]
 
+# @link:block FnModulesThinkingCognitionBlackboardNewEntries_ebbd3d = Structure
     def new_entries(self) -> List[Dict[str, Any]]:
         """获取自上次读取以来的新条目（用于 CLI 实时流）"""
         with self._lock:
@@ -685,6 +713,7 @@ class CognitiveBlackboard:
             self._last_read_index = current
             return [e.to_dict() for e in new]
 
+# @link:block FnModulesThinkingCognitionBlackboardGetLatestResponse_f937b2 = Structure
     def get_latest_response(
         self, tier: Optional[str] = None, after_timestamp: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
@@ -697,6 +726,7 @@ class CognitiveBlackboard:
                     return e.to_dict()
         return None
 
+# @link:block FnModulesThinkingCognitionBlackboardGetLatestThought_3b74b8 = Structure
     def get_latest_thought(
         self, tier: Optional[str] = None, after_timestamp: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
@@ -709,6 +739,7 @@ class CognitiveBlackboard:
                     return e.to_dict()
         return None
 
+# @link:block FnModulesThinkingCognitionBlackboardFormatForModel_a25428 = Structure
     def format_for_model(
         self, limit: int = 15, exclude_tier: Optional[str] = None,
         after_index: Optional[int] = None,
@@ -747,6 +778,7 @@ class CognitiveBlackboard:
                     lines.append(f"{label} {e.model_id}: {text}")
         return "\n".join(lines)
 
+# @link:block FnModulesThinkingCognitionBlackboardSize_985c90 = Structure
     def size(self) -> int:
         """对话框条目数量"""
         with self._lock:
@@ -754,6 +786,7 @@ class CognitiveBlackboard:
 
     # ── 读取接口 ──
 
+# @link:block FnModulesThinkingCognitionBlackboardSnapshotFor_6bb0ee = Structure
     def snapshot_for(
         self,
         tier: str,
@@ -809,12 +842,14 @@ class CognitiveBlackboard:
 
             return BlackboardSnapshot(**snapshot_dict)
 
+# @link:block FnModulesThinkingCognitionBlackboardGetObservationsSince_1af521 = Structure
     def get_observations_since(self, cursor: int) -> List[Observation]:
         """获取自 cursor 之后的新观察（cursor 为逻辑索引，自动补偿已清理的头部）"""
         with self._lock:
             start = max(0, cursor - self._deleted_obs)
             return self.observations[start:]
 
+# @link:block FnModulesThinkingCognitionBlackboardGetStatus_ee25f1 = Structure
     def get_status(self) -> dict:
         """获取黑板状态摘要"""
         with self._lock:
@@ -831,10 +866,12 @@ class CognitiveBlackboard:
 
     # ── 持久化：按 (session_id, blackboard_id) 落库 ──
 
+# @link:block FnModulesThinkingCognitionBlackboardBlackboardId_9fb421 = Structure
     @property
     def blackboard_id(self) -> str:
         return self._blackboard_id
 
+# @link:block FnModulesThinkingCognitionBlackboardToStateDict_a8c668 = Structure
     def to_state_dict(self) -> Dict[str, Any]:
         """序列化黑板完整状态（供 DB 持久化 / 断点恢复）"""
         from dataclasses import asdict
@@ -858,6 +895,7 @@ class CognitiveBlackboard:
                 "resume_context": self.resume_context,
             }
 
+# @link:block FnModulesThinkingCognitionBlackboardRestore_48ecaf = Structure
     def _restore(self, data: Dict[str, Any]) -> None:
         """从序列化状态恢复黑板内容"""
         from dataclasses import asdict
@@ -924,6 +962,7 @@ class CognitiveBlackboard:
                 ))
             self.resume_context = data.get("resume_context")
 
+# @link:block FnModulesThinkingCognitionBlackboardPersist_d336d3 = Structure
     def persist(self) -> None:
         """按 (session_id, blackboard_id) 落库黑板快照（失败不阻塞）"""
         try:
@@ -932,6 +971,7 @@ class CognitiveBlackboard:
         except Exception as _swallowed_err:
             logger.debug(f"[persist] ignored Exception: {_swallowed_err}")
 
+# @link:block FnModulesThinkingCognitionBlackboardLoad_e64ce2 = Structure
     @classmethod
     def load(cls, session_id: str, blackboard_id: str) -> Optional["CognitiveBlackboard"]:
         """按 (session_id, blackboard_id) 恢复黑板快照"""

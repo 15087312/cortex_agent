@@ -57,14 +57,17 @@ class Message:
     ttl: float = DEFAULT_TTL               # 过期时间 (秒)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+# @link:block FnModulesThinkingCommunicationMessageBusPostInit_5839d9 = Structure
     def __post_init__(self):
         if not self.msg_id:
             self.msg_id = f"msg_{int(self.timestamp)}_{uuid.uuid4().hex[:8]}"
 
+# @link:block FnModulesThinkingCommunicationMessageBusExpired_0b3ddc = Structure
     @property
     def expired(self) -> bool:
         return (time.time() - self.timestamp) > self.ttl
 
+# @link:block FnModulesThinkingCommunicationMessageBusToDict_105e7a = Structure
     def to_dict(self) -> dict:
         return {
             "msg_id": self.msg_id,
@@ -81,6 +84,7 @@ class Message:
 class ModelMessageBus:
     """模型消息总线"""
 
+# @link:block FnModulesThinkingCommunicationMessageBusInit_cd8d86 = Structure
     def __init__(self):
         # 消息队列: recipient_id → deque[Message]
         self._queues: Dict[str, deque] = defaultdict(lambda: deque(maxlen=MAX_QUEUE_SIZE))
@@ -103,6 +107,7 @@ class ModelMessageBus:
         self.__lock = asyncio.Lock()
         logger.info("[消息总线] 初始化完成")
 
+# @link:block FnModulesThinkingCommunicationMessageBusLock_95adac = Structure
     @property
     def lock(self) -> asyncio.Lock:
         """获取当前事件循环的锁 — 跨循环时自动重建"""
@@ -123,6 +128,7 @@ class ModelMessageBus:
     # 事件发射器 (将消息总线事件桥接到 WebSocket 流)
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCommunicationMessageBusSetEventEmitter_b3ff2d = Structure
     def set_event_emitter(
         self,
         emitter: Optional[Callable[[Dict[str, Any]], None]],
@@ -146,6 +152,7 @@ class ModelMessageBus:
             else:
                 self._event_emitters[""] = emitter
 
+# @link:block FnModulesThinkingCommunicationMessageBusEmitEvent_1a4d8a = Structure
     def _emit_event(self, event_type: str, message: "Message", extra: Dict[str, Any] = None) -> None:
         """向已注册的事件发射器发送事件"""
         # 只转发 broadcast 事件（Blackboard 对话框条目），过滤内部协调噪音
@@ -268,6 +275,7 @@ class ModelMessageBus:
                 self._pending_responses.pop(correlation_id, None)
             return None
 
+# @link:block FnModulesThinkingCommunicationMessageBusSendResponse_146375 = Structure
     async def send_response(self, request_msg: Message, content: Any) -> str:
         """发送响应消息"""
         response = Message(
@@ -317,6 +325,7 @@ class ModelMessageBus:
         messages = await self.receive(recipient_id, limit=1)
         return messages[0] if messages else None
 
+# @link:block FnModulesThinkingCommunicationMessageBusPeek_3578c0 = Structure
     async def peek(self, recipient_id: str, limit: int = 50) -> List[Message]:
         """查看消息但不消费（非破坏性读取）"""
         async with self.lock:
@@ -327,6 +336,7 @@ class ModelMessageBus:
                     messages.append(msg)
             return messages
 
+# @link:block FnModulesThinkingCommunicationMessageBusPeekAll_86bcc5 = Structure
     async def peek_all(self) -> Dict[str, List[Message]]:
         """查看所有队列的消息（非破坏性）"""
         async with self.lock:
@@ -337,6 +347,7 @@ class ModelMessageBus:
                     result[rid] = msgs
             return result
 
+# @link:block FnModulesThinkingCommunicationMessageBusListRecipients_5bf3aa = Structure
     async def list_recipients(self) -> List[str]:
         """列出所有已知的接收者ID"""
         async with self.lock:
@@ -346,12 +357,14 @@ class ModelMessageBus:
     # 订阅
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCommunicationMessageBusSubscribe_c26825 = Structure
     async def subscribe(self, recipient_id: str, callback: Callable[[Message], Any]) -> None:
         """订阅消息 — 当有新消息时回调"""
         async with self.lock:
             self._subscriptions[recipient_id].append(callback)
         logger.debug(f"[消息总线] 订阅: {recipient_id} (回调数: {len(self._subscriptions[recipient_id])})")
 
+# @link:block FnModulesThinkingCommunicationMessageBusUnsubscribe_1af6c2 = Structure
     async def unsubscribe(self, recipient_id: str, callback: Callable = None) -> None:
         """取消订阅"""
         async with self.lock:
@@ -362,6 +375,7 @@ class ModelMessageBus:
                     cb for cb in self._subscriptions[recipient_id] if cb is not callback
                 ]
 
+# @link:block FnModulesThinkingCommunicationMessageBusNotifySubscribers_634a6f = Structure
     async def notify_subscribers(self, recipient_id: str) -> None:
         """通知订阅者有新消息"""
         async with self.lock:
@@ -379,6 +393,7 @@ class ModelMessageBus:
     # 维护
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCommunicationMessageBusCleanup_7e2c51 = Structure
     async def cleanup(self) -> int:
         """清理过期消息和悬挂的 Future"""
         removed = 0
@@ -406,6 +421,7 @@ class ModelMessageBus:
     # 状态
     # ------------------------------------------------------------------
 
+# @link:block FnModulesThinkingCommunicationMessageBusGetQueueSize_adf75c = Structure
     async def get_queue_size(self, recipient_id: str = None) -> int:
         if recipient_id:
             async with self.lock:
@@ -413,6 +429,7 @@ class ModelMessageBus:
         async with self.lock:
             return sum(len(q) for q in self._queues.values())
 
+# @link:block FnModulesThinkingCommunicationMessageBusGetStats_672ded = Structure
     async def get_stats(self) -> dict:
         async with self.lock:
             stats = dict(self._stats)
@@ -422,6 +439,7 @@ class ModelMessageBus:
         stats["total_queued"] = await self.get_queue_size()
         return stats
 
+# @link:block FnModulesThinkingCommunicationMessageBusGetStatus_346cc9 = Structure
     async def get_status(self) -> dict:
         return await self.get_stats()
 
@@ -435,6 +453,7 @@ _message_bus = None
 _message_bus_lock = threading.Lock()
 
 
+# @link:block FnModulesThinkingCommunicationMessageBusGetMessageBus_318793 = Structure
 def get_message_bus() -> ModelMessageBus:
     """端口优先取消息总线：接管 ``message_bus`` 端口 = 换掉全部调用点。
 
@@ -450,6 +469,7 @@ def get_message_bus() -> ModelMessageBus:
     return factory()
 
 
+# @link:block FnModulesThinkingCommunicationMessageBusDefaultMessageBus_f82618 = Structure
 def _default_message_bus() -> ModelMessageBus:
     """获取全局消息总线单例"""
     global _message_bus

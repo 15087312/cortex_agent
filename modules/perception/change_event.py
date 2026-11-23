@@ -21,6 +21,7 @@ class ChangeEvent:
     details: Dict[str, Any] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
 
+# @link:block FnModulesPerceptionChangeEventToPrompt_41bf18 = Structure
     def to_prompt(self) -> str:
         # @link:block ChangeEvent_Emit = Emit
         """转换为提示文本"""

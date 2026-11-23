@@ -55,6 +55,7 @@ class AnthropicProvider(ProviderBase):
             payload["tool_choice"] = self._tool_choice_to_anthropic(tool_choice)
         return payload
 
+# @link:block FnConfigProvidersAnthropicToolsToAnthropic_9dbece = Structure
     def _tools_to_anthropic(self, tools: List[Dict]) -> List[Dict]:
         result = []
         for t in tools:
@@ -66,6 +67,7 @@ class AnthropicProvider(ProviderBase):
             })
         return result
 
+# @link:block FnConfigProvidersAnthropicToolChoiceToAnthropic_57c4cd = Structure
     def _tool_choice_to_anthropic(self, tool_choice: Any) -> Dict:
         if isinstance(tool_choice, dict) and "function" in tool_choice:
             return {"type": "tool", "name": tool_choice["function"].get("name", "")}

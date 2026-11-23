@@ -34,6 +34,7 @@ class ModuleInfo:
 class ModuleRegistry:
     """模块注册表 - 自动发现所有模块"""
     
+# @link:block FnModulesManagementCoreCollectorInit_e1e5f0 = Structure
     def __init__(self):
         self.modules: Dict[str, ModuleInfo] = {}
         self._discover_modules()
@@ -75,14 +76,17 @@ class ModuleRegistry:
         
         logger.info(f"发现 {len(self.modules)} 个模块")
     
+# @link:block FnModulesManagementCoreCollectorGetModule_2299e2 = Structure
     def get_module(self, name: str) -> Optional[ModuleInfo]:
         """获取模块信息"""
         return self.modules.get(name)
     
+# @link:block FnModulesManagementCoreCollectorGetAllModules_0ce4f0 = Structure
     def get_all_modules(self) -> List[ModuleInfo]:
         """获取所有模块"""
         return list(self.modules.values())
     
+# @link:block FnModulesManagementCoreCollectorUpdateStatus_96c58f = Structure
     def update_status(self, name: str, status: str, info: Dict = None) -> None:
         """更新模块状态"""
         if name in self.modules:
@@ -95,11 +99,13 @@ class ModuleRegistry:
 class StatusCollector:
     """状态收集器 - 收集所有模块状态"""
     
+# @link:block FnModulesManagementCoreCollectorInit_bea8e5 = Structure
     def __init__(self, registry: ModuleRegistry):
         self.registry = registry
         self._collectors: Dict[str, Callable] = {}
         self._register_collectors()
     
+# @link:block FnModulesManagementCoreCollectorRegisterCollectors_5604d7 = Structure
     def _register_collectors(self) -> None:
         """注册各模块的收集器"""
         self._collectors["memory"] = self._collect_memory
@@ -129,6 +135,7 @@ class StatusCollector:
                 results[module_name] = {"status": "error", "error": "Module collection failed"}
         return results
     
+# @link:block FnModulesManagementCoreCollectorCollectGeneric_4b8a83 = Structure
     def _collect_generic(self, module_name: str) -> Dict[str, Any]:
         """通用收集器"""
         return {
@@ -137,6 +144,7 @@ class StatusCollector:
             "has_core": self.registry.modules[module_name].has_core
         }
     
+# @link:block FnModulesManagementCoreCollectorCollectMemory_f3235a = Structure
     def _collect_memory(self) -> Dict[str, Any]:
         """收集记忆模块状态（旧版 MemoryManager 已废弃）"""
         return {
@@ -145,6 +153,7 @@ class StatusCollector:
             "event_count": 0,
         }
     
+# @link:block FnModulesManagementCoreCollectorCollectThinking_742ddb = Structure
     def _collect_thinking(self) -> Dict[str, Any]:
         """收集思维模块状态"""
         try:
@@ -161,6 +170,7 @@ class StatusCollector:
         except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
             return {"status": "error", "error": "Resource collection failed"}
     
+# @link:block FnModulesManagementCoreCollectorCollectAttention_530568 = Structure
     def _collect_attention(self) -> Dict[str, Any]:
         """收集注意力模块状态"""
         try:
@@ -176,6 +186,7 @@ class StatusCollector:
         except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
             return {"status": "error", "error": "Resource collection failed"}
     
+# @link:block FnModulesManagementCoreCollectorCollectInfoProcess_8feaa9 = Structure
     def _collect_info_process(self) -> Dict[str, Any]:
         """收集信息处理模块状态"""
         try:
@@ -199,6 +210,7 @@ class StatusCollector:
         except Exception:
             return {"status": "error", "error": "Resource collection failed"}
     
+# @link:block FnModulesManagementCoreCollectorCollectPerception_ac8272 = Structure
     def _collect_perception(self) -> Dict[str, Any]:
         """收集感知模块状态"""
         try:
@@ -208,6 +220,7 @@ class StatusCollector:
         except Exception:
             return {"status": "error", "error": "Resource collection failed"}
 
+# @link:block FnModulesManagementCoreCollectorCollectSecurity_a00914 = Structure
     def _collect_security(self) -> Dict[str, Any]:
         """收集安全模块状态"""
         try:
@@ -217,6 +230,7 @@ class StatusCollector:
         except Exception:
             return {"status": "error", "error": "Resource collection failed"}
 
+# @link:block FnModulesManagementCoreCollectorCollectOutput_fda1af = Structure
     def _collect_output(self) -> Dict[str, Any]:
         """收集输出模块状态"""
         try:
@@ -232,6 +246,7 @@ class StatusCollector:
         except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
             return {"status": "error", "error": "Resource collection failed"}
     
+# @link:block FnModulesManagementCoreCollectorCollectDatabase_59b484 = Structure
     def _collect_database(self) -> Dict[str, Any]:
         """收集数据库模块状态"""
         try:
@@ -273,6 +288,7 @@ class StatusCollector:
         except Exception:
             return {"status": "error", "error": "Resource collection failed"}
     
+# @link:block FnModulesManagementCoreCollectorCollectToolManager_d382cc = Structure
     def _collect_tool_manager(self) -> Dict[str, Any]:
         """收集工具管理器状态"""
         try:

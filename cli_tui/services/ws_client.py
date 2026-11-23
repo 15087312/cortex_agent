@@ -19,7 +19,7 @@ from utils.logger import get_logger
 from ..state import merge_tool_record
 
 
-# @link:block CovCliTuiServicesWsClientSafeWaitFor = Guard
+# @link:block FnCliTuiServicesWsClientSafeWaitFor_c543b6 = Structure
 async def _safe_wait_for(coro, timeout):
     """替代 asyncio.wait_for，兜底 Python 3.13 任务上下文检查异常。"""
     try:
@@ -57,6 +57,7 @@ _TOOL_VIEW_KEYS = ("title", "command", "path", "query")
 class WSClient:
     """WebSocket 客户端，管理连接、发送、接收和事件分发"""
 
+# @link:block FnCliTuiServicesWsClientInit_e9c41e = Structure
     def __init__(self, api_url: str = "http://localhost:8080", api_key: str = ""):
         self.api_url = api_url.rstrip("/")
         self.api_key = api_key
@@ -82,10 +83,12 @@ class WSClient:
         self.trace_id = ""
         self.reflection_events: List[Dict[str, Any]] = []
 
+# @link:block FnCliTuiServicesWsClientOnEvent_edf4e5 = Structure
     def on_event(self, callback: EventCallback):
         """注册事件回调"""
         self._event_callbacks.append(callback)
 
+# @link:block FnCliTuiServicesWsClientEmit_9c6557 = Structure
     async def _emit(self, event: Dict[str, Any]):
         """调用所有注册的回调"""
         for cb in self._event_callbacks:
@@ -96,6 +99,7 @@ class WSClient:
 
     # ── HTTP ──
 
+# @link:block FnCliTuiServicesWsClientMakeHeaders_09d1c8 = Structure
     def _make_headers(self) -> Dict[str, str]:
         """构建带认证的请求头"""
         headers = {}
@@ -103,6 +107,7 @@ class WSClient:
             headers["X-API-Key"] = self.api_key
         return headers
 
+# @link:block FnCliTuiServicesWsClientCheckApi_ea8dda = Structure
     async def _check_api(self) -> bool:
         try:
             async with aiohttp.ClientSession(headers=self._make_headers(), trust_env=True) as s:
@@ -112,6 +117,7 @@ class WSClient:
             logger.debug("API health check failed (degradation): %s", e)
             return False
 
+# @link:block FnCliTuiServicesWsClientCreateSession_6f8e45 = Structure
     async def _create_session(self) -> Optional[str]:
         try:
             async with aiohttp.ClientSession(headers=self._make_headers(), trust_env=True) as s:
@@ -125,6 +131,7 @@ class WSClient:
 
     # ── 接收循环（唯一对 _ws.receive() 的调用者）──
 
+# @link:block FnCliTuiServicesWsClientReceiveLoop_8274a6 = Structure
     async def _receive_loop(self):
         """持续读取 _ws.receive()，解析后入队 _incoming。
         连接生命周期内始终运行，异常退出后不再重启（由 connect / process_input 处理）。"""
@@ -156,12 +163,14 @@ class WSClient:
         finally:
             logger.debug("Receive loop ended")
 
+# @link:block FnCliTuiServicesWsClientStartReceiveLoop_e15b54 = Structure
     async def _start_receive_loop(self):
         """启动接收循环（使用新队列，旧 receive_task 先取消）。"""
         await self._stop_task(self._receive_task)
         self._incoming = asyncio.Queue(maxsize=1000)
         self._receive_task = asyncio.ensure_future(self._receive_loop())
 
+# @link:block FnCliTuiServicesWsClientStopTask_9e9441 = Structure
     @staticmethod
     async def _stop_task(task: Optional[asyncio.Task], timeout: float = 3.0):
         if task and not task.done():
@@ -173,6 +182,7 @@ class WSClient:
 
     # ── Consumer 交接（不依赖取消协调）──
 
+# @link:block FnCliTuiServicesWsClientAcquireConsumer_a9ae95 = Structure
     async def _acquire_consumer(self, consumer: str):
         """切换 consumer。从 background 切换时取消背景循环，防止并发消费队列。"""
         old = self._consumer
@@ -181,12 +191,14 @@ class WSClient:
             await self._stop_task(self._bg_listener_task)
             self._bg_listener_task = None
 
+# @link:block FnCliTuiServicesWsClientReleaseConsumer_2512c6 = Structure
     def _release_consumer(self):
         """释放 consumer。调用者（process_input 结束后）应视情况重启 background。"""
         self._consumer = "idle"
 
     # ── WebSocket ──
 
+# @link:block FnCliTuiServicesWsClientConnect_3ac843 = Structure
     async def connect(self, session_id: str = "") -> bool:
         """建立 WebSocket 连接
 
@@ -236,6 +248,7 @@ class WSClient:
 
     # ── 后台监听（空闲时接收主动消息）──
 
+# @link:block FnCliTuiServicesWsClientStartBackgroundListener_e9da4d = Structure
     def start_background_listener(self):
         """启动后台监听 — 仅当 consumer == 'processing' 时不生效"""
         if self._bg_listener_task and not self._bg_listener_task.done():
@@ -243,6 +256,7 @@ class WSClient:
         self._consumer = "background"
         self._bg_listener_task = asyncio.ensure_future(self._background_receive_loop())
 
+# @link:block FnCliTuiServicesWsClientBackgroundReceiveLoop_620961 = Structure
     async def _background_receive_loop(self):
         """后台接收循环 — 仅在 consumer == 'background' 时消费队列并 emit 事件。"""
         try:
@@ -264,6 +278,7 @@ class WSClient:
         except asyncio.CancelledError:
             pass
 
+# @link:block FnCliTuiServicesWsClientSendInput_6a2184 = Structure
     async def send_input(self, content: str) -> bool:
         """发送用户输入。
 
@@ -281,6 +296,7 @@ class WSClient:
             logger.warning("send_input failed: %s", e)
             return False
 
+# @link:block FnCliTuiServicesWsClientSendStop_4e57a6 = Structure
     async def send_stop(self) -> bool:
         """发送停止信号"""
         if not self._ws or self._ws.closed:
@@ -292,6 +308,7 @@ class WSClient:
             logger.warning("send_stop failed: %s", e)
             return False
 
+# @link:block FnCliTuiServicesWsClientReceiveEvent_82f180 = Structure
     async def receive_event(self, timeout: float = 45.0) -> Dict[str, Any]:
         """从队列读下一个事件（不直接调 _ws.receive）。"""
         try:
@@ -310,6 +327,7 @@ class WSClient:
 
     # ── 事件解析 ──
 
+# @link:block FnCliTuiServicesWsClientParseEvent_e2db12 = Structure
     def parse_event(self, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
         解析原始 WebSocket 事件，返回标准化的条目。
@@ -330,6 +348,7 @@ class WSClient:
             logger.debug("parse_event 解析异常: %s, event=%s", e, str(event)[:200])
             return None
 
+# @link:block FnCliTuiServicesWsClientToolActionLabel_aee2ce = Structure
     @staticmethod
     def _tool_action_label(data: Dict[str, Any]) -> str:
         """工具的一行动作摘要：优先用服务端算好的卡片标题，其次常见参数键。"""
@@ -347,6 +366,7 @@ class WSClient:
                     return str(value)[:60]
         return ""
 
+# @link:block FnCliTuiServicesWsClientParseToolFrame_a301c0 = Structure
     def _parse_tool_frame(
         self, event_name: str, data: Dict[str, Any], role: str
     ) -> Dict[str, Any]:
@@ -369,6 +389,7 @@ class WSClient:
             "timestamp": time.time(),
         }
 
+# @link:block FnCliTuiServicesWsClientParseSessionRequest_aab211 = Structure
     def _parse_session_request(self, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """`session_request` 整快照 → 复用现有的审批/提问渲染。
 
@@ -406,6 +427,7 @@ class WSClient:
             "timestamp": time.time(),
         }
 
+# @link:block FnCliTuiServicesWsClientParseEventInner_502bb5 = Structure
     def _parse_event_inner(self, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """内部解析逻辑"""
         msg_type = event.get("type", "")
@@ -605,6 +627,7 @@ class WSClient:
 
         return None
 
+# @link:block FnCliTuiServicesWsClientSendSecurityResponse_6c3630 = Structure
     async def send_security_response(self, request_id: str, approved: bool, reason: str = ""):
         """发送安全审查响应到后端"""
         if not self._ws:
@@ -619,6 +642,7 @@ class WSClient:
         except Exception as e:
             logger.error(f"发送安全审查响应失败: {e}")
 
+# @link:block FnCliTuiServicesWsClientSendInteractiveResponse_b9f9c9 = Structure
     async def send_interactive_response(self, request_id: str, response: dict):
         """发送交互式工具响应到后端（模式切换、用户意图等）"""
         if not self._ws:
@@ -634,6 +658,7 @@ class WSClient:
 
     # ── 一轮完整的处理 ──
 
+# @link:block FnCliTuiServicesWsClientProcessInput_390f13 = Structure
     async def process_input(
         self,
         user_input: str,
@@ -664,6 +689,7 @@ class WSClient:
         finally:
             self._release_consumer()
 
+# @link:block FnCliTuiServicesWsClientProcessInputImpl_29ea40 = Structure
     async def _process_input_impl(
         self,
         user_input: str,
@@ -880,10 +906,12 @@ class WSClient:
                     })
                     return
 
+# @link:block FnCliTuiServicesWsClientRequestCancel_7c2e02 = Structure
     def request_cancel(self):
         """设置取消标志，让 process_input 的循环在下次迭代时退出"""
         self._cancel_flag = True
 
+# @link:block FnCliTuiServicesWsClientClose_797d88 = Structure
     async def close(self):
         """关闭连接"""
         self._running = False
@@ -897,6 +925,7 @@ class WSClient:
         if self._session:
             await self._session.close()
 
+# @link:block FnCliTuiServicesWsClientIsConnected_b66b8e = Structure
     @property
     def is_connected(self) -> bool:
         return self._running and self._ws is not None and not self._ws.closed

@@ -56,6 +56,7 @@ class MemoryEvent:
     owner_id: str = "shared"                      # 记忆所属模型
     causal_node_ids: List[str] = field(default_factory=list)  # 关联的因果节点 ID 列表
 
+# @link:block FnModulesMemoryEventStoreToDict_8886aa = Structure
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d.pop("embedding", None)
@@ -63,6 +64,7 @@ class MemoryEvent:
         d["causal_node_ids"] = json.dumps(self.causal_node_ids, ensure_ascii=False)
         return d
 
+# @link:block FnModulesMemoryEventStoreFromDict_21cb8d = Structure
     @classmethod
     def from_dict(cls, row: Dict[str, Any]) -> "MemoryEvent":
         return cls(
@@ -89,6 +91,7 @@ class EventStore:
     _instance: Optional["EventStore"] = None
     _lock = threading.Lock()
 
+# @link:block FnModulesMemoryEventStoreInit_8ce5d4 = Structure
     def __init__(self, db_path: str = None, faiss_index_path: str = None, id_map_path: str = None):
         self._write_lock = threading.Lock()  # 写操作互斥锁
         self._pending_embeddings: List[str] = []  # 待向量化的事件 ID
@@ -113,6 +116,7 @@ class EventStore:
     # 单例
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventStoreGetInstance_571330 = Structure
     @classmethod
     def get_instance(cls, **kwargs) -> "EventStore":
         """端口优先取事件存储：接管 ``event_store`` 端口 = 换掉全部调用点。
@@ -129,6 +133,7 @@ class EventStore:
             return factory()
         return cls._builtin_instance(**kwargs)
 
+# @link:block FnModulesMemoryEventStoreBuiltinInstance_52b325 = Structure
     @classmethod
     def _builtin_instance(cls, **kwargs) -> "EventStore":
         if cls._instance is None:
@@ -141,6 +146,7 @@ class EventStore:
     # 数据库初始化
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventStoreGetConn_6bf2ff = Structure
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
@@ -158,6 +164,7 @@ class EventStore:
                 return self._get_conn()
         return self._conn
 
+# @link:block FnModulesMemoryEventStoreInitDb_7a97d3 = Structure
     def _init_db(self):
         conn = self._get_conn()
         conn.execute("""
@@ -187,6 +194,7 @@ class EventStore:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id)")
         conn.commit()
 
+# @link:block FnModulesMemoryEventStoreMigrateSchema_1cb0c9 = Structure
     def _migrate_schema(self, conn: sqlite3.Connection):
         """增量迁移旧表，添加新字段"""
         existing = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
@@ -214,6 +222,7 @@ class EventStore:
         with self._write_lock:
             return self._save_event_inner(event)
 
+# @link:block FnModulesMemoryEventStoreAddEvent_087336 = Structure
     def add_event(self, *, fact: str, thought: str = "", lesson: str = "",
                   keywords: Optional[List[str]] = None, importance: float = 0.5,
                   type: str = "fact", owner_id: str = "shared", session_id: str = "",
@@ -298,6 +307,7 @@ class EventStore:
         self.logger.debug(f"[EventStore] 保存事件 {event.id} (type={event.type}, imp={event.importance})")
         return event.id
 
+# @link:block FnModulesMemoryEventStoreStartEmbeddingWorker_460329 = Structure
     def _start_embedding_worker(self):
         """启动后台向量化线程（处理待向量化的事件）"""
         if not getattr(settings, "EMBEDDING_BACKGROUND_WORKER", True):
@@ -308,6 +318,7 @@ class EventStore:
             return
         self._embedding_worker_started = True
 
+# @link:block FnModulesMemoryEventStoreWorker_7bd2eb = Structure
         def _worker():
             try:
                 import time
@@ -336,6 +347,7 @@ class EventStore:
         t = threading.Thread(target=_worker, daemon=True)
         t.start()
 
+# @link:block FnModulesMemoryEventStoreTouchEvent_cfdc3c = Structure
     def touch_event(self, event_id: str) -> bool:
         """标记事件被成功召回——更新 last_accessed 和递增 access_count"""
         conn = self._get_conn()
@@ -349,6 +361,7 @@ class EventStore:
             self.logger.debug(f"[EventStore] touch {event_id} at {now}")
         return cur.rowcount > 0
 
+# @link:block FnModulesMemoryEventStoreIncrementMention_233487 = Structure
     def increment_mention(self, event_id: str) -> bool:
         """递增话题提及次数（EventReducer 合并时调用）"""
         conn = self._get_conn()
@@ -359,6 +372,7 @@ class EventStore:
         conn.commit()
         return cur.rowcount > 0
 
+# @link:block FnModulesMemoryEventStoreGetEvent_b2bab7 = Structure
     def get_event(self, event_id: str) -> Optional[MemoryEvent]:
         with self._write_lock:
             conn = self._get_conn()
@@ -367,6 +381,7 @@ class EventStore:
                 return None
             return MemoryEvent.from_dict(dict(row))
 
+# @link:block FnModulesMemoryEventStoreDeleteEvent_fb5899 = Structure
     def delete_event(self, event_id: str) -> bool:
         with self._write_lock:
             conn = self._get_conn()
@@ -374,6 +389,7 @@ class EventStore:
             conn.commit()
             return cur.rowcount > 0
 
+# @link:block FnModulesMemoryEventStoreListEvents_34ffe9 = Structure
     def list_events(self, limit: int = 50, offset: int = 0) -> List[MemoryEvent]:
         with self._write_lock:
             conn = self._get_conn()
@@ -383,12 +399,14 @@ class EventStore:
             ).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryEventStoreCountEvents_af6831 = Structure
     def count_events(self) -> int:
         with self._write_lock:
             conn = self._get_conn()
             row = conn.execute("SELECT COUNT(*) as cnt FROM events").fetchone()
             return row["cnt"] if row else 0
 
+# @link:block FnModulesMemoryEventStoreSearchByTime_038518 = Structure
     def search_by_time(self, start_time: str = "", end_time: str = "", limit: int = 50) -> List[MemoryEvent]:
         """按时间范围检索事件（ISO 时间字符串，闭区间）。
 
@@ -419,6 +437,7 @@ class EventStore:
     # FAISS 索引管理
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventStoreGetEmbeddingDim_4b3c67 = Structure
     def _get_embedding_dim(self) -> int:
         """获取实际 embedding 维度"""
         if self._embedding_dim is None:
@@ -430,6 +449,7 @@ class EventStore:
             self._embedding_dim = eng.dim
         return self._embedding_dim
 
+# @link:block FnModulesMemoryEventStoreLoadFaiss_0bec6b = Structure
     def _load_faiss(self):
         """延迟加载 FAISS 索引"""
         if self._faiss_index is not None:
@@ -456,6 +476,7 @@ class EventStore:
                 self.logger.warning("[EventStore] faiss 未安装，向量检索不可用")
                 self._faiss_index = None
 
+# @link:block FnModulesMemoryEventStoreSaveFaiss_c55aba = Structure
     def _save_faiss(self):
         if self._faiss_index is None:
             return
@@ -469,11 +490,13 @@ class EventStore:
             except Exception as e:
                 self.logger.warning(f"[EventStore] 保存 FAISS 索引失败: {e}")
 
+# @link:block FnModulesMemoryEventStoreAddEmbedding_51f620 = Structure
     def add_embedding(self, event_id: str, embedding: List[float]):
         """向 FAISS 添加向量（外部调用时加锁）"""
         with self._write_lock:
             self._add_embedding_inner(event_id, embedding)
 
+# @link:block FnModulesMemoryEventStoreAddEmbeddingInner_5a9d07 = Structure
     def _add_embedding_inner(self, event_id: str, embedding: List[float]):
         """内部添加向量（调用方需持有锁）"""
         try:
@@ -495,12 +518,14 @@ class EventStore:
         except Exception as e:
             self.logger.warning(f"[EventStore] 添加向量失败: {e}")
 
+# @link:block FnModulesMemoryEventStoreRemoveEmbedding_9c73aa = Structure
     def remove_embedding(self, event_id: str):
         """从 FAISS 移除向量（重建索引，低频操作）"""
         # 跨实例锁：覆盖 读-改-写 全过程，防止与其他实例的写竞争
         with faiss_file_lock(self._faiss_index_path):
             self._remove_embedding_inner(event_id)
 
+# @link:block FnModulesMemoryEventStoreRemoveEmbeddingInner_ae1108 = Structure
     def _remove_embedding_inner(self, event_id: str):
         """内部移除向量（调用方需持有 faiss 文件锁；_write_lock 由调用方保证）"""
         try:
@@ -535,6 +560,7 @@ class EventStore:
         except Exception as e:
             self.logger.warning(f"[EventStore] 移除向量失败: {e}")
 
+# @link:block FnModulesMemoryEventStoreSearchByVector_7ee5f7 = Structure
     def search_by_vector(self, query_embedding: List[float], top_k: int = 10) -> List[tuple]:
         """向量搜索，返回 [(event_id, score), ...]"""
         self._load_faiss()
@@ -555,6 +581,7 @@ class EventStore:
             self.logger.warning(f"[EventStore] 向量搜索失败: {e}")
             return []
 
+# @link:block FnModulesMemoryEventStoreGetEmbedding_be6e33 = Structure
     def get_embedding(self, event_id: str) -> Optional[List[float]]:
         """取回某事件的 FAISS 向量（用于计算候选事件的真实余弦相似度）"""
         self._load_faiss()
@@ -577,6 +604,7 @@ class EventStore:
     # 关键词检索（SQLite json_each）
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventStoreSearchByKeywords_0a4b4b = Structure
     def search_by_keywords(self, keywords: List[str], limit: int = 20) -> List[MemoryEvent]:
         """精确关键词匹配"""
         if not keywords:
@@ -593,6 +621,7 @@ class EventStore:
             ).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
+# @link:block FnModulesMemoryEventStoreSearchByImportance_2b2ae4 = Structure
     def search_by_importance(self, min_importance: float = 0.7, limit: int = 20) -> List[MemoryEvent]:
         with self._write_lock:
             conn = self._get_conn()
@@ -606,6 +635,7 @@ class EventStore:
     # 清理
     # ------------------------------------------------------------------
 
+# @link:block FnModulesMemoryEventStoreClearAll_e6f3d8 = Structure
     def clear_all(self):
         """清空所有数据（测试用）"""
         conn = self._get_conn()
@@ -619,12 +649,14 @@ class EventStore:
             os.remove(self._id_map_path)
         self.logger.info("[EventStore] 已清空所有事件")
 
+# @link:block FnModulesMemoryEventStoreClose_945ffa = Structure
     def close(self):
         if self._conn:
             self._conn.close()
             self._conn = None
         self._save_faiss()
 
+# @link:block FnModulesMemoryEventStoreDel_7aa639 = Structure
     def __del__(self):
         # 解释器关闭/GC 期 builtins 可能已被清空（open 等查找抛 NameError），
         # 进程即将退出时跳过落盘，避免 __del__ 里做重活抛异常刷屏

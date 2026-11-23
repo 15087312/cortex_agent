@@ -36,12 +36,14 @@ def _wait_for_server(url: str, timeout: int = 120) -> bool:
     return False
 
 
+# @link:block FnCortexMainPortInUse_8991cc = Structure
 def _port_in_use(port: int) -> bool:
     """检查端口是否被占用"""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+# @link:block FnCortexMainGetProjectRoot_646a02 = Structure
 def _get_project_root() -> Path:
     """获取项目根目录（包含 api/main.py 的目录）"""
     env_root = os.environ.get("CORTEX_ROOT")
@@ -55,6 +57,7 @@ def _get_project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+# @link:block FnCortexMainParseArgs_ce6bef = Structure
 def parse_args():
     parser = argparse.ArgumentParser(
         prog="cortex",
@@ -116,6 +119,7 @@ def start_backend(args) -> subprocess.Popen:
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
+# @link:block FnCortexMainLaunchTui_4a20ed = Structure
 def launch_tui(args):
     """启动 TUI（替换当前进程）"""
     api_url = args.api_url or f"http://{args.host}:{args.port}"
@@ -127,6 +131,7 @@ def launch_tui(args):
     os.execvp(sys.executable, cmd)
 
 
+# @link:block FnCortexMainLaunchQt_784bef = Structure
 def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
     """启动 Qt 桌面客户端（与后端并行，不等 /health）。
 
@@ -157,6 +162,7 @@ def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
     _mark("Qt 进程 spawn")
     _report("cortex --qt 启动耗时（到窗口 spawn）")
 
+# @link:block FnCortexMainQtCleanup_422e6a = Structure
     def qt_cleanup(signum=None, frame=None):
         front_server.terminate()
         desktop_proc.terminate()
@@ -170,6 +176,7 @@ def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
         qt_cleanup()
 
 
+# @link:block FnCortexMainWaitPort_e20514 = Structure
 def _wait_port(port: int, timeout: float = 5.0) -> bool:
     """轮询端口是否监听（替代固定 sleep，端口就绪即返回）。"""
     deadline = time.time() + timeout
@@ -180,6 +187,7 @@ def _wait_port(port: int, timeout: float = 5.0) -> bool:
     return False
 
 
+# @link:block FnCortexMainMain_8efae2 = Structure
 def main():
     from utils.startup_timer import mark as _mark
     _mark("CLI 参数解析")  # 注意：进程起点→此处含 Python 解释器启动+import
@@ -243,6 +251,7 @@ def main():
 
     # 读取后端初始化日志（配置目录创建、WARNING 等）
     import threading
+# @link:block FnCortexMainDrainStderr_93dba6 = Structure
     def _drain_stderr(proc):
         try:
             for line in proc.stderr:
@@ -253,6 +262,7 @@ def main():
     threading.Thread(target=_drain_stderr, args=(backend_proc,), daemon=True).start()
 
     # 清理函数（静默停止，不打印多余提示）
+# @link:block FnCortexMainCleanup_2f056d = Structure
     def cleanup(signum=None, frame=None):
         backend_proc.terminate()
         try:
