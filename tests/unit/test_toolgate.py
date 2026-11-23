@@ -25,6 +25,7 @@ from utils.suspension import Suspension
 @pytest.fixture
 def gate_no_llm():
     """无 LLM 的 gate"""
+    Suspension.reset()  # 隔离测试间的挂起引用计数
     return ToolSecurityGate(lite_model=None)
 
 
@@ -44,6 +45,7 @@ class _FixedLiteModel:
 @pytest.fixture
 def gate_with_llm():
     """有 LLM 接口替身的 gate（真实 async generate）"""
+    Suspension.reset()
     return ToolSecurityGate(lite_model=_FixedLiteModel())
 
 
@@ -586,7 +588,7 @@ class TestCheckUserReviewReal:
 
     @pytest.mark.asyncio
     async def test_overlap_returns_waiting(self, gate_no_llm):
-        """同一工具已有待审批 → 返回等待提示，不创建重复审批"""
+        """同一工具已有待审批 → 本次 fail-closed 拒绝，绝不自动放行"""
         ToolSecurityGate._pending_reviews.clear()
         gate = gate_no_llm
 
@@ -597,8 +599,9 @@ class TestCheckUserReviewReal:
         await asyncio.sleep(0.05)
         pending_before = len(ToolSecurityGate._pending_reviews)
         allowed, reason = await gate._check_user_review("run_script", {"code": "echo hi"}, "expert", "m1")
-        assert allowed is True
-        assert "已在审批中" in reason or "待审批" in reason
+        # 旧实现返回 True（用户还没决策就执行第二个调用）＝ 提权漏洞
+        assert allowed is False
+        assert "审批" in reason
         assert len(ToolSecurityGate._pending_reviews) == pending_before  # 未新增
 
         # 清理
@@ -636,7 +639,9 @@ class TestRejectSessionReviews:
         allowed_a, reason_a = await asyncio.wait_for(task_a, timeout=2)
         assert allowed_a is False
         assert "已断开" in reason_a
-        assert not Suspension.is_suspended()  # finally 恢复挂起
+        # 引用计数：A 已释放挂起，但 B 仍在等待审批 → 挂起必须继续保持，
+        # 否则 B 的等待期间计时会被算进去（旧布尔实现会提前解冻）。
+        assert Suspension.is_suspended()
 
         # ses_B 的审批仍在等待，可正常批准
         assert len(ToolSecurityGate._pending_reviews) == 1
@@ -714,3 +719,77 @@ class TestPermissionControllerFailClosed:
         ctrl = ToolPermissionController()
         allowed, _ = ctrl.check_execution_permission("delegate_task", "expert", "m1")
         assert allowed is True
+
+
+# =========================================================================
+# 11. 审批隔离：跨会话不复用待审批 / 缓存 / 决议权（§131 同类安全修复）
+# =========================================================================
+
+class TestApprovalIsolation:
+    @pytest.mark.asyncio
+    async def test_pending_review_not_shared_across_sessions(self, gate_no_llm):
+        """A 会话有待审批时，B 会话同名工具必须各自独立审批，绝不能被直接放行。"""
+        ToolSecurityGate._pending_reviews.clear()
+        ToolSecurityGate._pending_review_sessions.clear()
+        gate = gate_no_llm
+
+        async def run_review(sid):
+            return await gate._check_user_review("run_script", {"code": "echo hi"}, "expert", "m1", sid)
+
+        task_a = asyncio.create_task(run_review("ses_A"))
+        await asyncio.sleep(0.05)
+        task_b = asyncio.create_task(run_review("ses_B"))
+        await asyncio.sleep(0.05)
+
+        assert len(ToolSecurityGate._pending_reviews) == 2, "B 必须有自己的审批，不能复用 A 的"
+        assert not task_b.done(), "B 不能被自动放行"
+
+        for rid, sid in list(ToolSecurityGate._pending_review_sessions.items()):
+            ToolSecurityGate.resolve_review(rid, False, "用户拒绝", session_id=sid)
+        allowed_a, _ = await asyncio.wait_for(task_a, timeout=2)
+        allowed_b, _ = await asyncio.wait_for(task_b, timeout=2)
+        assert allowed_a is False and allowed_b is False
+        ToolSecurityGate._pending_reviews.clear()
+        ToolSecurityGate._pending_review_sessions.clear()
+
+    @pytest.mark.asyncio
+    async def test_cache_not_shared_across_sessions(self, gate_no_llm, monkeypatch):
+        """审批缓存必须按会话隔离：B 不能命中 A 的批准结果。"""
+        gate = gate_no_llm
+        gate._check_cache.clear()
+        calls = []
+
+        async def fake_impl(*a, **kw):
+            calls.append(a[6] if len(a) > 6 else "")
+            return True, "ok"
+
+        monkeypatch.setattr(gate, "_check_impl", fake_impl)
+
+        await gate.check("run_script", {"code": "x"}, "expert", "m1", session_id="ses_A")
+        await gate.check("run_script", {"code": "x"}, "expert", "m1", session_id="ses_A")
+        await gate.check("run_script", {"code": "x"}, "expert", "m1", session_id="ses_B")
+        # A 第二次命中缓存（1 次实审），B 必须重新审查（共 2 次）
+        assert calls == ["ses_A", "ses_B"]
+        gate._check_cache.clear()
+
+    @pytest.mark.asyncio
+    async def test_resolve_review_rejects_foreign_session(self, gate_no_llm):
+        """B 会话凭 request_id 也不能批准/拒绝 A 会话的审批。"""
+        ToolSecurityGate._pending_reviews.clear()
+        ToolSecurityGate._pending_review_sessions.clear()
+        gate = gate_no_llm
+
+        task = asyncio.create_task(
+            gate._check_user_review("run_script", {"code": "echo hi"}, "expert", "m1", "ses_A")
+        )
+        await asyncio.sleep(0.05)
+        rid = next(iter(ToolSecurityGate._pending_reviews))
+
+        assert ToolSecurityGate.resolve_review(rid, True, "越权批准", session_id="ses_B") is False
+        assert not task.done(), "跨会话决议必须被忽略"
+        assert ToolSecurityGate.resolve_review(rid, False, "本人拒绝", session_id="ses_A") is True
+
+        allowed, _ = await asyncio.wait_for(task, timeout=2)
+        assert allowed is False
+        ToolSecurityGate._pending_reviews.clear()
+        ToolSecurityGate._pending_review_sessions.clear()

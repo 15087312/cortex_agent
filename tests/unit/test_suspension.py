@@ -8,10 +8,7 @@ from utils.suspension import Suspension, effective_elapsed_since, pausable_wait_
 
 
 def _reset():
-    import utils.suspension as s
-    with s._lock:
-        s._suspended_at = None
-        s._total_suspended = 0.0
+    Suspension.reset()
 
 
 def test_suspend_resume():

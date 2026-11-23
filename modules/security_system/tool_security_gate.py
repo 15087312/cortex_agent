@@ -55,6 +55,9 @@ def _emit_security_event(
 ):
     """推送安全事件到 stream"""
     if not _security_event_callback:
+        # 不再静默：无回调说明安全系统事件通道未接通，交互类事件会退化为
+        # 「卡片不出现 + 审批超时自动拒绝」，至少留下可诊断的告警。
+        logger.warning(f"安全事件回调未设置，事件丢弃: {event_type}/{tool_name}")
         return
     try:
         payload = {
@@ -204,10 +207,15 @@ class ToolSecurityGate:
 
         session_id: 关联审批请求到所属会话，前端断开时可批量拒绝（reject_session_reviews）。
         """
-        # 相同调用缓存：完全相同的 tool_name + params + 执行模式 + 工作区 跳过重复审批
+        # 相同调用缓存：完全相同的 tool_name + params + 执行模式 + 工作区 跳过重复审批。
+        # 关键：key 必须带会话与调用者，否则 A 会话批准过的危险调用会让 B 会话直接命中
+        # 缓存跳过审批（跨会话 fail-open）。文件头「缓存仅当前会话有效」靠这里落实。
         from infra.workspace import get_workspace_dir
         ws_dir = get_workspace_dir()
-        cache_key = f"{self._execution_mode}|{ws_dir}|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
+        cache_key = (
+            f"{self._execution_mode}|{ws_dir}|{session_id}|{caller_model_id}|{caller_role}|{caller_tier}"
+            f"|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
+        )
         cached = self._check_cache.get(cache_key)
         # @link:block Gate_Guard = Guard
         if cached is not None:
@@ -519,14 +527,23 @@ class ToolSecurityGate:
     ) -> Tuple[bool, str]:
         """用户审查模式 — 推送到 CLI，等待用户审批
 
-        防重叠：如果同一工具已有待审批，返回等待提示而非创建新审批。
+        防重叠：同一会话同一工具已有待审批时 fail-closed 拒绝本次调用（绝不放行）；
+        不同会话各自独立审批，互不阻塞。
         session_id: 记录审批归属会话，前端断开时由 reject_session_reviews 批量拒绝。
         """
-        # 检查是否已有待审批
+        # 防重叠：仅同一会话的重复请求才提示等待；不同会话必须各自独立审批。
+        # 绝不能在别人有待审批时直接放行——旧实现 return True 等于让 B 会话
+        # 借 A 会话的待审批越权执行（fail-open）。这里一律 fail-closed。
         for rid, fut in list(self._pending_reviews.items()):
-            if not fut.done() and rid.startswith(f"review_{tool_name}_"):
-                logger.info(f"[安全门控] {tool_name} 已有待审批 (id={rid})，跳过重复审批")
-                return True, "同一工具已在审批中，等待上一请求结果"
+            if fut.done() or not rid.startswith(f"review_{tool_name}_"):
+                continue
+            owner_session = self._pending_review_sessions.get(rid, "")
+            if owner_session and session_id and owner_session != session_id:
+                continue  # 别的会话的审批与本次无关，继续创建自己的审批
+            logger.warning(
+                f"[安全门控] {tool_name} 已有待审批 (id={rid})，本次请求 fail-closed 拒绝"
+            )
+            return False, "同一工具正在等待用户审批，请等待处理完成后再试"
 
         request_id = uuid.uuid4().hex[:12]
         request_id = f"review_{tool_name}_{request_id}"
@@ -548,6 +565,7 @@ class ToolSecurityGate:
             tool_name, caller_model_id, True,
             f"调用者: {caller_model_id} ({caller_tier})\n参数: {params_summary}",
             request_id=request_id,
+            extra_fields={"session_id": session_id or ""},
         )
 
         logger.info(f"[安全门控] {tool_name} 等待用户审批 (id={request_id})")
@@ -556,8 +574,10 @@ class ToolSecurityGate:
         from utils.suspension import Suspension
         Suspension.suspend()
         try:
-            # 用户审批无限等待（不超时自动拒绝）：由用户显式点击批准/拒绝决定
-            result = await asyncio.wait_for(future, timeout=None)
+            # 等待用户显式审批；带超时兜底：事件丢失 / 无会话 HTTP 审批 / 用户不答时，
+            # 超时自动拒绝并释放 Suspension，避免 Future 永久 pending + 全局计时冻结。
+            # 之前 timeout=None 配合 USER_REVIEW_TIMEOUT 常量定义了却从未使用，是漏网缺口。
+            result = await asyncio.wait_for(future, timeout=USER_REVIEW_TIMEOUT)
             approved = result.get("approved", False)
             reason = result.get("reason", "用户决定")
             if approved:
@@ -615,11 +635,26 @@ class ToolSecurityGate:
             return False, "安全专家异常，降级拒绝"
 
     @classmethod
-    def resolve_review(cls, request_id: str, approved: bool, reason: str = ""):
-        """CLI 调用此方法来解决用户审查请求"""
+    def resolve_review(
+        cls, request_id: str, approved: bool, reason: str = "", session_id: str = "",
+    ) -> bool:
+        """CLI 调用此方法来解决用户审查请求。
+
+        ``session_id`` 非空时校验审批归属：A 会话不能批准/拒绝 B 会话的待审批
+        （request_id 泄露也不至于越权）。归属未知（HTTP 无会话审批）时允许处理。
+        返回是否真正处理了一个待审批。
+        """
+        owner = cls._pending_review_sessions.get(request_id, "")
+        if session_id and owner and owner != session_id:
+            logger.warning(
+                f"[安全门控] 会话 {session_id[:8]} 试图处理不属于它的审批 {request_id}，已忽略"
+            )
+            return False
         future = cls._pending_reviews.get(request_id)
         if future and not future.done():
             future.set_result({"approved": approved, "reason": reason or ("用户批准" if approved else "用户拒绝")})
+            return True
+        return False
 
     @classmethod
     def reject_session_reviews(cls, session_id: str, reason: str = "前端连接已断开，审批已自动拒绝") -> int:

@@ -884,10 +884,11 @@ class StreamThinkingSystem:
             except Exception as e:
                 logger.debug(f"[消息总线] 设置事件发射器失败 (非致命): {e}")
 
-            # 注入安全门控事件回调 — 安全审查结果推送到 CLI 流
+            # 注入安全门控事件回调 — 按 session 精确路由，交互事件只进本会话队列，
+            # 避免多会话并行时后注册覆盖前者导致先启动会话的提问/审批丢失卡死。
             try:
                 from infra.security_gate import set_security_event_callback
-                set_security_event_callback(scheduler_event_callback)
+                set_security_event_callback(scheduler_event_callback, session_id=session_id)
             except Exception as e:
                 logger.debug(f"[安全门控] 设置事件回调失败 (非致命): {e}")
 
@@ -1438,6 +1439,12 @@ class StreamThinkingSystem:
                 get_message_bus().set_event_emitter(None, session_id=session_id)
             except Exception as e:
                 logger.debug(f"[消息总线] 清理事件发射器失败 (非致命): {e}")
+            try:
+                # 同步注销本会话的安全事件回调，防止已结束会话继续接收交互事件
+                from infra.security_gate import unset_security_event_callback
+                unset_security_event_callback(session_id)
+            except Exception as e:
+                logger.debug(f"[安全门控] 清理事件回调失败 (非致命): {e}")
             # 会话执行图谱持久化到会话 metadata（重启后可恢复）
             try:
                 from modules.thinking.session_graph import get_session_graph_store
@@ -1860,7 +1867,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                     try:
                         from infra.security_gate import get_tool_security_gate_cls as _get_gate_cls
                         ToolSecurityGate = _get_gate_cls()
-                        ToolSecurityGate.resolve_review(request_id, approved, reason)
+                        ToolSecurityGate.resolve_review(request_id, approved, reason, session_id=session_id)
                     except Exception as e:
                         logger.warning(f"[安全审查] 响应处理失败: {e}")
                     try:
@@ -1878,13 +1885,13 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                         from modules.thinking.core.model_runner import _runner_managers, _runner_managers_lock
                         resolved = False
                         with _runner_managers_lock:
-                            managers = list(_runner_managers.values())
-                        for mgr in managers:
+                            # 只在发起请求的会话内查找：防止别的会话凭 request_id 处理本会话提问
+                            mgr = _runner_managers.get(session_id)
+                        if mgr is not None:
                             response_data = {k: v for k, v in msg_data.items() if k != "type"}
                             if mgr.resolve_user_response(request_id, response_data):
                                 resolved = True
                                 logger.info(f"[交互响应] request_id={request_id} 已路由")
-                                break
                         if not resolved:
                             logger.warning(f"[交互响应] 未找到等待中的 request_id={request_id}")
                     except Exception as e:

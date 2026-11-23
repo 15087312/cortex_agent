@@ -18,28 +18,46 @@ from utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 _lock = threading.Lock()
-_suspended_at: Optional[float] = None   # 当前挂起开始时间（未挂起为 None）
+_suspended_at: Optional[float] = None   # 本轮挂起开始时间（未挂起为 None）
 _total_suspended: float = 0.0            # 累计挂起时长（秒）
+_suspend_count: int = 0                  # 并行挂起计数（引用计数）
 
 
 # @link:block Suspension_Class = Guard
 class Suspension:
-    """线程安全的全局面板 — 记录挂起状态与累计挂起时长"""
+    """线程安全的全局面板 — 记录挂起状态与累计挂起时长。
+
+    用引用计数而不是布尔位：多会话并行审批时，A/B 各自 suspend()，
+    先完成的 A resume() 不能提前解冻、让仍在等待的 B 失去计时保护。
+    """
 
     @staticmethod
     def suspend() -> None:
-        global _suspended_at
+        global _suspended_at, _suspend_count
         with _lock:
-            if _suspended_at is None:
+            if _suspend_count == 0:
                 _suspended_at = time.monotonic()
+            _suspend_count += 1
 
     @staticmethod
     def resume() -> None:
-        global _suspended_at, _total_suspended
+        global _suspended_at, _total_suspended, _suspend_count
         with _lock:
-            if _suspended_at is not None:
+            if _suspend_count <= 0:
+                return
+            _suspend_count -= 1
+            if _suspend_count == 0 and _suspended_at is not None:
                 _total_suspended += time.monotonic() - _suspended_at
                 _suspended_at = None
+
+    @staticmethod
+    def reset() -> None:
+        """测试用：清空挂起状态与计数。"""
+        global _suspended_at, _suspend_count, _total_suspended
+        with _lock:
+            _suspended_at = None
+            _suspend_count = 0
+            _total_suspended = 0.0
 
     @staticmethod
     def suspended_duration() -> float:

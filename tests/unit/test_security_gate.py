@@ -15,6 +15,8 @@ def _isolated_ports(monkeypatch):
     monkeypatch.setattr(ports, "_PROVIDERS", {})
     monkeypatch.setattr(gate, "_raw_emitter", None)
     monkeypatch.setattr(gate, "_event_subscribers", [])
+    monkeypatch.setattr(gate, "_session_callbacks", {})
+    monkeypatch.setattr(gate, "_dispatcher_installed", False)
     yield
     ports._PROVIDERS.clear()
 
@@ -171,37 +173,47 @@ def test_clear_subscribers():
     assert gate.get_event_subscribers() == []
 
 
-def test_real_emitter_path_delivers_interaction_event(monkeypatch):
-    """回归：安全系统已加载时 emit 走 tsg emitter，注册必须桥接到底层，
-    否则 ask_user_intent / 审批的提问事件静默丢失 → 前端不弹卡片 → Future 卡死。"""
+def test_interaction_event_per_session_routing(monkeypatch):
+    """回归：交互事件必须按 session 精确路由，不能全局单值（多会话串台卡死）。"""
     import modules.security_system.tool_security_gate as tsg
 
-    # 模拟真实运行环境：门面 emitter = tsg 的原始发射器
     monkeypatch.setattr(gate, "_raw_emitter", tsg._emit_security_event)
     monkeypatch.setattr(tsg, "_security_event_callback", None)
+    monkeypatch.setattr(gate, "_dispatcher_installed", False)
+    gate.clear_security_event_subscribers()
 
-    seen = []
-    gate.set_security_event_callback(seen.append)
-    assert tsg._security_event_callback is not None, "注册必须桥接到真正执行 emit 的 tsg"
+    seen_a, seen_b = [], []
+    gate.set_security_event_callback(lambda p: seen_a.append(p), session_id="sess_A")
+    gate.set_security_event_callback(lambda p: seen_b.append(p), session_id="sess_B")
+    # 固定 dispatcher 只装一次，不是每会话覆盖的全局单值
+    assert tsg._security_event_callback is gate._security_event_dispatcher
 
+    # A 的提问事件 → 只到 A
     gate.emit_security_event(
-        event_type="user_intent_request",
-        tool_name="user_intent_request",
-        caller_model_id="large_primary",
-        success=True,
-        detail="问题?",
-        request_id="req_intent_1",
-        extra_fields={"question": "选哪个?", "options": ["A", "B"]},
+        event_type="user_intent_request", tool_name="ask_user_intent",
+        caller_model_id="runnerA", success=True, detail="问题?",
+        request_id="req_A", extra_fields={"question": "A的问题"}, session_id="sess_A",
     )
-    assert len(seen) == 1, "交互事件必须送达前端回调"
-    e = seen[0]
-    assert e["event_type"] == "security"
-    assert e["action"] == "user_intent_request"
-    assert e["payload"]["request_id"] == "req_intent_1"
-    assert e["payload"]["question"] == "选哪个?"
+    assert len(seen_a) == 1 and len(seen_b) == 0
+    e = seen_a[0]
+    assert e["event_type"] == "security" and e["action"] == "user_intent_request"
+    assert e["payload"]["session_id"] == "sess_A"
+
+    # B 的审批（走 tsg 单 dict 路径）→ 只到 B
+    tsg._emit_security_event("等待用户审批", "shell", "runnerB", True, "审批?",
+                             request_id="req_B", extra_fields={"session_id": "sess_B"})
+    assert len(seen_a) == 1 and len(seen_b) == 1  # A 未增加
+    assert seen_b[0]["action"] == "等待用户审批"
+
+    # 注销 A 后，A 不再收到（防止已结束会话继续接事件）
+    gate.unset_security_event_callback("sess_A")
+    gate.emit_security_event(event_type="user_intent_request", session_id="sess_A",
+                             request_id="req_A2")
+    assert len(seen_a) == 1  # 未增加
 
     gate.clear_security_event_subscribers()
     monkeypatch.setattr(tsg, "_security_event_callback", None)
+    monkeypatch.setattr(gate, "_dispatcher_installed", False)
 
 
 # ── 权限 / 输入校验 ──
@@ -388,3 +400,17 @@ def test_narrowing_delegates_to_provider():
         ("get", "m1", "s1", "t1"),
         ("clear", "m1", "s1", "t1"),
     ]
+
+
+def test_unknown_session_event_falls_back_to_broadcast():
+    """会话已注销/HTTP 无会话审批：事件不能静默丢弃，降级广播让人工仍能处理。"""
+    seen = []
+    gate.set_security_event_callback(seen.append)
+    gate.emit_security_event(
+        "user_intent_request", "ask_user_intent", "m1", True,
+        request_id="req_missing", session_id="sess_missing",
+    )
+    # legacy 订阅者收到扁平格式，且事件确实送达
+    assert len(seen) == 1
+    assert seen[0]["event_type"] == "user_intent_request"
+    assert seen[0]["request_id"] == "req_missing"

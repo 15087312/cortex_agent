@@ -1481,6 +1481,7 @@ class ModelRunner:
                 detail=event_data.get("reason", "") or event_data.get("question", ""),
                 request_id=request_id,
                 extra_fields=extra,
+                session_id=self.session_id,
             )
             # 额外数据已通过 extra_fields 传入安全事件 payload
             # 同时通过 MessageBus 广播供其他订阅者使用
@@ -1543,6 +1544,7 @@ class ModelRunner:
             "等待用户审批", "request_mode_change", self.model_id, True,
             f"请求将执行模式切换为「{suggested_mode}」\n原因: {reason or '(未说明)'}",
             request_id=request_id,
+            session_id=self.session_id,
         )
         Suspension.suspend()  # 等待审批期间暂停所有计时
         try:

@@ -52,6 +52,7 @@ _register_security_ports()
 # ── 门面端口注册（供 thinking 取用，避免其 import 本模块 → 消除 E302 双向边）──
 from infra.security_gate import (  # noqa: E402
     register_api as _reg_gate_api,
+    register_event_callback_installer as _reg_cb_installer,
     register_event_emitter as _reg_event_emitter,
     register_gate as _reg_gate,
     register_permission_controller as _reg_perm,
@@ -78,12 +79,19 @@ def _emit_provider(**payload):
     return _e(**payload)
 
 
+def _cb_installer_provider(callback):
+    """把门面的固定分发器装到 tsg 的发射路径上（门面不反向 import）。"""
+    from .tool_security_gate import set_security_event_callback as _set
+    return _set(callback)
+
+
 def _register_security_facade_ports() -> None:
     """登记门面端口（供 thinking 取用）。同样可被测试隔离 fixture 重放。"""
     _reg_gate(_as_factory(_gate_provider))
     _reg_perm(_as_factory(_perm_provider))
     _reg_gate_api(_as_factory(_api_provider))
     _reg_event_emitter(_emit_provider)
+    _reg_cb_installer(_cb_installer_provider)
 
 
 _register_security_facade_ports()

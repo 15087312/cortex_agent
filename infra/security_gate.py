@@ -48,8 +48,61 @@ PORT_NARROWING = "security.ai_narrowing"
 
 # 事件订阅者（思考侧注册）；安全侧发事件时由本门面转发。
 _event_subscribers: List[Callable[[Dict[str, Any]], None]] = []
+# per-session 精确路由：session_id → callback。交互类事件（ask_user_intent/审批）
+# 必须只投递给发起它的会话，否则多会话并行时串台、先启动的会话永久卡死。
+_session_callbacks: Dict[str, Callable[[Dict[str, Any]], None]] = {}
 # 门控侧安装的原始发射器；思考侧 _emit_security_event 直接复用它。
 _raw_emitter: Optional[Callable[..., None]] = None
+# 是否已把固定 dispatcher 装到 tsg（幂等，避免每会话覆盖成全局单值）
+_dispatcher_installed: bool = False
+# 安全系统登记的「回调安装器」：门面只持有它，不反向 import modules（保持 infra 分层）
+_raw_callback_installer: Optional[Callable[[Optional[Callable[..., None]]], None]] = None
+
+try:
+    from utils.logger import setup_logger as _setup_logger
+    logger = _setup_logger("security_gate")
+except Exception:  # pragma: no cover - 日志非功能性依赖
+    import logging as _logging
+    logger = _logging.getLogger("security_gate")
+
+
+def _install_dispatcher() -> None:
+    """把固定分发器装到 tsg（幂等一次）。
+
+    关键：绝不能把每会话的 scheduler_event_callback 直接装成 tsg 的全局单值——
+    后注册的覆盖前者，导致多会话并行时先启动会话的交互事件丢失、卡死
+    （§131 BUG-1）。这里只装一个稳定的 dispatcher，由它按 session_id 分发。
+    安装器由安全系统通过 register_event_callback_installer 登记，门面不 import
+    modules，保持 infra 门面的分层约束。
+    """
+    global _dispatcher_installed
+    if _dispatcher_installed:
+        return
+    with _LOCK:
+        installer = _raw_callback_installer
+    if installer is None:
+        return
+    try:
+        installer(_security_event_dispatcher)
+        _dispatcher_installed = True
+    except Exception as e:
+        logger.warning(f"[安全事件] 安装固定分发器失败: {e}", exc_info=True)
+
+
+def register_event_callback_installer(
+    fn: Optional[Callable[[Optional[Callable[..., None]]], None]],
+) -> None:
+    """安全系统登记「把回调装到自身发射路径」的安装器。
+
+    与 register_event_emitter 同构：modules → infra 单向注册，门面不反向 import。
+    """
+    global _raw_callback_installer, _dispatcher_installed
+    with _LOCK:
+        _raw_callback_installer = fn
+        if fn is None:
+            _dispatcher_installed = False
+    if fn is not None:
+        _install_dispatcher()
 
 
 # --------------------------------------------------------------------------
@@ -175,6 +228,91 @@ class _DeniedGate:
         raise AttributeError(f"安全门控不可用，无法访问 {item}")
 
 
+def _security_event_dispatcher(*args: Any, **kwargs: Any) -> None:
+    """装到 tsg 的固定分发器（只装一次）：把事件按 session_id 精确路由。
+
+    兼容两种调用格式：
+    - tsg._emit_security_event 直接调用：单个 dict（含 event_type/action/payload），
+      session_id 在 ``dict["payload"]["session_id"]``；
+    - 门面 emit_security_event 的 emitter 路径：多关键字参数（event_type/tool_name/...），
+      session_id 在 ``extra_fields["session_id"]``。
+
+    - 带 session_id（交互类：ask_user_intent/审批）→ 只投递给该会话 callback；
+    - 无 session_id（普通安全日志）→ 广播给所有 callback（不挂 Future，串台无害）。
+    """
+    if len(args) == 1 and isinstance(args[0], dict) and not kwargs:
+        # tsg 的单 dict 格式（已成形，直接转发）
+        event = args[0]
+        session_id = str((event.get("payload") or {}).get("session_id", "") or "")
+    else:
+        event_type = kwargs.get("event_type", args[0] if args else "")
+        tool_name = kwargs.get("tool_name", args[1] if len(args) > 1 else "")
+        caller_model_id = kwargs.get("caller_model_id", args[2] if len(args) > 2 else "")
+        success = kwargs.get("success", args[3] if len(args) > 3 else True)
+        detail = kwargs.get("detail", args[4] if len(args) > 4 else "")
+        duration_ms = kwargs.get("duration_ms", args[5] if len(args) > 5 else 0)
+        request_id = kwargs.get("request_id", args[6] if len(args) > 6 else "")
+        extra_fields = kwargs.get("extra_fields", args[7] if len(args) > 7 else None)
+        session_id = str((extra_fields or {}).get("session_id", "") or "")
+        # 统一转成 tsg 风格的 event（与 scheduler_event_callback / pending_requests 约定一致）
+        inner = {
+            "caller": caller_model_id, "detail": detail,
+            "duration_ms": duration_ms, "request_id": request_id,
+        }
+        inner.update(extra_fields or {})
+        event = {
+            "event_type": "security", "source": "tool_security_gate",
+            "target": tool_name, "action": event_type, "success": success,
+            "payload": inner,
+        }
+
+    with _LOCK:
+        session_cbs = dict(_session_callbacks)
+        legacy_subs = list(_event_subscribers)
+
+    # 构造 legacy 扁平格式（项目原有订阅者期望 event_type/tool_name/extra_fields 平铺）
+    inner = event.get("payload") or {}
+    flat = {
+        "event_type": event.get("action", ""),
+        "tool_name": event.get("target", ""),
+        "caller_model_id": inner.get("caller", ""),
+        "success": event.get("success", True),
+        "detail": inner.get("detail", ""),
+        "duration_ms": inner.get("duration_ms", 0),
+        "request_id": inner.get("request_id", ""),
+        "extra_fields": {k: v for k, v in inner.items()
+                         if k not in ("caller", "detail", "duration_ms", "request_id")},
+    }
+
+    session_targets: List[Callable[[Dict[str, Any]], None]] = []
+    unknown_session = bool(session_id) and session_id not in session_cbs
+    if session_id and not unknown_session:
+        session_targets = [session_cbs[session_id]]
+    elif unknown_session:
+        # 指定了会话但没有登记回调（HTTP 无会话审批 / 会话已注销）：不能静默丢弃，
+        # 否则用户看不到卡片只能等审批超时。降级广播给所有活跃会话，让人工仍可处理。
+        logger.warning(
+            f"[安全事件] session={session_id[:8]} 无回调，降级广播 {event.get('action','')}"
+        )
+        session_targets = list(session_cbs.values())
+    else:
+        session_targets = list(session_cbs.values())
+    # session callbacks 需要 tsg 风格 event（_format_scheduler_event 按 action/security 识别）
+    for fn in session_targets:
+        try:
+            fn(event)
+        except Exception as e:
+            # 回调失败绝不能无声：该会话的卡片不会出现，只靠审批超时兜底
+            logger.warning(f"[安全事件] 会话回调异常，事件可能丢失: {e}", exc_info=True)
+    # legacy 订阅者收扁平格式（兼容原有契约；未知会话降级时也通知）
+    if not session_id or unknown_session:
+        for fn in legacy_subs:
+            try:
+                fn(flat)
+            except Exception as e:
+                logger.warning(f"[安全事件] 订阅者回调异常: {e}", exc_info=True)
+
+
 def emit_security_event(
     event_type: str = "",
     tool_name: str = "",
@@ -184,26 +322,20 @@ def emit_security_event(
     duration_ms: int = 0,
     request_id: str = "",
     extra_fields: Optional[Dict[str, Any]] = None,
+    session_id: str = "",
 ) -> None:
-    """发射安全事件：优先用安全系统安装的发射器，否则通知本门面的订阅者。
+    """发射安全事件：统一走固定 dispatcher 按 session 路由。
 
-    签名与原 `_emit_security_event` 保持一致（含位置参数顺序）——调用方按位置
-    传 event_type/tool_name/caller_model_id/success，若改成仅收 **kwargs 会直接
-    TypeError，把安全事件通道打断。
+    ``session_id`` 用于交互类事件（ask_user_intent / 审批）的精确投递；普通安全
+    日志不传则广播。签名前 7 个位置参数与原实现一致，兼容既有按位置调用。
     """
-    payload = {
-        "event_type": event_type,
-        "tool_name": tool_name,
-        "caller_model_id": caller_model_id,
-        "success": success,
-        "detail": detail,
-        "duration_ms": duration_ms,
-        "request_id": request_id,
-        "extra_fields": extra_fields,
-    }
+    extra = dict(extra_fields or {})
+    if session_id:
+        extra["session_id"] = session_id
+    _install_dispatcher()
     with _LOCK:
         emitter = _raw_emitter
-        subscribers = list(_event_subscribers)
+        dispatcher_ready = _dispatcher_installed
     if emitter is not None:
         try:
             emitter(
@@ -214,54 +346,55 @@ def emit_security_event(
                 detail=detail,
                 duration_ms=duration_ms,
                 request_id=request_id,
-                extra_fields=extra_fields,
+                extra_fields=extra,
             )
-            return
+            # 分发器已装到 emitter 的发射路径上 → 已按 session 投递完毕；
+            # 否则继续走下面的直接分发，保证订阅者一定收到（不再静默丢失）。
+            if dispatcher_ready:
+                return
         except Exception:
             pass
-    for fn in subscribers:
-        try:
-            fn(payload)
-        except Exception:
-            pass
+    # emitter 缺席/未装分发器时直接分发（降级路径，绝不静默吞事件）
+    _security_event_dispatcher(
+        event_type, tool_name, caller_model_id, success, detail,
+        duration_ms, request_id, extra,
+    )
 
 
-def set_security_event_callback(callback: Callable[[Dict[str, Any]], None]) -> None:
+def set_security_event_callback(
+    callback: Callable[[Dict[str, Any]], None],
+    session_id: str = "",
+) -> None:
     """注册安全事件订阅者（思考侧调用）。
 
-    关键（跨会话交互 bug 修复）：本门面的 ``emit_security_event`` 优先走
-    ``_raw_emitter``（= tool_security_gate._emit_security_event），而后者使用的是
-    自己模块里的 ``_security_event_callback``，与门面的 ``_event_subscribers``
-    是两套变量。infra 下沉重构后，思考侧只调本函数注册到 subscribers，导致
-    emit 走 emitter 路径时收不到任何回调 —— ask_user_intent / request_mode_change /
-    高危工具审批的提问或审批事件静默丢失，前端不弹卡片，等待中的 Future 永久
-    pending + Suspension 全局冻结 → 表现为"调用询问用户的工具就卡死"。
-
-    因此这里必须把 callback 同时装到真正执行 emit 的 tool_security_gate 上。
+    ``session_id`` 非空时登记到 per-session 路由表，交互事件只投递给本会话；
+    空 session 落到兼容用的全局 list（普通安全日志广播）。绝不再把 callback
+    直接装成 tsg 的全局单值——那是 §131 BUG-1 的根因。
     """
+    if session_id:
+        with _LOCK:
+            _session_callbacks[session_id] = callback
+    else:
+        with _LOCK:
+            if callback not in _event_subscribers:
+                _event_subscribers.append(callback)
+    _install_dispatcher()
+
+
+def unset_security_event_callback(session_id: str) -> None:
+    """会话结束时注销该会话的回调（防止已结束会话继续接收交互事件）。"""
     with _LOCK:
-        if callback not in _event_subscribers:
-            _event_subscribers.append(callback)
-    try:
-        from modules.security_system.tool_security_gate import (
-            set_security_event_callback as _tsg_set,
-        )
-        _tsg_set(callback)
-    except Exception:
-        # 安全系统未加载时忽略（门面订阅者仍保留，emit 的 subscribers 兜底仍可用）
-        pass
+        _session_callbacks.pop(session_id, None)
 
 
 def clear_security_event_subscribers() -> None:
+    """清空全部订阅（测试用；生产应按会话用 unset，别全清）。"""
+    global _dispatcher_installed
     with _LOCK:
         _event_subscribers.clear()
-    try:
-        from modules.security_system.tool_security_gate import (
-            set_security_event_callback as _tsg_set,
-        )
-        _tsg_set(None)
-    except Exception:
-        pass
+        _session_callbacks.clear()
+        # 允许下次注册时重新安装分发器（测试隔离用）
+        _dispatcher_installed = False
 
 
 # --------------------------------------------------------------------------

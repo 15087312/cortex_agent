@@ -947,7 +947,7 @@ async def test_ws_flow_security_response(monkeypatch):
     monkeypatch.setattr("infra.security_gate.get_tool_security_gate_cls", lambda: gate)
     ws = FakeWS(incoming=[json.dumps({"type": "security_response", "request_id": "r1", "approved": True})])
     await stream.websocket_chat(ws, "s1")
-    gate.resolve_review.assert_called_once_with("r1", True, "")
+    gate.resolve_review.assert_called_once_with("r1", True, "", session_id="s1")
 
 
 async def test_ws_flow_security_response_error(monkeypatch):
