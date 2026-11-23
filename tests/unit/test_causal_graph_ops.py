@@ -351,3 +351,32 @@ def test_get_instance_singleton(monkeypatch):
     a = CausalGraph.get_instance()
     b = CausalGraph.get_instance()
     assert a is b
+
+
+def test_old_schema_nodes_get_confidence_columns(tmp_path):
+    """旧库 nodes 缺 confidence_* 列时必须自动迁移，否则 save_node/boost_confidence 报错。"""
+    import sqlite3
+
+    db = tmp_path / "old_causal.db"
+    conn = sqlite3.connect(str(db))
+    conn.executescript("""
+        CREATE TABLE nodes (
+            id TEXT PRIMARY KEY, label TEXT NOT NULL, node_type TEXT,
+            description TEXT, keywords TEXT, importance REAL,
+            confidence REAL, event_count INTEGER
+        );
+        CREATE TABLE edges (
+            id TEXT PRIMARY KEY, from_id TEXT, to_id TEXT, relation TEXT,
+            edge_type TEXT, confidence REAL, label TEXT, created_at TEXT,
+            version INTEGER, confidence_daily_count INTEGER, confidence_last_reset TEXT
+        );
+    """)
+    conn.commit()
+    conn.close()
+
+    graph = CausalGraph(db_path=str(db))
+    nid = graph.add_node(label="旧库节点")
+    node = graph.get_node(nid)
+    assert node.confidence_daily_count == 0
+    assert node.confidence_last_reset == ""
+    assert graph.boost_confidence(nid, 0.05) > node.confidence

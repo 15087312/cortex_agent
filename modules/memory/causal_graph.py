@@ -326,6 +326,12 @@ class CausalGraph:
             conn.execute("ALTER TABLE nodes ADD COLUMN version INTEGER DEFAULT 0")
         if "updated_at" not in existing_nodes:
             conn.execute("ALTER TABLE nodes ADD COLUMN updated_at TEXT DEFAULT ''")
+        # boost_confidence / save_node 依赖这两列；旧库（如 data/causal.db）缺列会导致
+        # "table nodes has no column named confidence_daily_count"（memory_manage 实测触发）。
+        if "confidence_daily_count" not in existing_nodes:
+            conn.execute("ALTER TABLE nodes ADD COLUMN confidence_daily_count REAL DEFAULT 0")
+        if "confidence_last_reset" not in existing_nodes:
+            conn.execute("ALTER TABLE nodes ADD COLUMN confidence_last_reset TEXT DEFAULT ''")
         conn.commit()
 
     # ── DAG 环路检测 ──
