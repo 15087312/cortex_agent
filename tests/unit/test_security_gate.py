@@ -57,6 +57,8 @@ def test_missing_gate_class_supports_review_flow():
     cls = gate.get_tool_security_gate_cls()
     assert cls is gate._DeniedGate
     assert cls.resolve_review("req", True) is False     # 无门控：未处理
+    # api_stream 的 security_response 会带 session_id；fail-closed 替身必须接受同签名
+    assert cls.resolve_review("req", True, "ok", session_id="s1") is False
     assert cls.reject_session_reviews("s") == 0
     assert cls._pending_reviews == {}
 

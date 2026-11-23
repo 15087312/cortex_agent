@@ -229,3 +229,18 @@ async def test_post_task_extraction_short_text(monkeypatch):
     sys.logger = MagicMock()
     await sys._post_task_extraction("s1", "short", "resp", owner_id="x")
     reducer.reduce.assert_not_called()
+
+
+async def test_disconnect_only_removes_the_current_connection():
+    """会话接管：旧连接的 disconnect 不得删掉新登记的连接。"""
+    cm = ConnectionManager()
+    old, new = AsyncMock(), AsyncMock()
+    await cm.connect("s1", old)
+    await cm.connect("s1", new)
+
+    assert await cm.disconnect("s1", old) is False
+    assert cm.active_connections["s1"] is new
+    assert cm.has_active_export("s1") is True
+
+    assert await cm.disconnect("s1", new) is True
+    assert cm.has_active_export("s1") is False

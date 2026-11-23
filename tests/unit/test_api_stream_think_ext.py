@@ -29,7 +29,7 @@ async def _base_setup(s, monkeypatch, result=None):
     monkeypatch.setattr(stream, "connection_manager", MagicMock())
     stream.connection_manager.send_json = AsyncMock()
     monkeypatch.setattr("modules.thinking.communication.get_message_bus", lambda: MagicMock())
-    monkeypatch.setattr("modules.security_system.tool_security_gate.set_security_event_callback", lambda cb: None)
+    monkeypatch.setattr("infra.security_gate.set_security_event_callback", lambda cb, session_id="": None)
     monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_connection", lambda sid: True)
     monkeypatch.setattr("modules.thinking.session_graph.get_session_graph_store", lambda: MagicMock())
     repo = MagicMock()

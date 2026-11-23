@@ -7,6 +7,14 @@ import pytest
 from utils.suspension import Suspension, effective_elapsed_since, pausable_wait_for
 
 
+@pytest.fixture(autouse=True)
+def _isolated_suspension():
+    """挂起是进程级状态：每条用例前后都清空，避免残留计数污染下一条。"""
+    Suspension.reset()
+    yield
+    Suspension.reset()
+
+
 def _reset():
     Suspension.reset()
 
@@ -20,11 +28,23 @@ def test_suspend_resume():
     assert Suspension.is_suspended() is False
 
 
+def test_suspend_refcount_not_thawn_before_last_resume():
+    """引用计数：A/B 并行挂起，A 结束不能提前解冻仍在等待的 B。"""
+    _reset()
+    Suspension.suspend()  # A
+    Suspension.suspend()  # B
+    Suspension.resume()   # A 完成
+    assert Suspension.is_suspended() is True, "B 仍在等待，不能提前解冻"
+    Suspension.resume()   # B 完成
+    assert Suspension.is_suspended() is False
+
+
 def test_suspend_idempotent_double():
     _reset()
     Suspension.suspend()
-    Suspension.suspend()  # 第二次不重复计时
+    Suspension.suspend()
     Suspension.resume()
+    Suspension.resume()  # 配对释放，避免测试间残留引用计数
     assert Suspension.suspended_duration() < 0.1
 
 
@@ -44,6 +64,7 @@ def test_suspended_duration_accumulates():
     Suspension.suspend()
     time.sleep(0.05)
     assert Suspension.suspended_duration() > 0.05
+    Suspension.resume()  # 配对释放
 
 
 def test_effective_elapsed_since():

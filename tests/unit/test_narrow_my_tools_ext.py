@@ -93,12 +93,14 @@ def test_gate_denies_narrowed_tool(monkeypatch):
     ctrl = get_tool_permission_controller()
     monkeypatch.setattr(ctrl, "_get_caller_permissions", lambda *a, **k: perms)
 
-    allowed, _ = ctrl.check_execution_permission("todo", "large", "m_narrow_5")
+    # 生产门控会带 session_id（自限按会话隔离）；测试必须走同一路径
+    sid = r.session_id
+    allowed, _ = ctrl.check_execution_permission("todo", "large", "m_narrow_5", session_id=sid)
     assert allowed is False
-    allowed, _ = ctrl.check_execution_permission("calc", "large", "m_narrow_5")
+    allowed, _ = ctrl.check_execution_permission("calc", "large", "m_narrow_5", session_id=sid)
     assert allowed is True
     # 控制工具不受限，避免锁死无法恢复
-    allowed, _ = ctrl.check_execution_permission("reset_my_tools", "large", "m_narrow_5")
+    allowed, _ = ctrl.check_execution_permission("reset_my_tools", "large", "m_narrow_5", session_id=sid)
     assert allowed is True
 
 
@@ -171,3 +173,25 @@ def test_gate_narrowed_read_error_continues(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         allowed, _ = ctrl.check_execution_permission("calc", "large", "m_narrow_x")
     assert allowed is True
+
+
+def test_narrowing_not_shared_across_sessions():
+    """同 model_id 在不同会话各自收窄，互不覆盖；先结束的会话不能清掉别人的。"""
+    from modules.security_system.tool_permission_controller import set_ai_narrowed_tools
+
+    m = "m_narrow_shared"
+    clear_ai_narrowed_tools(m, "sess_A", "task_A")
+    clear_ai_narrowed_tools(m, "sess_B", "task_B")
+    try:
+        set_ai_narrowed_tools(m, {"calc"}, "sess_A", "task_A")
+        set_ai_narrowed_tools(m, {"read"}, "sess_B", "task_B")
+        # 执行门控没有 task_id，按会话维度读取（不能是模型级单值）
+        assert get_ai_narrowed_tools(m, "sess_A") == {"calc"}
+        assert get_ai_narrowed_tools(m, "sess_B") == {"read"}
+
+        clear_ai_narrowed_tools(m, "sess_A", "task_A")
+        assert get_ai_narrowed_tools(m, "sess_A") is None
+        assert get_ai_narrowed_tools(m, "sess_B") == {"read"}, "A 结束不得清掉 B 的自限"
+    finally:
+        clear_ai_narrowed_tools(m, "sess_A", "task_A")
+        clear_ai_narrowed_tools(m, "sess_B", "task_B")

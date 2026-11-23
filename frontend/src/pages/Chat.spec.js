@@ -1156,7 +1156,9 @@ it('session_request 提问快照 → 重建提问框并接管输入区', async (
   const w = await mountChat()
   const chat = useChatStore()
   expect(chat.hasPendingRequest).toBe(false)
-  w.vm._onRequest({
+  // 走真实 WS 注册入口（Chat.vue 的 wsClient.on('session_request', _onRequest)），
+  // 而不是直接调 _onRequest——否则删掉注册行测试仍绿（§131/§132 静默断链同款）。
+  wsClient._emit('session_request', {
     type: 'session_request', session_id: 's1',
     data: {
       requests: [{
@@ -1194,6 +1196,23 @@ it('session_request：其他会话忽略；空快照→横幅失效且输入区�
   expect(w.findAll('.approval-banner')).toHaveLength(1)
   expect(w.text()).toContain('该请求已失效')
   expect(w.find('.chat-send-btn').attributes('disabled')).toBeUndefined()
+})
+
+it('session_request 提问快照：其他会话的提问不串台', async () => {
+  await mountChat()
+  const chat = useChatStore()
+  wsClient._emit('session_request', {
+    type: 'session_request', session_id: 'other',
+    data: {
+      requests: [{
+        request_id: 'q_other', kind: 'question',
+        question: '别的会话的问题', options: [],
+      }],
+    },
+  })
+  await flushPromises()
+  expect(chat.hasPendingRequest).toBe(false)
+  expect(chat.messages.some(m => m.requestId === 'q_other')).toBe(false)
 })
 
 it('session_projection：其他会话 / 旧 seq 的帧被忽略', async () => {

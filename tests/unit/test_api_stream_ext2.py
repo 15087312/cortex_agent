@@ -34,7 +34,7 @@ def _patch_think_deps(monkeypatch, s):
     monkeypatch.setattr(stream, "connection_manager", MagicMock())
     stream.connection_manager.send_json = AsyncMock()
     monkeypatch.setattr("modules.thinking.communication.get_message_bus", lambda: MagicMock())
-    monkeypatch.setattr("modules.security_system.tool_security_gate.set_security_event_callback", lambda cb: None)
+    monkeypatch.setattr("infra.security_gate.set_security_event_callback", lambda cb, session_id="": None)
     monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_connection", lambda sid: True)
     monkeypatch.setattr("modules.thinking.session_graph.get_session_graph_store", lambda: MagicMock())
     repo = MagicMock()
@@ -362,7 +362,7 @@ async def test_think_message_bus_error(monkeypatch):
     _patch_think_deps(monkeypatch, s)
     monkeypatch.setattr("modules.thinking.communication.get_message_bus",
                         MagicMock(side_effect=RuntimeError("bus down")))
-    monkeypatch.setattr("modules.security_system.tool_security_gate.set_security_event_callback",
+    monkeypatch.setattr("infra.security_gate.set_security_event_callback",
                         MagicMock(side_effect=RuntimeError("gate down")))
     s._orchestrator.process = AsyncMock(return_value={
         "module_results": [], "decisions": {}, "response": "ok"})
@@ -959,16 +959,21 @@ async def test_ws_flow_security_response_error(monkeypatch):
     await stream.websocket_chat(ws, "s1")  # 错误被捕获，连接正常断开
 
 
-async def test_ws_flow_interactive_response(monkeypatch):
+async def test_ws_flow_interactive_response_only_own_session(monkeypatch):
+    """回归：响应只能路由到发起会话的 manager，别的会话凭 request_id 不能作答。"""
     s, safe = _ws_env(monkeypatch)
     import modules.thinking.core.model_runner as mr_mod
-    mgr = MagicMock()
-    mgr.resolve_user_response = MagicMock(return_value=True)
-    monkeypatch.setattr(mr_mod, "_runner_managers", {"s1": mgr})
+    mgr_s1 = MagicMock()
+    mgr_s1.resolve_user_response = MagicMock(return_value=True)
+    mgr_other = MagicMock()
+    mgr_other.resolve_user_response = MagicMock(return_value=True)
+    # 故意把别的会话放在字典前面：若回滚成"遍历所有 manager"，它会先被命中
+    monkeypatch.setattr(mr_mod, "_runner_managers", {"s_other": mgr_other, "s1": mgr_s1})
     monkeypatch.setattr(mr_mod, "_runner_managers_lock", threading.Lock())
     ws = FakeWS(incoming=[json.dumps({"type": "interactive_response", "request_id": "r1", "answer": "是"})])
     await stream.websocket_chat(ws, "s1")
-    mgr.resolve_user_response.assert_called_once()
+    mgr_s1.resolve_user_response.assert_called_once()
+    mgr_other.resolve_user_response.assert_not_called()
 
 
 async def test_ws_flow_interactive_response_not_found(monkeypatch):
@@ -988,3 +993,41 @@ async def test_ws_flow_non_json(monkeypatch):
     await stream.websocket_chat(ws, "s1")
     await asyncio.sleep(0.05)
     safe.assert_called_once()
+
+
+async def test_ws_takeover_old_disconnect_does_not_kill_new_session(monkeypatch):
+    """回归：旧连接退出不得删除新连接，也不得误清新会话的待审批/待提问。"""
+    s, safe = _ws_env(monkeypatch)
+    monkeypatch.setattr(stream.connection_manager, "active_connections", {})
+    monkeypatch.setattr(stream.connection_manager, "_streams", {})
+    cleanup = MagicMock()
+    monkeypatch.setattr(stream, "_cleanup_session_on_disconnect", cleanup)
+
+    class StayingWS(FakeWS):
+        """新连接：处理完预置消息后保持挂起，由测试显式放行断开。"""
+
+        def __init__(self, incoming=None):
+            super().__init__(incoming)
+            self.release = asyncio.Event()
+
+        async def receive_text(self):
+            if self.incoming:
+                return self.incoming.pop(0)
+            await self.release.wait()
+            raise WebSocketDisconnect()
+
+    old = StayingWS(incoming=[])
+    new = StayingWS(incoming=[json.dumps({"type": "ping"})])
+    t_old = asyncio.create_task(stream.websocket_chat(old, "s1"))
+    await asyncio.sleep(0.05)  # 旧连接先注册并进入等待
+    t_new = asyncio.create_task(stream.websocket_chat(new, "s1"))
+    await asyncio.sleep(0.05)  # 新连接完成接管
+    old.release.set()          # 被接管的旧连接此刻才收到关闭、进入 finally
+
+    await asyncio.wait_for(t_old, timeout=3)
+    # 旧连接已退出，但新连接仍是在册出口；清理不能触发，卡片不能被误清
+    assert stream.connection_manager.active_connections.get("s1") is new
+    cleanup.assert_not_called()
+    assert any(ev.get("event") == "pong" for ev in new.sent), "新连接仍应正常收发帧"
+    new.release.set()
+    await asyncio.wait_for(t_new, timeout=3)

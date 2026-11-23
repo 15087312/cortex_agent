@@ -35,7 +35,7 @@ def _patch_think_deps(monkeypatch, s):
     monkeypatch.setattr(stream, "connection_manager", MagicMock())
     stream.connection_manager.send_json = AsyncMock()
     monkeypatch.setattr("modules.thinking.communication.get_message_bus", lambda: MagicMock())
-    monkeypatch.setattr("modules.security_system.tool_security_gate.set_security_event_callback", lambda cb: None)
+    monkeypatch.setattr("infra.security_gate.set_security_event_callback", lambda cb, session_id="": None)
     monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_connection", lambda sid: True)
     monkeypatch.setattr("modules.thinking.session_graph.get_session_graph_store", lambda: MagicMock())
     repo = MagicMock()
@@ -614,9 +614,11 @@ async def test_ws_flow_finally_reject_reviews_error(monkeypatch):
     s, safe = _ws_env(monkeypatch)
     gate = MagicMock()
     gate.reject_session_reviews = MagicMock(side_effect=RuntimeError("reject fail"))
-    monkeypatch.setattr("modules.security_system.tool_security_gate.ToolSecurityGate", gate)
+    # 生产经 infra 门面取门控类；打到底层模块会打空，测试变成空转
+    monkeypatch.setattr("infra.security_gate.get_tool_security_gate_cls", lambda: gate)
     ws = FakeWS(incoming=[])
     await stream.websocket_chat(ws, "s1")  # 断开时清理失败静默
+    gate.reject_session_reviews.assert_called_once_with("s1")
     assert ws.closed is None
 
 

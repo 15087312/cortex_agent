@@ -169,6 +169,31 @@ async def test_wait_for_user_response_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_wait_for_user_response_default_timeout_configurable(monkeypatch):
+    """不显式传 timeout 时用可配置上限（默认 30 分钟，环境变量可改）。"""
+    import modules.thinking.core.model_runner as mr
+    from utils.suspension import Suspension
+
+    r = _make_runner(None)
+    r.model_id = "m1"
+    r.session_id = "s1"
+    import modules.security_system.tool_security_gate as tsg
+    monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
+    import modules.thinking.communication.message_bus as mb
+    bus = MagicMock()
+    bus.broadcast = AsyncMock()
+    monkeypatch.setattr(mb, "get_message_bus", lambda: bus)
+    r._pending_user_responses = {}
+    Suspension.reset()
+
+    monkeypatch.setattr(mr, "USER_INTERACTION_TIMEOUT", 0.1)
+    result = await r._wait_for_user_response("user_intent_request", {"question": "q"})
+    assert result.get("timeout") is True
+    assert not Suspension.is_suspended(), "超时后必须释放全局挂起"
+    Suspension.reset()
+
+
+@pytest.mark.asyncio
 async def test_handle_ask_user_intent(monkeypatch):
     r = _make_runner(None)
     r.model_id = "m1"
@@ -343,3 +368,37 @@ def test_push_reasoning(monkeypatch):
 def test_push_reasoning_empty():
     r = _make_runner(None)
     r._push_reasoning("")  # 空推理不推送，不抛
+
+
+@pytest.mark.asyncio
+async def test_handle_mode_change_timeout_releases_suspension(monkeypatch):
+    """回归：模式切换审批失联时必须超时拒绝并释放全局挂起，不能永久冻结。"""
+    import modules.security_system.tool_security_gate as tsg
+    from modules.security_system.tool_security_gate import ToolSecurityGate
+    from utils.suspension import Suspension
+    from config.settings import settings as cfg
+
+    orig_mode, orig_timeout = cfg.EXECUTION_MODE, ToolSecurityGate.REVIEW_TIMEOUT
+    try:
+        r = _make_runner(None)
+        r.model_id = "m_mode_timeout"
+        ToolSecurityGate._pending_reviews.clear()
+        ToolSecurityGate._pending_review_sessions.clear()
+        Suspension.reset()
+        monkeypatch.setattr(tsg, "_emit_security_event", lambda *a, **k: None)
+        monkeypatch.setattr(cfg, "EXECUTION_MODE", "plan")
+        monkeypatch.setattr(ToolSecurityGate, "REVIEW_TIMEOUT", 0.05)
+
+        result = await asyncio.wait_for(
+            r._handle_mode_change_request("原因", "edit"), timeout=2,
+        )
+        assert "拒绝" in result
+        assert not Suspension.is_suspended(), "超时后挂起引用计数必须归零"
+        assert not ToolSecurityGate._pending_reviews
+        assert not ToolSecurityGate._pending_review_sessions
+    finally:
+        object.__setattr__(cfg, "EXECUTION_MODE", orig_mode)
+        ToolSecurityGate.REVIEW_TIMEOUT = orig_timeout
+        Suspension.reset()
+        ToolSecurityGate._pending_reviews.clear()
+        ToolSecurityGate._pending_review_sessions.clear()
