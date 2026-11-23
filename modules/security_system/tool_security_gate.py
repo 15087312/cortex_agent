@@ -164,6 +164,10 @@ def _check_extreme_danger(tool_name: str, tool_params: Dict[str, Any]) -> Option
 class ToolSecurityGate:
     """工具安全门控 — 统一审查所有工具调用"""
 
+    # 用户审批等待上限（秒）。模式切换审批也复用本门控的 pending_reviews，
+    # 由 model_runner 通过本类属性读取，避免两处各写一个超时常量。
+    REVIEW_TIMEOUT = USER_REVIEW_TIMEOUT
+
     # 类级别 pending_reviews，供 @classmethod resolve_review 访问
     _pending_reviews: Dict[str, asyncio.Future] = {}
     # request_id → session_id：前端断开时按会话批量拒绝待审批（防止 future 永久挂起）
@@ -291,6 +295,7 @@ class ToolSecurityGate:
             perm_ctrl = get_tool_permission_controller()
             perm_allowed, perm_reason = perm_ctrl.check_execution_permission(
                 tool_name, caller_tier, caller_model_id, caller_role,
+                session_id=session_id,
             )
             if not perm_allowed:
                 _emit_security_event("角色类别拦截", tool_name, caller_model_id, False, perm_reason)
@@ -577,7 +582,7 @@ class ToolSecurityGate:
             # 等待用户显式审批；带超时兜底：事件丢失 / 无会话 HTTP 审批 / 用户不答时，
             # 超时自动拒绝并释放 Suspension，避免 Future 永久 pending + 全局计时冻结。
             # 之前 timeout=None 配合 USER_REVIEW_TIMEOUT 常量定义了却从未使用，是漏网缺口。
-            result = await asyncio.wait_for(future, timeout=USER_REVIEW_TIMEOUT)
+            result = await asyncio.wait_for(future, timeout=self.REVIEW_TIMEOUT)
             approved = result.get("approved", False)
             reason = result.get("reason", "用户决定")
             if approved:

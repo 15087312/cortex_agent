@@ -118,10 +118,23 @@ class ConnectionManager:
         except Exception as _swallowed_err:
             logger.debug(f"[_close_old_connection] ignored Exception: {_swallowed_err}")
 
-    async def disconnect(self, session_id: str):
+    async def disconnect(self, session_id: str, websocket: WebSocket = None) -> bool:
+        """断开连接。
+
+        会话接管时旧连接的 finally 也会走到这里：必须校验它就是要移除的**当前**
+        连接，否则旧连接会把新登记的连接删掉，导致新连接收不到任何帧，并误清
+        新会话的待审批/待提问。返回是否真的移除了当前出口。
+        """
         async with self._lock:
-            if session_id in self.active_connections:
-                del self.active_connections[session_id]
+            current = self.active_connections.get(session_id)
+            if current is None or (websocket is not None and current is not websocket):
+                return False
+            del self.active_connections[session_id]
+            return True
+
+    def has_active_export(self, session_id: str) -> bool:
+        """该会话是否还有其它可应答出口（WS 连接或 SSE 订阅）。"""
+        return session_id in self.active_connections or self.has_stream(session_id)
 
     async def send_json(self, session_id: str, data: dict):
         # SSE 与 WebSocket 是两种出口，互不依赖：先扇出再发 WS
@@ -1920,8 +1933,11 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
     except WebSocketDisconnect:
         logger.info(f"WebSocket 断开: {session_id}")
     finally:
-        await connection_manager.disconnect(session_id)
-        _cleanup_session_on_disconnect(session_id)
+        was_current = await connection_manager.disconnect(session_id, websocket)
+        # 只有「当前出口真的断了、且没有其它出口」才能清理待审批/待提问；
+        # 会话接管时旧连接的 finally 不得误杀新连接的交互请求。
+        if was_current and not connection_manager.has_active_export(session_id):
+            _cleanup_session_on_disconnect(session_id)
 
 
 async def _stream_sse(session_id: str, question: str):
@@ -1989,9 +2005,10 @@ async def _stream_sse(session_id: str, question: str):
     finally:
         # 客户端断开/正常结束都要注销，否则残留队列会让后续帧一直没人接
         connection_manager.unsubscribe_stream(session_id, stream_queue)
-        # SSE 客户端断开后不会再有人应答审批/提问：与 WS 一样立刻清理，
-        # 否则 future 永久挂起 + Suspension 计时冻结，会话一直占着不起下一个回合
-        _cleanup_session_on_disconnect(session_id, tag="SSE")
+        # SSE 只是另一路出口：若该会话仍有 WS（或其它 SSE）连接，用户仍可应答，
+        # 不能因为这一路断开就拒绝审批/取消提问。最后一个出口断开才清理。
+        if not connection_manager.has_active_export(session_id):
+            _cleanup_session_on_disconnect(session_id, tag="SSE")
         if not task.done():
             # SSE 不像 WS 有「重连后接着跑」：客户端走了就别再耗 token
             task.cancel()

@@ -216,7 +216,9 @@ class _DeniedGate:
         return False, f"安全门控不可用，已拒绝工具 {tool_name or '<unknown>'}"
 
     @classmethod
-    def resolve_review(cls, request_id: str, approved: bool, reason: str = "") -> bool:
+    def resolve_review(
+        cls, request_id: str, approved: bool, reason: str = "", session_id: str = "",
+    ) -> bool:
         """无门控时无从决议；返回 False 表示「未处理」。"""
         return False
 

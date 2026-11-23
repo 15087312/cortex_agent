@@ -48,22 +48,36 @@ def _narrow_scope_key(model_id: str, session_id: str = "", task_id: str = "") ->
     return f"{model_id}::{(session_id or '')[:8]}::{task_id or ''}"
 
 
+def _session_scope_key(model_id: str, session_id: str) -> str:
+    """执行门控用的会话级 key（门控拿不到 task_id，故按会话维度存一份）。"""
+    return f"{model_id}::{(session_id or '')[:8]}::"
+
+
 def set_ai_narrowed_tools(model_id: str, tools: set | None,
                           session_id: str = "", task_id: str = "") -> None:
-    """登记/清除某任务的自限范围（None=恢复默认）"""
+    """登记/清除某任务的自限范围（None=恢复默认）。
+
+    绝不能再写「模型级单值」：同一 model_id 在不同会话（expert_001 等每会话新建）
+    会被后写覆盖先写，任一会话 clear 还会弹掉别人的自限 → 执行门控 fail-open。
+    """
     if not model_id:
         return
     with _AI_NARROWED_LOCK:
         scoped = _narrow_scope_key(model_id, session_id, task_id)
         if tools is None:
             _AI_NARROWED.pop(scoped, None)
-            # 执行门控只认模型编号（调用方无会话上下文），同步清除
-            _AI_NARROWED.pop(model_id, None)
+            if session_id:
+                _AI_NARROWED.pop(_session_scope_key(model_id, session_id), None)
+            else:
+                _AI_NARROWED.pop(model_id, None)
         else:
             _AI_NARROWED[scoped] = set(tools)
-            # 同步写模型级 key，供无会话上下文的执行门控使用；
-            # 会话隔离靠任务结束清除保证（见 clear_ai_narrowed_tools）。
-            _AI_NARROWED[model_id] = set(tools)
+            if session_id:
+                # 按会话写，互不覆盖；显示仍读带 task_id 的精确 key
+                _AI_NARROWED[_session_scope_key(model_id, session_id)] = set(tools)
+            else:
+                # 真的没有会话上下文时才落模型级 key（兼容旧调用方）
+                _AI_NARROWED[model_id] = set(tools)
 
 
 def get_ai_narrowed_tools(model_id: str, session_id: str = "",
@@ -72,7 +86,10 @@ def get_ai_narrowed_tools(model_id: str, session_id: str = "",
         scoped = _AI_NARROWED.get(_narrow_scope_key(model_id, session_id, task_id))
         if scoped is not None:
             return set(scoped)
-        # 兼容旧写入：纯模型编号 key（过渡期）
+        if session_id:
+            sess = _AI_NARROWED.get(_session_scope_key(model_id, session_id))
+            return set(sess) if sess is not None else None
+        # 兼容旧写入：纯模型编号 key（过渡期，仅无会话调用方使用）
         legacy = _AI_NARROWED.get(model_id)
         return set(legacy) if legacy is not None else None
 
@@ -84,9 +101,12 @@ def clear_ai_narrowed_tools(model_id: str, session_id: str = "",
         return
     with _AI_NARROWED_LOCK:
         _AI_NARROWED.pop(_narrow_scope_key(model_id, session_id, task_id), None)
-        _AI_NARROWED.pop(model_id, None)
-        # 同模型同会话的其他任务残留一并清除
-        prefix = f"{model_id}::{(session_id or '')[:8]}::"
+        if not session_id:
+            _AI_NARROWED.pop(model_id, None)
+            return
+        # 同模型同会话的其他任务残留（含会话级 key）一并清除；
+        # 绝不弹模型级 key——那可能属于别的会话。
+        prefix = _session_scope_key(model_id, session_id)
         for k in [k for k in _AI_NARROWED if k.startswith(prefix)]:
             _AI_NARROWED.pop(k, None)
 
@@ -312,7 +332,8 @@ class ToolPermissionController:
     # @link:block PermCheck = Guard · Retrieve
     def check_execution_permission(self, tool_name: str, caller_tier: str,
                                     caller_model_id: str = "",
-                                    caller_role: str = "") -> Tuple[bool, str]:
+                                    caller_role: str = "",
+                                    session_id: str = "") -> Tuple[bool, str]:
         """检查调用者是否有权限执行指定工具
 
         基于 ModelPermissions.allowed_tool_categories 判断：
@@ -334,14 +355,18 @@ class ToolPermissionController:
         tool_info = ToolRegistry.get_tool(tool_name)
         # AI 自限（只能减不能加）：本轮已收窄则不在子集内的直接拒绝，
         # 控制工具本身不受限，避免把自己锁死无法恢复。
-        # 执行门控调用方无会话上下文，认模型级 key（写入时已同步），加锁读取。
+        # 自限范围按会话读取（会话级 key），绝不能用模型级单值——跨会话同 model_id
+        # 会互相覆盖/提前清除，导致执行门控 fail-open。
         try:
             if tool_info and tool_name not in (
                 "narrow_my_tools", "reset_my_tools", "continue_thinking",
                 "query_tool_details", "query_delegation", "resume_delegation",
                 "inspect_delegation", "read_context",
             ):
-                _narrowed = get_ai_narrowed_tools(caller_model_id) if caller_model_id else None
+                _narrowed = (
+                    get_ai_narrowed_tools(caller_model_id, session_id)
+                    if caller_model_id else None
+                )
                 if _narrowed is not None and tool_name not in set(_narrowed):
                     return False, (
                         f"该工具已被本轮自限收窄排除: {tool_name}。"

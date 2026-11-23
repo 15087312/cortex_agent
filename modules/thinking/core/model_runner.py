@@ -13,6 +13,7 @@ ModelRunnerManager 管理所有 runner 的生命周期，监听 probe_start/prob
 核心设计模式：模型不直接调用模型 → 模型调用工具 → 工具操纵探针 → 探针激活模型
 """
 import asyncio
+import os
 import time
 import uuid
 import threading
@@ -27,6 +28,20 @@ from modules.thinking.core.control_tools import (
 )
 
 logger = setup_logger("model_runner")
+
+
+def _env_float(name: str, default: float) -> float:
+    """从环境变量读取超时（秒），无效值回退默认值。"""
+    try:
+        return float(os.getenv(name, "") or default)
+    except (TypeError, ValueError):
+        return default
+
+
+# 等待用户作答的上限（秒），可通过 CORTEX_USER_INTERACTION_TIMEOUT 调整。
+# 0 或负数表示不限时（保留旧语义）；默认 30 分钟，避免交互事件静默断链时
+# Future 永久 pending + Suspension 全局计时冻结。
+USER_INTERACTION_TIMEOUT = _env_float("CORTEX_USER_INTERACTION_TIMEOUT", 1800.0)
 
 # 任务增强提示词 — 首次思考时注入，引导模型正确完成并输出结果
 _TASK_ENHANCEMENT_PROMPT = (
@@ -1456,8 +1471,11 @@ class ModelRunner:
     async def _wait_for_user_response(self, event_type: str, event_data: Dict[str, Any], timeout: float = None) -> Dict[str, Any]:
         """发送交互事件到 TUI 并等待用户响应
 
-        timeout: 默认 None（不限时），用户不响应就一直等。
+        timeout: None 时取 CORTEX_USER_INTERACTION_TIMEOUT（默认 30 分钟）；
+        显式传 0 或负数表示不限时。超时返回 {"timeout": True} 并释放全局挂起。
         """
+        if timeout is None:
+            timeout = USER_INTERACTION_TIMEOUT
         future = asyncio.get_running_loop().create_future()
         request_id = f"{event_type}_{uuid.uuid4().hex[:8]}"
         event_data["request_id"] = request_id
@@ -1548,8 +1566,11 @@ class ModelRunner:
         )
         Suspension.suspend()  # 等待审批期间暂停所有计时
         try:
-            # 用户审批无限等待：由用户显式点击批准/拒绝决定，不自动超时
-            result = await asyncio.wait_for(future, timeout=None)
+            # 与工具审批共用同一上限：事件丢失 / 用户不答时自动拒绝并释放挂起，
+            # 否则 Future 永久 pending + Suspension 引用计数永不归零 → 全局冻结。
+            result = await asyncio.wait_for(
+                future, timeout=getattr(ToolSecurityGate, "REVIEW_TIMEOUT", 120),
+            )
             approved = bool(result.get("approved", False))
         except asyncio.TimeoutError:
             approved = False
