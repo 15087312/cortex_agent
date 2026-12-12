@@ -96,6 +96,11 @@ class Settings(BaseSettings):
         "CORTEXFLOW_PASSWORD",
         "CORTEXFLOW_TOKEN",          # 或直接给现成 token
 
+        # ── 邮件通知（AI 给主人发邮件，收件人锁定为 EMAIL_OWNER_TO）──
+        "EMAIL_ENABLED", "EMAIL_SMTP_HOST", "EMAIL_SMTP_PORT", "EMAIL_SMTP_USE_SSL",
+        "EMAIL_SMTP_USER", "EMAIL_SMTP_PASSWORD", "EMAIL_FROM_NAME",
+        "EMAIL_OWNER_TO", "EMAIL_MIN_INTERVAL_SECONDS",
+
         # ── 语音识别（Whisper）──
         "PERCEPTION_VOICE_ENABLED",
         "PERCEPTION_VOICE_MODEL", "PERCEPTION_VOICE_MODE", "PERCEPTION_VOICE_HOTKEY",
@@ -1058,6 +1063,17 @@ class Settings(BaseSettings):
     CORTEXFLOW_USERNAME: str = ""
     CORTEXFLOW_PASSWORD: str = ""
     CORTEXFLOW_TOKEN: str = ""
+
+    # ── 邮件通知（send_owner_email 工具，仅可发往主人预设邮箱）──
+    EMAIL_ENABLED: bool = True
+    EMAIL_SMTP_HOST: str = ""          # 如 smtp.qq.com / smtp.163.com / smtp.gmail.com
+    EMAIL_SMTP_PORT: int = 465         # SSL 默认 465，STARTTLS 通常为 587
+    EMAIL_SMTP_USE_SSL: bool = True    # True 走 SMTP_SSL，False 走 SMTP + STARTTLS
+    EMAIL_SMTP_USER: str = ""          # 发件邮箱账号
+    EMAIL_SMTP_PASSWORD: str = ""      # SMTP 授权码/应用专用密码（含 PASSWORD 自动按敏感项保护）
+    EMAIL_FROM_NAME: str = "Cortex AI" # 发件人显示名
+    EMAIL_OWNER_TO: str = ""           # 主人收件邮箱（支持逗号分隔多个自有邮箱）
+    EMAIL_MIN_INTERVAL_SECONDS: int = 60  # 防刷屏冷却间隔（秒）
 
     # @link:block Settings_GetSearchEngines = Think
     def get_search_engines(self) -> "list[str]":

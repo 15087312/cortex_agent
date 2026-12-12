@@ -161,8 +161,8 @@ class CustomLoop(PetReactLoop):
         "find_definition", "find_references", "get_function_signature",
         "list_dependencies", "mcp_discover", "mcp_server_status",
         "blackboard_history", "memory_match", "memory_score", "tools_search",
-        # 桌宠自主节奏控制与自我演化（追加习惯/人设/可见记忆）
-        "sleep", "evolve_self",
+        # 桌宠自主节奏控制与自我演化（追加习惯/人设/可见记忆）与给主人发邮件
+        "sleep", "evolve_self", "send_owner_email",
     }
 
 # @link:block FnModulesDesktopPetReactLoopAllowedTools_fa219d = Structure
