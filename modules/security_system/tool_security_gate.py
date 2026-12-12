@@ -675,7 +675,7 @@ class ToolSecurityGate:
             )
             result = await self._lite_model.generate(
                 prompt,
-                max_tokens=512,
+                max_tokens=2048,
                 temperature=0.1,
                 # 安全审查是独立单次调用，不能用小模型默认的 code_writer 人设（会诱导
                 # 模型按代码专家身份作答）；用专用安全审查 system prompt。

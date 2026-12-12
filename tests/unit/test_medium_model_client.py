@@ -96,7 +96,7 @@ class TestConstructor:
         client = _make_client()
         assert client.api_key == "test-key"
         assert client.timeout == 60
-        assert client.max_tokens == 1024
+        assert client.max_tokens == 2048
         assert client.temperature == 0.1
         assert client.supports_native_tools is True
         assert client._api_format == "openai"

@@ -1123,3 +1123,51 @@ async def test_optional_params_not_rejected_and_evolve_self_persists(monkeypatch
     assert "喜欢在查完文档后汇报要点" in updated_prompt
     # 同步到 pet_config.persona（下一轮 build_messages 立即生效）
     assert "喜欢在查完文档后汇报要点" in PetStore.get_instance().get_config()["persona"]
+
+
+@pytest.mark.asyncio
+async def test_react_cycle_executes_multiple_parallel_tool_calls(monkeypatch, _pet_db):
+    """模型单轮返回多个原生 tool_calls 时，应全部顺序执行并回填对应 tool_call_id。"""
+    from infra.model.base_model import ChatMessage, ChatResponse, ToolCall
+
+    executed = []
+
+    class _MultiToolClient:
+        def __init__(self):
+            self.calls = []
+            self._turn = 0
+
+        async def chat_stream(self, messages, max_tokens=512, on_token=None, on_reasoning=None, tools=None, **kw):
+            self.calls.append(list(messages))
+            self._turn += 1
+            if self._turn == 1:
+                return ChatResponse(
+                    message=ChatMessage(
+                        role="assistant",
+                        content="",
+                        tool_calls=[
+                            ToolCall(id="tc_1", name="list_directory", arguments='{"path": "/a"}'),
+                            ToolCall(id="tc_2", name="list_directory", arguments='{"path": "/b"}'),
+                        ],
+                    )
+                )
+            return ChatResponse(message=ChatMessage(role="assistant", content="两个目录都看完了"))
+
+    e = _engine(monkeypatch)
+    e._client = _MultiToolClient()
+    loop = CustomLoop()
+
+    async def _fake_run_tool(engine, name, params, max_chars=800):
+        executed.append((name, params))
+        return f"ok:{params.get('path')}"
+
+    monkeypatch.setattr(loop, "_run_tool", _fake_run_tool)
+    msgs = [ChatMessage(role="user", content="看两个目录")]
+    reply = await loop._react_cycle(
+        e, msgs, 512, [], True, None, None, None, allowed_tools={"list_directory"}
+    )
+    assert reply == "两个目录都看完了"
+    assert executed == [("list_directory", {"path": "/a"}), ("list_directory", {"path": "/b"})]
+    tool_msgs = [m for m in msgs if m.role == "tool"]
+    assert [m.tool_call_id for m in tool_msgs] == ["tc_1", "tc_2"]
+

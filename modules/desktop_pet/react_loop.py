@@ -265,6 +265,8 @@ class CustomLoop(PetReactLoop):
 
         allowed = allowed_tools if allowed_tools is not None else set(self.PET_TOOL_WHITELIST)
         obs = ""
+        used_tool = False
+        obs_limit = 2400 if budget_chars >= 40000 else 800
         tools_chars = len(json.dumps(native_tools, ensure_ascii=False)) if native_tools else 0
         for step in range(1, max_steps + 1):
             # 上下文预算保护（首步必试，避免 mock/短上下文误杀）
@@ -274,57 +276,68 @@ class CustomLoop(PetReactLoop):
                 extra_chars=tools_chars,
             ):
                 logger.info(f"[Pet] ReAct 内上下文接近预算上限 ({budget_chars} chars)，结束本轮")
-                break
+                return ""
             # @link:block PetThink = Think
             out = await self._think(
                 engine, messages, max_tokens, step, obs,
                 on_token, on_reasoning, tools=native_tools,
             )
-            if out.get("tool"):
-                tool_name = out["tool"]
-                tool_params = out.get("params") or {}
-                tool_call_id = out.get("tool_call_id") or f"pet_{step}_{tool_name}"
-                if on_tool:
-                    try:
-                        on_tool("tool_call", {
-                            "call_id": tool_call_id, "name": tool_name,
-                            "args": tool_params, "status": "running",
-                        })
-                    except Exception as e:
-                        logger.warning(f"[Pet] on_tool(tool_call) 失败，工具卡片可能不显示: {e}")
-                tool_ok = True
-                if tools_enabled and tool_name in allowed:
-                    # @link:block PetTool = Tool
-                    obs = await self._run_tool(engine, tool_name, tool_params)
-                    if isinstance(obs, str) and (
-                        obs.startswith(f"工具 {tool_name} 执行失败")
-                        or obs.startswith(f"工具 {tool_name} 不存在")
-                        or obs.startswith(f"[{tool_name} 结果] 失败")
-                    ):
+            tool_calls = out.get("tools") or (
+                [{
+                    "tool": out["tool"],
+                    "params": out.get("params") or {},
+                    "tool_call_id": out.get("tool_call_id"),
+                }]
+                if out.get("tool") else []
+            )
+            if tool_calls:
+                used_tool = True
+                for tc_idx, tc_item in enumerate(tool_calls):
+                    tool_name = tc_item["tool"]
+                    tool_params = tc_item.get("params") or {}
+                    raw_call_id = tc_item.get("tool_call_id")
+                    tool_call_id = raw_call_id or f"pet_{step}_{tc_idx}_{tool_name}"
+                    if on_tool:
+                        try:
+                            on_tool("tool_call", {
+                                "call_id": tool_call_id, "name": tool_name,
+                                "args": tool_params, "status": "running",
+                            })
+                        except Exception as e:
+                            logger.warning(f"[Pet] on_tool(tool_call) 失败，工具卡片可能不显示: {e}")
+                    tool_ok = True
+                    if tools_enabled and tool_name in allowed:
+                        # @link:block PetTool = Tool
+                        obs = await self._run_tool(engine, tool_name, tool_params, max_chars=obs_limit)
+                        if isinstance(obs, str) and (
+                            obs.startswith(f"工具 {tool_name} 执行失败")
+                            or obs.startswith(f"工具 {tool_name} 不存在")
+                            or obs.startswith(f"[{tool_name} 结果] 失败")
+                        ):
+                            tool_ok = False
+                    else:
+                        obs = f"工具 {tool_name} 不可用（未启用或不在桌宠白名单）"
                         tool_ok = False
-                else:
-                    obs = f"工具 {tool_name} 不可用（未启用或不在桌宠白名单）"
-                    tool_ok = False
-                if on_tool:
-                    try:
-                        on_tool("tool_result", {
-                            "call_id": tool_call_id, "name": tool_name,
-                            "args": tool_params, "status": "ok" if tool_ok else "error",
-                            "preview": str(obs)[:400],
-                        })
-                    except Exception as e:
-                        logger.warning(f"[Pet] on_tool(tool_result) 失败，工具结果卡片可能不显示: {e}")
-                # @link:block PetObserve = Observe
-                obs = self._observe(obs)
-                if out.get("tool_call_id"):
-                    messages.append(ChatMessage(role="tool", content=obs, tool_call_id=out["tool_call_id"]))
-                else:
-                    messages.append(_tool_message(f"【工具观察】{obs}"))
-                # 工具轮的 on_message(obs) 是回调上报，调用名不在 Emit 原子证据表内；
-                # 该出口已由外层 PetReactCycle 的 (Tool · Observe | Emit) 声明覆盖，
-                # 这里不再单独起块名（同名块会触发 E005，且无证据触发 E002）。
-                if on_message:
-                    on_message(obs, True)  # 工具观察：持久化但不触发记忆提炼
+                    if on_tool:
+                        try:
+                            on_tool("tool_result", {
+                                "call_id": tool_call_id, "name": tool_name,
+                                "args": tool_params, "status": "ok" if tool_ok else "error",
+                                "preview": str(obs)[:400],
+                            })
+                        except Exception as e:
+                            logger.warning(f"[Pet] on_tool(tool_result) 失败，工具结果卡片可能不显示: {e}")
+                    # @link:block PetObserve = Observe
+                    obs = self._observe(obs, max_chars=obs_limit)
+                    if raw_call_id:
+                        messages.append(ChatMessage(role="tool", content=obs, tool_call_id=raw_call_id))
+                    else:
+                        messages.append(_tool_message(f"【工具观察】{obs}"))
+                    # 工具轮的 on_message(obs) 是回调上报，调用名不在 Emit 原子证据表内；
+                    # 该出口已由外层 PetReactCycle 的 (Tool · Observe | Emit) 声明覆盖，
+                    # 这里不再单独起块名（同名块会触发 E005，且无证据触发 E002）。
+                    if on_message:
+                        on_message(obs, True)  # 工具观察：持久化但不触发记忆提炼
                 continue  # 工具轮：不等待，立即下一 think
             text = (out.get("text") or "").strip()
             if text:
@@ -334,6 +347,24 @@ class CustomLoop(PetReactLoop):
                 return text
             # 空输出（安静一会儿）：立即结束本拍交由外层按节律休眠，避免单拍内零休眠狂刷 max_steps 次 LLM
             return ""
+        # 工具步数耗尽但已执行过工具：补一次无工具纯文本收尾，避免忙活多步却静默空回
+        if used_tool:
+            logger.info(f"[Pet] 已达单轮工具上限 (max_steps={max_steps})，执行纯文本收尾总结")
+            wrap_msgs = list(messages) + [ChatMessage(
+                role="user",
+                content="（本轮工具查看次数已到上限，请直接基于刚才看到的内容自然回复主人，不要再调用工具。）",
+            )]
+            try:
+                final_out = await self._think(
+                    engine, wrap_msgs, max_tokens, max_steps + 1, obs,
+                    on_token, on_reasoning, tools=None,
+                )
+                final_text = (final_out.get("text") or "").strip()
+                if final_text:
+                    messages.append(ChatMessage(role="assistant", content=final_text))
+                    return final_text
+            except Exception as e:
+                logger.warning(f"[Pet] 工具上限收尾总结失败: {e}")
         return ""
 
     # @link:block PetLoop
@@ -533,11 +564,11 @@ class CustomLoop(PetReactLoop):
 
 # @link:block FnModulesDesktopPetReactLoopObserve_348227 = Structure
     @staticmethod
-    def _observe(raw: str) -> str:
-        """观察：截断/归一化工具结果，控制 8k 上下文占用"""
+    def _observe(raw: str, max_chars: int = 800) -> str:
+        """观察：截断/归一化工具结果，控制上下文占用"""
         raw = (raw or "").strip()
-        if len(raw) > 800:
-            raw = raw[:800] + "…"
+        if len(raw) > max_chars:
+            raw = raw[:max_chars] + "…"
         return raw
 
     # ── 思考（单轮） ──
@@ -562,7 +593,7 @@ class CustomLoop(PetReactLoop):
             from infra.model.base_model import ChatMessage
             msgs = msgs + [ChatMessage(
                 role="user",
-                content="（请根据当前对话历史自言自语地思考、自然延续话题、反思，或者什么都不说表示你想安静一会儿。）",
+                content="（主人这会儿没说话。你可以顺着刚才的思绪和当前氛围心里琢磨两句，有共鸣或想调侃再轻声搭话，没必要打扰就安静待着。）",
             )]
         if obs:
             # 观察已由 run() 回填进 messages（原生 role=tool / 文本 user【工具观察】）；
@@ -622,27 +653,36 @@ class CustomLoop(PetReactLoop):
         # 避免 </think> 污染历史上下文导致后续轮次异常
         raw = re.sub(r"<think\b[^>]*>.*?</think>", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
         raw = re.sub(r"</?think\b[^>]*>", "", raw, flags=re.IGNORECASE).strip()
-        # 原生 tool_calls：客户端已流式累积（OpenAI/Anthropic 格式）
+        # 原生 tool_calls：客户端已流式累积（OpenAI/Anthropic 格式），完整执行本轮全部调用
         if response is not None and getattr(response.message, "tool_calls", None):
             from infra.model.base_model import ChatMessage
-            tc = response.message.tool_calls[0]
-            params: Dict = {}
-            try:
-                parsed = json.loads(tc.arguments) if tc.arguments else {}
-                if isinstance(parsed, dict):
-                    params = parsed
-            except Exception as e:
-                logger.warning(f"[Pet] 工具参数解析失败，按空参数调用: {e}")
-                params = {}
-            # OpenAI 兼容协议要求 role="tool" 必须紧跟一条带 tool_calls 的
-            # assistant 消息，否则下一轮请求会被 400 拒绝（桌宠表现为一直
-            # 收不到回复）。这里回填进真实历史 messages（msgs 只是本轮请求副本）。
+            raw_tcs = list(response.message.tool_calls)
+            calls = []
+            for tc in raw_tcs:
+                params: Dict = {}
+                try:
+                    parsed = json.loads(tc.arguments) if tc.arguments else {}
+                    if isinstance(parsed, dict):
+                        params = parsed
+                except Exception as e:
+                    logger.warning(f"[Pet] 工具参数解析失败，按空参数调用: {e}")
+                    params = {}
+                calls.append({"tool": tc.name, "params": params, "tool_call_id": tc.id})
+            # OpenAI 兼容协议要求每个 role="tool" 必须对应 assistant.tool_calls 中的一项，
+            # 否则下一轮请求会被 400 拒绝。这里完整回填全部 tool_calls 进真实历史 messages。
             messages.append(ChatMessage(
                 role="assistant",
                 content=raw or None,
-                tool_calls=[tc],
+                tool_calls=raw_tcs,
             ))
-            return {"tool": tc.name, "params": params, "tool_call_id": tc.id, "text": ""}
+            first = calls[0]
+            return {
+                "tool": first["tool"],
+                "params": first["params"],
+                "tool_call_id": first["tool_call_id"],
+                "tools": calls,
+                "text": "",
+            }
         if not raw:
             return {"text": ""}
         # 解析：JSON 工具调用 / [tool: name] / 纯文本
@@ -700,7 +740,7 @@ class CustomLoop(PetReactLoop):
         return req_fb
 
 # @link:block FnModulesDesktopPetReactLoopRunTool_a28be5 = Structure
-    async def _run_tool(self, engine: "PetEngine", tool_name: str, params: Optional[Dict]) -> str:
+    async def _run_tool(self, engine: "PetEngine", tool_name: str, params: Optional[Dict], max_chars: int = 800) -> str:
         try:
             safe_params = dict(params) if isinstance(params, dict) else {}
             if tool_name == "sleep":
@@ -736,7 +776,7 @@ class CustomLoop(PetReactLoop):
             result = await tm.call_tool(tool_name, params, caller_role="pet")
             if tool_name == "memory_manage" and params.get("action") == "remember":
                 self._mirror_remembered_fact(params, result)
-            return self._fmt_result(tool_name, result)
+            return self._fmt_result(tool_name, result, max_chars=max_chars)
         except Exception as e:
             logger.error(f"[Pet] 工具 {tool_name} 执行失败: {e}")
             return f"工具 {tool_name} 执行失败：{e}"
@@ -851,8 +891,8 @@ class CustomLoop(PetReactLoop):
 
 # @link:block FnModulesDesktopPetReactLoopFmtResult_5f0ee3 = Structure
     @staticmethod
-    def _fmt_result(tool_name: str, result: Dict) -> str:
-        """工具结果截断为观察（≤800 字符，控制 8k 上下文占用）"""
+    def _fmt_result(tool_name: str, result: Dict, max_chars: int = 800) -> str:
+        """工具结果截断为观察（默认 ≤800 字符，云端大上下文可放宽）"""
         try:
             if not isinstance(result, dict):
                 text = str(result)
@@ -863,8 +903,8 @@ class CustomLoop(PetReactLoop):
         except Exception:
             text = str(result)
         text = (text or "").strip()
-        if len(text) > 800:
-            text = text[:800] + "…"
+        if len(text) > max_chars:
+            text = text[:max_chars] + "…"
         return f"[{tool_name} 结果] {text}"
 
     # ── 工具清单 / 原生 tools 数组 ──

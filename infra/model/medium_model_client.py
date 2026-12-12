@@ -50,7 +50,7 @@ class MediumModelClient(BaseModelClient):
             url = api_url or tier_cfg.get("base_url") or url
         super().__init__(key, url, timeout)
         self.enable_thinking = enable_thinking
-        self.max_tokens = 1024
+        self.max_tokens = 2048
         self.temperature = 0.1
         self.model_name = settings.MEDIUM_MODEL_NAME
         if tier_cfg:
@@ -247,7 +247,7 @@ class MediumModelClient(BaseModelClient):
             test_response = await self.generate(
                 "你好",
                 system_prompt="你是健康检查助手，收到后请回复任意单词确认模型可用。",
-                max_tokens=10,
+                max_tokens=256,
             )
             return len(test_response) > 0
         except Exception as e:
