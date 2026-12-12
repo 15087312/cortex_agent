@@ -11,8 +11,9 @@ from utils.logger import setup_logger
 
 logger = setup_logger("image_analyzer")
 
-# 云端视觉分析输出 token 上限（防止模型长篇输出烧钱；屏幕概括类调用足够）
-_VISION_MAX_OUTPUT_TOKENS = 1000
+# 云端视觉分析输出 token 上限（思考模型如 deepseek-v4.1-flash 的推理会吃掉上千 token，
+# 1000 会导致正文被腰斩或 content 为空，提高至 4096）
+_VISION_MAX_OUTPUT_TOKENS = 4096
 # UI 检测要输出一整屏元素的 JSON，思考模型（如 deepseek-v4.1-flash）的推理
 # 会先吃掉上千 token；沿用 1000 会导致 content 为空、检测静默返回空列表。
 _UI_DETECT_MAX_OUTPUT_TOKENS = 8192
@@ -181,17 +182,27 @@ class ImageAnalyzer:
                     ]
                 }]
 
-            response = await client.chat.completions.create(
-                model=model,
-                messages=messages,
-                max_tokens=_VISION_MAX_OUTPUT_TOKENS,
-            )
+            create_kwargs: Dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "max_tokens": _VISION_MAX_OUTPUT_TOKENS,
+            }
+            # 与 _detect_ui_openai 一致：OpenRouter 思考模型降低推理强度，避免 content 被 reasoning 吃光
+            if "openrouter" in api_url.lower():
+                create_kwargs["extra_body"] = {"reasoning": {"effort": "low"}}
+            response = await client.chat.completions.create(**create_kwargs)
 
-            # 思考模型（如 Qwen3）可能把实际回复放在 reasoning_content 而非 content
+            # 思考模型（如 Qwen3 / OpenRouter DeepSeek）可能把实际回复放在 reasoning_content / reasoning 而非 content
             message = response.choices[0].message
             description = message.content or ""
-            if not description and hasattr(message, "reasoning_content"):
-                description = message.reasoning_content or ""
+            if not description:
+                description = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
+                if not description and isinstance(getattr(message, "model_extra", None), dict):
+                    description = str(
+                        message.model_extra.get("reasoning")
+                        or message.model_extra.get("reasoning_content")
+                        or ""
+                    )
 
             return {
                 "description": description,

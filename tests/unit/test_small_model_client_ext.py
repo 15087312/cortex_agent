@@ -78,7 +78,7 @@ class TestConstructor:
         client = _make_client()
         assert client.api_key == "test-key"
         assert client._api_format == "openai"
-        assert client.max_tokens == 512
+        assert client.max_tokens == 2048
         assert client.temperature == 0.3
         assert client.supports_native_tools is True
         assert client._chat_url == DEFAULT_URL

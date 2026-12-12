@@ -30,7 +30,7 @@ class SmallModelClient(BaseModelClient):
 
     默认配置:
         - model_name: deepseek-v4-flash
-        - max_tokens: 512
+        - max_tokens: 2048
         - temperature: 0.3
     """
 
@@ -38,7 +38,7 @@ class SmallModelClient(BaseModelClient):
     def __init__(
         self,
         model_name: str = None,
-        max_tokens: int = 512,
+        max_tokens: int = 2048,
         temperature: float = 0.3,
         api_key: str = None,
         api_url: str = None,
@@ -76,7 +76,7 @@ class SmallModelClient(BaseModelClient):
         """从配置创建实例（不提前注入 LARGE_MODEL_* 覆盖，保证 SMALL_MODEL_PROVIDER 生效）"""
         return cls(
             model_name=settings.SMALL_MODEL_NAME,
-            max_tokens=512,
+            max_tokens=2048,
             temperature=0.3,
         )
 
