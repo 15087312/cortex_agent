@@ -168,6 +168,29 @@ def test_create_server_uses_port():
     assert args[0] == ("", 9999)
 
 
+def test_create_server_falls_back_when_port_occupied():
+    """回归：首选端口被别的进程占用（8765 被其他项目 http.server 占据）时
+    create_server 应自动回退到空闲端口，而不是抛 EADDRINUSE 崩溃；
+    实际端口以 server.server_address 为准供调用方开窗口。
+    """
+    import socket
+
+    import frontend.server as srv
+
+    occupant = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    occupant.bind(("0.0.0.0", 0))
+    occupant.listen(1)
+    occupied_port = occupant.getsockname()[1]
+    try:
+        server = srv.create_server(occupied_port)
+        try:
+            assert server.server_address[1] != occupied_port
+        finally:
+            server.server_close()
+    finally:
+        occupant.close()
+
+
 # ── SSE 代理：客户端断开必须关闭上游 ──
 
 def test_proxy_sse_closes_upstream_when_client_disconnects(tmp_path, monkeypatch):

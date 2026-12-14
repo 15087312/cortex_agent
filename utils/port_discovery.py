@@ -21,11 +21,19 @@ _HEALTH_TIMEOUT = 0.6
 
 # @link:block FnUtilsPortDiscoveryIsFree_de905f = Structure
 def _is_free(port: int) -> bool:
-    """端口是否可绑定（空闲）"""
+    """端口是否可绑定（空闲）
+
+    探测必须绑定通配地址（0.0.0.0）且**不设** SO_REUSEADDR：
+    - 绑 127.0.0.1 + REUSEADDR 在 macOS/BSD 上会误判空闲——当占用者是双栈
+      IPv6 通配监听（如 `python -m http.server` 的 tcp46 *.8765）时该组合
+      允许重叠绑定成功，但随后真正的 server 绑通配地址仍报 EADDRINUSE；
+    - 通配可绑是回环绑定与通配绑定的共同前提，探测通过则后者必可绑。
+      代价：仅剩 TIME_WAIT 残留连接的端口也会被判占用而回退——只是换端口，
+      发现文件会同步实际端口，无功能损失。
+    """
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(("127.0.0.1", port))
+            s.bind(("0.0.0.0", port))
             return True
     except OSError:
         return False

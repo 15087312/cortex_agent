@@ -403,8 +403,32 @@ def _ensure_dist():
 
 # @link:block Server_Create = Emit
 def create_server(port=8765):
+    """创建并绑定前端代理服务；首选端口被占用时自动回退到空闲端口。
+
+    绑定发生在构造 ThreadingTCPServer 时，调用方以 ``server.server_address[1]``
+    取得实际端口（回退后与首选端口不同）。重试而非只靠启动前的端口探测：
+    探测与绑定之间存在竞态（另一进程可能抢先绑定），且探测在双栈监听下
+    可能误判空闲（见 utils.port_discovery._is_free 的说明）。
+    ``port=0`` 表示交给 OS 分配，绑定必然成功，不重试。
+    """
     _ensure_dist()
-    return socketserver.ThreadingTCPServer(("", port), ProxyHandler)
+    try:
+        return socketserver.ThreadingTCPServer(("", port), ProxyHandler)
+    except OSError:
+        if not port:
+            raise
+    from utils.port_discovery import pick_free_port
+    last_exc = None
+    for _attempt in range(3):
+        fallback = pick_free_port(port)
+        try:
+            srv = socketserver.ThreadingTCPServer(("", fallback), ProxyHandler)
+        except OSError as e:
+            last_exc = e
+            continue
+        print(f"[Cortex] 端口 {port} 被占用，已自动改用端口 {fallback}", flush=True)
+        return srv
+    raise last_exc
 
 
 if __name__ == "__main__":
@@ -415,5 +439,5 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"[WARN] 后端锚定失败，前端代理可能无法随后端退出: {e}", file=_sys.stderr)
     srv = create_server()
-    print(f"http://localhost:8765")
+    print(f"http://localhost:{srv.server_address[1]}")
     srv.serve_forever()

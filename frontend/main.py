@@ -400,9 +400,15 @@ class MainWindow(QMainWindow):
 # ── Server Lifecycle ──────────────────────────────────────
 
 # @link:block Server_Start = Emit
-def _start_server(port=8765):
+def _start_server(port=8765, instance=None):
+    """在当前（后台）线程里 serve_forever；instance 为已绑定的服务时直接用。
+
+    main() 先在主线程同步 ``create_server`` 绑端口（占用时自动回退）并读到实际
+    端口，再把实例交给这里在后台线程 serve——窗口 URL 必须用实际端口，
+    若让本线程去绑、回退后的端口号主线程无从得知（历史竞态见 server.create_server）。
+    """
     global _server_instance
-    _server_instance = server.create_server(port)
+    _server_instance = instance if instance is not None else server.create_server(port)
     _server_instance.serve_forever()
 
 
@@ -758,7 +764,7 @@ def _setup_qtwebengine_paths():
 
 # @link:block Main_Emit = Emit
 def main():
-    global _server_thread
+    global _server_thread, _server_instance
     from utils.startup_timer import mark as _mark
     _mark("Qt 进程起点→main()")  # 含 PyQt6/WebEngine import（模块级）
 
@@ -810,15 +816,16 @@ def main():
     if _frontend_healthy(frontend_port):
         print(f"[OK] 前端服务已在运行 (端口 {frontend_port})")
     else:
-        if _port_in_use(frontend_port):
-            # 端口被别的进程占着（stale http.server / 残留服务）→ 换端口，
-            # 否则 Qt 会加载到空响应并报 loadFinished(False)
-            from utils.port_discovery import pick_free_port
-            frontend_port = pick_free_port(frontend_port)
-            print(f"[..] 端口 8765 被占用或前端无响应，改用端口 {frontend_port}")
+        # 同步绑定（占用时 create_server 内部自动回退到空闲端口并打印），
+        # 实际端口以绑定结果为准再开窗口——只做启动前探测存在竞态：
+        # 探测后由别的进程抢绑仍会 EADDRINUSE，且双栈监听下探测可能误判空闲。
         print("[..] 启动前端服务...")
+        _server_instance = server.create_server(frontend_port)
+        frontend_port = int(_server_instance.server_address[1])
+        if frontend_port != 8765:
+            print(f"[..] 端口 8765 被占用或前端无响应，改用端口 {frontend_port}")
         _server_thread = threading.Thread(
-            target=_start_server, args=(frontend_port,), daemon=True
+            target=_start_server, kwargs={"instance": _server_instance}, daemon=True
         )
         _server_thread.start()
         # 等前端真正可访问再开窗口，避免首次 loadFinished(False) 后还要手动刷新

@@ -28,6 +28,27 @@ def test_pick_free_port_skips_occupied():
         s.close()
 
 
+def test_pick_free_port_skips_dual_stack_occupied():
+    """回归：双栈 IPv6 通配监听（python -m http.server 默认形态）占端口时，
+    127.0.0.1 + SO_REUSEADDR 探测曾误判空闲，导致真正绑通配地址报 EADDRINUSE。
+    """
+    from utils.port_discovery import _is_free
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        if hasattr(socket, "IPV6_V6ONLY"):
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        s.bind(("::", 0))
+    except OSError:
+        pytest.skip("IPv6 不可用")
+    s.listen(1)
+    port = s.getsockname()[1]
+    try:
+        assert _is_free(port) is False
+        assert pick_free_port(port) != port
+    finally:
+        s.close()
+
+
 def test_pick_free_port_returns_preferred_when_free():
     assert pick_free_port(18090) == 18090
 
