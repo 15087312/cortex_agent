@@ -47,7 +47,7 @@ class LocalLLMServer:
         self.chat_url: str = ""
 
     async def __aenter__(self) -> "LocalLLMServer":
-        app = web.Application()
+        app = web.Application(client_max_size=16 * 1024 * 1024)
         app.router.add_post("/v1/chat/completions", self._handle_chat)
         app.router.add_post("/v1/messages", self._handle_chat)
         self._runner = web.AppRunner(app)
@@ -394,6 +394,9 @@ def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatc
         data={"name": "主人"},
     )
     assert reg_resp.status_code == 200, reg_resp.text
+    # /speaker/register 默认注册为 member；此处提升为 owner 以测试声纹门控放行主人语音
+    real_clf._speaker_meta["主人"]["role"] = "owner"
+    real_clf._speaker_meta["主人"]["is_owner"] = True
     reg_json = reg_resp.json()
     assert reg_json["success"] is True
     assert reg_json["speaker"] == "主人"
@@ -483,14 +486,11 @@ def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 async def test_e2e_proactive_vision_real_screenshot_and_pool(monkeypatch):
-    """真实截屏 → 真实 ImageAnalyzer 通过 TCP 发 base64 PNG → 服务端用 Pillow 解码验证真实像素 → 写入真实 PerceptionPool。"""
+    """按需视觉理解：真实截屏 → 真实 ImageAnalyzer 通过 TCP 发 base64 PNG → 服务端用 Pillow 解码验证真实像素。"""
     from config.settings import settings
     from infra.data_process.core.image_analyzer import ImageAnalyzer
     import infra.data_process.core.image_analyzer as ia_mod
-    from modules.perception.detectors.proactive_vision import ProactiveVisionSource
-    from modules.perception.events.types import PerceptionEvent, PerceptionEventType
-    from modules.perception.integration import PerceptionIntegrator
-    import modules.perception.integration as integ_mod
+    from infra.tool_manager.tools.perception_tools import understand_screen
 
     decoded_dims: Dict[str, Any] = {}
 
@@ -514,13 +514,6 @@ async def test_e2e_proactive_vision_real_screenshot_and_pool(monkeypatch):
         }
 
     server = LocalLLMServer([handle_vision])
-    real_integrator = PerceptionIntegrator()
-    monkeypatch.setattr(integ_mod, "get_perception_integrator", lambda: real_integrator)
-    monkeypatch.setattr(settings, "PERCEPTION_ENABLED", True)
-    monkeypatch.setattr(settings, "PERCEPTION_SCREEN_ENABLED", True)
-    monkeypatch.setattr(settings, "PERCEPTION_PROACTIVE_VISION_ENABLED", True)
-    monkeypatch.setattr(settings, "PERCEPTION_PROACTIVE_VISION_COOLDOWN", 30.0)
-
     orig_default = ia_mod._default_analyzer
     try:
         async with server:
@@ -533,27 +526,14 @@ async def test_e2e_proactive_vision_real_screenshot_and_pool(monkeypatch):
             await ia_mod._default_analyzer.initialize()
             assert ia_mod._default_analyzer.model_type == "openai"
 
-            pv = ProactiveVisionSource(cooldown=30.0)
-            ev = PerceptionEvent(
-                event_type=PerceptionEventType.SCREEN_WINDOW,
-                source="window_detector",
-                importance=0.8,
-                payload={"app_name": "PyCharm", "window_title": "ai_backend"},
-            )
-            desc = await pv.on_event(ev)
+            res = await understand_screen(focus="桌面窗口")
+            desc = res.get("understanding", "")
 
             # 真实截屏像素与尺寸验证（非假字节）
             assert decoded_dims["bytes"] > 2000
             w, h = decoded_dims["size"]
-            assert 200 <= w <= 768 and h >= 100, f"真实截屏尺寸异常: {(w, h)}"
+            assert 200 <= w <= 1920 and h >= 100, f"真实截屏尺寸异常: {(w, h)}"
             assert f"{w}x{h}" in desc
-            assert len(real_integrator.pool._items) == 1
-            snap = real_integrator.pool.snapshot()
-            assert f"{w}x{h}" in snap.content
-
-            # 冷却验证：立即二次触发不再打到 Vision 服务器
-            desc2 = await pv.on_event(ev)
-            assert desc2 == ""
             assert len(server.requests) == 1
     finally:
         ia_mod._default_analyzer = orig_default

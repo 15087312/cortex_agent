@@ -25,7 +25,7 @@ The OpenAI API validates strictly: **every `tool` message's `tool_call_id` must 
    `normal_calls + query_calls + result_control_calls`
 2. Remove the duplicated assistant append inside the normal block
 3. Add error tool responses on control-tool exception paths (every declared call must be answered)
-4. Calls that produce no result (`continue_thinking`/`respond_to_user`/`delegate_task`/`request_mode_change`/`ask_user_intent`) are **not written into** `tool_calls`, avoiding the reverse error; `create_agent`/`update_persona` do produce results and must be declared.
+4. Calls that produce no result (`continue_thinking`/`delegate_task`/`request_mode_change`/`ask_user_intent`) are **not written into** `tool_calls`, avoiding the reverse error; `create_agent`/`update_persona` do produce results and must be declared.
 
 **Verification:** 4 scenario assertion tests pass — every `tool` message id is declared by a preceding `assistant.tool_calls`.
 

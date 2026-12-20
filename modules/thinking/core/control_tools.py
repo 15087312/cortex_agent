@@ -245,24 +245,6 @@ UPDATE_PERSONA_TOOL = {
     },
 }
 
-RESPOND_TO_USER_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "respond_to_user",
-        "description": "向用户输出最终回复。只有当任务已经完成、信息已经充分、可以直接回复用户时才调用此工具。如果还需要等待委托结果或继续思考，不要调用。",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string",
-                    "description": "要回复给用户的最终内容。只放真正要回复给用户的话，不要写任务描述、内部状态或 JSON。",
-                },
-            },
-            "required": ["content"],
-        },
-    },
-}
-
 REQUEST_SKILL_TOOL = {
     "type": "function",
     "function": {
@@ -650,7 +632,6 @@ _CONTROL_TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "stop_task": STOP_TASK_TOOL,
     "create_agent": CREATE_AGENT_TOOL,
     "update_persona": UPDATE_PERSONA_TOOL,
-    "respond_to_user": RESPOND_TO_USER_TOOL,
     "request_skill": REQUEST_SKILL_TOOL,
     "list_skills": LIST_SKILLS_TOOL,
     "stop_skill": STOP_SKILL_TOOL,

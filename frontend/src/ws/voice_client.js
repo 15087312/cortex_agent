@@ -10,6 +10,7 @@ const TARGET_SAMPLE_RATE = 16000
 export class VoiceClient {
   constructor(options = {}) {
     this._WebSocket = options.WebSocketCtor || (typeof WebSocket !== 'undefined' ? WebSocket : null)
+    this._customGetUserMedia = !!options.getUserMedia
     this._getUserMedia = options.getUserMedia || (() =>
       navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }))
     this._AudioContext = options.AudioContextCtor || (typeof AudioContext !== 'undefined' ? AudioContext : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null))
@@ -67,12 +68,37 @@ export class VoiceClient {
     this._ws = ws
 
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { reject(new Error('语音 WS 连接超时')) }, 8000)
-      ws.onopen = () => { clearTimeout(timer); resolve() }
-      ws.onerror = (e) => { clearTimeout(timer); try { this.onError?.(e) } catch {}; reject(e) }
-      ws.onclose = () => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        reject(new Error('语音 WS 连接超时'))
+      }, 8000)
+      ws.onopen = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve()
+      }
+      ws.onerror = (e) => {
+        clearTimeout(timer)
+        const err = e instanceof Error ? e : new Error('语音服务连接失败（请确认后端运行且已开启实时语音与主人声纹）')
+        if (!settled) {
+          settled = true
+          reject(err)
+          return
+        }
+        try { this.onError?.(err) } catch {}
+      }
+      ws.onclose = (ev) => {
         clearTimeout(timer)
         this._stopMic()
+        if (!settled) {
+          settled = true
+          const reason = ev?.reason ? `${ev.reason}` : `语音连接被关闭 (code ${ev?.code || 0})`
+          reject(new Error(reason))
+          return
+        }
         try { this.onClose?.() } catch {}
       }
       ws.onmessage = (event) => {
@@ -95,26 +121,43 @@ export class VoiceClient {
   async startMic() {
     if (this._micActive) return
     if (!this._AudioContext) throw new Error('当前环境不支持 AudioContext')
-    this._stream = await this._getUserMedia()
-    const Ctx = this._AudioContext
-    const ctx = new Ctx({ sampleRate: TARGET_SAMPLE_RATE })
-    this._audioCtx = ctx
-    this._source = ctx.createMediaStreamSource(this._stream)
-    const bufferSize = 1024
-    this._processor = ctx.createScriptProcessor(bufferSize, 1, 1)
-    const resampleRatio = ctx.sampleRate / TARGET_SAMPLE_RATE
-    this._processor.onaudioprocess = (event) => {
-      if (!this.connected) return
-      const input = event.inputBuffer.getChannelData(0)
-      const pcm = toPcm16(input, resampleRatio)
-      if (pcm && pcm.byteLength) this.sendPCM(pcm)
+    if (!this._customGetUserMedia && (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function')) {
+      throw new Error('当前页面不支持麦克风接口，请使用 localhost / 127.0.0.1 或桌面端打开')
     }
-    this._silentGain = ctx.createGain()
-    this._silentGain.gain.value = 0 // 不把麦克风回放进扬声器，避免啸叫
-    this._source.connect(this._processor)
-    this._processor.connect(this._silentGain)
-    this._silentGain.connect(ctx.destination)
-    this._micActive = true
+    try {
+      this._stream = await this._getUserMedia()
+      const Ctx = this._AudioContext
+      let ctx
+      try {
+        ctx = new Ctx({ sampleRate: TARGET_SAMPLE_RATE })
+      } catch {
+        // 部分硬件或 WebEngine 不支持指定 16kHz，回退默认采样率后由 toPcm16 重采样
+        ctx = new Ctx()
+      }
+      this._audioCtx = ctx
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        await ctx.resume()
+      }
+      this._source = ctx.createMediaStreamSource(this._stream)
+      const bufferSize = 1024
+      this._processor = ctx.createScriptProcessor(bufferSize, 1, 1)
+      const resampleRatio = ctx.sampleRate / TARGET_SAMPLE_RATE
+      this._processor.onaudioprocess = (event) => {
+        if (!this.connected) return
+        const input = event.inputBuffer.getChannelData(0)
+        const pcm = toPcm16(input, resampleRatio)
+        if (pcm && pcm.byteLength) this.sendPCM(pcm)
+      }
+      this._silentGain = ctx.createGain()
+      this._silentGain.gain.value = 0 // 不把麦克风回放进扬声器，避免啸叫
+      this._source.connect(this._processor)
+      this._processor.connect(this._silentGain)
+      this._silentGain.connect(ctx.destination)
+      this._micActive = true
+    } catch (err) {
+      this._stopMic()
+      throw err
+    }
   }
 
   sendPCM(pcm) {

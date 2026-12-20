@@ -34,30 +34,36 @@ def test_close_client_session_already_closed():
 
 
 def test_close_client_session_no_loop():
-    """无运行中事件循环：直接调用 close（兼容同步测试/线程）"""
+    """无运行中事件循环：同步关闭 _connector 并清空 _session（避免未 await 协程告警）"""
     sess = MagicMock()
     sess.closed = False
+    sess._connector = MagicMock()
+    sess._connector.closed = False
     client = MagicMock()
     client._session = sess
     close_client_session(client)
-    assert sess.close.call_count >= 1  # ensure_future 求值一次 + 异常回退一次
+    assert client._session is None
+    sess._connector._close.assert_called_once()
 
 
 def test_close_client_session_with_loop():
-    """有运行中事件循环：ensure_future 调度 close 执行"""
+    """有运行中事件循环：loop.create_task 调度 close 执行"""
+    from unittest.mock import AsyncMock
     sess = MagicMock()
     sess.closed = False
+    sess.close = AsyncMock()
     client = MagicMock()
     client._session = sess
     loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
     try:
-        close_client_session(client)
-        loop.run_until_complete(asyncio.sleep(0))  # flush ensure_future 任务
-        sess.close.assert_called_once()
+        async def _run():
+            close_client_session(client)
+            await asyncio.sleep(0)  # flush create_task 任务
+        loop.run_until_complete(_run())
+        assert client._session is None
+        sess.close.assert_awaited_once()
     finally:
         loop.close()
-        asyncio.set_event_loop(None)
 
 
 def test_close_client_session_close_raises():

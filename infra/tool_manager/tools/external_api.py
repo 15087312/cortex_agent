@@ -84,7 +84,7 @@ def _safe_request(method: str, url: str, *, data=None, headers=None, timeout: in
     try:
         max_bytes = max_chars * 4
         truncated = False
-        if callable(getattr(resp, "iter_content", None)):
+        if resp is not None and callable(getattr(resp, "iter_content", None)):
             buf = bytearray()
             for chunk in resp.iter_content(chunk_size=16384):
                 if not chunk:
@@ -99,7 +99,7 @@ def _safe_request(method: str, url: str, *, data=None, headers=None, timeout: in
         else:
             raw_text = str(getattr(resp, "text", "") or "")
     finally:
-        if callable(getattr(resp, "close", None)):
+        if resp is not None and callable(getattr(resp, "close", None)):
             resp.close()
 
     if len(raw_text) > max_chars:

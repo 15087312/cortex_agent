@@ -116,6 +116,41 @@ describe('VoiceClient', () => {
     expect(ws.readyState).toBe(3)
     expect(client.connected).toBe(false)
   })
+
+  it('握手阶段被后端 close(1008) 拒绝时 reject 可读错误（非 [object Event]）', async () => {
+    const p = client.connect()
+    const ws = FakeWebSocket.instances[0]
+    ws.onclose?.({ code: 1008, reason: 'Realtime voice disabled' })
+    await expect(p).rejects.toThrow('Realtime voice disabled')
+  })
+
+  it('AudioContext 不支持 16kHz 时回退默认采样率并 resume suspended 上下文', async () => {
+    let resumed = false
+    let ctorCalls = 0
+    class FallbackCtx extends FakeAudioContext {
+      constructor(opts) {
+        ctorCalls++
+        if (opts && opts.sampleRate === 16000) {
+          throw new DOMException('16kHz unsupported', 'NotSupportedError')
+        }
+        super()
+        this.state = 'suspended'
+      }
+      async resume() { resumed = true; this.state = 'running' }
+    }
+    client = new VoiceClient({
+      WebSocketCtor: FakeWebSocket, host: 'localhost:8080',
+      AudioContextCtor: FallbackCtx,
+      getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+    })
+    const p = client.connect()
+    FakeWebSocket.instances[0]._open()
+    await p
+    await client.startMic()
+    expect(ctorCalls).toBe(2)
+    expect(resumed).toBe(true)
+    expect(client.micActive).toBe(true)
+  })
 })
 
 describe('toPcm16', () => {

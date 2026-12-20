@@ -233,6 +233,8 @@ class TestManagementPickFolderAndConfigApi:
         orig_ws = settings.WORKSPACE_DIR
         orig_mode = settings.EXECUTION_MODE
         try:
+            import api.main as api_main
+            monkeypatch.setattr(api_main, "_SIMPLE_API_KEY", "")
             client = TestClient(app)
             # 无效目录 → 422
             r_bad = client.put("/config/WORKSPACE_DIR", json={"value": str(tmp_path / "nonexistent")})

@@ -63,6 +63,11 @@ class PetStore:
                 os.chmod(self._db_path, 0o600)
         except OSError:
             pass
+        try:
+            from infra.ports import register as _register_port
+            _register_port("desktop_pet.store", PetStore)
+        except Exception:
+            pass
 
 # @link:block FnModulesDesktopPetStoreGetInstance_69b209 = Structure
     @classmethod
@@ -116,6 +121,7 @@ class PetStore:
                     memory_enabled INTEGER NOT NULL DEFAULT 1,
                     min_think_interval REAL NOT NULL DEFAULT 5,
                     tools_enabled INTEGER NOT NULL DEFAULT 1,
+                    self_exploration_enabled INTEGER NOT NULL DEFAULT 0,
                     max_history INTEGER NOT NULL DEFAULT 8,
                     max_output_tokens INTEGER NOT NULL DEFAULT 512,
                     max_loop_rounds INTEGER NOT NULL DEFAULT 0,
@@ -169,6 +175,7 @@ class PetStore:
         additions = [
             ("min_think_interval", "REAL NOT NULL DEFAULT 5"),
             ("tools_enabled", "INTEGER NOT NULL DEFAULT 1"),
+            ("self_exploration_enabled", "INTEGER NOT NULL DEFAULT 0"),
             ("max_history", "INTEGER NOT NULL DEFAULT 8"),
             ("max_output_tokens", "INTEGER NOT NULL DEFAULT 512"),
             ("max_loop_rounds", "INTEGER NOT NULL DEFAULT 0"),
@@ -240,14 +247,15 @@ class PetStore:
     # ── 配置（单行） ──
 
     _DEFAULT_ROW = (
-        DEFAULT_PERSONA, "", "", "", "", "", "direct", 1, 5.0, 1, 8, 512, 3, 8.0, 0, 0, 0, 1, "", 0.0,
+        DEFAULT_PERSONA, "", "", "", "", "", "direct", 1, 5.0, 1, 0, 8, 512, 3, 8.0, 0, 0, 0, 1, "", 0.0,
     )
 
     _CONFIG_KEYS = [
         "persona", "api_url", "api_key", "api_model", "api_format", "api_provider",
         "loop_type", "memory_enabled", "min_think_interval", "tools_enabled",
-        "max_history", "max_output_tokens", "max_loop_rounds", "idle_backoff_max",
-        "voice_enabled", "realtime_voice", "auto_speak", "active_persona_id", "tools_whitelist",
+        "self_exploration_enabled", "max_history", "max_output_tokens", "max_loop_rounds",
+        "idle_backoff_max", "voice_enabled", "realtime_voice", "auto_speak",
+        "active_persona_id", "tools_whitelist",
     ]
 
 # @link:block FnModulesDesktopPetStoreGetConfig_597da0 = Structure
@@ -265,6 +273,7 @@ class PetStore:
                 "api_format": "", "api_provider": "",
                 "loop_type": "direct", "memory_enabled": True,
                 "min_think_interval": 5.0, "tools_enabled": True,
+                "self_exploration_enabled": False,
                 "max_history": 8, "max_output_tokens": 512, "max_loop_rounds": 0,
                 "idle_backoff_max": 8.0, "voice_enabled": False,
                 "realtime_voice": False, "auto_speak": False, "active_persona_id": 1,
@@ -272,7 +281,10 @@ class PetStore:
             }
         out = dict(row)
         # 布尔列统一为 bool（get_config 与 update_config 返回结构一致）
-        for key in ("memory_enabled", "tools_enabled", "voice_enabled", "realtime_voice", "auto_speak"):
+        for key in (
+            "memory_enabled", "tools_enabled", "self_exploration_enabled",
+            "voice_enabled", "realtime_voice", "auto_speak",
+        ):
             if key in out:
                 out[key] = bool(out[key])
         # tools_whitelist：JSON 数组 → list；空字符串 = 用默认白名单（兼容旧库）
@@ -302,10 +314,10 @@ class PetStore:
             conn.execute(
                 "INSERT OR IGNORE INTO pet_config (id, persona, api_url, api_key, api_model,"
                 " api_format, api_provider, loop_type, memory_enabled, min_think_interval,"
-                " tools_enabled, max_history, max_output_tokens, max_loop_rounds,"
+                " tools_enabled, self_exploration_enabled, max_history, max_output_tokens, max_loop_rounds,"
                 " idle_backoff_max, voice_enabled, realtime_voice, auto_speak, active_persona_id,"
                 " tools_whitelist, updated_at)"
-                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._DEFAULT_ROW,
             )
             conn.commit()
@@ -320,7 +332,10 @@ class PetStore:
         for k, v in patch.items():
             if k not in allowed:
                 continue
-            if k in ("memory_enabled", "tools_enabled", "voice_enabled", "realtime_voice", "auto_speak"):
+            if k in (
+                "memory_enabled", "tools_enabled", "self_exploration_enabled",
+                "voice_enabled", "realtime_voice", "auto_speak",
+            ):
                 updates[k] = 1 if v else 0
             elif k == "min_think_interval":
                 try:
@@ -368,10 +383,10 @@ class PetStore:
             conn.execute(
                 "INSERT OR IGNORE INTO pet_config (id, persona, api_url, api_key, api_model,"
                 " api_format, api_provider, loop_type, memory_enabled, min_think_interval,"
-                " tools_enabled, max_history, max_output_tokens, max_loop_rounds,"
+                " tools_enabled, self_exploration_enabled, max_history, max_output_tokens, max_loop_rounds,"
                 " idle_backoff_max, voice_enabled, realtime_voice, auto_speak, active_persona_id,"
                 " tools_whitelist, updated_at)"
-                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._DEFAULT_ROW,
             )
             if updates:
@@ -749,3 +764,10 @@ class PetStore:
         finally:
             conn.close()
         return [dict(r) for r in rows]
+
+
+try:
+    from infra.ports import register as _register_port
+    _register_port("desktop_pet.store", PetStore)
+except Exception:
+    pass

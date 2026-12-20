@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { endpoints } from '@/api.js'
 import { useConfigStore } from '@/stores/config.js'
 import { usePrompt } from '@/composables/useDialog.js'
-import { pickAudioMimeType } from '@/utils/audio.js'
+import { pickAudioMimeType, ensureMicAvailable, formatMicError } from '@/utils/audio.js'
 
 const props = defineProps({
   processing: { type: Boolean, default: false },
@@ -225,6 +225,7 @@ let activeStream = null
 async function startRecording() {
   let stream = null
   try {
+    ensureMicAvailable()
     stream = await navigator.mediaDevices.getUserMedia({ audio: true })
     activeStream = stream
     const mime = pickAudioMimeType()
@@ -250,7 +251,7 @@ async function startRecording() {
       try { stream.getTracks().forEach(t => t.stop()) } catch {}
       if (activeStream === stream) activeStream = null
     }
-    emit('toast', { message: t('chatInput.micError'), type: 'error' })
+    emit('toast', { message: formatMicError(e) || t('chatInput.micError'), type: 'error' })
   }
 }
 

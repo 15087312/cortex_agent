@@ -226,12 +226,12 @@ class FakeBus:
     async def peek(self, channel, limit=5):
         return self._peek_store.get(channel, [])
 
-    async def receive(self, channel):
+    async def receive(self, channel, limit=100):
         # 与真实 ModelMessageBus.receive 一致：返回 List[Message]，不是单条。
         # 之前返回单条，掩盖了生产"把列表当单条读"的 bug。
         if self._stale:
             return [self._stale.pop(0)]
-        return []
+        return self._peek_store.pop(channel, [])
 
 
 def _patch_thinking(monkeypatch, bb=None, bus=None, session_id="s"):
@@ -386,20 +386,40 @@ async def test_execute_timeout_no_response(monkeypatch):
 
 
 async def test_execute_subscribe_unsubscribe_errors(monkeypatch):
-    """订阅回调 peek 异常 / unsubscribe 异常 → 非致命"""
+    """订阅回调 receive 异常 / unsubscribe 异常 → 非致命"""
     orch = _orch()
 
     class FussyBus(FakeBus):
+        def __init__(self):
+            super().__init__()
+            self._recv_calls = 0
+
         async def subscribe(self, channel, cb):
             self._subscribed = True
+            await cb(None)
+
+        async def receive(self, channel, limit=100):
+            self._recv_calls += 1
+            if self._recv_calls == 1:
+                raise RuntimeError("receive down")
+            return []
 
         async def unsubscribe(self, channel, cb):
             raise RuntimeError("unsub down")
 
+    real_wait_for = asyncio.wait_for
+
+    async def fast_wait_for(coro, timeout=None):
+        if hasattr(coro, "close"):
+            coro.close()
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(asyncio, "wait_for", fast_wait_for)
     bb = FakeBlackboard(final="回复")
     bb, bus = _patch_thinking(monkeypatch, bb=bb, bus=FussyBus())
     out = await orch._execute_multi_model_thinking("q", "s", {}, None)
     assert out["blackboard"] is bb
+    assert out["response"] == "回复"
 
 
 # ── _review_output 额外分支 ─────────────────────────────────────────────

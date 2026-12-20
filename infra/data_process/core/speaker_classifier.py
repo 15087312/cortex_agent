@@ -170,7 +170,7 @@ class _AcousticSpeakerEncoder:
 
         mels = np.linspace(hz2mel(80.0), hz2mel(min(7600.0, sr / 2.0)), n_mels + 2)
         bins = np.floor((n_fft + 1) * mel2hz(mels) / sr).astype(int)
-        fb = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float32)
+        fb: Any = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float32)
         for m in range(1, n_mels + 1):
             left, center, right = bins[m - 1], bins[m], bins[m + 1]
             if center > left:

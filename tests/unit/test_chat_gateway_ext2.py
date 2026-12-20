@@ -246,6 +246,7 @@ async def test_chatonly_ws_attachment_describe_mode(monkeypatch):
     monkeypatch.setattr("modules.thinking.attachment_handler.extract_images", MagicMock(return_value=["img"]))
     from config.settings import settings
     monkeypatch.setattr(settings, "CHAT_IMAGE_MODE", "describe")
+    monkeypatch.setattr(type(settings), "vision_matches_text_api", lambda *a, **k: False)
     consume = AsyncMock()
     monkeypatch.setattr(cg, "_consume_turn", consume)
     ws = FakeWS(incoming=[json.dumps({"type": "input", "content": "", "attachments": [{"type": "image"}]})])
@@ -260,6 +261,7 @@ async def test_chatonly_ws_attachment_parse_error(monkeypatch):
     monkeypatch.setattr("modules.thinking.attachment_handler.parse_attachments", AsyncMock(side_effect=RuntimeError("parse fail")))
     from config.settings import settings
     monkeypatch.setattr(settings, "CHAT_IMAGE_MODE", "describe")
+    monkeypatch.setattr(type(settings), "vision_matches_text_api", lambda *a, **k: False)
     consume = AsyncMock()
     monkeypatch.setattr(cg, "_consume_turn", consume)
     ws = FakeWS(incoming=[json.dumps({"type": "input", "content": "x", "attachments": [{"type": "image"}]})])

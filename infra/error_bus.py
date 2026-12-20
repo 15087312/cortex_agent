@@ -67,7 +67,7 @@ class GlobalErrorBus:
         self._init_hooks()
 
 # @link:block FnInfraErrorBusSetWsCallback_c84986 = Structure
-    def set_ws_callback(self, callback: Callable[[str, str, dict], None]) -> None:
+    def set_ws_callback(self, callback: Optional[Callable[[str, str, dict], None]]) -> None:
         self._ws_callback = callback
 
 # @link:block FnInfraErrorBusPushToWs_75f7d8 = Structure

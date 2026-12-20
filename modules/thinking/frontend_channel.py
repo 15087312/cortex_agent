@@ -261,7 +261,7 @@ async def _persist_message(session_id: Optional[str], role: str, content: str,
             repo = get_session_repo()
             msg_id = repo.save_message(session_id, role, content, **save_kw)  # type: ignore[arg-type]  # 广播(None)场景由外层 except 兜底
             # 记忆提炼计数：与 agent 路径共用阈值机制
-            if msg_id and ident and role not in ("system", "tool"):
+            if msg_id and ident and role not in ("system", "tool") and session_id:
                 try:
                     from modules.memory.threshold_extract import record_message, check_and_extract
                     if record_message(repo, ident, msg_id):

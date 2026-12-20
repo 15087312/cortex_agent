@@ -174,21 +174,23 @@ def test_pet_config_idle_backoff_roundtrip(gw_app, monkeypatch, tmp_path):
 
 
 def test_pet_config_idle_backoff_clamped(gw_app, monkeypatch, tmp_path):
-    """e2e：非法值（<1 / 非数字）在 HTTP 层也被 clamp/回退，不裸传存储"""
+    """e2e：非法值（<1 / 非数字）在 HTTP 层被 422 拒绝，store 层同样 clamp/回退"""
     import modules.desktop_pet.store as store_mod
     store = store_mod.PetStore(str(tmp_path / "pet_cfg2.db"))
     monkeypatch.setattr(store_mod.PetStore, "_instance", store)
     app, _ = gw_app
     with TestClient(app) as client:
         r = client.put("/stream/pet/config", json={"idle_backoff_max": 0})
-        assert r.status_code == 200
-        assert r.json()["data"]["idle_backoff_max"] == 1.0  # 下限钉 1（关退避）
+        assert r.status_code == 422
 
-        # 负数同样被 store 钉回下限
         r = client.put("/stream/pet/config", json={"idle_backoff_max": -5})
-        assert r.status_code == 200
-        assert r.json()["data"]["idle_backoff_max"] == 1.0
+        assert r.status_code == 422
 
-        # 非数字被 pydantic 在 HTTP 层直接拒绝（422），不落库
         r = client.put("/stream/pet/config", json={"idle_backoff_max": "abc"})
         assert r.status_code == 422
+
+    # store 层直接调用时同样 clamp 到 [1, 64]
+    clamped = store.update_config({"idle_backoff_max": 0})
+    assert clamped["idle_backoff_max"] == 1.0
+    clamped2 = store.update_config({"idle_backoff_max": -5})
+    assert clamped2["idle_backoff_max"] == 1.0

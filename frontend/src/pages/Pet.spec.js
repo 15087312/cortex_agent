@@ -45,7 +45,7 @@ describe('Pet 页面', () => {
   it('渲染三个 Tab，默认聊天页，并加载历史/配置/记忆', async () => {
     routeFetch([
       { match: '/stream/pet/history', data: { data: { items: [{ role: 'user', content: '嗨' }] } } },
-      { match: '/stream/pet/config', data: { data: { persona: '猫娘', api_key_set: true, loop_type: 'custom', memory_enabled: true } } },
+      { match: '/stream/pet/config', data: { data: { persona: '猫娘', api_key_set: true, loop_type: 'custom', memory_enabled: true, self_exploration_enabled: true } } },
       { match: '/stream/pet/memory', data: { data: { items: [{ id: 'm1', kind: 'fact', text: '喜欢牛奶', created_at: 1700000000 }] } } },
     ])
     const w = mountPage()
@@ -61,6 +61,7 @@ describe('Pet 页面', () => {
     expect(w.vm.cfg.persona).toBe('猫娘')
     expect(w.vm.cfg.api_key_set).toBe(true)
     expect(w.vm.cfg.loop_type).toBe('custom')
+    expect(w.vm.cfg.self_exploration_enabled).toBe(true)
     expect(w.vm.memories.length).toBe(1)
     expect(w.vm.memories[0].text).toBe('喜欢牛奶')
     // 切到记忆 Tab 时列表渲染
@@ -77,6 +78,7 @@ describe('Pet 页面', () => {
     await w.vm.$nextTick()
     expect(w.text()).toContain('API 配置（独立）')
     expect(w.text()).toContain('ReAct 循环')
+    expect(w.text()).toContain('自主探索')
     w.vm.tab = 'memory'
     await w.vm.$nextTick()
     expect(w.text()).toContain('暂无独立记忆')
@@ -387,13 +389,18 @@ describe('Pet 页面', () => {
 
   it('保存配置：PUT 后 toast 成功并重新加载配置', async () => {
     let putCalled = false
+    let putBody = null
     routeFetch([
       { match: '/stream/pet/history', data: { data: { items: [] } } },
       { match: '/stream/pet/memory', data: { data: { items: [] } } },
       {
         match: '/stream/pet/config',
         data: (u, init) => {
-          if (init && init.method === 'PUT') { putCalled = true; return { success: true } }
+          if (init && init.method === 'PUT') {
+            putCalled = true
+            putBody = JSON.parse(init.body)
+            return { success: true }
+          }
           return { data: { persona: '新的人设', loop_type: 'direct', memory_enabled: true } }
         },
       },
@@ -401,10 +408,12 @@ describe('Pet 页面', () => {
     const w = mountPage()
     await tick()
     w.vm.cfg.persona = '新的人设'
+    w.vm.cfg.self_exploration_enabled = true
     w.vm.apiKeyDraft = 'sk-new-key'
     await w.vm.saveConfig()
 
     expect(putCalled).toBe(true)
+    expect(putBody.self_exploration_enabled).toBe(true)
     expect(w.vm.cfg.persona).toBe('新的人设')
     expect(w.vm.apiKeyDraft).toBe('')
     expect(w.vm.savingCfg).toBe(false)
@@ -1006,6 +1015,110 @@ describe('Pet 页面', () => {
     expect(w.findAll('.pet-waiting').length).toBe(0)
     // 只剩用户消息，没有空白 assistant 气泡残留
     expect(w.vm.messages.map((m) => m.role)).toEqual(['user'])
+  })
+
+  it('休眠期间（event: sleep）清理空占位气泡且不再显示“思考中…”', async () => {
+    routeFetch(BASE_ROUTES())
+    const w = mountPage()
+    await tick()
+    const enc = new TextEncoder()
+    let ctrl
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/stream/pet/chat')) {
+        const body = new ReadableStream({ start(c) { ctrl = c } })
+        return { ok: true, status: 200, body }
+      }
+      return prevFetch(url, init)
+    }
+
+    const p = w.vm.send('') // 后台主动思考流
+    await tick()
+    ctrl.enqueue(enc.encode('event: token\r\ndata: {"token":"我先歇会"}\r\n\r\n'))
+    ctrl.enqueue(enc.encode('event: round_complete\r\ndata: {"round_complete":true}\r\n\r\n'))
+    await tick()
+    // round_complete 后未进休眠前会有等待占位
+    expect(w.findAll('.pet-waiting').length).toBe(1)
+
+    // 后端进入轮间休眠 → 必须隐藏“思考中…”并清理尾部空占位气泡
+    ctrl.enqueue(enc.encode('event: sleep\r\ndata: {"sleeping":true,"seconds":30,"reason":"正常"}\r\n\r\n'))
+    await tick()
+    expect(w.findAll('.pet-waiting').length).toBe(0)
+
+    // 唤醒并开始新一轮输出 → 恢复正常渲染
+    ctrl.enqueue(enc.encode('event: sleep\r\ndata: {"sleeping":false,"seconds":0}\r\n\r\n'))
+    ctrl.enqueue(enc.encode('event: token\r\ndata: {"token":"醒啦"}\r\n\r\n'))
+    await tick()
+    expect(w.text()).toContain('醒啦')
+    ctrl.enqueue(enc.encode('event: done\r\ndata: {"audio_url":""}\r\n\r\n'))
+    ctrl.close()
+    await p
+    await tick()
+  })
+
+  it('后台主动思考/休眠期间用户发消息会立即中断后台流并发出（不卡死在排队）', async () => {
+    routeFetch(BASE_ROUTES())
+    const w = mountPage()
+    await tick()
+    const enc = new TextEncoder()
+    const chatBodies = []
+    let bgCtrl
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/stream/pet/chat')) {
+        const parsed = JSON.parse(init?.body || '{}')
+        chatBodies.push(parsed.text)
+        if (parsed.text === '') {
+          // 永不主动关闭的后台主动思考流
+          const body = new ReadableStream({ start(c) { bgCtrl = c } })
+          init.signal.addEventListener('abort', () => bgCtrl.error(new DOMException('Aborted', 'AbortError')))
+          return { ok: true, status: 200, body }
+        }
+        // 用户消息流：立即回复并结束
+        const body = new ReadableStream({
+          start(c) {
+            c.enqueue(enc.encode('event: token\r\ndata: {"token":"收到你的消息啦"}\r\n\r\n'))
+            c.enqueue(enc.encode('event: done\r\ndata: {"audio_url":""}\r\n\r\n'))
+            c.close()
+          },
+        })
+        return { ok: true, status: 200, body }
+      }
+      if (String(url).includes('/stream/pet/history') && chatBodies.includes('你好桌宠')) {
+        const data = { data: { items: [
+          { id: 'u1', role: 'user', content: '你好桌宠' },
+          { id: 'a1', role: 'assistant', content: '收到你的消息啦' },
+        ] } }
+        return { ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) }
+      }
+      return prevFetch(url, init)
+    }
+
+    const bgPromise = w.vm.send('')
+    await tick()
+    bgCtrl.enqueue(enc.encode('event: sleep\r\ndata: {"sleeping":true,"seconds":60}\r\n\r\n'))
+    await tick()
+
+    // 此时用户发消息：不应卡在“消息正在排队”，必须立刻中断后台流并发出
+    w.vm.input = '你好桌宠'
+    await w.vm.send()
+    await bgPromise
+    await tick()
+
+    expect(chatBodies).toEqual(['', '你好桌宠'])
+    expect(w.text()).toContain('你好桌宠')
+    expect(w.text()).toContain('收到你的消息啦')
+  })
+
+  it('未录主人声纹或未开实时语音时点击全双工按钮只做前置引导，不误报麦克风故障', async () => {
+    routeFetch(BASE_ROUTES())
+    const w = mountPage()
+    await tick()
+    const btn = w.find('[data-test="full-duplex-voice"]')
+    await btn.trigger('click')
+    await tick()
+    // 应弹出引导提示而非 "麦克风不可用：[object Event]"
+    expect(w.vm.voiceFullDuplex).toBe(false)
   })
 })
 

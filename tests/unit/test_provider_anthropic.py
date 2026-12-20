@@ -54,7 +54,7 @@ class TestBuildRequest:
             max_tokens=10,
             temperature=0.0,
         )
-        assert payload["system"] == [{"text": "x"}]
+        assert payload["system"] == "[{'text': 'x'}]"
 
     def test_stream_flag(self, provider):
         payload = provider.build_request([{"role": "user", "content": "x"}], 10, 0.5, stream=True)

@@ -68,6 +68,7 @@ class PetConfigRequest(BaseModel):
     # 桌宠专属循环（CustomLoop）参数
     min_think_interval: Optional[float] = Field(default=None, allow_inf_nan=False, ge=0, le=3600)
     tools_enabled: Optional[bool] = None
+    self_exploration_enabled: Optional[bool] = None
     max_history: Optional[int] = Field(default=None, ge=1, le=200)
     max_output_tokens: Optional[int] = Field(default=None, ge=32, le=32768)
     max_loop_rounds: Optional[int] = Field(default=None, ge=0, le=1000)
@@ -171,15 +172,23 @@ async def pet_chat_stream(body: PetChatRequest):
                 # 主动思考模式：空输入 = 桌宠自己决定说什么（页面加载自动触发）。
                 # 注：这个系统提示必须重申「根据上文继续、不要每次都重复同一句」——
                 # 模型熵太低时容易无限复述上一轮的话，断言「每次新内容/新方向」才能打破。
+                exploration_on = bool(
+                    PetStore.get_instance().get_config().get("self_exploration_enabled", False)
+                )
                 extra_system = (
-                    "【主动思考——自言自语 / 延续 / 反思 / 暂停】\n"
-                    "目前没有用户的新输入。这是你自己的主动思考时间，你可以：\n"
-                    "- 根据当前对话历史进行自言自语的思考，梳理自己的想法\n"
-                    "- 对上一段对话进行自然延续或追问\n"
-                    "- 对之前的对话或行为进行反思和总结\n"
-                    "- 做一些你自己想做的事情，比如查一些用户可能会关心的新闻、"
-                    "娱乐八卦、技术进展，或者看看本地有什么东西，用你的工具探索这个世界\n"
-                    "- 暂停对话：如果你暂时没什么想说的，直接输出空文本，"
+                    "【主动思考——延续 / 反思 / 暂停】\n"
+                    "目前没有用户的新输入。这是你自己的主动思考时间；思考过程由系统单独展示，"
+                    "正文只写说出口的话：\n"
+                    "- 回想当前对话和主人的状态，判断此刻是否适合开口\n"
+                    "- 如果有想说的，用 <say>…</say> 轻声搭话、自然追问或分享刚发现的事\n"
+                    "- 对之前的对话或行为可以在心里反思，但不要写成正文独白\n"
+                    + (
+                        "- 可以主动看看屏幕、本地文件或搜索你感兴趣的东西，"
+                        "用工具探索这个世界\n"
+                        if exploration_on else
+                        "- 不要主动查看屏幕、本地文件或搜索网络；只基于当前对话和记忆思考\n"
+                    )
+                    + "- 暂停对话：如果你暂时没什么想说的，直接输出空文本，"
                     "系统会给你一段安静的休息时间，等你有新想法或新话题时再继续\n\n"
                     "提示：请不要每次都复述同一句话——这不是思考，是卡住了。"
                     "每一轮都应该有新的内容、新的方向，或者选择安静休息。\n"
@@ -231,6 +240,12 @@ async def pet_chat_stream(body: PetChatRequest):
                         if val == "\x00ROUND_DONE\x00":
                             # 一轮完整回复已产出：前端结束"接收中"，准备下一轮思考
                             yield {"event": "round_complete", "data": json.dumps({"round_complete": True}, ensure_ascii=False)}
+                        elif isinstance(val, str) and val.startswith("\x00SLEEP\x00"):
+                            try:
+                                sleep_info = json.loads(val[len("\x00SLEEP\x00"):])
+                                yield {"event": "sleep", "data": json.dumps(sleep_info, ensure_ascii=False)}
+                            except Exception:
+                                pass
                         elif isinstance(val, str) and val.startswith("\x00TOOL\x00"):
                             # 工具事件哨兵 → 标准 tool 帧（含 tool_view 渲染意图）
                             try:
@@ -651,7 +666,7 @@ async def pet_voice_transcribe(
         from infra.data_process.core.speech_recognizer import get_default_recognizer
         recognizer = await get_default_recognizer()
         res = await recognizer.recognize(audio_bytes, language=language or "zh")
-        text = (res.get("text") if isinstance(res, dict) else str(res or "")).strip()
+        text = str((res.get("text") if isinstance(res, dict) else res) or "").strip()
     except Exception as e:
         logger.warning(f"[Pet] 手动录音转写失败: {e}")
         return JSONResponse(
@@ -702,3 +717,11 @@ async def pet_voice_websocket(websocket: WebSocket):
     from modules.desktop_pet.voice.ws_handler import VoiceWebSocketHandler
     handler = VoiceWebSocketHandler(websocket)
     await handler.handle()
+
+
+try:
+    from infra.ports import register as _register_port
+    from modules.desktop_pet.pet_engine import get_running_pet_engine as _get_running_pet_engine
+    _register_port("desktop_pet.engine", lambda: _get_running_pet_engine())
+except Exception:
+    pass

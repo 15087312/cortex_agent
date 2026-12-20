@@ -100,7 +100,7 @@ async def test_check_cache_hit(gate):
     from infra.workspace import get_workspace_dir
     _set_mode("edit")
     # 缓存 key 含 会话/调用者，避免跨会话复用审批结果
-    key = f"edit|{get_workspace_dir()}||m1||expert|read_file|{{}}"
+    key = f"edit|{get_workspace_dir()}||m1||expert|bb=0|nr=|read_file|{{}}"
     gate._check_cache[key] = (True, "cached")
     allowed, reason = await gate.check("read_file", {}, "expert", "m1")
     assert allowed is True

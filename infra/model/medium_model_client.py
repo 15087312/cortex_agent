@@ -50,7 +50,7 @@ class MediumModelClient(BaseModelClient):
             url = api_url or tier_cfg.get("base_url") or url
         super().__init__(key, url, timeout)
         self.enable_thinking = enable_thinking
-        self.max_tokens = 2048
+        self.max_tokens = 4096
         self.temperature = 0.1
         self.model_name = settings.MEDIUM_MODEL_NAME
         if tier_cfg:

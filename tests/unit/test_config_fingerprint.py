@@ -47,15 +47,18 @@ def test_close_client_session_no_loop_fallback(monkeypatch):
     from infra.model.config_fingerprint import close_client_session
     sess = MagicMock()
     sess.closed = False
-    # 无运行中 loop → ensure_future 抛 RuntimeError → 降级同步 close
+    sess._connector = MagicMock()
+    sess._connector.closed = False
+    # 无运行中 loop → get_running_loop 抛 RuntimeError → 降级同步关闭 _connector
     monkeypatch.setattr(
-        asyncio, "ensure_future",
-        lambda coro: (_ for _ in ()).throw(RuntimeError("no running event loop")),
+        asyncio, "get_running_loop",
+        lambda: (_ for _ in ()).throw(RuntimeError("no running event loop")),
     )
     client = MagicMock()
     client._session = sess
     close_client_session(client)
-    sess.close.assert_called()
+    assert client._session is None
+    sess._connector._close.assert_called_once()
 
 
 def test_close_client_session_generic_exception(monkeypatch):

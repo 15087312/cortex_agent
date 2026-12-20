@@ -71,8 +71,8 @@ class FakeBus:
     async def peek(self, channel, limit=5):
         return self._peek_store.get(channel, [])
 
-    async def receive(self, channel):
-        return []
+    async def receive(self, channel, limit=100):
+        return self._peek_store.pop(channel, [])
 
 
 def _patch_base(monkeypatch, bb=None, bus=None, session_id="sess"):

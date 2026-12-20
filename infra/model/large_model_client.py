@@ -39,7 +39,7 @@ class LargeModelClient(BaseModelClient):
         key = api_key or (tier_cfg or {}).get("api_key") or settings.LARGE_MODEL_API_KEY
         url = api_url or (tier_cfg or {}).get("base_url") or settings.LARGE_MODEL_API_URL
         super().__init__(key, url, timeout or settings.MODEL_TIMEOUT)
-        self.max_tokens = 4096
+        self.max_tokens = 8192
         self.temperature = 0.7
         self.reasoning_effort = ""
         self.enable_thinking = enable_thinking
@@ -507,9 +507,10 @@ class LargeModelClient(BaseModelClient):
             for attempt in range(1, max_retries + 1):
                 try:
                     session = await self._get_session()
+                    stream_url_fn = getattr(self._provider, "stream_url", None)
                     stream_url = (
-                        self._provider.stream_url()
-                        if self._api_format == "gemini" else self._chat_url
+                        stream_url_fn()
+                        if (self._api_format == "gemini" and callable(stream_url_fn)) else self._chat_url
                     )
                     self._log_request("POST", stream_url, len(json.dumps(payload)))
                     self._log_payload(payload)
@@ -868,7 +869,7 @@ class LargeModelClient(BaseModelClient):
     def _messages_to_api(self, messages: List[ChatMessage]) -> List[Dict]:
         """将内部 ChatMessage 列表转为目标 API 消息格式"""
         fmt = self._api_format
-        result = []
+        result: List[Dict[str, Any]] = []
 
         # ── 当前回合用户图片（直连多模态）：取一次并清除，避免 ReAct 循环重复附图 ──
         turn_images = None
@@ -894,15 +895,16 @@ class LargeModelClient(BaseModelClient):
                     "tool_use_id": m.tool_call_id or "",
                     "content": m.content or "",
                 }
+                prev_content = result[-1].get("content") if result else None
                 if (
                     result
                     and result[-1].get("role") == "user"
-                    and isinstance(result[-1].get("content"), list)
-                    and result[-1]["content"]
-                    and isinstance(result[-1]["content"][0], dict)
-                    and result[-1]["content"][0].get("type") == "tool_result"
+                    and isinstance(prev_content, list)
+                    and prev_content
+                    and isinstance(prev_content[0], dict)
+                    and prev_content[0].get("type") == "tool_result"
                 ):
-                    result[-1]["content"].append(block)
+                    prev_content.append(block)
                 else:
                     result.append({"role": "user", "content": [block]})
                 continue

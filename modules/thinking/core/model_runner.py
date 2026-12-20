@@ -139,7 +139,8 @@ class ModelRunner:
         self._stream_bc_parts: list = []        # 窗口内累积的增量
         self._stream_bc_turn: int = -1          # 当前轮次（换轮清空缓冲）
         self._stream_bc_last_ts: float = 0.0    # 上次实际广播时间
-        self._stream_bc_timer = None            # 尾部补发的一次性定时器
+        self._stream_bc_timer: Any = None       # 尾部补发的一次性定时器
+        self.workdir: str = ""
 
         # 委托链身份：本 runner 对应的委托节点（probe_id）与根任务
         self._delegation_id: str = ""
@@ -724,7 +725,7 @@ class ModelRunner:
         """
         写入最终结果到 CognitiveBlackboard——最终回复的唯一输出点。
 
-        规范: 所有正常终止路径（continue_thinking、respond_to_user、直接文本、强制结束）
+        规范: 所有正常终止路径（continue_thinking、直接文本、强制结束）
         必须通过 record_control_decision 设置 result_summary，由本方法统一写入。
         禁止在其他路径中直接调用 set_final_response。
 
@@ -3510,7 +3511,7 @@ class ModelRunner:
             logger.info(f"[ModelRunner] {self.model_id} 查询工具详情: {target_name}")
 
         # ── 处理工具调用接口（continue_thinking, delegate_task 等）──
-        # 1. continue_thinking / respond_to_user 记录决策（由 thinker 决定终止，不结束工具循环）
+        # 1. continue_thinking 记录决策（由 thinker 决定终止，不结束工具循环）
         #    信息型工具（list_skills/request_skill/stop_skill/stop_task）结果作为 tool 消息回传后继续，
         #    避免模型看不到结果而重复调用（与 query_tool_details 同类 bug）
         for tc in control_calls:
@@ -3525,10 +3526,6 @@ class ModelRunner:
                         ctrl["result_summary"] = args["result_summary"]
                     if self._thinker:
                         self._thinker.record_control_decision(ctrl)
-                elif tc.name == "respond_to_user":
-                    content = args.get("content", "")
-                    if self._thinker:
-                        self._thinker.record_control_decision({"continue": False, "result_summary": content})
                 elif tc.name == "set_memory_focus":
                     # §139：配比决定"条数"而非分数折扣；校验失败保持原焦点不变。
                     raw_mix = args.get("mix", {})
@@ -3942,11 +3939,11 @@ class ModelRunner:
             logger.info(f"[ModelRunner] {self.model_id} ⭐ DELEGATE_ONLY: {len(delegate_calls)} 个委托调用")
             return "【委托】" + "；".join(delegate_notices)
 
-        # 仅当包含终结性/阻塞性控制工具（respond_to_user / continue_thinking / request_mode_change / ask_user_intent）时才提前结束本轮 ReAct；
+        # 仅当包含终结性/阻塞性控制工具（continue_thinking / request_mode_change / ask_user_intent）时才提前结束本轮 ReAct；
         # 纯结果回传型控制工具（read_context / list_skills / request_skill / stop_skill / narrow_my_tools / reset_my_tools / query_delegation 等）
         # 已把 role="tool" 结果写入 messages，应返回 None 让 ReAct 循环继续推理。
         _TERMINAL_CONTROL_TOOLS = frozenset({
-            "continue_thinking", "respond_to_user", "request_mode_change", "ask_user_intent",
+            "continue_thinking", "request_mode_change", "ask_user_intent",
         })
         if (
             control_calls
@@ -3954,19 +3951,13 @@ class ModelRunner:
             and not delegate_calls
             and any(tc.name in _TERMINAL_CONTROL_TOOLS for tc in control_calls)
         ):
-            # 控制工具（continue_thinking / respond_to_user / request_mode_change / ask_user_intent）
+            # 控制工具（continue_thinking / request_mode_change / ask_user_intent）
             ctrl_notifications = []
-            has_respond = False
-            respond_content = ""
             skill_feedback = ""
             for tc in control_calls:
                 try:
                     args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
-                    if tc.name == "respond_to_user":
-                        respond_content = args.get("content", "")
-                        ctrl_notifications.append(f"回复用户：{respond_content[:80]}")
-                        has_respond = True
-                    elif tc.name == "request_skill":
+                    if tc.name == "request_skill":
                         skill_id = args.get("skill_id", "")
                         if self._active_skill and self._active_skill.id == skill_id:
                             preview = self._active_skill.description[:120].replace("\n", " ")
@@ -4011,8 +4002,6 @@ class ModelRunner:
                                 ctrl_notifications.append("思考结束，准备输出结果")
                 except Exception:
                     ctrl_notifications.append("继续思考")
-            if has_respond:
-                return respond_content
             if skill_feedback:
                 return skill_feedback
             # continue_thinking(continue=false): 优先返回模型的实际内容
@@ -4221,7 +4210,7 @@ class ModelRunner:
                 )
                 logger.info(f"[ModelRunner] {self.model_id} 第{turn}轮 {tc.name} → {result[:400]}")
                 # 写入 Blackboard — 简洁的一行摘要，让 TUI 直观显示
-                if self.blackboard and tc.name not in ("continue_thinking", "respond_to_user", "delegate_task", "create_agent", "update_persona", "request_skill", "list_skills"):
+                if self.blackboard and tc.name not in ("continue_thinking", "delegate_task", "create_agent", "update_persona", "request_skill", "list_skills"):
                     try:
                         # 生成简洁摘要
                         if tc.name == "web_search":

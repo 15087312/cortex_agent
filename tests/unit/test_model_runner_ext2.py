@@ -1154,16 +1154,6 @@ async def test_generate_with_tools_control_continue_thinking(monkeypatch):
         {"continue": False, "wait_seconds": 5, "result_summary": "任务完成"})
 
 
-async def test_generate_with_tools_control_respond_to_user(monkeypatch):
-    r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("respond_to_user", '{"content": "直接回复用户"}')],
-    ))
-    out = await r._generate_with_tools("system", "user", client)
-    assert out == "直接回复用户"
-
-
 def _focus_messages(messages):
     return [str(getattr(m, "content", "") or "") for m in messages]
 
@@ -1202,6 +1192,13 @@ async def test_generate_with_tools_memory_focus_reset(monkeypatch):
     assert any("记忆焦点已清除" in t for t in texts), texts
 
 
+def _second_turn_tool_content(client) -> str:
+    call = client.chat.call_args_list[1]
+    msgs = call.kwargs.get("messages") if "messages" in call.kwargs else call.args[0]
+    last = msgs[-1]
+    return str(last.get("content", "") if isinstance(last, dict) else getattr(last, "content", ""))
+
+
 async def test_generate_with_tools_control_request_skill_allowed(monkeypatch):
     skill = MagicMock()
     skill.id = "code"
@@ -1211,12 +1208,13 @@ async def test_generate_with_tools_control_request_skill_allowed(monkeypatch):
     skill.tool_rules = None
     _stub_skills(monkeypatch, skill)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("request_skill", '{"skill_id": "code"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("request_skill", '{"skill_id": "code"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "代码专家" in out
+    assert out == "done"
+    assert "代码专家" in _second_turn_tool_content(client)
     assert r._active_skill is skill
 
 
@@ -1224,27 +1222,29 @@ async def test_generate_with_tools_control_request_skill_forced(monkeypatch):
     _patch_cfg_method(monkeypatch, "get_forced_skill", lambda self: "other")
     _stub_skills(monkeypatch)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("request_skill", '{"skill_id": "code"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("request_skill", '{"skill_id": "code"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "技能未找到" in out
+    assert out == "done"
+    assert "技能切换被拒绝" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_request_skill_denied(monkeypatch):
     _stub_skills(monkeypatch, skill=None)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("request_skill", '{"skill_id": "code"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("request_skill", '{"skill_id": "code"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "技能未找到" in out
+    assert out == "done"
+    assert "技能不可用" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_request_skill_disabled(monkeypatch):
-    """技能总开关关闭 → 拒绝激活（控制轮直接返回未找到口径，不激活技能）"""
+    """技能总开关关闭 → 拒绝激活（不激活技能）"""
     skill = MagicMock()
     skill.id = "code"
     skill.name = "代码专家"
@@ -1255,12 +1255,13 @@ async def test_generate_with_tools_control_request_skill_disabled(monkeypatch):
     from config.settings import settings as cfg
     monkeypatch.setattr(cfg, "SKILLS_ENABLED", False)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("request_skill", '{"skill_id": "code"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("request_skill", '{"skill_id": "code"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "技能未找到" in out
+    assert out == "done"
+    assert "技能系统已关闭" in _second_turn_tool_content(client)
     assert r._active_skill is None
 
 
@@ -1270,34 +1271,37 @@ async def test_generate_with_tools_control_stop_skill_active(monkeypatch):
     skill.name = "代码专家"
     r, mcp = _tool_runner(monkeypatch, tier="large")
     r._active_skill = skill
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_skill", '{"reason": "完成"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_skill", '{"reason": "完成"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "无活跃技能" in out
+    assert out == "done"
+    assert "技能已停用" in _second_turn_tool_content(client)
     assert r._active_skill is None
 
 
 async def test_generate_with_tools_control_stop_skill_forced(monkeypatch):
     _patch_cfg_method(monkeypatch, "get_forced_skill", lambda self: "code")
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_skill", '{"reason": "x"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_skill", '{"reason": "x"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "无活跃技能" in out
+    assert out == "done"
+    assert "技能停用被拒绝" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_stop_skill_none(monkeypatch):
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_skill", '{"reason": "x"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_skill", '{"reason": "x"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "无活跃技能" in out
+    assert out == "done"
+    assert "无活跃技能" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_list_skills(monkeypatch):
@@ -1307,12 +1311,13 @@ async def test_generate_with_tools_control_list_skills(monkeypatch):
     skill.description = "计算"
     _stub_skills(monkeypatch, skill)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("list_skills", '{}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("list_skills", '{}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "计算器" in out
+    assert out == "done"
+    assert "计算器" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_stop_task_success(monkeypatch):
@@ -1320,12 +1325,13 @@ async def test_generate_with_tools_control_stop_task_success(monkeypatch):
     mgr = MagicMock()
     mgr.stop_runner = AsyncMock(return_value=True)
     r.manager = mgr
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_task", '{"target_model_id": "expert_1", "reason": "任务已过时"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_task", '{"target_model_id": "expert_1", "reason": "任务已过时"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "思考控制" in out
+    assert out == "done"
+    assert "任务已停止" in _second_turn_tool_content(client)
     mgr.stop_runner.assert_awaited_once_with("expert_1")
 
 
@@ -1334,34 +1340,37 @@ async def test_generate_with_tools_control_stop_task_fail(monkeypatch):
     mgr = MagicMock()
     mgr.stop_runner = AsyncMock(return_value=False)
     r.manager = mgr
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_task", '{"target_model_id": "expert_1", "reason": "x"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_task", '{"target_model_id": "expert_1", "reason": "x"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "思考控制" in out
+    assert out == "done"
+    assert "停止失败" in _second_turn_tool_content(client)
     mgr.stop_runner.assert_awaited_once_with("expert_1")
 
 
 async def test_generate_with_tools_control_stop_task_no_manager(monkeypatch):
     r, mcp = _tool_runner(monkeypatch, tier="large")
     r.manager = None
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_task", '{"target_model_id": "e1", "reason": "x"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_task", '{"target_model_id": "e1", "reason": "x"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "思考控制" in out
+    assert out == "done"
+    assert "无法操作 runner 管理器" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_stop_task_missing_args(monkeypatch):
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_task", '{}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_task", '{}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "思考控制" in out
+    assert out == "done"
+    assert "缺少 target_model_id 或 reason" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_control_exception(monkeypatch):
@@ -1370,12 +1379,13 @@ async def test_generate_with_tools_control_exception(monkeypatch):
     mgr.list_skills_for_role.side_effect = RuntimeError("skills down")
     monkeypatch.setattr(sk_mod, "skill_manager", mgr)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("list_skills", '{}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("list_skills", '{}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "可用技能" in out
+    assert out == "done"
+    assert "执行异常" in _second_turn_tool_content(client)
 
 
 # ── delegate_task / 角色管理 ─────────────────────────────────────────────
@@ -2392,12 +2402,13 @@ async def test_generate_with_tools_request_skill_forced_error(monkeypatch):
     skill.tool_rules = None
     _stub_skills(monkeypatch, skill)
     r, mcp = _tool_runner(monkeypatch, tier="large")
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("request_skill", '{"skill_id": "code"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("request_skill", '{"skill_id": "code"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "代码专家" in out
+    assert out == "done"
+    assert "代码专家" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_stop_skill_forced_error(monkeypatch):
@@ -2409,12 +2420,13 @@ async def test_generate_with_tools_stop_skill_forced_error(monkeypatch):
     skill.name = "代码专家"
     r, mcp = _tool_runner(monkeypatch, tier="large")
     r._active_skill = skill
-    client = _chat_client(_resp(
-        content=None,
-        calls=[_tc("stop_skill", '{"reason": "x"}')],
-    ))
+    client = _chat_client(
+        _resp(content=None, calls=[_tc("stop_skill", '{"reason": "x"}')]),
+        _resp(content="done"),
+    )
     out = await r._generate_with_tools("system", "user", client)
-    assert "无活跃技能" in out
+    assert out == "done"
+    assert "技能已停用" in _second_turn_tool_content(client)
 
 
 async def test_generate_with_tools_delegate_mode_get_error(monkeypatch):

@@ -64,6 +64,7 @@ def test_power_enable_starts_caffeinate(monkeypatch):
 def test_power_disable_terminates(monkeypatch):
     with patch.object(power.sys, "platform", "darwin"):
         proc = MagicMock()
+        proc.poll.return_value = None
         power._proc = proc
         assert power.apply(False) is True
         proc.terminate.assert_called_once()
@@ -73,6 +74,7 @@ def test_power_disable_terminates(monkeypatch):
 def test_power_enable_already_active():
     with patch.object(power.sys, "platform", "darwin"):
         proc = MagicMock()
+        proc.poll.return_value = None
         power._proc = proc
         power.apply(True)  # 已激活 → 不再重复启动
         power.subprocess.Popen  # noop

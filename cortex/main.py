@@ -134,7 +134,7 @@ def launch_tui(args, *, replace_process: bool = True):
     if args.model:
         cmd.extend(["--model", args.model])
     if replace_process:
-        os.execvp(sys.executable, cmd)
+        return os.execvp(sys.executable, cmd)
     return subprocess.run(cmd)
 
 

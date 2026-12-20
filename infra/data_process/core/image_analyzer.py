@@ -517,13 +517,14 @@ class ImageAnalyzer:
         analysis = await self.analyze(image_data, prompt=query)
         elements = await self.detect_ui_elements(image_data)
         coords = None
-        if elements:
+        if isinstance(elements, list) and elements:
             first = elements[0]
-            if isinstance(first.get("center"), dict):
-                coords = first["center"]
-            elif isinstance(first.get("bounds"), (list, tuple)) and len(first["bounds"]) >= 4:
-                b = first["bounds"]
-                coords = {"x": int((b[0] + b[2]) / 2), "y": int((b[1] + b[3]) / 2)}
+            if isinstance(first, dict):
+                if isinstance(first.get("center"), dict):
+                    coords = first["center"]
+                elif isinstance(first.get("bounds"), (list, tuple)) and len(first["bounds"]) >= 4:
+                    b = first["bounds"]
+                    coords = {"x": int((b[0] + b[2]) / 2), "y": int((b[1] + b[3]) / 2)}
         return {
             "answer": analysis.get("description", "") if isinstance(analysis, dict) else str(analysis),
             "elements": elements,

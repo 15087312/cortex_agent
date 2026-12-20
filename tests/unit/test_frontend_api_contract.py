@@ -48,7 +48,7 @@ _SKIP_SUFFIX = (".spec.js", ".test.js")
 # 只关心后端 API：静态资源/页面相对路径（models/mao/...）不算
 _PATH_PREFIXES = (
     "/api", "/stream", "/config", "/management", "/tools", "/security", "/system",
-    "/health", "/data-process", "/audio", "/output", "/difference",
+    "/health", "/data-process", "/audio", "/output", "/difference", "/setup",
 )
 
 # vite dev proxy 把 /api 前缀剥掉再转发（frontend/vite.config.js）
@@ -127,6 +127,8 @@ def _first_arg(expr: str) -> str:
             depth += 1
         elif ch in ")]}":
             depth -= 1
+            if depth < 0:
+                return expr[:i]
         elif ch == "," and depth == 0:
             return expr[:i]
     return expr

@@ -1511,6 +1511,29 @@ JUDGED_BYPASS = {
         "why": "思考循环与工作流管线挂起/唤醒时直接读写检查点单例，属于内核内部状态，"
                "目前不对外提供可接管端口",
     },
+    "infra.observability.otel_tracer:get_tracer": {
+        "files": {
+            "api/main.py",
+            "infra/mcp/tool_service.py",
+            "infra/model/large_model_client.py",
+        },
+        "why": "OpenTelemetry 进程级追踪器基础设施单例，直接取全局 tracer 避免在热路径走端口查找",
+    },
+    "modules.perception.voiceprint_gate:get_dropped_segments_count": {
+        "files": {
+            "modules/desktop_pet/api.py",
+            "modules/desktop_pet/pet_engine.py",
+        },
+        "why": "桌宠状态接口与引擎只读查询声纹门控丢弃计数（纯监控计数），不走可替换业务端口",
+    },
+    "infra.tool_manager.guard_utils:get_write_idempotency_guard": {
+        "files": {"infra/mcp/tool_service.py"},
+        "why": "工具写幂等守卫属于 infra 层内部安全基础设施，由 tool_service 直接持有",
+    },
+    "modules.management.api_log_store:ApiLogStore": {
+        "files": {"api/main.py"},
+        "why": "API 入口中间件在启动与请求拦截时直接挂载全局审计日志库单例",
+    },
 }
 
 

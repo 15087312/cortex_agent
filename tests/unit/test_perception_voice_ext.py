@@ -88,7 +88,7 @@ class TestVoiceDetectorExt:
         det = VoiceDetector()
         det._available = True
         with patch.dict("sys.modules", {"speech_recognition": fake_sr}), \
-             patch("modules.desktop_pet.voice.voice_policy.evaluate_voice_policy", return_value={"always_on_allowed": True, "blocked_reason": ""}), \
+             patch("infra.voice_policy.evaluate_voice_policy", return_value={"always_on_allowed": True, "blocked_reason": ""}), \
              patch("modules.perception.detectors.voice_detector.threading.Thread") as mt:
             det.start()
         assert det._running is True

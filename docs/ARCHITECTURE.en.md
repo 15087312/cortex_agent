@@ -433,7 +433,7 @@ ModelPermissions:
 | Supervisor | Management tools | delegate_task, continue_thinking, etc. |
 | Expert | Role-restricted | Defined by identity templates; HIGH/CRITICAL risk tools are automatically blocked |
 
-Control tools (continue_thinking, delegate_task, create_agent, update_persona, respond_to_user) are not registered in the ToolRegistry; ModelRunner injects them dynamically in `_generate_with_tools()`. create_agent/update_persona persist to personas.yaml and enforce tier permissions: large manages all tiers, supervisor only creates experts and may modify experts or its own persona, expert may only modify its own persona (cannot call create_agent).
+Control tools (continue_thinking, delegate_task, create_agent, update_persona) are not registered in the ToolRegistry; ModelRunner injects them dynamically in `_generate_with_tools()`. create_agent/update_persona persist to personas.yaml and enforce tier permissions: large manages all tiers, supervisor only creates experts and may modify experts or its own persona, expert may only modify its own persona (cannot call create_agent).
 
 **`memory_manage`** (`infra/tool_manager/tools/memory_manage.py`) is a regular registered tool (LOW / mutation / core) shared by normal chat and the desktop pet:
 

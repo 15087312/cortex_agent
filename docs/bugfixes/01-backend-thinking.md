@@ -25,7 +25,7 @@ OpenAI API 严格校验：**每条 `tool` 消息的 `tool_call_id` 必须在前�
    `normal_calls + query_calls + result_control_calls`
 2. 删除 normal 块中重复的 assistant 追加
 3. 控制工具异常路径补错误 tool 响应（已声明的调用必须应答）
-4. 不产生结果的调用（`continue_thinking`/`respond_to_user`/`delegate_task`/`request_mode_change`/`ask_user_intent`）**不写入** `tool_calls`，避免反向错误；`create_agent`/`update_persona` 会产生 tool 结果，必须写入。
+4. 不产生结果的调用（`continue_thinking`/`delegate_task`/`request_mode_change`/`ask_user_intent`）**不写入** `tool_calls`，避免反向错误；`create_agent`/`update_persona` 会产生 tool 结果，必须写入。
 
 **验证：** 4 个场景断言测试通过——每个 `tool` 消息的 id 都有前序 `assistant.tool_calls` 声明。
 

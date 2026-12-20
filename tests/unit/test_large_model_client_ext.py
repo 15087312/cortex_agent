@@ -188,7 +188,7 @@ class TestConstructor:
         assert client._api_format == "openai"
         assert client._chat_url == DEFAULT_URL
         assert client.supports_native_tools is True
-        assert client.max_tokens == 4096
+        assert client.max_tokens == 8192
         assert client.temperature == 0.7
 
     def test_init_anthropic(self):

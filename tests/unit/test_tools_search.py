@@ -36,7 +36,7 @@ def test_tools_search_source():
 
 
 def test_tools_search_no_match():
-    out = tools_search(keyword="绝对不存在的工具xyz")
+    out = tools_search(keyword="zzzznonexistent999xyz")
     assert out.get("count", 0) == 0
 
 

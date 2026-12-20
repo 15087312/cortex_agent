@@ -532,8 +532,8 @@ def _assign_intervals(blocks: list[Block], py_texts: dict[str, list[str]]) -> No
             # 纯 Structure 覆盖标记不截断上一个真实块的区间：它只是"这里有函数"的
             # 声明，不是逻辑组合边界。否则在已有块内新增函数级标注会让原块 E002。
             nxt_idx = i + 1
-            while nxt_idx < len(file_lines) and file_lines[nxt_idx].eff is not None \
-                    and T.atoms_of(file_lines[nxt_idx].eff) == {"Structure"}:
+            while nxt_idx < len(file_lines) and (nxt_eff := file_lines[nxt_idx].eff) is not None \
+                    and T.atoms_of(nxt_eff) == {"Structure"}:
                 nxt_idx += 1
             if nxt_idx < len(file_lines) and file_lines[nxt_idx].decl.line <= outer_end:
                 end = file_lines[nxt_idx].decl.line - 1

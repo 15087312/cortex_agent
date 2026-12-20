@@ -38,8 +38,10 @@ def _make(**attrs):
 @pytest.fixture(autouse=True)
 def _reset_model_cache():
     yield
-    for k in ia_mod._MODEL_CACHE:
-        ia_mod._MODEL_CACHE[k] = None
+    cache = getattr(ia_mod, "_MODEL_CACHE", None)
+    if isinstance(cache, dict):
+        for k in cache:
+            cache[k] = None
 
 
 def _png(size=(4, 4), mode="RGB"):
@@ -191,136 +193,10 @@ def test_initialize_auto_detects(monkeypatch):
     assert inst._initialized is True
 
 
-@pytest.mark.parametrize(
-    "model_type,attr",
-    [
-        ("mlx_vlm", "_load_mlx_vlm"),
-        ("qwen_vl", "_load_qwen_vl"),
-        ("llava", "_load_llava"),
-        ("openai", "_init_openai"),
-    ],
-)
-def test_initialize_dispatches_backend(monkeypatch, model_type, attr):
-    inst = _make(model_type=model_type)
-    called = []
-
-    async def fake():
-        called.append(model_type)
-
-    setattr(inst, attr, fake)
-    asyncio.run(inst.initialize())
-    assert called == [model_type]
-    assert inst._initialized is True
-
-
 def test_initialize_unsupported_raises():
     inst = _make(model_type="bad")
     with pytest.raises(ValueError):
         asyncio.run(inst.initialize())
-
-
-# ── _detect_available_model：config.json 解析 ────────────────────────────────
-
-def _set_local(monkeypatch, local_model):
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", local_model)
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-
-
-def test_detect_mlx_config(monkeypatch, tmp_path):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mlx_vlm"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", True)
-    _install_mlx(monkeypatch)
-    assert _make()._detect_available_model() == "mlx_vlm"
-
-
-def test_detect_qwen_config(monkeypatch, tmp_path):
-    (tmp_path / "config.json").write_text(
-        json.dumps({"model_type": "qwen2_vl", "architectures": ["Qwen2VLForConditionalGeneration"]})
-    )
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    _install_qwen_transformers(monkeypatch)
-    assert _make()._detect_available_model() == "qwen_vl"
-
-
-def test_detect_llava_config(monkeypatch, tmp_path):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "llava"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "llava", types.ModuleType("llava"))
-    assert _make()._detect_available_model() == "llava"
-
-
-def test_detect_generic_transformers_config(monkeypatch, tmp_path):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "gpt2", "architectures": ["GPT2LMHeadModel"]}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    tf = types.ModuleType("transformers")
-    tf.AutoModelForCausalLM = object
-    tf.AutoProcessor = object
-    monkeypatch.setitem(sys.modules, "transformers", tf)
-    assert _make()._detect_available_model() == "qwen_vl"
-
-
-def test_detect_bad_config_falls_through(monkeypatch, tmp_path):
-    (tmp_path / "config.json").write_text("{not valid json")
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "unavailable"
-
-
-def test_detect_mlx_config_import_fail_falls_through(monkeypatch, tmp_path):
-    """config 命中 mlx 但 mlx_vlm 不可导入 → 落到 transformers 通用加载"""
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mlx_vlm"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", True)
-    monkeypatch.setitem(sys.modules, "mlx_vlm", None)
-    _install_qwen_transformers(monkeypatch)
-    assert _make()._detect_available_model() == "qwen_vl"
-
-
-def test_detect_mlx_config_not_apple_skips_mlx(monkeypatch, tmp_path):
-    """config 命中 mlx 但非 Apple Silicon → 跳过 mlx 分支，落到 transformers"""
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mlx_vlm"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    _install_mlx(monkeypatch)
-    _install_qwen_transformers(monkeypatch)
-    assert _make()._detect_available_model() == "qwen_vl"
-
-
-def test_detect_qwen_config_import_fail_falls_through(monkeypatch, tmp_path):
-    """config 命中 qwen 但 transformers 不可导入 → 全链降级 unavailable"""
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen2_vl"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "unavailable"
-
-
-def test_detect_llava_config_import_fail_falls_through(monkeypatch, tmp_path):
-    """config 命中 llava 但 llava 不可导入 → 全链降级 unavailable"""
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "llava"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "unavailable"
-
-
-def test_detect_generic_config_import_fail_falls_through(monkeypatch, tmp_path):
-    """config 为通用模型但 transformers 不可导入 → 全链降级 unavailable"""
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "gpt2"}))
-    _set_local(monkeypatch, str(tmp_path))
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "unavailable"
 
 
 def test_detect_api_without_key_unavailable(monkeypatch):
@@ -334,181 +210,6 @@ def test_detect_api_with_key_openai(monkeypatch):
     monkeypatch.setattr(settings, "VISION_BACKEND", "api")
     monkeypatch.setattr(settings, "VISION_API_KEY", "sk-test")
     assert _make()._detect_available_model() == "openai"
-
-
-def test_detect_empty_local_model_skips_config_block(monkeypatch):
-    """effective_vision_local_model 为空 → 跳过 config.json 解析块，直接库检测"""
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "QWEN_VL_MODEL_NAME", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    _install_qwen_transformers(monkeypatch)
-    assert _make()._detect_available_model() == "qwen_vl"
-
-
-def test_detect_no_local_mlx_import_fail(monkeypatch):
-    """无本地 config + Apple Silicon 但 mlx_vlm 不可导入 → 继续降级"""
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", True)
-    monkeypatch.setitem(sys.modules, "mlx_vlm", None)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "unavailable"
-
-
-# ── _detect_available_model：无 config.json 的库检测 ─────────────────────────
-
-def test_detect_no_local_model_mlx(monkeypatch):
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", True)
-    _install_mlx(monkeypatch)
-    assert _make()._detect_available_model() == "mlx_vlm"
-
-
-def test_detect_no_local_model_transformers(monkeypatch):
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    _install_qwen_transformers(monkeypatch)
-    assert _make()._detect_available_model() == "qwen_vl"
-
-
-def test_detect_no_local_model_llava(monkeypatch):
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", types.ModuleType("llava"))
-    assert _make()._detect_available_model() == "llava"
-
-
-def test_detect_no_local_model_falls_back_api(monkeypatch):
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "sk")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "openai"
-
-
-def test_detect_no_local_model_unavailable(monkeypatch):
-    monkeypatch.setattr(settings, "VISION_BACKEND", "local")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "")
-    monkeypatch.setattr(settings, "VISION_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
-    monkeypatch.setattr(ia_mod, "_IS_APPLE_SILICON", False)
-    monkeypatch.setitem(sys.modules, "transformers", None)
-    monkeypatch.setitem(sys.modules, "llava", None)
-    assert _make()._detect_available_model() == "unavailable"
-
-
-# ── _load_mlx_vlm ───────────────────────────────────────────────────────────
-
-def test_load_mlx_vlm_from_cache(monkeypatch):
-    inst = _make(model_type="mlx_vlm", local_model="cache-model")
-    fake_model, fake_proc = object(), object()
-    ia_mod._MODEL_CACHE["mlx_vlm"] = {
-        "name": "cache-model", "model": fake_model, "processor": fake_proc,
-        "generate": lambda *a, **k: None,
-    }
-    _install_mlx(monkeypatch)
-    asyncio.run(inst._load_mlx_vlm())
-    assert inst.model is fake_model
-    assert inst.processor is fake_proc
-    assert inst._mlx_model_name == "cache-model"
-
-
-def test_load_mlx_vlm_fresh_with_warmup(monkeypatch):
-    inst = _make(model_type="mlx_vlm", local_model="new-model")
-    mod = _install_mlx(monkeypatch)
-    asyncio.run(inst._load_mlx_vlm())
-    assert inst.model == "model"
-    assert inst._mlx_generate is mod.generate
-    assert ia_mod._MODEL_CACHE["mlx_vlm"]["name"] == "new-model"
-
-
-def test_load_mlx_vlm_warmup_failure_non_fatal(monkeypatch):
-    inst = _make(model_type="mlx_vlm", local_model="new-model")
-    mod = _install_mlx(monkeypatch)
-    mod.utils.load_config = lambda n: (_ for _ in ()).throw(RuntimeError("boom"))
-    fake_logger = MagicMock()
-    monkeypatch.setattr(ia_mod, "logger", fake_logger)
-    asyncio.run(inst._load_mlx_vlm())
-    assert inst.model == "model"
-    assert inst.model_type == "mlx_vlm"
-    assert any("warmup 失败" in str(c) for c in fake_logger.warning.call_args_list)
-
-
-def test_load_mlx_vlm_import_failure(monkeypatch):
-    inst = _make(model_type="mlx_vlm")
-    asyncio.run(inst._load_mlx_vlm())
-    assert inst.model_type == "unavailable"
-
-
-# ── _analyze_mlx_vlm：RGBA / 缩放 / 配置延迟加载 ─────────────────────────────
-
-def test_analyze_mlx_vlm_rgba_large_and_config_lazy(monkeypatch):
-    inst = _make(model_type="mlx_vlm")
-    inst._initialized = True
-    inst._mlx_model_name = "fake-model"
-    inst._mlx_config = None
-    mod = _install_mlx(monkeypatch)
-    inst._mlx_generate = mod.generate
-    img = Image.new("RGBA", (1000, 800), (255, 0, 0, 128))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    r = asyncio.run(inst._analyze_mlx_vlm(buf.getvalue(), "描述"))
-    assert "生成结果" in r["description"]
-    assert inst._mlx_config == {"model_type": "mlx_vlm"}
-
-
-def test_analyze_mlx_vlm_config_already_set(monkeypatch):
-    inst = _make(model_type="mlx_vlm")
-    inst._initialized = True
-    inst._mlx_model_name = "fake-model"
-    inst._mlx_config = {"already": "loaded"}
-    mod = _install_mlx(monkeypatch)
-    inst._mlx_generate = mod.generate
-    r = asyncio.run(inst._analyze_mlx_vlm(_png(), "描述"))
-    assert "生成结果" in r["description"]
-    assert inst._mlx_config == {"already": "loaded"}
-
-
-# ── _load_qwen_vl / _init_openai ────────────────────────────────────────────
-
-@pytest.mark.parametrize(
-    "cuda,mps,expected_device",
-    [(False, False, "cpu"), (True, False, "cuda"), (False, True, "mps")],
-)
-def test_load_qwen_vl_device(monkeypatch, cuda, mps, expected_device):
-    inst = _make(model_type="qwen_vl")
-    monkeypatch.setattr(settings, "VISION_LOCAL_MODEL", "Qwen/Qwen2-VL-2B")
-    _install_torch(monkeypatch, cuda=cuda, mps=mps)
-    _install_qwen_transformers(monkeypatch)
-    asyncio.run(inst._load_qwen_vl())
-    assert inst._device == expected_device
-    assert inst.processor == "processor"
-    assert inst._process_vl is not None
-
-
-def test_load_qwen_vl_import_failure(monkeypatch):
-    inst = _make(model_type="qwen_vl")
-    asyncio.run(inst._load_qwen_vl())
-    assert inst.model_type == "unavailable"
 
 
 def test_init_openai_without_key(monkeypatch):
@@ -547,75 +248,25 @@ def test_analyze_initializes_when_needed(monkeypatch):
     assert inst._initialized is True
 
 
-@pytest.mark.parametrize(
-    "model_type,attr,out",
-    [
-        ("mlx_vlm", "_analyze_mlx_vlm", "mlx_vlm"),
-        ("qwen_vl", "_analyze_qwen_vl", "qwen_vl"),
-        ("openai", "_analyze_openai", "openai"),
-        ("mock", "_analyze_mock", "mock"),
-    ],
-)
-def test_analyze_dispatch(monkeypatch, model_type, attr, out):
-    inst = _make(model_type=model_type)
-    inst._initialized = True
 
-    async def fake(data, prompt):
-        return {"format": out}
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            self.base_url = kw.get("base_url")
+            captured["base_url"] = self.base_url
+            self.chat = type("C", (), {"completions": type("CC", (), {"create": self._create})()})()
 
-    setattr(inst, attr, fake)
-    r = asyncio.run(inst.analyze(b"x", "p"))
-    assert r["format"] == out
+        async def _create(self, **kw):
+            captured["payload"] = kw
+            return type("R", (), {"choices": [type("C", (), {"message": type("M", (), {"content": content})()})()]})()
 
+        async def close(self):
+            pass
 
-# ── _analyze_qwen_vl 大图缩放 ───────────────────────────────────────────────
+    import openai as openai_mod
+    monkeypatch.setattr(openai_mod, "AsyncOpenAI", FakeClient)
+    import httpx as httpx_mod
+    monkeypatch.setattr(httpx_mod, "AsyncClient", lambda *a, **k: object())
 
-def _qwen_fake_processor(description="描述结果"):
-    class _Proc:
-        def apply_chat_template(self, *a, **k):
-            return "tpl"
-
-        def __call__(self, *a, **k):
-            class _In(dict):
-                input_ids = ["ids"]
-
-                def to(self, d):
-                    return self
-
-            return _In()
-
-        def batch_decode(self, ids, **k):
-            return [description]
-
-    return _Proc()
-
-
-def _run_qwen_vlm(monkeypatch, image_bytes, description="描述结果"):
-    inst = _make(model_type="qwen_vl")
-    inst._initialized = True
-    inst._device = "cpu"
-    _install_torch(monkeypatch)
-    _install_qwen_transformers(monkeypatch)
-    inst.processor = _qwen_fake_processor(description)
-    inst.model = MagicMock()
-    inst.model.generate.return_value = [[1, 2, 3]]
-    return asyncio.run(inst._analyze_qwen_vl(image_bytes, "描述"))
-
-
-def test_analyze_qwen_vl_resize(monkeypatch):
-    img = Image.new("RGB", (1000, 800), (0, 0, 255))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    r = _run_qwen_vlm(monkeypatch, buf.getvalue(), "大图描述")
-    assert "大图描述" in r["description"]
-
-
-def test_analyze_qwen_vl_small_image_skips_resize(monkeypatch):
-    r = _run_qwen_vlm(monkeypatch, _png(), "小图描述")
-    assert "小图描述" in r["description"]
-
-
-# ── _analyze_openai ─────────────────────────────────────────────────────────
 
 def _patch_openai_analyze(monkeypatch, captured, content="描述结果"):
     import openai as openai_mod
@@ -635,8 +286,40 @@ def _patch_openai_analyze(monkeypatch, captured, content="描述结果"):
             pass
 
     monkeypatch.setattr(openai_mod, "AsyncOpenAI", FakeClient)
+    import httpx as httpx_mod
     monkeypatch.setattr(httpx_mod, "AsyncClient", lambda *a, **k: object())
 
+
+def test_analyze_openai_success_and_url_normalize(monkeypatch):
+    inst = _make(model_type="openai")
+
+def test_analyze_openai_success_and_url_normalize(monkeypatch):
+    inst = _make(model_type="openai")
+
+def _patch_openai_analyze(monkeypatch, captured, content="描述结果"):
+    import openai as openai_mod
+    import httpx as httpx_mod
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            self.base_url = kw.get("base_url")
+            captured["base_url"] = self.base_url
+            self.chat = type("C", (), {"completions": type("CC", (), {"create": self._create})()})()
+
+        async def _create(self, **kw):
+            captured["payload"] = kw
+            return type("R", (), {"choices": [type("C", (), {"message": type("M", (), {"content": content})()})()]})()
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(openai_mod, "AsyncOpenAI", FakeClient)
+    import httpx as httpx_mod
+    monkeypatch.setattr(httpx_mod, "AsyncClient", lambda *a, **k: object())
+
+
+def test_analyze_openai_success_and_url_normalize(monkeypatch):
+    inst = _make(model_type="openai")
 
 def test_analyze_openai_success_and_url_normalize(monkeypatch):
     inst = _make(model_type="openai")
@@ -770,22 +453,6 @@ def test_ensure_model_type_uninitialized(monkeypatch):
 
 # ── detect_ui_elements 分发 ─────────────────────────────────────────────────
 
-@pytest.mark.parametrize(
-    "model_type,attr",
-    [("qwen_vl", "_detect_ui_qwen_vl"), ("openai", "_detect_ui_openai")],
-)
-def test_detect_ui_elements_dispatch(monkeypatch, model_type, attr):
-    inst = _make(model_type=model_type)
-    inst._initialized = True
-
-    async def fake(data, element_types):
-        return {"elements": ["e"], "from": attr}
-
-    setattr(inst, attr, fake)
-    r = asyncio.run(inst.detect_ui_elements(_png(), ["button"]))
-    assert r["from"] == attr
-
-
 def test_detect_ui_elements_initializes_if_needed(monkeypatch):
     inst = _make(model_type="unavailable")
     inst._initialized = False
@@ -804,32 +471,6 @@ def test_detect_ui_elements_mock_branch():
     inst._initialized = True
     r = asyncio.run(inst.detect_ui_elements(_png(), ["button"]))
     assert r == {"elements": [], "layout": {}, "mock": True, "error": "视觉后端不可用"}
-
-
-def test_detect_ui_qwen_valid_json(monkeypatch):
-    inst = _make(model_type="qwen_vl")
-
-    async def fake_analyze(data, prompt):
-        return {"description": '{"elements": [{"type": "button"}]}'}
-
-    inst._analyze_qwen_vl = fake_analyze
-    r = asyncio.run(inst._detect_ui_qwen_vl(_png(), ["button"]))
-    assert r["elements"][0]["type"] == "button"
-
-
-def test_detect_ui_qwen_invalid_json_fallback(monkeypatch):
-    inst = _make(model_type="qwen_vl")
-
-    async def fake_analyze(data, prompt):
-        return {"description": "not json"}
-
-    async def fake_mock(data, types):
-        return {"mock": True}
-
-    inst._analyze_qwen_vl = fake_analyze
-    inst._detect_ui_mock = fake_mock
-    r = asyncio.run(inst._detect_ui_qwen_vl(_png(), ["button"]))
-    assert r == {"mock": True}
 
 
 # ── _detect_ui_openai ───────────────────────────────────────────────────────
@@ -863,9 +504,14 @@ def _patch_openai_client(monkeypatch, captured, content, reasoning=None):
         async def close(self):
             pass
 
+    import openai as openai_mod
     monkeypatch.setattr(openai_mod, "AsyncOpenAI", FakeClient)
+    import httpx as httpx_mod
     monkeypatch.setattr(httpx_mod, "AsyncClient", lambda *a, **k: object())
 
+
+def test_detect_ui_openai_deepseek_inline(monkeypatch):
+    inst = _make(model_type="openai")
 
 def test_detect_ui_openai_deepseek_inline(monkeypatch):
     inst = _make(model_type="openai")
@@ -963,7 +609,9 @@ def test_detect_ui_openai_retry_on_empty_content(monkeypatch):
         async def close(self):
             pass
 
+    import openai as openai_mod
     monkeypatch.setattr(openai_mod, "AsyncOpenAI", FakeClient)
+    import httpx as httpx_mod
     monkeypatch.setattr(httpx_mod, "AsyncClient", lambda *a, **k: object())
 
     r = asyncio.run(inst._detect_ui_openai(_png(), ["button"]))

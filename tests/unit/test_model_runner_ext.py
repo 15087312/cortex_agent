@@ -155,7 +155,7 @@ async def test_start_stop_listening(monkeypatch):
     await m.start_listening()  # 已运行直接返回
     await m.stop_listening()
     assert m._running is False
-    assert bus._subscriptions.get(m._channel) == [], "stop 必须真注销订阅"
+    assert not bus._subscriptions.get(m._channel), "stop 必须真注销订阅"
 
 
 def test_on_runner_message():

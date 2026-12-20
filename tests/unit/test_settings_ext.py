@@ -357,16 +357,6 @@ class TestEffectiveVision:
                           VISION_API_URL="https://api.openai.com", IMAGE_MODEL_NAME="img")
         assert s.effective_vision_api_model == "img"
 
-    def test_effective_vision_local_and_mlx_model(self, tmp_path, monkeypatch):
-        s = _new_settings(tmp_path, monkeypatch, VISION_LOCAL_MODEL="local-vl")
-        assert s.effective_vision_local_model == "local-vl"
-        s2 = _new_settings(tmp_path, monkeypatch)
-        assert s2.effective_vision_local_model == s2.QWEN_VL_MODEL_NAME
-        s3 = _new_settings(tmp_path, monkeypatch, VISION_MLX_MODEL="mlx-vl")
-        assert s3.effective_vision_mlx_model == "mlx-vl"
-        s4 = _new_settings(tmp_path, monkeypatch)
-        assert s4.effective_vision_mlx_model == s4.QWEN_VL_MLX_MODEL_NAME
-
 
 # ---------------------------------------------------------------------------
 # 用户级配置（~/.cortex/settings.json）
@@ -395,6 +385,26 @@ class TestUserConfig:
         assert "已应用用户配置" in err
         assert "LOG_LEVEL" in err
         assert "UNKNOWN_KEY" not in err
+
+    def test_load_user_config_numes_provider_key(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("NUMES_API_KEY", raising=False)
+        cfg = {
+            "LARGE_MODEL_PROVIDER": "numes",
+            "LARGE_MODEL_NAME": "dealignai/deepseek-v4.1-flash-uncensored-fp8:free",
+            "LARGE_MODEL_API_URL": "",
+            "LARGE_MODEL_API_KEY": "",
+            "NUMES_API_KEY": "sk-numes-test-key",
+        }
+        s = _new_settings(tmp_path, monkeypatch, user_config=cfg)
+        assert s.NUMES_API_KEY == "sk-numes-test-key"
+        tier = s.resolve_model_tier("large")
+        assert tier == {
+            "provider": "numes",
+            "base_url": "https://api.numes.ai/api/v1",
+            "api_format": "openai",
+            "model": "dealignai/deepseek-v4.1-flash-uncensored-fp8:free",
+            "api_key": "sk-numes-test-key",
+        }
 
     def test_load_user_config_missing_file(self, tmp_path, monkeypatch):
         s = _new_settings(tmp_path, monkeypatch)

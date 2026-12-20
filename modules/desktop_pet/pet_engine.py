@@ -467,6 +467,7 @@ class PetEngine:
         # 每轮完整文本产出后注入的轮次完成标记（前端收到后结束"接收中"，准备下一轮）
         ROUND_DONE = "\x00ROUND_DONE\x00"
         TOOL_PREFIX = "\x00TOOL\x00"  # 工具事件哨兵：后续跟 JSON（tool_call/tool_result）
+        SLEEP_PREFIX = "\x00SLEEP\x00"  # 休眠状态哨兵：后续跟 JSON（sleeping/seconds/reason）
         queue: "asyncio.Queue" = asyncio.Queue()
         collected: list = []
 
@@ -474,7 +475,7 @@ class PetEngine:
         def on_token(t: str):
             try:
                 queue.put_nowait(t)
-                if t != ROUND_DONE:
+                if t != ROUND_DONE and not (isinstance(t, str) and (t.startswith(TOOL_PREFIX) or t.startswith(SLEEP_PREFIX))):
                     collected.append(t)
             except Exception as _swallowed_err:
                 logger.warning(f"[on_token] 增量推送失败，前端流式文本可能缺失: {_swallowed_err}")
@@ -707,7 +708,7 @@ class PetEngine:
 
 # @link:block FnModulesDesktopPetPetEngineBuildContext_a423dd = Structure
     async def build_context(self, query: str = "") -> str:
-        """上下文：时间/用户身份 + 感知环境 + 桌宠独立记忆（不再用全局事件库）"""
+        """上下文：时间/用户身份 + 感知环境（仅自主探索开启时）+ 桌宠独立记忆（不用全局事件库）"""
         extras = []
         try:
             from datetime import datetime
@@ -716,13 +717,15 @@ class PetEngine:
             extras.append(f"【对话对象】{getattr(_cfg, 'USER_NAME', '用户') or '用户'}")
         except Exception as _swallowed_err:
             logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
-        try:
-            from modules.thinking.context.sources.perception_source import PerceptionSource
-            frag = await PerceptionSource().collect()
-            if frag and getattr(frag, "content", ""):  # type: ignore[arg-type]
-                extras.append(frag.content)
-        except Exception as _swallowed_err:
-            logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
+        # 自主探索关闭时不采集屏幕/窗口/剪贴板等感知内容，避免隐私被动注入上下文。
+        if self.config.get("self_exploration_enabled", False):
+            try:
+                from modules.thinking.context.sources.perception_source import PerceptionSource
+                frag = await PerceptionSource().collect()
+                if frag and getattr(frag, "content", ""):  # type: ignore[arg-type]
+                    extras.append(frag.content)
+            except Exception as _swallowed_err:
+                logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
         try:
             from modules.desktop_pet.memory import PetMemory
             from modules.desktop_pet.store import PetStore
@@ -862,17 +865,42 @@ class PetEngine:
             "性格友善、可爱、贴心。回答要简短自然（通常一两句话），适合语音朗读。"
             "用中文回答。"
         )
-        # 发声规则：让模型自己决定哪部分说出口（<say> 外的都是内心独白）
+        # 输出规则：正文只写说出口的话；内心活动不写进正文，避免气泡里全是画外音。
         system = system + (
-            "\n\n【发声规则】你有一个发声开关，由你自己控制：\n"
-            "- 想让用户听到的句子，包在 <say>…</say> 里（会被语音朗读）；\n"
-            "- 只在心里想、不打算说出口的（观察、回忆、计划、犹豫），不要加标签；\n"
-            "- 用户正在跟你说话时，你可以直接整段回答（系统会朗读），不必加标签；\n"
-            "- 自己安静思考时，只有 <say> 里的内容会被读出来，其余保持安静。\n"
-            "示例：<say>你今天看起来好累，要不要休息一下？</say>（内心：他连着加班三天了。）"
+            "\n\n【输出规则】\n"
+            "- 正文只写要对主人说的话，不要写内心独白、观察、回忆、计划、犹豫等画外音；\n"
+            "- 说出口的话可以包在 <say>…</say> 里（会被语音朗读）；用户正在说话时也可以直接用正文回答；\n"
+            "- 自己安静思考时，没有想说的就保持沉默，不要用内心独白填充正文。\n"
+            "示例：<say>你今天看起来好累，要不要休息一下？</say>"
         )
+        # 自主探索开关：关闭时不注入探索提示、不自动截屏，并明确隐私边界。
+        exploration_on = bool(cfg.get("self_exploration_enabled", False))
+        if exploration_on:
+            system = system + (
+                "\n\n【自主探索 · 当前开启】\n"
+                "- 可以在有分寸的前提下主动查看屏幕、本地文件和搜索网络，用来更好地理解主人；\n"
+                "- 不要翻看与当前话题无关的隐私内容，也不要主动打开密码、聊天记录等敏感内容。\n"
+            )
+            # 屏幕截图是系统自动附带的上下文，不是用户特意发送的新消息。
+            # 明确告诉模型，避免它每次回复都复述「你发了截图 / 我看到了屏幕」。
+            system = system + (
+                "\n\n【关于屏幕截图】\n"
+                "- 系统在自动调用/主动思考时会自动截取当前屏幕，并随本轮消息一起发送给你；\n"
+                "- 这是系统行为，不是用户特意发送的截图，也不代表用户在向你展示屏幕；\n"
+                "- 不要每次回复都特地提及截图、屏幕或「你发了截图」，"
+                "除非当前话题确实与屏幕内容有关。\n"
+            )
         if extra_system:
             system = system + "\n\n" + extra_system
+        # 隐私边界放在最后：即使人设或外部注入的 extra_system 提到探索，也以本段为准。
+        if not exploration_on:
+            system = system + (
+                "\n\n【隐私边界 · 自主探索已关闭】\n"
+                "- 不要主动查看屏幕、窗口、剪贴板、本地文件，也不要主动搜索网络；\n"
+                "- 不要主动引用或提及之前自动采集的屏幕、窗口或文件细节；\n"
+                "- 只使用当前对话、记忆和基础工具；即使人设里写了「探索/观察」，本段优先；\n"
+                "- 如果主人要求查看屏幕/文件或搜索，告诉主人需要先在设置里打开「自主探索」。\n"
+            )
         msgs = [ChatMessage(role="system", content=system)] + history
         if text and text.strip():
             msgs.append(ChatMessage(role="user", content=text))
@@ -880,10 +908,19 @@ class PetEngine:
             # 主动思考：spark 等本地服务器对「assistant 结尾续写」的请求会返回空
             # content/reasoning（实测 real[:6] 以 assistant 结尾 → 完全空回）。
             # 补一条弱引导 user 消息触发正式输出（仅本轮请求使用，不落库）。
-            msgs.append(ChatMessage(
-                role="user",
-                content="（主人这会儿没说话。你可以悄悄感受下现在的氛围，看看他在忙什么、在看什么，心里嘀咕两句；有想聊的就轻声搭话，没必要打扰就安静趴着。）",
-            ))
+            if exploration_on:
+                guide = (
+                    "（主人这会儿没说话。你可以感受一下当前氛围，看看他在忙什么、在看什么；"
+                    "或者去看看用户的电脑都有什么东西，亦或探索搜索自己喜欢的东西。"
+                    "有想聊的再用 <say>…</say> 轻声搭话，没什么想说的就保持沉默，不要输出内心独白。）"
+                )
+            else:
+                guide = (
+                    "（主人这会儿没说话。你可以安静陪着，回想刚才的对话；"
+                    "有想聊的再用 <say>…</say> 轻声搭话，没什么想说的就保持沉默，"
+                    "不要输出内心独白，也不要主动查看屏幕、文件或搜索。）"
+                )
+            msgs.append(ChatMessage(role="user", content=guide))
         return msgs
 
 # @link:block FnModulesDesktopPetPetEngineSavePair_777b9e = Structure
@@ -941,7 +978,9 @@ class PetEngine:
 
         # 实时语音：把状态机从 THINKING 推进到 SPEAKING，并在 TTS 就绪时推 URL 给前端。
         # 没有活跃的实时语音管线时这些调用是 no-op（半双工路径不受影响）。
-        notify_reply_started = notify_tts_ready = notify_tts_finished = None
+        notify_reply_started: Any = None
+        notify_tts_ready: Any = None
+        notify_tts_finished: Any = None
         realtime_active = False
         try:
             from modules.desktop_pet.voice.pipeline import (

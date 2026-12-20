@@ -220,6 +220,12 @@ def test_voice_listen_loop_wake_word(monkeypatch):
                 pass
 
         monkeypatch.setitem(sys.modules, "speech_recognition", SR())
+        import modules.perception.voiceprint_gate as _vpg
+        monkeypatch.setattr(
+            _vpg,
+            "evaluate_voiceprint",
+            lambda *a, **k: {"allowed": True, "speaker": "owner", "similarity": 0.99},
+        )
         # 跑一轮后停止
         calls = {"n": 0}
         orig = rec.listen

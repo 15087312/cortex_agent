@@ -124,7 +124,7 @@ def test_tools_search_category_filter():
 
 
 def test_tools_search_no_match():
-    r = tools_search.tools_search(keyword="不存在的工具xyz")
+    r = tools_search.tools_search(keyword="zzzznonexistent999xyz")
     assert r["count"] == 0
 
 

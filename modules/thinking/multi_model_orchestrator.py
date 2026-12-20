@@ -771,8 +771,8 @@ class MultiModelOrchestrator:
                 # thinking_complete 被丢掉，编排器白等到轮询超时（假 bus 掩盖了它）。
                 stale = await bus.receive(orch_channel)
                 while stale:
-                    for msg in stale:
-                        content = msg.content if hasattr(msg, "content") else {}
+                    for stale_msg in stale:
+                        content = stale_msg.content if hasattr(stale_msg, "content") else {}
                         if (
                             isinstance(content, dict)
                             and content.get("action") == "thinking_complete"

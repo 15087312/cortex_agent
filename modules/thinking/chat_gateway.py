@@ -1193,8 +1193,8 @@ async def stop_thinking(body: dict = None, session_id: str = ""):
     if _resolve_mode() == "chatonly":
         if session_id:
             task = _CHATONLY_TASKS.get(session_id)
-            cancelled = bool(task and not task.done())
-            if cancelled:
+            cancelled = bool(task is not None and not task.done())
+            if task is not None and cancelled:
                 task.cancel()
             return {"success": True, "data": {"message": "已发送停止信号", "cancelled": cancelled}}
         cancelled_any = False

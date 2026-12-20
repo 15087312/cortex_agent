@@ -210,6 +210,7 @@ class TestCloudVisionSameApiRouting:
         # 场景 A：同 API → 截屏并附到 user 消息 images，再经 LargeModelClient 序列化为标准 image_url
         engine_same = SimpleNamespace(
             client=_FakeClient(),
+            config={"self_exploration_enabled": True},
             is_vision_same_as_text_api=lambda: True,
             capture_screen_image_dataurl=lambda: captured_calls.append(1) or "data:image/jpeg;base64,AAAA",
         )
@@ -239,10 +240,24 @@ class TestCloudVisionSameApiRouting:
         captured_calls.clear()
         engine_diff = SimpleNamespace(
             client=_FakeClient(),
+            config={"self_exploration_enabled": True},
             is_vision_same_as_text_api=lambda: False,
             capture_screen_image_dataurl=lambda: captured_calls.append(1) or "data:image/jpeg;base64,BBBB",
         )
         await loop._think(engine_diff, base_msgs, max_tokens=64, round_idx=1, obs="")
+        assert len(captured_calls) == 0
+        assert sent_payloads[0][-1].images is None
+
+        # 场景 C：自主探索关闭 → 即使同 API 也绝不自动截屏
+        sent_payloads.clear()
+        captured_calls.clear()
+        engine_private = SimpleNamespace(
+            client=_FakeClient(),
+            config={"self_exploration_enabled": False},
+            is_vision_same_as_text_api=lambda: True,
+            capture_screen_image_dataurl=lambda: captured_calls.append(1) or "data:image/jpeg;base64,CCCC",
+        )
+        await loop._think(engine_private, base_msgs, max_tokens=64, round_idx=1, obs="")
         assert len(captured_calls) == 0
         assert sent_payloads[0][-1].images is None
 

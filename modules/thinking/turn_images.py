@@ -64,7 +64,8 @@ def get_session_turn_images(session_id: str) -> List[str]:
         entry = _session_turn_images.get(session_id)
         if not entry:
             return []
-        return list(entry.get("images") or [])  # type: ignore[arg-type]
+        imgs = entry.get("images")
+        return list(imgs) if isinstance(imgs, (list, tuple)) else []
 
 
 def get_session_turn_image_description(session_id: str) -> str:

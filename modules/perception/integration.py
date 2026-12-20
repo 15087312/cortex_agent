@@ -52,7 +52,7 @@ class PerceptionIntegrator:
 
             event_bus = get_event_bus()
             if not hasattr(self, "_sub_ids"):
-                self._sub_ids = []
+                self._sub_ids: list = []
             # 防止重复订阅泄漏：先清理旧订阅
             for old_id in list(self._sub_ids):
                 try:
@@ -139,7 +139,7 @@ class PerceptionIntegrator:
                 if owner_verified is False or (speaker_role is not None and speaker_role != "owner"):
                     return ""
                 if owner_verified is not True:
-                    from modules.desktop_pet.voice.voice_policy import get_owner_status_sync
+                    from infra.voice_policy import get_owner_status_sync
                     has_owner, _, _ = get_owner_status_sync()
                     if has_owner:
                         return ""

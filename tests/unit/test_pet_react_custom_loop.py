@@ -20,7 +20,10 @@ ROUND_DONE = "\x00ROUND_DONE\x00"
 
 
 def _strip_sentinel(tokens):
-    return "".join(t for t in tokens if t != ROUND_DONE)
+    return "".join(
+        t for t in tokens
+        if t != ROUND_DONE and not (isinstance(t, str) and t.startswith("\x00SLEEP\x00"))
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1170,4 +1173,57 @@ async def test_react_cycle_executes_multiple_parallel_tool_calls(monkeypatch, _p
     assert executed == [("list_directory", {"path": "/a"}), ("list_directory", {"path": "/b"})]
     tool_msgs = [m for m in msgs if m.role == "tool"]
     assert [m.tool_call_id for m in tool_msgs] == ["tc_1", "tc_2"]
+
+
+@pytest.mark.asyncio
+async def test_sleep_emits_sleep_sentinel_before_and_after_wait(monkeypatch, _pet_db):
+    """轮间等待/休眠前后应通过 on_token 发出 \\x00SLEEP\\x00 状态标记，供前端隐藏思考中提示。"""
+    import json
+    from infra.model.base_model import ChatMessage, ChatResponse
+
+    e = _engine(monkeypatch, {"max_loop_rounds": 2, "min_think_interval": 10})
+    calls = {"n": 0}
+
+    class _TwoRoundClient:
+        async def chat_stream(self, messages, max_tokens=512, on_token=None, on_reasoning=None, tools=None, **kw):
+            calls["n"] += 1
+            text = f"第{calls['n']}轮"
+            if on_token:
+                on_token(text)
+            return ChatResponse(message=ChatMessage(role="assistant", content=text))
+
+    e._client = _TwoRoundClient()
+    monkeypatch.setattr(
+        "modules.desktop_pet.react_loop.asyncio.sleep",
+        lambda *_a, **_kw: _noop_coro(),
+    )
+
+    tokens = []
+    loop = CustomLoop()
+    loop._last_think_end = 9e18  # 强制触发 wait > 0
+    await loop.run(
+        e, "",
+        on_token=tokens.append,
+    )
+    sleep_frames = [
+        json.loads(t[len("\x00SLEEP\x00"):])
+        for t in tokens
+        if isinstance(t, str) and t.startswith("\x00SLEEP\x00")
+    ]
+    assert len(sleep_frames) == 4
+    assert [f["sleeping"] for f in sleep_frames] == [True, False, True, False]
+    assert sleep_frames[2]["seconds"] == 10.0
+    assert sleep_frames[3] == {"sleeping": False, "seconds": 0}
+
+
+@pytest.mark.asyncio
+async def test_exploration_tool_runtime_blocked_when_switch_off(monkeypatch, _pet_db):
+    """持续思考途中关闭自主探索：即使本轮 allowed 集合已生成，探索工具也必须被运行期拦截。"""
+    e = _engine(monkeypatch, {"self_exploration_enabled": False})
+    out = await CustomLoop()._run_tool(e, "web_search", {"query": "隐私"})
+    assert "自主探索已关闭" in out
+
+
+async def _noop_coro():
+    return None
 

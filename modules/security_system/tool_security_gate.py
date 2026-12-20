@@ -130,7 +130,7 @@ USER_REVIEW_TIMEOUT = 120
 import re as _re
 _EXTREME_DANGER_PATTERNS_RAW = [
     # Unix destructive（兼容 -rf/-fr/-rfv、分开参数 -r -f、GNU 长参数 --recursive --force）
-    r'\brm\s+(?:(?:-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*|(?:-[rRf]|--recursive|--force|--no-preserve-root)\s+){1,4})\s*/(?:\s|$|\*)',
+    r'\brm\s+(?:(?:-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*|(?:-[rRf]|--recursive|--force|--no-preserve-root)\s+){1,4})\s*/',
     r'\brm\s+(?:(?:-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*|(?:-[rRf]|--recursive|--force)\s+){1,4})\s*~',
     r'\brm\s+(?:(?:-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*|(?:-[rRf]|--recursive|--force)\s+){1,4})\s*\.\s*$',
     r':\(\)\s*\{.*\|.*\}',                         # fork bomb :(){ :|:& };:

@@ -303,7 +303,7 @@ def test_caller_permissions_tier_role_match(monkeypatch):
     factory = MagicMock()
     inst = MagicMock()
     inst.identity.permissions = "PERM_ROLE"
-    inst.identity.role = "code_writer"
+    inst.identity.role = "expert_code_writer"
     factory.get.return_value = None
     factory.list_by_tier.return_value = [inst]
     monkeypatch.setattr("infra.security_gate.get_model_factory", lambda: factory)

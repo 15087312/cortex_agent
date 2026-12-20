@@ -39,8 +39,6 @@ def _engine(monkeypatch):
     e._perception_sub_ids = []  # 感知订阅 id（start/stop 增删，测试桩补齐）
     e.last_reply = None
     e._loop = None
-    # 输出前视觉采集不走真实网络（单测里固定为空，聚焦上下文组装逻辑）
-    monkeypatch.setattr(PetEngine, "_capture_screen_vision", AsyncMock(return_value=""))
     return e
 
 
@@ -168,6 +166,9 @@ class _FakePerception:
 
 
 def _ctx_engine(monkeypatch):
+    # 这些用例验证感知/记忆合并，显式打开自主探索；关闭隐私分支见 test_pet_engine.py
+    from modules.desktop_pet.store import PetStore
+    PetStore.get_instance().update_config({"self_exploration_enabled": True})
     e = _engine(monkeypatch)
     e._build_context = PetEngine.build_context.__get__(e)
     return e

@@ -190,13 +190,15 @@ def test_is_electron_other_platform(monkeypatch):
 # ── list_windows：降级/空/错误 ──────────────────────────────────────────────
 
 def test_list_windows_touchpoint_missing(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setitem(sys.modules, "touchpoint", None)
     r = lw.list_windows()
     assert r["success"] is False
-    assert "touchpoint 未安装" in r["error"]
+    assert "获取窗口列表失败" in r["error"]
 
 
 def test_list_windows_windows_raises(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
     tp = types.ModuleType("touchpoint")
 
     def boom():

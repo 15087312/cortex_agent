@@ -1,35 +1,32 @@
 <script setup>
-import { ref, watch, onMounted } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { computed } from 'vue'
+import { useChatStore } from '@/stores/chat.js'
 
-// 展示当前会话实际参与的模型（从会话图谱节点推断），非选择器
-const props = defineProps({ sessionId: { type: String, default: '' } })
-const { t } = useI18n()
-const models = ref([])
+// 展示当前会话正在执行操作的活跃模型（基于实时 runners 状态），非选择器
+defineProps({ sessionId: { type: String, default: '' } })
+const chat = useChatStore()
 
-async function load() {
-  if (!props.sessionId) { models.value = []; return }
-  try {
-    const r = await fetch('/api/stream/session/' + encodeURIComponent(props.sessionId) + '/graph', { headers: { Accept: 'application/json' } })
-    const d = await r.json()
-    const nodes = d?.data?.graph?.nodes || []
-    models.value = nodes
-      .filter((n) => n.tier && n.tier !== 'user')
-      .map((n) => ({ label: n.label || n.tier, tier: n.tier }))
-    // 图谱无记录（如纯对话模式）→ 回退显示当前对话模型
-    if (!models.value.length) models.value = [{ label: t('modelSelector.commander'), tier: 'large' }]
-  } catch { models.value = [{ label: t('modelSelector.commander'), tier: 'large' }] }
-}
+const OPERATING_STATUSES = new Set(['thinking', 'tool_loop'])
 
-onMounted(load)
-watch(() => props.sessionId, load)
+const models = computed(() => {
+  if (!chat.processing || !chat.runners.length) return []
+  const operating = chat.runners.filter((r) => OPERATING_STATUSES.has(r.status))
+  // 优先仅展示正在思考/调用工具的模型；委派交接瞬间若尚无子模型上报，回退展示 waiting_delegation
+  const active = operating.length
+    ? operating
+    : chat.runners.filter((r) => r.status === 'waiting_delegation')
+  return active.map((r) => ({
+    id: r.model_id || `${r.tier || 'large'}:${r.name || r.role || ''}`,
+    label: r.name || r.role || r.model_id || r.tier || '',
+    tier: r.tier || 'large',
+  }))
+})
 </script>
 
 <template>
   <div class="chat-model-tags" v-if="models.length">
-    <span v-for="m in models" :key="m.tier + m.label" class="chat-model-tag" :class="'tag-' + m.tier">{{ m.label }}</span>
+    <span v-for="m in models" :key="m.id" class="chat-model-tag" :class="'tag-' + m.tier">{{ m.label }}</span>
   </div>
-  <span v-else class="chat-model-tags chat-model-tag">{{ $t('modelSelector.defaultModel') }}</span>
 </template>
 
 <style scoped>

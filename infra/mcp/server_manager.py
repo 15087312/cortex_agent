@@ -9,7 +9,7 @@ import asyncio
 import threading
 import time
 from dataclasses import replace as replace_dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 from .transport import MCPStdioTransport, MCPSseTransport, MCPStreamableHttpTransport, MCPToolDef
 from .types import MCPServerConfig
 from utils.logger import setup_logger
@@ -55,27 +55,24 @@ class MCPServerManager:
         # 同时兼容两种 patch 目标：infra.mcp.server_manager.X 与 infra.mcp.transport.X
         from .transport import MCPStdioTransport as _Stdio, MCPSseTransport as _Sse
         from .transport import MCPStreamableHttpTransport as _Http
-        if _Stdio is _ORIG_STDIO and MCPStdioTransport is not _ORIG_STDIO:
-            _Stdio = MCPStdioTransport
-        if _Sse is _ORIG_SSE and MCPSseTransport is not _ORIG_SSE:
-            _Sse = MCPSseTransport
-        if _Http is _ORIG_HTTP and MCPStreamableHttpTransport is not _ORIG_HTTP:
-            _Http = MCPStreamableHttpTransport
+        stdio_cls: Any = MCPStdioTransport if (_Stdio is _ORIG_STDIO and MCPStdioTransport is not _ORIG_STDIO) else _Stdio
+        sse_cls: Any = MCPSseTransport if (_Sse is _ORIG_SSE and MCPSseTransport is not _ORIG_SSE) else _Sse
+        http_cls: Any = MCPStreamableHttpTransport if (_Http is _ORIG_HTTP and MCPStreamableHttpTransport is not _ORIG_HTTP) else _Http
 
         t = (cfg.transport or "stdio").lower()
         if t == "streamablehttp" or (t == "stdio" and cfg.url and not cfg.command):
             url = cfg.url or cfg.env.get("url", "")
             if not url:
                 return None
-            return _Http(
+            return http_cls(
                 server_name=cfg.name, url=url,
                 headers=cfg.headers, timeout=cfg.timeout_seconds,
             )
         if t == "sse" or cfg.env.get("url"):
             url = cfg.url or cfg.env.get("url", "")
-            return _Sse(server_name=cfg.name, url=url, timeout=cfg.timeout_seconds) if url else None
+            return sse_cls(server_name=cfg.name, url=url, timeout=cfg.timeout_seconds) if url else None
         if cfg.command:
-            return _Stdio(
+            return stdio_cls(
                 server_name=cfg.name, command=cfg.command, args=cfg.args,
                 env=cfg.env, timeout=cfg.timeout_seconds,
             )
@@ -383,7 +380,7 @@ class MCPServerManager:
         """
         async with self._replace_lock:
             old_cfg = self._configs.get(name)
-            overrides: Dict[str, object] = {}
+            overrides: Dict[str, Any] = {}
             if command is not None:
                 overrides["command"] = command
             if args is not None:
@@ -410,9 +407,9 @@ class MCPServerManager:
                 overrides["reconnect_base_delay"] = reconnect_base_delay
 
             if old_cfg is not None:
-                new_cfg = replace_dataclass(old_cfg, **overrides)
+                new_cfg = cast(Any, replace_dataclass)(old_cfg, **overrides)
             else:
-                new_cfg = MCPServerConfig(name=name, **overrides)
+                new_cfg = cast(Any, MCPServerConfig)(name=name, **overrides)
 
             new_transport = self._build_transport(new_cfg)
             if new_transport is None:

@@ -317,23 +317,21 @@ def test_flush_failure_returns_false(raising):
 # ── stats / close ────────────────────────────────────────────────────────
 
 def test_disk_stats(disk):
+    disk._cache.stats(enable=True)
     disk.set("k", "v")
-    # 生产代码 self._cache.statistics() 假设 statistics 是 callable，
-    # 但 diskcache 属性返回 int/bool，真实运行走到 except 兜底。这里
-    # 打桩模拟"统计可用"的 happy 路径。
-    disk._cache.statistics = lambda: {"hits": 5, "misses": 2}
-    disk._cache.volume = lambda: 1024
+    disk.get("k")
+    disk.get("missing_k")
     stats = disk.get_stats()
     assert stats["connected"] is True
     assert stats["mode"] == "diskcache"
-    assert stats["hits"] == 5 and stats["misses"] == 2
-    assert stats["size"] == 1024
+    assert stats["hits"] >= 1 and stats["misses"] >= 1
+    assert stats["size"] >= 0
     disk._cache.close()
 
 
-def test_disk_stats_fallback_error(disk):
-    # 真实 diskcache.statistics 为 int → 生产 happy 路径不可达，走 except
+def test_disk_stats_fallback_error(disk, monkeypatch):
     disk.set("k", "v")
+    monkeypatch.setattr(disk._cache, "stats", lambda: (_ for _ in ()).throw(RuntimeError("stats fail")))
     stats = disk.get_stats()
     assert stats["connected"] is False
     assert stats["mode"] == "error"

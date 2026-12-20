@@ -151,6 +151,7 @@ def validate_pipeline_steps(
     ppm = get_probe_permission_manager()
     identities = get_identities()
 
+    _active_cfg: Any
     try:
         from config.settings import settings as _active_cfg
     except Exception:
@@ -440,13 +441,8 @@ class DelegationPipelineRunner:
                 {"source": f"step_{i}", "target": f"step_{i + 1}", "label": "接力"}
                 for i in range(len(self.steps) - 1)
             ]
-            self._projector = WorkflowTopologyProjector(
-                session_id=self.session_id,
-                workflow_id=self.pipeline_id,
-                nodes=nodes,
-                edges=edges,
-            )
-            self._projector.emit_snapshot()
+            self._projector = WorkflowTopologyProjector(session_id=self.session_id)
+            self._projector.set_topology([n["id"] for n in nodes], edges)
         except Exception as e:
             logger.debug(f"[Pipeline:{self.pipeline_id}] 拓扑投影初始化跳过: {e}")
 
@@ -714,16 +710,16 @@ class DelegationPipelineRunner:
         except Exception as e:
             logger.warning(f"[Pipeline:{self.pipeline_id}] 接力工作流运行异常: {e}")
             final_state["aborted"] = True
-            results = list(final_state.get("step_results") or [])
-            results.append(
+            err_results = list(final_state.get("step_results") or [])
+            err_results.append(
                 PipelineStepResult(
-                    index=len(results),
-                    role=self.steps[min(len(results), len(self.steps) - 1)].role,
+                    index=len(err_results),
+                    role=self.steps[min(len(err_results), len(self.steps) - 1)].role,
                     success=False,
                     error=str(e),
                 )
             )
-            final_state["step_results"] = results
+            final_state["step_results"] = err_results
         finally:
             try:
                 await bus.unsubscribe(self._bus_addr, self._on_bus_message)

@@ -44,8 +44,8 @@ def test_checkpoint_save_and_disk_persistence(temp_checkpoint_dir):
     assert cp.status == CheckpointStatus.ACTIVE
     assert cp.state["turn"] == 2
 
-    # 验证物理磁盘文件存在
-    target_file = temp_checkpoint_dir / "sess_01_large_primary.json"
+    # 验证物理磁盘数据库存在且可加载
+    target_file = temp_checkpoint_dir / "checkpoints.db"
     assert target_file.exists()
 
 

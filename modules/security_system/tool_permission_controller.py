@@ -559,7 +559,6 @@ class ToolPermissionController:
         STOP_TASK_TOOL = _ct["stop_task"]
         CREATE_AGENT_TOOL = _ct["create_agent"]
         UPDATE_PERSONA_TOOL = _ct["update_persona"]
-        RESPOND_TO_USER_TOOL = _ct["respond_to_user"]
         REQUEST_SKILL_TOOL = _ct["request_skill"]
         LIST_SKILLS_TOOL = _ct["list_skills"]
         STOP_SKILL_TOOL = _ct["stop_skill"]
@@ -595,7 +594,6 @@ class ToolPermissionController:
             tools.append(CREATE_AGENT_TOOL)
             tools.append(UPDATE_PERSONA_TOOL)
         if tier == "large":
-            tools.append(RESPOND_TO_USER_TOOL)
             if skills_enabled:
                 tools.extend([
                     REQUEST_SKILL_TOOL,

@@ -58,6 +58,10 @@ class OpenAIProvider(ProviderBase):
         model_lower = (self.model_name or "").lower()
         is_deepseek = "deepseek" in model_lower
         is_openrouter = "openrouter" in (self.base_url or "").lower()
+        # 聚合网关（OpenRouter / Numes）统一使用 reasoning 对象。
+        # Numes 对 DeepSeek 直接发原生 thinking 会命中不可用上游（反复 429），
+        # 改发 reasoning 才能稳定路由并返回 reasoning 字段。
+        is_reasoning_gateway = is_openrouter or "api.numes.ai" in (self.base_url or "").lower()
 
         # OpenRouter 聚合网关：用户可在设置页指定上游供应商（供应商提供模型算力/托管
         # 的 party，如 DeepInfra / Together / Groq）。以 provider.order 路由偏好发送，
@@ -73,9 +77,9 @@ class OpenAIProvider(ProviderBase):
         #   reasoning / reasoning_details，而不是 DeepSeek 原生的 reasoning_content。
         # 之前只发 thinking、只读 reasoning_content，导致 OpenRouter 上思考过程
         # 明明返回了却在前端看不到。
-        if is_openrouter:
+        if is_reasoning_gateway:
             if not enable_thinking:
-                # 关闭思考要对所有 OpenRouter 推理模型生效，不只 DeepSeek
+                # 关闭思考要对所有网关推理模型生效，不只 DeepSeek
                 payload["reasoning"] = {"enabled": False}
             elif reasoning_effort:
                 payload["reasoning"] = {"effort": reasoning_effort}

@@ -154,6 +154,10 @@ class Settings(BaseSettings):
     # 供应商名简化配置（如 "deepseek"/"gemini"/"anthropic"）。设置后自动补齐
     # URL / 格式 / 默认模型 / 密钥环境变量，见 config/providers/catalog.py
     LARGE_MODEL_PROVIDER: str = ""
+    # Provider 目录里的环境变量密钥（如 NUMES_API_KEY）：显式 *_MODEL_API_KEY 为空时
+    # 由 resolve_model_tier 按目录条目的 env_key 回退读取；定义成字段才能从
+    # ~/.cortex/settings.json 覆盖 .env。当前接入 Numes 免费/无审查模型。
+    NUMES_API_KEY: str = ""
 
     # 中模型（必须在 .env 或 ~/.cortex/settings.json 中配置）
     MEDIUM_MODEL_API_KEY: str = ""
@@ -236,7 +240,7 @@ class Settings(BaseSettings):
             spec = get_spec(provider_name)
             if spec is not None:
                 if not key and spec.env_key:
-                    key = os.getenv(spec.env_key, "")
+                    key = getattr(self, spec.env_key, "") or os.getenv(spec.env_key, "")
                 return {
                     "provider": spec.name,
                     "base_url": url or spec.base_url,

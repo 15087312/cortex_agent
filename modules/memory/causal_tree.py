@@ -135,7 +135,7 @@ class CausalTree:
     def _set_cache(self, key: str, value: Any, version: int):
         """设置缓存（带容量上限与过期清理）"""
         now = time.time()
-        if len(self._cache) >= self._max_cache_size:
+        if len(self._cache) >= getattr(self, "_max_cache_size", 500):
             expired = [k for k, v in self._cache.items() if now > v.expires_at]
             for k in expired:
                 self._cache.pop(k, None)

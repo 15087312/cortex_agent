@@ -154,7 +154,7 @@ class TestGeminiBranches:
     def test_role_to_gemini_system_returns_user(self, provider):
         assert provider._role_to_gemini("system") == "user"
         assert provider._role_to_gemini("assistant") == "model"
-        assert provider._role_to_gemini("tool") == "tool"
+        assert provider._role_to_gemini("tool") == "user"
 
     def test_system_non_str_content_ignored(self, provider):
         contents, systems = provider._messages_to_contents(

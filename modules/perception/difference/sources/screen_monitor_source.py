@@ -181,7 +181,11 @@ class ScreenMonitorSource:
 
 # @link:block FnModulesPerceptionDifferenceSourcesScreenMonitorSourceCallMcpTool_4b7a6 = Structure
     def _call_mcp_tool(self, tool_name: str, arguments: dict = None) -> Optional[dict]:
-        with self._rpc_lock:
+        rpc_lock = getattr(self, "_rpc_lock", None)
+        if rpc_lock is None:
+            rpc_lock = threading.Lock()
+            self._rpc_lock = rpc_lock
+        with rpc_lock:
             ScreenMonitorSource._req_counter += 1
             req_id = f"tool_{ScreenMonitorSource._req_counter}"
             req = {"jsonrpc": "2.0", "id": req_id,

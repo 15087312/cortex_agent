@@ -31,7 +31,6 @@ logger = setup_logger(__name__)
 
 _CONTROL_CALL_NAMES = frozenset({
     "continue_thinking",
-    "respond_to_user",
     "request_skill",
     "list_skills",
     "stop_skill",

@@ -63,14 +63,12 @@ def test_detect_ui_elements_no_image(monkeypatch):
 
 
 def test_detect_ui_elements_success(monkeypatch):
-    ui = UIInteractor(controller=MagicMock(), image_analyzer=MagicMock())
-    import infra.data_process.core.image_analyzer as ia_mod
     analyzer = MagicMock()
     analyzer.initialize = AsyncMock(return_value=None)
     async def fake_detect(image_data, element_types):
         return {"elements": [{"type": "button", "text": "提交", "bounds": {"x": 0, "y": 0, "width": 10, "height": 20}, "confidence": 0.9}]}
     analyzer.detect_ui_elements = fake_detect
-    monkeypatch.setattr(ia_mod, "ImageAnalyzer", lambda: analyzer)
+    ui = UIInteractor(controller=MagicMock(), image_analyzer=analyzer)
     elements = asyncio.run(ui.detect_ui_elements(image_data=b"x"))
     assert len(elements) == 1
     assert elements[0].element_type == "button"

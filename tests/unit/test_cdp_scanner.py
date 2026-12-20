@@ -20,6 +20,12 @@ class _FakeResp:
     def read(self):
         return self._data
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
 
 def _scanner():
     return CDPScanner()
@@ -247,7 +253,7 @@ def test_scan_via_ws_success(monkeypatch):
             {"nodeName": "BUTTON", "nodeType": 1, "attributes": ["aria-label", "提交"], "children": []}
         ],
     }
-    responses = [json.dumps({}), json.dumps({"result": {"root": root}})]
+    responses = [json.dumps({"id": 1}), json.dumps({"id": 2, "result": {"root": root}})]
     _install_websocket(monkeypatch, responses)
     res = s._scan_via_ws("ws://x", 3)
     assert len(res) == 1
@@ -368,7 +374,7 @@ def test_scan_active_chromium_with_app_filter(monkeypatch):
     s = _scanner()
     ports = [{"port": 9222, "pages": [{"title": "MyApp", "id": "p1"}, {"title": "Other", "id": "p2"}]}]
     monkeypatch.setattr(s, "find_chromium_ports", lambda: ports)
-    monkeypatch.setattr(s, "scan", lambda port, max_depth=3: [{"type": "button"}])
+    monkeypatch.setattr(s, "scan", lambda port, page_id=None, max_depth=3: [{"type": "button"}])
     r = s.scan_active_chromium(app_name="myapp")
     assert r["success"] is True
     assert len(r["results"]) == 1

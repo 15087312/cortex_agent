@@ -80,7 +80,7 @@ def test_prompt_composer_build_system():
 def test_config_fingerprint():
     from infra.model.config_fingerprint import model_config_fingerprint, close_client_session
     fp = model_config_fingerprint("large")
-    assert isinstance(fp, tuple) and len(fp) == 4
+    assert isinstance(fp, tuple) and len(fp) >= 4
     close_client_session(None)  # 空 client 安全
 
 

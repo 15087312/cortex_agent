@@ -118,7 +118,7 @@ class CustomLoop(PetReactLoop):
       协议（role=tool 观察回填）；provider 不支持时降级为「模型只输出工具名」
       的文本协议（文本清单 + JSON/括号解析）。基础工具复用项目 ToolManager。
     - 上下文管理独立：最近 max_history 条对话（默认 8，≤4096 token，用户/AI
-      各算）；记忆复用 PetMemory 只取 top2；感知复用感知系统（传感排序稍后设计）。
+      各算）；记忆复用 PetMemory 只取 top2；感知复用感知系统（仅自主探索开启时）。
 
     挂载：注册为 "custom"，PetConfig.loop_type 设为 "custom" 即启用。
     """
@@ -165,13 +165,34 @@ class CustomLoop(PetReactLoop):
         "sleep", "evolve_self", "send_owner_email",
     }
 
+    # 自主探索类工具：屏幕/窗口/剪贴板、本地文件、代码检索、知识库、网络搜索。
+    # self_exploration_enabled=False 时从运行期白名单剔除，避免用户不希望 AI 乱翻隐私。
+    EXPLORATION_TOOLS = {
+        "web_search", "web_fetch",
+        "list_directory", "read", "directory_tree",
+        "git_status", "git_diff", "list_dependencies",
+        "knowledge_list", "knowledge_search",
+        "find_definition", "find_references", "get_function_signature",
+        "mcp_discover", "mcp_server_status", "tools_search",
+        "understand_screen", "detect_ui_elements", "transcribe_audio",
+        "list_windows", "get_mouse_position",
+        # 全局事件/黑板历史可跨会话检索隐私内容；桌宠自身记忆仍由 PetMemory 注入
+        "event_query", "blackboard_history",
+    }
+
 # @link:block FnModulesDesktopPetReactLoopAllowedTools_fa219d = Structure
+    @staticmethod
+    def _exploration_enabled(config: Optional[Dict]) -> bool:
+        """自主探索开关；缺省关闭（隐私优先）。"""
+        return bool((config or {}).get("self_exploration_enabled", False))
+
     @staticmethod
     def _allowed_tools(config: Optional[Dict]) -> set:
         """从配置读取允许的工具集；空/未配置时回退到类默认白名单。
 
         安全边界：配置项 tools_whitelist 必须与 PET_TOOL_WHITELIST 取交集，
         禁止通过配置越权暴露白名单之外的高危内置工具；sleep 始终允许用于节律休眠。
+        自主探索关闭时，EXPLORATION_TOOLS 即使被勾选也不会进入运行期白名单。
         """
         names = None
         if isinstance(config, dict):
@@ -179,8 +200,12 @@ class CustomLoop(PetReactLoop):
             if isinstance(wl, list) and wl:
                 names = [str(x) for x in wl if str(x).strip()]
         if not names:
-            return set(CustomLoop.PET_TOOL_WHITELIST)
-        return (set(names) & set(CustomLoop.PET_TOOL_WHITELIST)) | {"sleep"}
+            allowed = set(CustomLoop.PET_TOOL_WHITELIST)
+        else:
+            allowed = (set(names) & set(CustomLoop.PET_TOOL_WHITELIST)) | {"sleep"}
+        if not CustomLoop._exploration_enabled(config):
+            allowed = (allowed - CustomLoop.EXPLORATION_TOOLS) | {"sleep"}
+        return allowed
 
     # 桌宠循环内置工具（由 CustomLoop 直接处理，不经 ToolManager）
     PET_BUILTIN_TOOLS: Dict[str, Dict[str, Any]] = {
@@ -348,6 +373,7 @@ class CustomLoop(PetReactLoop):
             # 空输出（安静一会儿）：立即结束本拍交由外层按节律休眠，避免单拍内零休眠狂刷 max_steps 次 LLM
             return ""
         # 工具步数耗尽但已执行过工具：补一次无工具纯文本收尾，避免忙活多步却静默空回
+        # @link:block PetReactWrapUp = Think · Emit
         if used_tool:
             logger.info(f"[Pet] 已达单轮工具上限 (max_steps={max_steps})，执行纯文本收尾总结")
             wrap_msgs = list(messages) + [ChatMessage(
@@ -451,7 +477,16 @@ class CustomLoop(PetReactLoop):
                     if extra_sleep > 0:
                         label = f"{label} + 桌宠自主休眠 {extra_sleep:g}s"
                     logger.info(f"[Pet] 轮间等待（{label}），{wait:.1f}s 后开始第{cycle}轮")
-                    await asyncio.sleep(wait)
+                    if on_token:
+                        on_token("\x00SLEEP\x00" + json.dumps(
+                            {"sleeping": True, "seconds": round(wait, 1), "reason": label},
+                            ensure_ascii=False,
+                        ))
+                    try:
+                        await asyncio.sleep(wait)
+                    finally:
+                        if on_token:
+                            on_token("\x00SLEEP\x00" + json.dumps({"sleeping": False, "seconds": 0}, ensure_ascii=False))
             # 一轮完整 ReAct（内含 think→tool→observe 微循环，无等待）
             answer = await self._react_cycle(
                 engine, messages, max_tokens, native_tools, tools_enabled,
@@ -586,15 +621,28 @@ class CustomLoop(PetReactLoop):
         tools: Optional[list] = None,
     ) -> Dict:
         msgs = list(messages)
+        try:
+            exploration_on = CustomLoop._exploration_enabled(engine.config)
+        except Exception:
+            exploration_on = False
         # spark 等本地服务器对「assistant 结尾续写」返回空；持续循环每轮思考后
         # messages 以 assistant 产出结尾，补一条弱引导 user 消息触发本轮生成。
         # 注意：role="tool" 结尾时模型必须继续消化工具结果，绝不可插入自言自语提示。
         if msgs and getattr(msgs[-1], "role", "") == "assistant":
             from infra.model.base_model import ChatMessage
-            msgs = msgs + [ChatMessage(
-                role="user",
-                content="（主人这会儿没说话。你可以顺着刚才的思绪和当前氛围心里琢磨两句，有共鸣或想调侃再轻声搭话，没必要打扰就安静待着。）",
-            )]
+            if exploration_on:
+                guide = (
+                    "（主人这会儿没说话。你可以顺着刚才的思绪和当前氛围判断要不要开口；"
+                    "或者去看看用户的电脑都有什么东西，亦或探索搜索自己喜欢的东西。"
+                    "有共鸣或想调侃就用 <say>…</say> 轻声搭话，没必要打扰就保持沉默，不要输出内心独白。）"
+                )
+            else:
+                guide = (
+                    "（主人这会儿没说话。你可以顺着刚才的思绪和当前氛围判断要不要开口；"
+                    "不要主动查看屏幕、本地文件或搜索网络。有共鸣或想调侃就用 <say>…</say> "
+                    "轻声搭话，没必要打扰就保持沉默，不要输出内心独白。）"
+                )
+            msgs = msgs + [ChatMessage(role="user", content=guide)]
         if obs:
             # 观察已由 run() 回填进 messages（原生 role=tool / 文本 user【工具观察】）；
             # 这里只在两者都缺失时补一条，避免重复
@@ -603,10 +651,10 @@ class CustomLoop(PetReactLoop):
             has_obs_text = any("【工具观察】" in (getattr(m, "content", "") or "") for m in recent)
             if not has_tool and not has_obs_text:
                 msgs.append(_tool_message(f"【工具观察】{obs}"))
-        # 同 API 多模态直传：仅当视觉 API 与桌宠当前文本 API 一致时，
+        # 同 API 多模态直传：仅在「自主探索开启」且视觉 API 与桌宠当前文本 API 一致时，
         # 在本轮首步将当前屏幕按标准多模态格式随 user 消息一并发送（不额外调独立视觉模型）；
-        # 若视觉 API 与文本 API 不一致，则不自动截屏/调视觉，仅由模型按需调 understand_screen 工具。
-        if round_idx == 1 and callable(getattr(engine, "is_vision_same_as_text_api", None)):
+        # 关闭自主探索时绝不自动截屏；视觉 API 不一致时也不截屏，除非模型调用已放行的工具。
+        if round_idx == 1 and exploration_on and callable(getattr(engine, "is_vision_same_as_text_api", None)):
             try:
                 if engine.is_vision_same_as_text_api():
                     screen_dataurl = await asyncio.to_thread(engine.capture_screen_image_dataurl)
@@ -742,6 +790,14 @@ class CustomLoop(PetReactLoop):
 # @link:block FnModulesDesktopPetReactLoopRunTool_a28be5 = Structure
     async def _run_tool(self, engine: "PetEngine", tool_name: str, params: Optional[Dict], max_chars: int = 800) -> str:
         try:
+            # 运行期二次校验：即使用户在持续思考途中关闭自主探索，
+            # 本轮已经拿到 allowed 集合也不能再执行探索类工具（fail-closed）。
+            if tool_name in self.EXPLORATION_TOOLS:
+                try:
+                    if not self._exploration_enabled(engine.config):
+                        return f"工具 {tool_name} 不可用（自主探索已关闭）"
+                except Exception:
+                    return f"工具 {tool_name} 不可用（自主探索状态读取失败）"
             safe_params = dict(params) if isinstance(params, dict) else {}
             if tool_name == "sleep":
                 return self._handle_sleep_tool(safe_params)

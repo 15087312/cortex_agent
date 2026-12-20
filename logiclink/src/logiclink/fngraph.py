@@ -115,8 +115,8 @@ def build_graph(root: Path, cfg: Config) -> dict[str, FuncNode]:
 
     # A function passed by name (callbacks, registry lists, kwargs like
     # ``lifespan=...``) is not dead even though no Call edge reaches it.
-    for tree in trees:
-        for sub in ast.walk(tree):
+    for mod_tree in trees:
+        for sub in ast.walk(mod_tree):
             if isinstance(sub, (ast.Name, ast.Attribute)):
                 name = sub.id if isinstance(sub, ast.Name) else sub.attr
                 if name in by_name:

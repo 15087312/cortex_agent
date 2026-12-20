@@ -141,6 +141,35 @@ def test_openai_build_request_openrouter_empty_supplier():
     assert "provider" not in body
 
 
+def test_openai_build_request_numes_uses_reasoning_object():
+    """Numes 聚合网关的 DeepSeek 必须发 reasoning 对象，而非原生 thinking 字段"""
+    p = OpenAIProvider("k", "https://api.numes.ai/api/v1", "deepseek/deepseek-v4.1-flash:free")
+    body = p.build_request([{"role": "user", "content": "hi"}], max_tokens=10, temperature=0.5)
+    assert body["reasoning"] == {"enabled": True}
+    assert "thinking" not in body
+
+    body_off = p.build_request(
+        [{"role": "user", "content": "hi"}], max_tokens=10, temperature=0.5,
+        enable_thinking=False,
+    )
+    assert body_off["reasoning"] == {"enabled": False}
+    assert "thinking" not in body_off
+
+    body_effort = p.build_request(
+        [{"role": "user", "content": "hi"}], max_tokens=10, temperature=0.5,
+        reasoning_effort="high",
+    )
+    assert body_effort["reasoning"] == {"effort": "high"}
+
+
+def test_openai_build_request_deepseek_native_keeps_thinking():
+    """DeepSeek 原生端点仍使用 thinking 字段"""
+    p = OpenAIProvider("k", "https://api.deepseek.com/v1", "deepseek-chat")
+    body = p.build_request([{"role": "user", "content": "hi"}], max_tokens=10, temperature=0.5)
+    assert body["thinking"] == {"type": "enabled"}
+    assert "reasoning" not in body
+
+
 def test_anthropic_build_request_extracts_system():
     p = AnthropicProvider("k", "u", "claude-x")
     body = p.build_request(

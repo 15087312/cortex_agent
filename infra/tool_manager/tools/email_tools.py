@@ -1,4 +1,4 @@
-# @link:block Email_SendOwner_Emit = Guard · Emit · Tool
+# @link:block Email_SendOwner_Emit = Guard · Emit
 """send_owner_email 工具 — 向主人预设邮箱发送邮件通知。
 
 安全边界：

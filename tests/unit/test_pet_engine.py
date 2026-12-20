@@ -104,6 +104,55 @@ def test_build_messages(pet_db, monkeypatch):
     assert msgs[-1].content == "你好"
 
 
+def test_build_messages_tells_model_screenshot_is_automatic(pet_db):
+    """系统自动附图，提示词要明确不是用户特意发送的，避免每次提及。"""
+    pet_db.update_config({"self_exploration_enabled": True})
+    pe = _engine()
+    pe._client = _real_client()
+    msgs = pe.build_messages("你好")
+    system = msgs[0].content
+    assert "自动截取当前屏幕" in system
+    assert "不是用户特意发送的截图" in system
+    assert "不要每次回复都特地提及截图" in system
+
+
+def test_build_messages_forbids_inner_monologue_in_body(pet_db):
+    """正文只写说出口的话，不能把「（内心：…）」画外音塞进气泡。"""
+    pe = _engine()
+    pe._client = _real_client()
+    system = pe.build_messages("你好")[0].content
+    assert "正文只写要对主人说的话" in system
+    assert "不要写内心独白" in system
+    assert "（内心：" not in system
+
+
+def test_build_messages_auto_mode_forbids_inner_monologue(pet_db):
+    """主动思考只允许用 <say> 搭话或保持沉默，不能输出正文独白。"""
+    pet_db.update_config({"self_exploration_enabled": True})
+    pe = _engine()
+    pe._client = _real_client()
+    last = pe.build_messages("")[-1].content
+    assert "不要输出内心独白" in last
+    assert "去看看用户的电脑都有什么东西" in last
+    assert "探索搜索自己喜欢的东西" in last
+    assert "心里嘀咕" not in last
+
+
+def test_build_messages_disables_exploration_by_default(pet_db):
+    """自主探索默认关闭：不提示看屏幕/翻文件/搜索，并明确隐私边界。"""
+    pe = _engine()
+    pe._client = _real_client()
+    msgs = pe.build_messages("")
+    system = msgs[0].content
+    last = msgs[-1].content
+    assert "自主探索已关闭" in system
+    assert "不要主动查看屏幕" in system
+    assert "关于屏幕截图" not in system
+    assert "去看看用户的电脑都有什么东西" not in last
+    assert "探索搜索自己喜欢的东西" not in last
+    assert "不要主动查看屏幕、文件或搜索" in last
+
+
 def test_build_messages_persona_override(pet_db):
     """配置化人设覆盖默认人设"""
     pet_db.update_config({"persona": "你是高冷桌宠"})
@@ -364,6 +413,7 @@ def test_after_reply(monkeypatch):
 
 def test_build_context_uses_pet_memory(monkeypatch, pet_db):
     """上下文：时间/用户 + 感知 + 桌宠独立记忆（不碰全局事件库）"""
+    pet_db.update_config({"self_exploration_enabled": True})
     from modules.desktop_pet.pet_engine import PetEngine
     pe = PetEngine.__new__(PetEngine)
     pe._client = None
@@ -392,6 +442,31 @@ def test_build_context_uses_pet_memory(monkeypatch, pet_db):
     assert "感知信息" in out
     assert "用户喜欢猫" in out
     assert "【屏幕画面】" not in out
+
+
+def test_build_context_skips_perception_when_exploration_disabled(monkeypatch, pet_db):
+    """自主探索关闭时，不采集屏幕/窗口等感知信息。"""
+    from modules.desktop_pet.pet_engine import PetEngine
+    pe = PetEngine.__new__(PetEngine)
+    pe._client = None
+    pe._client_cfg = None
+    pe._event_bus = None
+    pe._sub_id = ""
+    pe._running = False
+    pe._reply_listeners = []
+    pe._perception_sub_ids = []
+    pe.last_reply = None
+    pe._loop = None
+    import modules.desktop_pet.memory as mem_mod
+    fake_mem = MagicMock()
+    fake_mem.retrieve = AsyncMock(return_value=[])
+    monkeypatch.setattr(mem_mod.PetMemory, "get_instance", lambda: fake_mem)
+    import modules.thinking.context.sources.perception_source as ps_mod
+    collect = AsyncMock()
+    monkeypatch.setattr(ps_mod, "PerceptionSource", lambda: MagicMock(collect=collect))
+    out = asyncio.run(pe.build_context("查询"))
+    collect.assert_not_awaited()
+    assert "感知信息" not in out
 
 
 def test_chat_uses_loop(monkeypatch, pet_db):

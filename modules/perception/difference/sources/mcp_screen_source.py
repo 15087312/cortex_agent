@@ -313,7 +313,11 @@ class ScreenDiffSource(DifferenceSource):
 # @link:block FnModulesPerceptionDifferenceSourcesMcpScreenSourceCallMcpTool_17d12c = Structure
     def _call_mcp_tool(self, tool_name: str, arguments: dict = None) -> Optional[dict]:
         """调用 MCP 工具的简化封装"""
-        with self._rpc_lock:
+        rpc_lock = getattr(self, "_rpc_lock", None)
+        if rpc_lock is None:
+            rpc_lock = threading.Lock()
+            self._rpc_lock = rpc_lock
+        with rpc_lock:
             ScreenDiffSource._req_counter += 1
             req_id = f"tool_{ScreenDiffSource._req_counter}"
             req = {

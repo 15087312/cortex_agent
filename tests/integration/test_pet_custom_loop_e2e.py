@@ -176,18 +176,24 @@ def test_history_delete_single(app, monkeypatch, _pet_db):
     assert left == ["问1", "问2"]
 
 
-def test_config_clamps_bad_values(app):
+def test_config_clamps_bad_values(app, _pet_db):
     with TestClient(app) as c:
         r = c.put("/stream/pet/config", json={
             "min_think_interval": -3,
             "max_history": 0,
             "max_loop_rounds": -1,
         })
-        data = r.json()["data"]
-        assert data["min_think_interval"] == 0.0
-        assert data["max_history"] >= 1
-        # 0 = 持续思考循环（合法值）；负数 clamp 到 0
-        assert data["max_loop_rounds"] == 0
+        assert r.status_code == 422
+
+    data = _pet_db.update_config({
+        "min_think_interval": -3,
+        "max_history": 0,
+        "max_loop_rounds": -1,
+    })
+    assert data["min_think_interval"] == 0.0
+    assert data["max_history"] >= 1
+    # 0 = 持续思考循环（合法值）；负数 clamp 到 0
+    assert data["max_loop_rounds"] == 0
 
 
 # ── SSE 对话端到端 ─────────────────────────────────────────────────────────

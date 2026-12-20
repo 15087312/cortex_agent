@@ -138,7 +138,7 @@ def test_get_client_ip_trusted_proxy_forwarded():
         "query_string": b"", "headers": [(b"x-forwarded-for", b"10.0.0.9, 8.8.8.8")],
         "client": ("127.0.0.1", 1234), "server": ("test", 80),
     }
-    assert _get_client_ip(Request(scope)) == "10.0.0.9"
+    assert _get_client_ip(Request(scope)) == "8.8.8.8"
 
 
 def test_get_client_ip_trusted_proxy_no_forwarded():
@@ -500,15 +500,17 @@ def test_get_config(client, reset_rate_limit, fake_settings):
     assert isinstance(data, dict)
 
 
-def test_update_config_forbidden_key(client, reset_rate_limit, fake_settings):
+def test_update_config_forbidden_key(client, no_auth, reset_rate_limit, fake_settings):
     resp = client.put("/config/SUPER_SECRET_SETTING", json={"value": "x"})
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "FORBIDDEN"
 
 
-def test_update_config_field_not_found(client, reset_rate_limit, fake_settings):
-    """PREVENT_SLEEP 在允许列表但非 Settings 字段 → 404"""
-    resp = client.put("/config/PREVENT_SLEEP", json={"value": True})
+def test_update_config_field_not_found(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
+    """在允许列表但非 Settings 字段 → 404"""
+    import api.main as api_main
+    monkeypatch.setattr(api_main, "_MODIFIABLE_CONFIG_KEYS", api_main._MODIFIABLE_CONFIG_KEYS | {"NONEXISTENT_TEST_FIELD"})
+    resp = client.put("/config/NONEXISTENT_TEST_FIELD", json={"value": True})
     assert resp.status_code == 404
     assert resp.json()["error"]["code"] == "NOT_FOUND"
 
@@ -530,7 +532,7 @@ def test_update_config_success(client, reset_rate_limit, fake_settings, monkeypa
     assert body["data"]["new_value"] is True
 
 
-def test_update_config_context_limit_mode(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_config_context_limit_mode(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
     """设置页「上下文管理」：CONTEXT_LIMIT_MODE 可通过 API 修改并立即生效"""
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
@@ -582,24 +584,15 @@ def os_environ_value(key):
 
 
 def test_update_config_model_key_reloads(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
-    from config.settings import Settings
-    _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
-    mf = MagicMock()
-    mf.reload_from_config = AsyncMock()
-    monkeypatch.setattr("modules.thinking.model_factory.get_model_factory", lambda: mf)
+    """敏感模型 Key 已收口至 /setup/sensitive/apply，旧 /config/{key} 出口返回 409"""
     resp = client.put("/config/LARGE_MODEL_API_KEY", json={"value": "sk-new"})
-    assert resp.status_code == 200
-    mf.reload_from_config.assert_awaited_once()
+    assert resp.status_code == 409
 
 
 def test_update_config_model_reload_failure_warns(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
-    from config.settings import Settings
-    _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
-    mf = MagicMock()
-    mf.reload_from_config = AsyncMock(side_effect=RuntimeError("reload failed"))
-    monkeypatch.setattr("modules.thinking.model_factory.get_model_factory", lambda: mf)
+    """敏感模型 Key 已收口至 /setup/sensitive/apply，旧 /config/{key} 出口返回 409"""
     resp = client.put("/config/LARGE_MODEL_API_KEY", json={"value": "sk-new"})
-    assert resp.status_code == 200
+    assert resp.status_code == 409
 
 
 def test_update_config_internal_error_500(client, reset_rate_limit, fake_settings, monkeypatch):
@@ -1713,12 +1706,11 @@ def test_auth_mental_model_config_requires_key(client, auth_key, reset_rate_limi
 
 
 def test_update_config_mental_model_success(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
-    """心理活动模型配置可写且立即应用到内存 settings（无需重启）。"""
+    """心理活动模型敏感字段（NAME/URL/KEY）走 /setup/sensitive/apply（旧口 409），MAX_TOKENS 仍可热更新"""
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
     resp = client.put("/config/MENTAL_MODEL_NAME", json={"value": "dots/mental-test"})
-    assert resp.status_code == 200
-    assert fake_settings.MENTAL_MODEL_NAME == "dots/mental-test"
+    assert resp.status_code == 409
 
     resp = client.put("/config/MENTAL_MODEL_MAX_TOKENS", json={"value": 2048})
     assert resp.status_code == 200

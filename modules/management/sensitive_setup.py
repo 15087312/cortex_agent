@@ -205,11 +205,18 @@ def _is_loopback_request(request: Request) -> bool:
     return True
 
 
+def _resolve_pet_store():
+    from infra.ports import resolve
+    store_cls = resolve("desktop_pet.store")
+    if store_cls is None:
+        return None
+    return store_cls.get_instance() if hasattr(store_cls, "get_instance") else store_cls
+
+
 def get_sensitive_setup_status() -> Dict[str, Any]:
     """聚合返回全部敏感配置非明文状态、主人声纹状态与系统权限状态。"""
     from config.settings import settings
-    from modules.desktop_pet.store import PetStore
-    from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
+    from infra.voice_policy import evaluate_voice_policy
     from modules.management.system_permissions import get_all_permissions_status
 
     state = _read_setup_state()
@@ -234,7 +241,8 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
         models_out[tier] = item
 
     try:
-        pet_cfg = PetStore.get_instance().get_config()
+        pet_store = _resolve_pet_store()
+        pet_cfg = pet_store.get_config() if pet_store is not None else {}
     except Exception:
         pet_cfg = {}
 
@@ -310,8 +318,7 @@ async def apply_sensitive_setup(
 ) -> Tuple[int, Dict[str, Any]]:
     """统一校验并事务式应用敏感配置（模型 Key、桌宠 Key、主人声纹、语音模式、系统权限）。"""
     from config.settings import settings
-    from modules.desktop_pet.store import PetStore
-    from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
+    from infra.voice_policy import evaluate_voice_policy
     from modules.management.system_permissions import request_permissions
 
     idem = (idempotency_key or "").strip()
@@ -525,9 +532,9 @@ async def apply_sensitive_setup(
             applied_sections.append("voice.owner.delete")
 
     # ── 7. 事务式写入 settings.json 与 pet.db（失败按快照回滚）──
-    store = PetStore.get_instance()
+    store = _resolve_pet_store()
     settings_snapshot: Dict[str, Any] = {k: getattr(settings, k, None) for k in settings_updates}
-    pet_snapshot: Dict[str, Any] = dict(store.get_config()) if pet_updates else {}
+    pet_snapshot: Dict[str, Any] = dict(store.get_config()) if (pet_updates and store is not None) else {}
 
     settings_written = False
     pet_written = False
@@ -538,7 +545,7 @@ async def apply_sensitive_setup(
                 object.__setattr__(settings, k, v)
             settings_written = True
 
-        if pet_updates:
+        if pet_updates and store is not None:
             store.update_config(pet_updates)
             pet_written = True
             if "voice" not in applied_sections and any(
@@ -592,8 +599,9 @@ async def apply_sensitive_setup(
 
     if owner_samples or delete_owner_req or "VOICEPRINT_ENABLED" in settings_updates or "realtime_voice" in pet_updates:
         try:
-            from modules.desktop_pet.pet_engine import get_running_pet_engine
-            engine = get_running_pet_engine()
+            from infra.ports import resolve
+            get_engine = resolve("desktop_pet.engine")
+            engine = get_engine() if callable(get_engine) else None
             if engine is not None:
                 engine.refresh_voice()
         except Exception as e:

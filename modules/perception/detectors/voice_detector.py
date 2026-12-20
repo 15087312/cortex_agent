@@ -119,7 +119,7 @@ class VoiceDetector(PerceptionDetector):
             return
 
         try:
-            from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
+            from infra.voice_policy import evaluate_voice_policy
             policy = evaluate_voice_policy(requested_always_on=True)
             if not policy["always_on_allowed"]:
                 logger.info(

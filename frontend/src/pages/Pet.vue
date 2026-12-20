@@ -8,7 +8,7 @@ import Icon from '@/components/Icon.vue'
 import ToolCard from '@/components/tools/ToolCard.vue'
 import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/composables/useDialog.js'
-import { pickAudioMimeType } from '@/utils/audio.js'
+import { pickAudioMimeType, ensureMicAvailable, formatMicError } from '@/utils/audio.js'
 import { VoiceClient } from '@/ws/voice_client.js'
 
 const { t } = useI18n()
@@ -24,6 +24,9 @@ let _uid = 0                      // 工具气泡本地 id 计数
 const messages = ref([])          // {role, content}
 const input = ref('')
 const sending = ref(false)
+const sleeping = ref(false)
+let currentStreamIsAuto = false
+let currentRoundCount = 0
 const abortCtl = ref(null)
 const messagesWrap = ref(null)
 let autoTimer = null // 连续思考模式的下一轮定时器
@@ -35,20 +38,25 @@ const sendQueue = [] // 排队等待发送的消息（AI 输出中用户新发�
 const recording = ref(false)
 let petMediaRecorder = null
 let petAudioChunks = []
+let petActiveStream = null
 
 async function toggleRecording() {
   if (recording.value) { stopRecording() } else { await startRecording() }
 }
 
 async function startRecording() {
+  let stream = null
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    ensureMicAvailable()
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    petActiveStream = stream
     const mime = pickAudioMimeType()
     petMediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
     petAudioChunks = []
     petMediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) petAudioChunks.push(e.data) }
     petMediaRecorder.onstop = async () => {
-      stream.getTracks().forEach(t => t.stop())
+      try { stream.getTracks().forEach(t => t.stop()) } catch {}
+      if (petActiveStream === stream) petActiveStream = null
       const blob = new Blob(petAudioChunks, { type: petMediaRecorder?.mimeType || mime || 'audio/webm' })
       petAudioChunks = []
       await transcribeAudio(blob)
@@ -56,7 +64,11 @@ async function startRecording() {
     petMediaRecorder.start()
     recording.value = true
   } catch (e) {
-    toast.show(t('pet.micError'), 'error')
+    if (stream) {
+      try { stream.getTracks().forEach(t => t.stop()) } catch {}
+      if (petActiveStream === stream) petActiveStream = null
+    }
+    toast.show(formatMicError(e) || t('pet.micError'), 'error')
   }
 }
 
@@ -162,9 +174,23 @@ let voiceConnecting = false
 
 async function startFullDuplexVoice() {
   if (voiceConnecting || voiceClient) return
+  if (!masterEnabled.value) {
+    toast.show(t('pet.masterDisabledHint'), 'warning')
+    return
+  }
+  if (!voiceStatus.value?.always_on_allowed) {
+    toast.show('全双工语音需要先录入主人声音', 'warning')
+    openOwnerVoiceWizard()
+    return
+  }
+  if (!cfg.value.realtime_voice) {
+    toast.show('请先在桌宠「设置」中开启「实时语音（常开）」并保存', 'warning')
+    return
+  }
   voiceConnecting = true
   let client = null
   try {
+    ensureMicAvailable()
     client = new VoiceClient()
     client.onState = (state) => { voiceWsState.value = state }
     client.onPartial = (text) => { voicePartial.value = text }
@@ -175,7 +201,7 @@ async function startFullDuplexVoice() {
     }
     client.onInterrupt = () => { stopPetAudio(); voicePartial.value = '' }
     client.onClose = () => { voiceFullDuplex.value = false; voiceWsState.value = '' }
-    client.onError = (e) => { toast.show(t('pet.voiceMicError', { err: String(e || '') }), 'error') }
+    client.onError = (e) => { toast.show(t('pet.voiceMicError', { err: formatMicError(e) }), 'error') }
     await client.connect()
     await client.startMic()
     voiceClient = client
@@ -184,7 +210,7 @@ async function startFullDuplexVoice() {
     try { (client || voiceClient)?.disconnect() } catch {}
     voiceClient = null
     voiceFullDuplex.value = false
-    toast.show(t('pet.voiceMicError', { err: String(e || '') }), 'error')
+    toast.show(t('pet.voiceMicError', { err: formatMicError(e) }), 'error')
   } finally {
     voiceConnecting = false
   }
@@ -215,7 +241,7 @@ function popTrailingEmptyAssistants() {
 
 // 工具全部执行完毕、等待模型输出下一段文字/思考时，仅在列表末尾展示唯一一个“思考中…”
 const showPostToolWaiting = computed(() => {
-  if (!sending.value || messages.value.length === 0) return false
+  if (!sending.value || sleeping.value || messages.value.length === 0) return false
   const tail = messages.value[messages.value.length - 1]
   if (!tail || !tail.tool || tail.tool.status === 'running') return false
   return !messages.value.some((m) => m.tool && m.tool.status === 'running')
@@ -228,7 +254,7 @@ async function pumpSse(res, { last, onRoundStart, onError, onFallback } = {}) {
   const decoder = new TextDecoder()
   let buf = ''
   const ensureTextBubble = () => {
-    if (!last || last.role !== 'assistant' || last.tool) {
+    if (!last || last.role !== 'assistant' || last.tool || !messages.value.includes(last)) {
       messages.value.push({ role: 'assistant', content: '', thinking: '' })
       last = messages.value[messages.value.length - 1]
     }
@@ -261,20 +287,26 @@ async function pumpSse(res, { last, onRoundStart, onError, onFallback } = {}) {
         if (tail && tail.role === 'assistant') last = tail
         if (evt.audio_url) playPetAudio(evt.audio_url)
         if (evt.fallback && onFallback) onFallback()
+      } else if (evName === 'sleep' || evt.sleeping != null) {
+        sleeping.value = !!evt.sleeping
+        if (sleeping.value) popTrailingEmptyAssistants()
       } else if (evt.token != null) {
+        sleeping.value = false
         ensureTextBubble().content += evt.token
         scrollDown()
       } else if (evt.chunk != null) {
+        sleeping.value = false
         ensureTextBubble().thinking += evt.chunk
         scrollDown()
       } else if (evt.round_complete) {
         if (onRoundStart) onRoundStart()
-        if (!isEmptyAssistant(messages.value[messages.value.length - 1])) {
+        if (!sleeping.value && !isEmptyAssistant(messages.value[messages.value.length - 1])) {
           messages.value.push({ role: 'assistant', content: '', thinking: '' })
         }
         last = messages.value[messages.value.length - 1]
         scrollDown()
       } else if (evt.tool && evt.tool.call_id != null) {
+        sleeping.value = false
         const tl = evt.tool
         if (tl.event === 'tool_call') {
           // 移走前面尚未产出任何文字/思考的空占位气泡，避免工具卡片上方悬留空白“思考中…”
@@ -324,7 +356,7 @@ async function pumpSse(res, { last, onRoundStart, onError, onFallback } = {}) {
   return last
 }
 
-async function send(autoText) {
+async function send(autoText, queuedText = '') {
   const isAuto = autoText === '' // 空字符串 = 主动思考模式
   if (!masterEnabled.value) return // 桌宠关闭：不自动回复，也不接受手动对话
   // 任何一次发送都优先于“待启动的自动首轮 / 续聊定时器”，避免并发重叠
@@ -334,21 +366,31 @@ async function send(autoText) {
   if (!isAuto) {
     stopAuto = false // 手动发消息 = 重新唤醒桌宠（自动续聊链路恢复）
   }
-  const text = isAuto ? '' : input.value.trim()
+  const text = isAuto ? '' : (queuedText ? String(queuedText).trim() : input.value.trim())
   if (!isAuto && !text) return
-  // AI 正在输出时，用户消息排队等待
+  // AI 正在输出时处理用户消息：
+  // 若当前处于休眠/后台主动思考/已进入第2轮续聊，立即中断后台流并发送用户消息（不再无限排队）；
+  // 仅当正在实时生成用户上一条手动消息的首轮回复时才短暂排队，该轮一结束立即触发发送。
   if (!isAuto && sending.value) {
-    if (!input.value.trim()) return
-    sendQueue.push(input.value.trim())
-    input.value = ''
+    sendQueue.push(text)
+    if (!queuedText) input.value = ''
+    if (sleeping.value || currentStreamIsAuto || currentRoundCount >= 1) {
+      if (abortCtl.value) {
+        abortCtl.value.abort()
+        return
+      }
+    }
     toast.show(t('pet.queuedMessage'), 'info')
     return
   }
-  if (!isAuto) input.value = ''
+  if (!isAuto && !queuedText) input.value = ''
   popTrailingEmptyAssistants()
   if (!isAuto) messages.value.push({ role: 'user', content: text })
   messages.value.push({ role: 'assistant', content: '', thinking: '' })
   sending.value = true
+  sleeping.value = false
+  currentStreamIsAuto = isAuto
+  currentRoundCount = 0
   scrollDown({ force: true }) // 用户主动发言/新气泡：回到底部
   const ctl = new AbortController()
   abortCtl.value = ctl
@@ -380,6 +422,11 @@ async function send(autoText) {
       last,
       onRoundStart: () => {
         roundCount++
+        currentRoundCount = roundCount
+        // 有排队的用户消息且当前轮已产出完：立即结束永久思考流，让 finally 立刻发出排队消息
+        if (sendQueue.length > 0 && abortCtl.value === ctl) {
+          ctl.abort()
+        }
       },
       onError: (msg) => { streamError = msg },
       onFallback: () => {
@@ -445,13 +492,14 @@ async function send(autoText) {
     }
   } finally {
     sending.value = false
+    sleeping.value = false
+    currentStreamIsAuto = false
     abortCtl.value = null
     scrollDown()
     // 队列中有排队消息（仅当前会话仍有效时）→ 自动发送下一条
     if (chatEpochLocal === chatEpoch && sendQueue.length > 0) {
       const next = sendQueue.shift()
-      input.value = next
-      send()
+      send(undefined, next)
     }
   }
 }
@@ -487,6 +535,7 @@ async function delMessage(m) {
 const cfg = ref({
   persona: '', api_url: '', api_model: '', api_format: '', api_provider: '',
   api_key_set: false, loop_type: 'direct', memory_enabled: true,
+  self_exploration_enabled: false,
 })
 // 工具勾选：候选 = 全部工具；已选 = cfg.tools_whitelist
 const allTools = ref([])   // [{name, description}]
@@ -645,6 +694,7 @@ async function loadConfig() {
       memory_enabled: d.memory_enabled !== false,
       min_think_interval: d.min_think_interval ?? 5,
       tools_enabled: d.tools_enabled !== false,
+      self_exploration_enabled: d.self_exploration_enabled === true,
       max_history: d.max_history ?? 8,
       max_output_tokens: d.max_output_tokens ?? 512,
       max_loop_rounds: d.max_loop_rounds ?? 0,
@@ -669,6 +719,7 @@ async function saveConfig() {
       memory_enabled: cfg.value.memory_enabled,
       min_think_interval: Number.isFinite(Number(cfg.value.min_think_interval)) ? Math.max(0, Number(cfg.value.min_think_interval)) : 5,
       tools_enabled: cfg.value.tools_enabled,
+      self_exploration_enabled: !!cfg.value.self_exploration_enabled,
       max_history: Math.max(1, Number(cfg.value.max_history) || 8),
       max_output_tokens: Math.max(1, Number(cfg.value.max_output_tokens) || 512),
       max_loop_rounds: Math.max(0, Number(cfg.value.max_loop_rounds) || 0),
@@ -981,6 +1032,10 @@ onUnmounted(() => {
       petMediaRecorder.stream?.getTracks().forEach((tr) => tr.stop())
     } catch {}
   }
+  if (petActiveStream) {
+    try { petActiveStream.getTracks().forEach((tr) => tr.stop()) } catch {}
+    petActiveStream = null
+  }
   stopFullDuplexVoice()
   if (windowPollTimer) { clearInterval(windowPollTimer); windowPollTimer = null }
   if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null }
@@ -1038,7 +1093,7 @@ onUnmounted(() => {
               <div class="pet-thinking-text">{{ m.thinking }}</div>
             </div>
             <div v-if="m.content" class="pet-msg-text">{{ stripSay(m.content) }}</div>
-            <div v-else-if="sending && i === messages.length - 1 && !m.thinking && !m.tool && m.role === 'assistant'" class="pet-waiting">
+            <div v-else-if="sending && !sleeping && i === messages.length - 1 && !m.thinking && !m.tool && m.role === 'assistant'" class="pet-waiting">
               <span class="pet-waiting-dots"><i></i><i></i><i></i></span>
               {{ $t('pet.thinking') }}
             </div>
@@ -1216,6 +1271,10 @@ onUnmounted(() => {
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.loopToolsEnabled') }}</div><div class="d">{{ $t('pet.loopToolsEnabledDesc') }}</div></div>
           <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="cfg.tools_enabled" /><span class="toggle-slider"></span></label></div>
+        </div>
+        <div class="setting-row" data-test="pet-self-exploration">
+          <div class="lbl"><div class="t">{{ $t('pet.selfExploration') }}</div><div class="d">{{ $t('pet.selfExplorationDesc') }}</div></div>
+          <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="cfg.self_exploration_enabled" /><span class="toggle-slider"></span></label></div>
         </div>
         <div class="setting-row pet-tools-whitelist" data-test="pet-tools-whitelist">
           <div class="lbl">

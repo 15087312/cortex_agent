@@ -178,6 +178,25 @@ def test_chat_empty_text_triggers_proactive_system_prompt(client, engine):
     assert "主动思考" in engine.stream_calls[-1]["extra_system"]
 
 
+def test_chat_proactive_prompt_respects_exploration_off(client, store, engine):
+    store.update_config({"self_exploration_enabled": False})
+    with client.stream("POST", "/stream/pet/chat", json={}) as r:
+        "".join(r.iter_text())
+    extra = engine.stream_calls[-1]["extra_system"]
+    assert "不要主动查看屏幕" in extra
+    assert "看看本地" not in extra
+    assert "探索这个世界" not in extra
+
+
+def test_chat_proactive_prompt_allows_exploration_when_enabled(client, store, engine):
+    store.update_config({"self_exploration_enabled": True})
+    with client.stream("POST", "/stream/pet/chat", json={}) as r:
+        "".join(r.iter_text())
+    extra = engine.stream_calls[-1]["extra_system"]
+    assert "探索这个世界" in extra
+    assert "不要主动查看屏幕" not in extra
+
+
 def test_chat_round_complete_and_fallback_flag(client, engine):
     engine.tokens = ["好", "\x00ROUND_DONE\x00"]
     engine.last_fallback_reason = "api down"
@@ -242,6 +261,14 @@ def test_put_config_updates_only_given_fields(client, store):
     assert data["data"]["loop_type"] == "custom"
     assert data["data"]["max_history"] == 3
     assert data["data"]["persona"] == before["persona"]
+
+
+def test_put_config_updates_self_exploration(client, store):
+    assert store.get_config()["self_exploration_enabled"] is False
+    data = client.put("/stream/pet/config", json={"self_exploration_enabled": True}).json()
+    assert data["success"] is True
+    assert data["data"]["self_exploration_enabled"] is True
+    assert store.get_config()["self_exploration_enabled"] is True
 
 
 def test_put_config_with_unknown_persona_fails(client):

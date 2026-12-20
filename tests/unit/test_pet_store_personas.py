@@ -197,6 +197,38 @@ def test_pet_readonly_tools_are_query_only():
 def test_allowed_tools_from_config():
     """CustomLoop._allowed_tools：配置白名单必须与 PET_TOOL_WHITELIST 取交集（防越权），sleep 始终允许。"""
     from modules.desktop_pet.react_loop import CustomLoop
-    assert CustomLoop._allowed_tools({"tools_whitelist": ["read", "exec_command"]}) == {"read", "sleep"}
-    assert CustomLoop._allowed_tools({"tools_whitelist": []}) == set(CustomLoop.PET_TOOL_WHITELIST)
-    assert CustomLoop.PET_TOOL_WHITELIST <= CustomLoop._allowed_tools(None)
+    assert CustomLoop._allowed_tools({
+        "self_exploration_enabled": True,
+        "tools_whitelist": ["read", "exec_command"],
+    }) == {"read", "sleep"}
+    assert CustomLoop._allowed_tools({
+        "self_exploration_enabled": True,
+        "tools_whitelist": [],
+    }) == set(CustomLoop.PET_TOOL_WHITELIST)
+    assert CustomLoop.PET_TOOL_WHITELIST <= CustomLoop._allowed_tools({
+        "self_exploration_enabled": True,
+    })
+
+
+def test_exploration_tools_disabled_without_opt_in():
+    """自主探索关闭时，探索类工具即使被勾选也不进入运行期白名单；基础工具保留。"""
+    from modules.desktop_pet.react_loop import CustomLoop
+    allowed = CustomLoop._allowed_tools({
+        "self_exploration_enabled": False,
+        "tools_whitelist": ["read", "web_search", "calc", "understand_screen"],
+    })
+    assert allowed == {"calc", "sleep"}
+    default_allowed = CustomLoop._allowed_tools({"tools_whitelist": []})
+    assert not (default_allowed & CustomLoop.EXPLORATION_TOOLS)
+    assert "calc" in default_allowed
+    assert "sleep" in default_allowed
+    assert "event_query" not in default_allowed
+    assert "blackboard_history" not in default_allowed
+
+
+def test_self_exploration_config_roundtrip(store):
+    """self_exploration_enabled 默认关闭，写读都按 bool；隐私优先。"""
+    assert store.get_config()["self_exploration_enabled"] is False
+    assert store.update_config({"self_exploration_enabled": True})["self_exploration_enabled"] is True
+    assert store.get_config()["self_exploration_enabled"] is True
+    assert store.update_config({"self_exploration_enabled": False})["self_exploration_enabled"] is False

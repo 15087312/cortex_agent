@@ -18,7 +18,7 @@ class OutputValidator:
             code = ord(char)
             # ANSI 转义序列（ESC[...）优先识别，避免被通用 C0 分支遮蔽
             if code == 0x1b:
-                return False, "[L4格式拦截] 包含 ANSI 转义序列"
+                return False, "[L4格式拦截] 包含 ANSI 转义序列 (U+001B)"
             # C0 控制字符 (\x00-\x1f) 或 DEL (\x7f)
             if (code < 0x20 or code == 0x7f) and char not in self._allowed_control:
                 return False, f"[L4格式拦截] 包含非法控制字符 (U+{code:04X})"
