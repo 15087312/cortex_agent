@@ -1,6 +1,6 @@
 import { getApiKey, autoDetectApiKey } from '@/api.js'
 
-// 快速启动（--qt）下窗口先开、后端仍在初始化，首次连 WS 时 /config/api-key 还没就绪 →
+// 快速启动（--qt）下窗口先开、后端仍在初始化，首次连 WS 时 /config/client-session 还没就绪 →
 // 拿到空 key → 403。每次重连前重新触发 key 检测，后端就绪后的重试即可带上正确 key。
 const MAX_RETRY = 3
 

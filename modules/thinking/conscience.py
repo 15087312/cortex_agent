@@ -498,8 +498,8 @@ def get_mental_model_client():
                 try:
                     from infra.model.config_fingerprint import close_client_session
                     close_client_session(old)
-                except Exception:
-                    pass
+                except (ImportError, OSError, RuntimeError) as _exc:
+                    logger.warning("[get_mental_model_client] 关闭旧模型客户端会话失败: %s", _exc)
             return client
     except Exception as e:
         logger.warning(f"[Conscience] 创建心理活动模型客户端失败，回退小模型: {e}")

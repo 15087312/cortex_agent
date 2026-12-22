@@ -95,8 +95,8 @@ def write_backend_pid_file(pid: int) -> None:
             if fd_owned:
                 try:
                     os.close(fd)
-                except OSError:
-                    pass
+                except OSError as _exc:
+                    logger.debug("[write_backend_pid_file] 忽略 OSError: %s", _exc)
             raise
         os.replace(tmp_path, _BACKEND_PID_FILE)
         tmp_path = None
@@ -107,8 +107,8 @@ def write_backend_pid_file(pid: int) -> None:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[write_backend_pid_file] 忽略 OSError: %s", _exc)
 
 
 # @link:block FnInfraWatchdogClearBackendPidFile_d274ed = Structure
@@ -119,8 +119,8 @@ def clear_backend_pid_file(pid: int = 0) -> None:
         if pid and current and current != pid:
             return  # 文件已被新后端接管，不删
         os.unlink(_BACKEND_PID_FILE)
-    except FileNotFoundError:
-        pass
+    except FileNotFoundError as _exc:
+        logger.debug("[clear_backend_pid_file] 忽略 FileNotFoundError: %s", _exc)
     except Exception as e:
         # 正常退出时没删掉 PID 文件 → 下次后端启动的卫星可能读到陈旧 PID 自杀
         logger.warning(f"[watchdog] PID 文件清理失败，可能残留陈旧锚点: {e}")
@@ -137,8 +137,8 @@ def _resolve_backend_pid() -> int:
     if raw:
         try:
             return int(raw)
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc:
+            logger.debug("[_resolve_backend_pid] 忽略 (TypeError, ValueError): %s", _exc)
     pid = _read_backend_pid_file()
     if pid > 1 and not _parent_alive(pid):
         return 0

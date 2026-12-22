@@ -20,8 +20,8 @@ def _start_backend():
             sys.path.insert(0, PROJECT_ROOT)
         from utils.port_discovery import save_backend_port
         save_backend_port(int(port))
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).warning("[_start_backend] 记录后端端口文件失败: %s", _exc)
     log_dir = os.path.join(PROJECT_ROOT, "data", "logs")
     if os.path.isdir(log_dir):
         with open(os.path.join(log_dir, "backend.log"), "a") as log_f:

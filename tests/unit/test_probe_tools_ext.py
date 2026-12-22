@@ -139,19 +139,20 @@ def test_intermediate_without_running_loop(monkeypatch):
     assert asyncio.run(bus.receive("broadcast")) == []
 
 def test_difference_notifier_ok(monkeypatch):
+    from infra import ports
     n = ad.DifferenceDetectorActivityNotifier()
     det = MagicMock()
-    monkeypatch.setattr("modules.perception.difference.get_detector", lambda: det)
-    ps = MagicMock()
-    monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: ps)
+    monkeypatch.setitem(ports._PROVIDERS, "perception.activity_notifier", det)
     n.notify_activity()
     det.notify_activity.assert_called_once()
 
 
 def test_difference_notifier_error(monkeypatch):
+    from infra import ports
     n = ad.DifferenceDetectorActivityNotifier()
-    monkeypatch.setattr("modules.perception.difference.get_detector", lambda: (_ for _ in ()).throw(RuntimeError("no")))
-    monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: (_ for _ in ()).throw(RuntimeError("no")))
+    det = MagicMock()
+    det.notify_activity.side_effect = RuntimeError("no")
+    monkeypatch.setitem(ports._PROVIDERS, "perception.activity_notifier", det)
     n.notify_activity()  # 不抛异常
 
 

@@ -12,6 +12,7 @@ license = {text = "Apache-2.0"}
 authors = [{name = "Cortex Agent"}]
 
 dependencies = [
+    "keyring>=25; sys_platform != 'darwin'",
     "fastapi>=0.104.1",
     "uvicorn[standard]>=0.24.0",
     "pydantic>=2.5.0",
@@ -38,6 +39,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+skydive = [
+    "openai>=1.0.0",
+    "httpx>=0.25.2",
+    "pyautogui>=0.9.54",
+    "pyperclip>=1.8.2",
+    "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
+    "pywin32>=306; sys_platform == 'win32'",
+    "psutil>=5.9.6; sys_platform == 'win32'",
+]
 ml = [
     "torch>=2.1.0",
     "transformers>=4.35.0",
@@ -91,5 +101,8 @@ exclude = [
     "data/",
     "cli_tui/",
     "cortex/main.py",
-    "cortex/watchdog.py",
+    "_vidres/",
+    "_mptlibs/",
+    "dist/",
+    "build/",
 ]

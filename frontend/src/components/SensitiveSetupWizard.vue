@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { endpoints } from '@/api.js'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
 import { useToastStore } from '@/stores/toast.js'
 import OwnerVoiceSetup from '@/components/OwnerVoiceSetup.vue'
@@ -43,12 +44,135 @@ const requestedMode = ref('manual')
 const voiceEnabled = ref(false)
 const autoSpeak = ref(false)
 
-// 权限草稿
+// 权限草稿与实时检测状态
+const ALL_PERMS = ['microphone', 'notifications', 'screen_recording', 'accessibility']
+const PERM_META = {
+  microphone: {
+    label: '麦克风',
+    purpose: '用于实时语音对话、主人声纹录入与语音指令控制',
+    guide: '系统设置 → 隐私与安全性 → 麦克风',
+    actionText: '立即申请 / 检测',
+  },
+  notifications: {
+    label: '系统通知',
+    purpose: '用于桌宠盯屏提醒、定时任务与异常告警横幅推送',
+    guide: '系统设置 → 通知',
+    actionText: '申请 / 发送测试通知',
+  },
+  screen_recording: {
+    label: '屏幕录制',
+    purpose: '用于屏幕理解与 Skydive 桌面辅助观察',
+    guide: '系统设置 → 隐私与安全性 → 屏幕录制（授权后需重启）',
+    actionText: '立即申请',
+  },
+  accessibility: {
+    label: '辅助功能',
+    purpose: '用于后台控件定位与键鼠辅助执行',
+    guide: '系统设置 → 隐私与安全性 → 辅助功能（授权后可能需重启）',
+    actionText: '立即申请',
+  },
+}
 const requestPerms = ref([])
+const permBusy = ref({})
+const browserPerms = ref({ microphone: 'unknown', notifications: 'unknown' })
+
+async function detectBrowserPermissions() {
+  // 1) 前端/桌面 WebView 通知权限检测
+  try {
+    if (typeof Notification !== 'undefined' && Notification.permission) {
+      const p = Notification.permission
+      browserPerms.value.notifications = p === 'default' ? 'not_determined' : p
+    } else {
+      browserPerms.value.notifications = 'unknown'
+    }
+  } catch {
+    browserPerms.value.notifications = 'unknown'
+  }
+
+  // 2) 前端/桌面 WebView 麦克风权限检测（不主动弹窗）
+  try {
+    if (navigator?.permissions?.query) {
+      const q = await navigator.permissions.query({ name: 'microphone' })
+      browserPerms.value.microphone = q.state === 'prompt' ? 'not_determined' : q.state
+    } else if (navigator?.mediaDevices?.getUserMedia) {
+      browserPerms.value.microphone = 'not_determined'
+    } else {
+      browserPerms.value.microphone = 'unknown'
+    }
+  } catch {
+    browserPerms.value.microphone = navigator?.mediaDevices?.getUserMedia ? 'not_determined' : 'unknown'
+  }
+}
+
+const orderedPermissions = computed(() => {
+  const perms = store.status?.permissions || {}
+  const keys = ALL_PERMS.filter(k => k in perms)
+  for (const k of Object.keys(perms)) {
+    if (!keys.includes(k)) keys.push(k)
+  }
+  return keys.map(key => ({
+    key,
+    meta: PERM_META[key] || { label: key, purpose: '', guide: '', actionText: '立即申请' },
+    info: perms[key],
+  }))
+})
+
+const micNeedsAttention = computed(() => {
+  const osState = store.status?.permissions?.microphone?.state
+  const webState = browserPerms.value.microphone
+  return (osState && osState !== 'granted') || webState === 'denied'
+})
+
+const native = /QtWebEngine/i.test(navigator.userAgent)
+const https = location.protocol === 'https:'
+const unlocked = ref(false)
+const extra = ref({})
+const tiers = {
+  medium: '中模型', small: '小模型', memory: '记忆模型', mental: '心智模型',
+  vision: '视觉模型', asr: '语音识别', tts: '语音合成',
+}
+let timer
+let entryId = 0
+function lockInputs() {
+  entryId++
+  clearTimeout(timer)
+  unlocked.value = false
+  largeKey.value = petKey.value = ''
+  for (const item of Object.values(extra.value)) item.key = ''
+}
+onBeforeUnmount(lockInputs)
+async function unlock() {
+  const current = ++entryId
+  try {
+    await endpoints.credentialTicket(true)
+    if (current !== entryId || !store.wizardOpen) return
+    unlocked.value = true
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      lockInputs()
+      toast.show('录入已超时，未提交的密钥已清空', 'warning')
+    }, 55000)
+  } catch {
+    toast.show('无法启用安全录入，请检查本机服务', 'error')
+  }
+}
+async function nativeSave(tier, url) {
+  if (window.prompt('cortex:credential', JSON.stringify({ tier, url })) === 'saved') {
+    await store.fetchStatus()
+    toast.show('已保存到系统凭据库', 'success')
+  }
+}
+function resetExtra(st) {
+  extra.value = Object.fromEntries(Object.keys(tiers).map(tier => [tier, {
+    url: st?.models?.[tier]?.api_url || '', key: '', clear: false,
+  }]))
+}
+resetExtra(null)
 
 function _syncFromStatus() {
   const st = store.status
   if (!st) return
+  resetExtra(st)
   largeKey.value = ''
   largeKeyClear.value = false
   largeUrl.value = st.models?.large?.api_url || ''
@@ -74,15 +198,17 @@ function _syncFromStatus() {
 }
 
 watch(() => store.wizardOpen, (open) => {
+  lockInputs()
   if (open) {
     const idx = STEPS.findIndex((s) => s.id === store.initialStep)
     stepIdx.value = idx >= 0 ? idx : 0
     _syncFromStatus()
+    detectBrowserPermissions()
   }
-})
+}, { immediate: true })
 
 watch(() => store.status, () => {
-  if (store.wizardOpen && !submitSuccess.value) {
+  if (store.wizardOpen && !submitSuccess.value && !unlocked.value) {
     _syncFromStatus()
   }
 })
@@ -112,6 +238,13 @@ function buildPayload() {
   if (largeModel.value.trim() !== (st.models?.large?.model || '')) large.model = largeModel.value.trim()
   if (Object.keys(large).length) payload.models = { large }
 
+  for (const [tier, item] of Object.entries(extra.value)) {
+    const cfg = {}
+    if (item.clear) cfg.api_key = { clear: true }
+    else if (item.key.trim()) cfg.api_key = { set: item.key.trim() }
+    if (item.url.trim() !== (st.models?.[tier]?.api_url || '')) cfg.api_url = item.url.trim()
+    if (Object.keys(cfg).length) (payload.models ||= {})[tier] = cfg
+  }
   // pet
   const pet = {}
   if (petKeyClear.value) pet.api_key = { clear: true }
@@ -145,6 +278,9 @@ function buildPayload() {
 
 const summaryLines = computed(() => {
   const lines = []
+  for (const [tier, item] of Object.entries(extra.value)) {
+    if (item.clear || item.key.trim()) lines.push(tiers[tier] + (item.clear ? '：清除密钥' : '：替换密钥'))
+  }
   if (largeKeyClear.value) lines.push('主模型 API Key：清除')
   else if (largeKey.value.trim()) lines.push('主模型 API Key：更新为新密钥（不显示明文）')
   if (petKeyClear.value) lines.push('桌宠 API Key：清除')
@@ -153,17 +289,67 @@ const summaryLines = computed(() => {
   else if (hasReadySamples.value) lines.push(`主人声纹：提交 3 段语音样本（称呼：${ownerName.value || '主人'}）`)
   lines.push(`语音模式：${(canEnableAlwaysOn.value && requestedMode.value === 'always_on') ? '常开（仅主人）' : '手动录音'}`)
   lines.push(`声纹识别开关：${voiceprintEnabled.value ? '开启' : '关闭'}`)
-  if (requestPerms.value.length) lines.push(`申请系统权限：${requestPerms.value.join(', ')}`)
+  if (requestPerms.value.length) {
+    const labels = requestPerms.value.map(k => PERM_META[k]?.label || k)
+    lines.push(`申请系统权限：${labels.join('、')}`)
+  }
   return lines
 })
 
 function toggleRequestAllPerms() {
-  requestPerms.value = ['microphone', 'screen_recording', 'accessibility']
+  if (requestPerms.value.length === ALL_PERMS.length) {
+    requestPerms.value = []
+  } else {
+    requestPerms.value = [...ALL_PERMS]
+  }
+}
+
+function toggleSinglePerm(key) {
+  const idx = requestPerms.value.indexOf(key)
+  if (idx >= 0) requestPerms.value.splice(idx, 1)
+  else requestPerms.value.push(key)
+}
+
+async function requestSinglePermission(key) {
+  if (permBusy.value[key]) return
+  permBusy.value = { ...permBusy.value, [key]: true }
+  try {
+    // 1) 麦克风：同步触发页面/桌面 WebView 麦克风探测并立即释放音轨，避免录音时无权限卡死
+    if (key === 'microphone' && navigator?.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        stream.getTracks().forEach(t => t.stop())
+        browserPerms.value.microphone = 'granted'
+      } catch (e) {
+        browserPerms.value.microphone = (e?.name === 'NotAllowedError' || e?.name === 'PermissionDeniedError') ? 'denied' : 'unknown'
+      }
+    }
+    // 2) 系统通知：同步触发页面/桌面 WebView Notification 权限请求
+    if (key === 'notifications' && typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function') {
+      try {
+        const res = await Notification.requestPermission()
+        browserPerms.value.notifications = res === 'default' ? 'not_determined' : res
+      } catch { /* 静默 */ }
+    }
+    // 3) 后端触发操作系统级 TCC / 系统通知测试与状态刷新
+    const data = await store.requestSystemPermissions([key])
+    await detectBrowserPermissions()
+    const st = data?.results?.[key] || store.status?.permissions?.[key]
+    if (st?.state === 'granted') {
+      toast.show(`${PERM_META[key]?.label || key}：${st.message || '已授权'}`, 'success')
+    } else if (st?.message) {
+      toast.show(`${PERM_META[key]?.label || key}：${st.message}`, 'warning')
+    }
+  } catch (e) {
+    toast.show(e?.body?.message || e?.message || `申请 ${PERM_META[key]?.label || key} 权限失败`, 'error')
+  } finally {
+    permBusy.value = { ...permBusy.value, [key]: false }
+  }
 }
 
 async function recheckPermissions() {
-  await store.fetchStatus()
-  toast.show('已重新检测系统权限状态', 'info')
+  await Promise.all([store.fetchStatus(), detectBrowserPermissions()])
+  toast.show('已重新检测系统与页面权限状态', 'info')
 }
 
 async function openSettings(perm) {
@@ -183,7 +369,9 @@ async function submitApply() {
   submitSuccess.value = null
   const samples = hasReadySamples.value ? ownerSamples.value.filter(Boolean) : []
   try {
-    const res = await store.applyAll(buildPayload(), samples)
+    const payload = buildPayload()
+    lockInputs()
+    const res = await store.applyAll(payload, samples)
     submitSuccess.value = res
     toast.show('敏感配置已统一应用', 'success')
   } catch (e) {
@@ -228,6 +416,12 @@ function permLabel(state) {
       <div class="modal-body ssw-body">
         <!-- Step 1: 模型与桌宠凭据 -->
         <div v-if="stepIdx === 0" class="ssw-section" data-test="wizard-step-credentials">
+          <p v-if="native">在系统窗口输入密钥并立即保存对应服务地址。录入将停止 Skydive，暂停截屏和工具调用 65 秒。其他设置请单独应用。</p>
+          <p v-else-if="!https">录入密钥请使用桌面客户端或本机 HTTPS 页面。普通 HTTP 页面无法输入新密钥。</p>
+          <div v-else>
+            <button type="button" class="btn" data-test="unlock" @click="unlock">开启 55 秒安全录入</button>
+            <p>开启后将停止 Skydive，暂停截屏和工具调用 65 秒。超时会清空未提交的密钥。</p>
+          </div>
           <div class="ssw-card">
             <div class="ssw-card-title">主模型凭据 (Large Model)</div>
             <div class="ssw-status-line">
@@ -236,12 +430,13 @@ function permLabel(state) {
             <div class="ssw-field">
               <label>API Key（留空保持不变）</label>
               <div class="ssw-inline">
-                <input
+                <button v-if="native" class="btn" type="button" @click="nativeSave('large', largeUrl)">安全输入并保存</button>
+                <input v-else autocomplete="new-password"
                   type="password"
                   class="input"
                   data-test="large-api-key-input"
                   v-model="largeKey"
-                  :disabled="largeKeyClear"
+                  :disabled="!unlocked || largeKeyClear"
                   placeholder="输入新 API Key（不回显旧值）"
                 />
                 <button type="button" class="btn btn-sm" @click="largeKeyClear = !largeKeyClear; if (largeKeyClear) largeKey = ''">
@@ -267,12 +462,13 @@ function permLabel(state) {
             <div class="ssw-field">
               <label>桌宠 API Key（留空保持不变）</label>
               <div class="ssw-inline">
-                <input
+                <button v-if="native" class="btn" type="button" @click="nativeSave('pet', petUrl)">安全输入并保存</button>
+                <input v-else autocomplete="new-password"
                   type="password"
                   class="input"
                   data-test="pet-api-key-input"
                   v-model="petKey"
-                  :disabled="petKeyClear"
+                  :disabled="!unlocked || petKeyClear"
                   placeholder="输入新桌宠 API Key"
                 />
                 <button type="button" class="btn btn-sm" @click="petKeyClear = !petKeyClear; if (petKeyClear) petKey = ''">
@@ -289,10 +485,42 @@ function permLabel(state) {
               <input class="input" v-model="petModel" placeholder="例如 deepseek-chat" />
             </div>
           </div>
+          <div v-for="(title, tier) in tiers" :key="tier" class="ssw-card">
+            <div class="ssw-card-title">{{ title }}</div>
+            <div class="ssw-status-line">{{ store.status?.models?.[tier]?.configured ? '已配置 · 尾号 ' + store.status.models[tier].key_last4 : '未配置' }}</div>
+            <label class="ssw-field">API URL<input class="input" v-model="extra[tier].url" placeholder="https://…" /></label>
+            <div class="ssw-inline">
+              <button v-if="native" type="button" class="btn" @click="nativeSave(tier, extra[tier].url)">安全输入并保存</button>
+              <input v-else class="input" type="password" autocomplete="new-password" :aria-label="title + ' API Key'"
+                     :data-test="tier + '-api-key-input'" v-model="extra[tier].key" placeholder="新 API Key（留空保持不变）"
+                     :disabled="!unlocked || extra[tier].clear" />
+              <button type="button" class="btn btn-sm" @click="extra[tier].clear = !extra[tier].clear; extra[tier].key = ''">{{ extra[tier].clear ? '取消清除' : '清除' }}</button>
+            </div>
+          </div>
         </div>
 
         <!-- Step 2: 主人声音记忆 -->
         <div v-else-if="stepIdx === 1" class="ssw-section" data-test="wizard-step-owner">
+          <div v-if="micNeedsAttention" class="ssw-warn ssw-inline-guide" data-test="owner-mic-permission-guide">
+            <div>
+              <strong>麦克风权限尚未就绪：</strong>
+              系统状态「{{ permLabel(store.status?.permissions?.microphone?.state) }}」
+              <span v-if="browserPerms.microphone !== 'unknown'"> · 页面状态「{{ permLabel(browserPerms.microphone) }}」</span>。
+              录入主人声音前请先完成麦克风授权（{{ PERM_META.microphone.guide }}）。
+            </div>
+            <div class="ssw-perm-actions">
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                data-test="owner-guide-request-mic"
+                :disabled="permBusy.microphone"
+                @click="requestSinglePermission('microphone')"
+              >
+                {{ permBusy.microphone ? '检测中...' : '立即检测并授权麦克风' }}
+              </button>
+              <button type="button" class="btn btn-sm" @click="openSettings('microphone')">打开系统设置</button>
+            </div>
+          </div>
           <OwnerVoiceSetup
             :existing-owner="store.ownerConfigured && !deleteOwnerFlag"
             :existing-owner-name="store.status?.voice?.owner_name || ''"
@@ -350,36 +578,71 @@ function permLabel(state) {
         <div v-else-if="stepIdx === 3" class="ssw-section" data-test="wizard-step-permissions">
           <div class="ssw-perm-toolbar">
             <button type="button" class="btn btn-primary btn-sm" data-test="request-all-perms-btn" @click="toggleRequestAllPerms">
-              {{ requestPerms.length ? '已加入提交：申请全部权限' : '申请全部权限（随提交触发）' }}
+              {{ requestPerms.length === ALL_PERMS.length ? '已加入提交：全部 4 项权限（含麦克风与通知）' : '一键加入全部权限（麦克风/通知/录屏/辅助）' }}
             </button>
             <button type="button" class="btn btn-sm" data-test="recheck-perms-btn" @click="recheckPermissions">
               重新检测（不弹窗）
             </button>
           </div>
+          <div class="ssw-status-line">
+            可点击每项右侧「立即申请 / 检测」当场完成授权测试，也可勾选后随最后一步统一申请。
+          </div>
 
           <div class="ssw-perm-list">
             <div
-              v-for="(info, key) in (store.status?.permissions || {})"
-              :key="key"
+              v-for="item in orderedPermissions"
+              :key="item.key"
               class="ssw-perm-item"
-              :data-test="`perm-row-${key}`"
+              :data-test="`perm-row-${item.key}`"
             >
-              <div>
+              <div class="ssw-perm-main">
                 <div class="ssw-perm-name">
-                  {{ key === 'microphone' ? '麦克风' : (key === 'screen_recording' ? '屏幕录制' : (key === 'accessibility' ? '辅助功能' : '系统通知')) }}
-                  <span class="ssw-perm-badge">{{ permLabel(info.state) }}</span>
-                  <span v-if="info.restart_required && info.state !== 'granted'" class="ssw-perm-restart">需重启生效</span>
+                  <label class="ssw-perm-check">
+                    <input
+                      type="checkbox"
+                      :checked="requestPerms.includes(item.key)"
+                      :data-test="`perm-check-${item.key}`"
+                      @change="toggleSinglePerm(item.key)"
+                    />
+                    <span>{{ item.meta.label }}</span>
+                  </label>
+                  <span class="ssw-perm-badge" :class="`state-${item.info.state}`">{{ permLabel(item.info.state) }}</span>
+                  <span
+                    v-if="(item.key === 'microphone' || item.key === 'notifications') && browserPerms[item.key] !== 'unknown'"
+                    class="ssw-perm-badge"
+                    :data-test="`perm-web-badge-${item.key}`"
+                  >
+                    页面：{{ permLabel(browserPerms[item.key]) }}
+                  </span>
+                  <span v-if="item.info.restart_required && item.info.state !== 'granted'" class="ssw-perm-restart">需重启生效</span>
                 </div>
-                <div class="ssw-perm-msg">{{ info.message }}</div>
+                <div v-if="item.meta.purpose" class="ssw-perm-purpose">{{ item.meta.purpose }}</div>
+                <div class="ssw-perm-msg">{{ item.info.message }}</div>
+                <div v-if="item.info.guide || item.meta.guide" class="ssw-perm-guide">
+                  引导路径：{{ item.info.guide || item.meta.guide }}
+                </div>
               </div>
-              <button
-                v-if="info.state !== 'granted' && info.settings_url"
-                type="button"
-                class="btn btn-sm"
-                @click="openSettings(key)"
-              >
-                打开系统设置
-              </button>
+              <div class="ssw-perm-actions">
+                <button
+                  v-if="item.info.state !== 'granted' || item.key === 'notifications'"
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :data-test="`request-perm-${item.key}`"
+                  :disabled="permBusy[item.key]"
+                  @click="requestSinglePermission(item.key)"
+                >
+                  {{ permBusy[item.key] ? '检测中...' : item.meta.actionText }}
+                </button>
+                <button
+                  v-if="(item.info.state !== 'granted' || item.key === 'notifications') && item.info.settings_url"
+                  type="button"
+                  class="btn btn-sm"
+                  :data-test="`open-settings-${item.key}`"
+                  @click="openSettings(item.key)"
+                >
+                  打开系统设置
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -448,13 +711,22 @@ function permLabel(state) {
 .ssw-radio-group { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; }
 .ssw-radio { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .ssw-radio.disabled { opacity: 0.55; cursor: not-allowed; }
-.ssw-perm-toolbar { display: flex; gap: 8px; }
+.ssw-perm-toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
 .ssw-perm-list { display: flex; flex-direction: column; gap: 8px; }
-.ssw-perm-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border-color, #30363d); border-radius: 8px; }
-.ssw-perm-name { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.ssw-perm-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px; border: 1px solid var(--border-color, #30363d); border-radius: 8px; }
+.ssw-perm-main { flex: 1; min-width: 0; }
+.ssw-perm-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.ssw-perm-name { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ssw-perm-badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(139, 148, 158, 0.2); }
+.ssw-perm-badge.state-granted { background: rgba(63, 185, 80, 0.2); color: #3fb950; }
+.ssw-perm-badge.state-denied { background: rgba(248, 81, 73, 0.2); color: #f85149; }
+.ssw-perm-badge.state-not_determined { background: rgba(210, 153, 34, 0.2); color: #d29922; }
 .ssw-perm-restart { font-size: 11px; color: #d29922; }
+.ssw-perm-purpose { font-size: 12px; color: inherit; opacity: 0.9; margin-top: 3px; }
 .ssw-perm-msg { font-size: 12px; color: var(--text-muted, #8b949e); margin-top: 2px; }
+.ssw-perm-guide { font-size: 11px; color: var(--text-muted, #8b949e); margin-top: 3px; }
+.ssw-perm-actions { display: flex; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+.ssw-inline-guide { display: flex; flex-direction: column; gap: 8px; }
 .ssw-summary-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
 .ssw-warn { padding: 8px 10px; border-radius: 6px; background: rgba(210, 153, 34, 0.14); color: #d29922; font-size: 12px; }
 .ssw-error { padding: 8px 10px; border-radius: 6px; background: rgba(248, 81, 73, 0.14); color: #f85149; font-size: 12px; }

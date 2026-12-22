@@ -261,13 +261,6 @@ class TestCloudVisionSameApiRouting:
         assert len(captured_calls) == 0
         assert sent_payloads[0][-1].images is None
 
-    def test_perception_integrator_formats_vision_and_speaker(self):
-        from modules.perception.integration import PerceptionIntegrator
-
-        assert "屏幕画面" in PerceptionIntegrator._format_description("screen.vision", {"description": "代码编辑器"})
-        assert PerceptionIntegrator._format_description("speech.detected", {"text": "你好", "speaker": "主人"}) == "语音 [主人]: 你好"
-        assert PerceptionIntegrator._format_description("speech.detected", {"text": "你好"}) == "语音: 你好"
-
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 3. 声纹识别门控与语音管线接线
@@ -277,7 +270,7 @@ class TestVoiceprintWiring:
     @pytest.mark.asyncio
     async def test_voiceprint_gate_all_branches(self, monkeypatch):
         from config.settings import settings
-        from modules.perception.voiceprint_gate import evaluate_voiceprint_async
+        from infra.voiceprint_gate import evaluate_voiceprint_async
 
         clf = MagicMock()
         clf.has_owner = MagicMock(return_value=True)
@@ -334,7 +327,7 @@ class TestVoiceprintWiring:
     def test_realtime_voice_pipeline_rejects_bystander_and_tags_owner(self, monkeypatch):
         from modules.desktop_pet.voice.pipeline import RealtimeVoicePipeline
         from modules.desktop_pet.voice.turn_manager import VoiceState
-        import modules.perception.voiceprint_gate as vp_mod
+        import infra.voiceprint_gate as vp_mod
 
         pipe = RealtimeVoicePipeline()
         sent = []
@@ -367,38 +360,6 @@ class TestVoiceprintWiring:
         assert ev.payload["speaker"] == "主人"
         assert ev.payload["speaker_similarity"] == pytest.approx(0.88)
         assert any(m.get("speaker") == "主人" for m in sent)
-
-    def test_hotkey_voice_detector_respects_voiceprint_gate(self, monkeypatch):
-        from modules.perception.detectors.hotkey_voice_detector import HotkeyVoiceDetector
-        import modules.perception.voiceprint_gate as vp_mod
-
-        det = HotkeyVoiceDetector.__new__(HotkeyVoiceDetector)
-        det._frames_lock = __import__("threading").Lock()
-        det._frames = [b"\x00\x01" * 100]
-        det._events_lock = __import__("threading").Lock()
-        det._events = []
-        det._wake_word = ""
-        det._end_word = ""
-        det._language = "zh"
-        det._event_bus = MagicMock()
-        det._transcribe_raw = lambda b: "检查天气"
-
-        monkeypatch.setattr(
-            vp_mod,
-            "evaluate_voiceprint",
-            lambda *a, **k: {"allowed": False, "speaker": None, "similarity": 0.2},
-        )
-        det._process_frames()
-        det._event_bus.publish.assert_not_called()
-
-        monkeypatch.setattr(
-            vp_mod,
-            "evaluate_voiceprint",
-            lambda *a, **k: {"allowed": True, "speaker": "主人", "similarity": 0.9},
-        )
-        det._process_frames()
-        det._event_bus.publish.assert_called_once()
-        assert det._event_bus.publish.call_args.args[0].payload["speaker"] == "主人"
 
 
 # ═════════════════════════════════════════════════════════════════════════════

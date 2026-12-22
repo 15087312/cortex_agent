@@ -15,5 +15,6 @@ if __name__ == "__main__":
     port = pick_free_port(preferred)
     save_backend_port(port)
     if port != preferred:
-        print(f"[Cortex] 端口 {preferred} 被占用，已自动改用端口 {port}", flush=True)
+        from utils.logger import setup_logger
+        setup_logger("main").warning(f"[Cortex] 端口 {preferred} 被占用，已自动改用端口 {port}")
     uvicorn.run("api.main:app", host=host, port=port, log_level="info")

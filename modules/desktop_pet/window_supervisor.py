@@ -7,7 +7,7 @@
 - 桌宠进程本身是纯展示客户端（透明 Qt 窗口 + WebEngine 渲染后端下发的
   live2d 页面）：无模型、无记忆、无状态。杀掉重开不丢任何东西，
   后端 PetEngine 照常思考（气泡经轮询/SSE 照常送达）。
-- 后端退出：登记进 cortex.process_registry 随 lifespan 收编；桌宠自身的
+- 后端退出：登记进 infra.process_registry 随 lifespan 收编；桌宠自身的
   backend 绑定 watchdog（pid 文件）兜底。
 - 后端重启：桌宠凭 pid 文件绑定跟随新后端（cortex/watchdog.py），
   新后端启动后经 PID 文件收编（adopt），窗口不闪断。
@@ -16,8 +16,10 @@
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -35,6 +37,71 @@ _STOP_TIMEOUT = 3.0
 # 连续异常死亡超过上限则放弃自动重启（防无显示器等必死环境空转拉起）
 _MAX_DEATH_STREAK = 5
 _DEATH_WINDOW = 600.0
+_CACHED_QT_PYTHON: Optional[str] = None
+
+
+def _python_has_pyqt6(exe_path: str) -> bool:
+    """无子进程快速判断指定 Python 解释器所在环境是否安装了 PyQt6（避免污染 Popen 且零启动开销）。"""
+    try:
+        real = Path(os.path.realpath(exe_path))
+        prefix = real.parent.parent  # .../bin/python3 -> ...
+        for pattern in (
+            "lib/python*/site-packages/PyQt6",
+            "Lib/site-packages/PyQt6",
+        ):
+            for match in prefix.glob(pattern):
+                if match.is_dir():
+                    return True
+        # 也检查符号链接所在目录的 prefix（如 venv / conda bin 链接）
+        link_prefix = Path(exe_path).parent.parent
+        if link_prefix != prefix:
+            for pattern in (
+                "lib/python*/site-packages/PyQt6",
+                "Lib/site-packages/PyQt6",
+            ):
+                for match in link_prefix.glob(pattern):
+                    if match.is_dir():
+                        return True
+    except OSError as _exc:
+        logger.debug("[_python_has_pyqt6] 扫描 site-packages 目录失败: %s", _exc)
+    return False
+
+
+def _resolve_qt_python() -> str:
+    """选择能导入 PyQt6 的 Python 解释器（解决后端在 .venv 无 PyQt6 而系统/conda Python 有 PyQt6 导致桌宠起即崩的问题）。"""
+    global _CACHED_QT_PYTHON
+    env_py = (os.environ.get("CORTEX_PET_PYTHON") or "").strip()
+    if env_py and os.path.isfile(env_py):
+        return env_py
+    if _CACHED_QT_PYTHON and os.path.isfile(_CACHED_QT_PYTHON):
+        return _CACHED_QT_PYTHON
+    try:
+        if importlib.util.find_spec("PyQt6") is not None:
+            _CACHED_QT_PYTHON = sys.executable
+            return sys.executable
+    except (ImportError, ValueError, AttributeError) as _exc:
+        logger.debug("[_resolve_qt_python] find_spec(PyQt6) 失败: %s", _exc)
+
+    candidates = [
+        shutil.which("python3"),
+        "/opt/anaconda3/bin/python3",
+        "/opt/miniconda3/bin/python3",
+        "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3",
+    ]
+    seen = {os.path.realpath(sys.executable)}
+    for cand in candidates:
+        if not cand or not os.path.isfile(cand):
+            continue
+        real = os.path.realpath(cand)
+        if real in seen:
+            continue
+        seen.add(real)
+        if _python_has_pyqt6(cand):
+            _CACHED_QT_PYTHON = cand
+            logger.info(f"[PetWindow] 后端解释器缺少 PyQt6，自动改用 {cand} 拉起桌宠窗口")
+            return cand
+    return sys.executable
 
 
 # @link:block FnModulesDesktopPetWindowSupervisorProjectRoot_274a1b = Structure
@@ -103,8 +170,8 @@ def _terminate_pid(pid: int, timeout: float = _STOP_TIMEOUT) -> bool:
         time.sleep(0.2)
     try:
         os.kill(pid, _signal.SIGKILL)
-    except OSError:
-        pass
+    except OSError as _exc:
+        logger.debug("[_terminate_pid] 忽略 OSError: %s", _exc)
     time.sleep(0.3)
     return not _pid_alive(pid)
 
@@ -183,8 +250,8 @@ class PetWindowSupervisor:
                 if self._proc is not None:
                     try:
                         self._last_exit_code = self._proc.poll()
-                    except Exception:
-                        pass
+                    except OSError as _exc:
+                        logger.debug("[status] 读取桌宠进程退出码失败: %s", _exc)
                     self._proc = None
                 self._adopted_pid = None
                 pid = None
@@ -228,7 +295,7 @@ class PetWindowSupervisor:
             self._last_exit_code = None
             self._write_pid_file_locked(proc.pid)
             try:
-                from cortex.process_registry import register
+                from infra.process_registry import register
                 register("pet_window", proc)
             except Exception as e:
                 logger.warning(f"[PetWindow] 子进程登记失败，退出时可能残留 pid={proc.pid}: {e}")
@@ -245,10 +312,10 @@ class PetWindowSupervisor:
             proc, self._proc = self._proc, None
             self._adopted_pid = None
             try:
-                from cortex.process_registry import unregister
+                from infra.process_registry import unregister
                 unregister("pet_window")
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError) as _exc:
+                logger.debug("[stop] 注销进程登记表跳过: %s", _exc)
             self._clear_pid_file_locked(pid)
         if proc is not None:
             try:
@@ -260,8 +327,8 @@ class PetWindowSupervisor:
                         proc.kill()
                         try:
                             proc.wait(timeout=2.0)
-                        except subprocess.TimeoutExpired:
-                            pass
+                        except subprocess.TimeoutExpired as _exc:
+                            logger.debug("[stop] 忽略 subprocess.TimeoutExpired: %s", _exc)
                 exit_code = proc.poll()
                 with self._lock:
                     self._last_exit_code = exit_code
@@ -302,8 +369,8 @@ class PetWindowSupervisor:
             #  stale 文件：进程已死或 PID 复用成别的进程，只清文件不动进程
             try:
                 _pid_file().unlink()
-            except Exception:
-                pass
+            except OSError as _exc:
+                logger.debug("[_adopt_if_needed_locked] 删除过期 PID 文件失败: %s", _exc)
 
 # @link:block FnModulesDesktopPetWindowSupervisorSpawnLocked_44b013 = Structure
     def _spawn_locked(self) -> Optional[subprocess.Popen]:
@@ -324,8 +391,9 @@ class PetWindowSupervisor:
             logger.error(f"[PetWindow] 日志文件打不开: {e}")
             return None
         try:
+            py_exe = _resolve_qt_python()
             proc = subprocess.Popen(
-                [sys.executable, str(script)],
+                [py_exe, str(script)],
                 cwd=str(_project_root()),
                 env=env,
                 stdout=logf,
@@ -337,15 +405,15 @@ class PetWindowSupervisor:
             logger.error(f"[PetWindow] Popen 失败: {e}")
             try:
                 logf.close()
-            except Exception:
-                pass
+            except OSError as _exc:
+                logger.debug("[_spawn_locked] 关闭日志文件句柄失败: %s", _exc)
             return None
         finally:
             # Popen 成功后父进程侧关闭文件句柄（子进程持有自己的 dup）
             try:
                 logf.close()
-            except Exception:
-                pass
+            except OSError as _exc:
+                logger.debug("[_spawn_locked] 释放父进程日志句柄失败: %s", _exc)
 
 # @link:block FnModulesDesktopPetWindowSupervisorWritePidFileLocked_63dfae = Structure
     def _write_pid_file_locked(self, pid: int) -> None:
@@ -369,11 +437,11 @@ class PetWindowSupervisor:
                 try:
                     if int(json.loads(p.read_text(encoding="utf-8")).get("pid", 0)) != pid:
                         return  # 不是我们管理的 PID，不动
-                except Exception:
-                    pass
+                except (OSError, json.JSONDecodeError, ValueError, TypeError) as _exc:
+                    logger.debug("[_clear_pid_file_locked] 校验 PID 文件失败，按过期清理: %s", _exc)
             p.unlink()
-        except Exception:
-            pass
+        except OSError as _exc:
+            logger.debug("[_clear_pid_file_locked] 删除 PID 文件失败: %s", _exc)
 
     # ── 崩溃看护 ──
 
@@ -412,8 +480,8 @@ class PetWindowSupervisor:
             if self._proc is not None:
                 try:
                     self._last_exit_code = self._proc.poll()
-                except Exception:
-                    pass
+                except OSError as _exc:
+                    logger.debug("[_monitor_tick] 读取桌宠退出码失败: %s", _exc)
                 self._proc = None
             self._adopted_pid = None
             if self._death_streak > _MAX_DEATH_STREAK:
@@ -437,7 +505,7 @@ class PetWindowSupervisor:
             self._restarts += 1
             self._write_pid_file_locked(proc.pid)
             try:
-                from cortex.process_registry import register
+                from infra.process_registry import register
                 register("pet_window", proc)
             except Exception as e:
                 logger.warning(f"[PetWindow] 子进程登记失败，退出时可能残留 pid={proc.pid}: {e}")

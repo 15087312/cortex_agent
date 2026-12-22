@@ -149,7 +149,7 @@ _ensure_daemon_running = ensure_daemon_running
 
 
 # @link:block FnUtilsScreenCaptureCaptureScreenBytes_1ea4e1 = Structure
-def capture_screen_bytes(max_width: int = 1280, region: tuple = None) -> Optional[bytes]:
+def capture_screen_bytes(max_width: int = 1280, region: tuple = None, *, fresh: bool = False) -> Optional[bytes]:
     """截取屏幕返回 PNG bytes（支持 region=(x,y,w,h) 裁剪）
 
     优先从常驻 screen_capture_daemon 取帧（全项目唯一截图入口，macOS 只授权一次），
@@ -158,23 +158,29 @@ def capture_screen_bytes(max_width: int = 1280, region: tuple = None) -> Optiona
     macOS 上 PIL ImageGrab 走 X11 会主动打印 "could not create image from display"（except 拦不住），
     因此 macOS 直接用 screencapture 命令，不再调 ImageGrab。
     """
-    if not SCREENSHOT_ENABLED:
+    from infra.local_session import entering_credentials
+    if not SCREENSHOT_ENABLED or entering_credentials():
         return None
 
     # 优先走 daemon（避免每次启动 screencapture 触发权限确认）
     from utils.screen_capture_daemon_client import get_frame_bytes
-    daemon_bytes = get_frame_bytes(max_width=max_width, region=region)
+    options = {"fresh": True} if fresh else {}
+    daemon_bytes = get_frame_bytes(max_width=max_width, region=region, **options)
     if daemon_bytes is not None:
-        return daemon_bytes
+        return None if entering_credentials() else daemon_bytes
 
     # daemon 不可用时尝试拉起一次（首次请求时懒启动），仍失败则本地截图
     ensure_daemon_running()
     from utils.screen_capture_daemon_client import get_frame_bytes as _get_frame
-    daemon_bytes = _get_frame(max_width=max_width, region=region)
+    daemon_bytes = _get_frame(max_width=max_width, region=region, **options)
     if daemon_bytes is not None:
-        return daemon_bytes
+        return None if entering_credentials() else daemon_bytes
 
+    if entering_credentials():
+        return None
     img = _grab_image(max_width, region)
+    if entering_credentials():
+        return None
     if img is None:
         logger.warning(
             "[屏幕截图] 全部通道失败：daemon 不可用且本地 screencapture 也未返回图像。"

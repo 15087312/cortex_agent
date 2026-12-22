@@ -133,10 +133,6 @@ def _reset_feature_flags(monkeypatch, tmp_path):
         "MENTAL_ACTIVITY_ENABLED",
         "MEMORY_SUMMARY_ENABLED",
         "SPATIAL_ENHANCEMENT_ENABLED",
-        "PERCEPTION_ENABLED",
-        "PERCEPTION_SCREEN_ENABLED",
-        "PERCEPTION_MCP_ENABLED",
-        "PERCEPTION_INTERNAL_ENABLED",
     ]
     # EXECUTION_MODE 不是 bool：除写 os.environ 外，必须把内存中的单例也固定住——
     # settings 在 import 时已从 ~/.cortex/settings.json 读入持久化值，
@@ -219,7 +215,6 @@ def _replay_ports() -> None:
         ("modules.thinking.core.control_tools", "_register_control_tools_port"),
         ("modules.thinking.identity", "_register_identity_port"),
         ("modules.thinking.model_factory", "_register_model_factory_port"),
-        ("modules.perception", "_register_perception_ports"),
     )
     for mod_name, fn_name in replayers:
         mod = sys.modules.get(mod_name)
@@ -451,13 +446,7 @@ def _stop_background_sources():
     """
     yield
     for mod, cls_name, stop_method in (
-        ("modules.perception.difference.sources.screen_monitor_source", "ScreenMonitorSource", "stop"),
-        ("modules.perception.difference.sources.mcp_screen_source", "ScreenDiffSource", "stop"),
-        ("modules.perception.setup", "PerceptionSystem", "stop"),
         ("modules.perception.events.bus", "PerceptionEventBus", "shutdown"),
-        ("modules.perception.detectors.voice_detector", "VoiceDetector", "stop"),
-        ("modules.perception.detectors.hotkey_voice_detector", "HotkeyVoiceDetector", "stop"),
-        ("modules.perception.detectors.ocr_detector", "OCRDetector", "stop"),
     ):
         try:
             module = __import__(mod, fromlist=["x"])
@@ -494,10 +483,91 @@ LEAK_RATE_THRESHOLD = int(os.environ.get("LEAK_RATE_THRESHOLD", "256"))
 _LEAK_CTX = {"count": 0, "samples": [], "tracker": None}
 
 
+def _is_unsafe_leak_inspect_obj(obj) -> bool:
+    """判断对象在 pympler 反射（asizeof / isinstance / __getattr__）时是否会抛异常。
+
+    典型案例：openai>=1.x 的 APIRemovedInV1Proxy（openai.Edit / Completion 等）
+    继承自 LazyProxy，访问 __class__ / __repr__ / 任意属性都会触发 __load__()
+    抛出 APIRemovedInV1，导致 pympler.muppy / SummaryTracker 整段崩溃。
+    使用 type(obj)（C 层 ob_type，不触发 __class__ 描述符）安全识别。
+    """
+    cls = type(obj)
+    cls_name = cls.__name__
+    mod_name = getattr(cls, "__module__", "") or ""
+    if "APIRemovedInV1" in cls_name or mod_name.startswith("openai.lib._old_api"):
+        return True
+    if "Proxy" in cls_name:
+        try:
+            _ = obj.__class__
+        except Exception:
+            return True
+    return False
+
+
+def _safe_gc_objects() -> list:
+    """获取 gc 存活对象列表，跳过栈帧与会在反射/isinstance 时抛错的惰性代理。"""
+    import gc
+    import types
+
+    res = []
+    for obj in gc.get_objects():
+        if type(obj) is types.FrameType:
+            continue
+        if _is_unsafe_leak_inspect_obj(obj):
+            continue
+        res.append(obj)
+    return res
+
+
+def _fallback_summarize(objs) -> list:
+    """安全降级汇总：仅用 type(o) 与 sys.getsizeof，绝不触发代理对象的 __getattr__/__class__。"""
+    counts: dict = {}
+    sizes: dict = {}
+    for o in objs:
+        cls = type(o)
+        key = (
+            f"<class '{cls.__module__}.{cls.__name__}'>"
+            if cls.__module__ != "builtins"
+            else cls.__name__
+        )
+        counts[key] = counts.get(key, 0) + 1
+        try:
+            sz = sys.getsizeof(o, 0)
+        except Exception:
+            sz = 0
+        sizes[key] = sizes.get(key, 0) + sz
+    return [[k, counts[k], sizes[k]] for k in counts]
+
+
+def _make_safe_summary_tracker():
+    """构造过滤 openai.Edit 等惰性废弃代理的 SummaryTracker，防止 pympler 反射崩溃。"""
+    from pympler import summary, tracker
+
+    class _SafeSummaryTracker(tracker.SummaryTracker):
+        def create_summary(self):
+            objs = _safe_gc_objects()
+            try:
+                return summary.summarize(objs)
+            except Exception:
+                return _fallback_summarize(objs)
+
+    return _SafeSummaryTracker()
+
+
 def _leak_sample_mem_kib() -> int:
-    """采样当前存活对象总字节数（pympler.muppy，含 bytes/bytearray 等原始内存）。"""
-    from pympler import muppy
-    return muppy.get_size(muppy.get_objects()) // 1024
+    """采样当前存活对象总字节数（过滤不安全代理，避免 pympler 崩溃导致采样静默失效）。"""
+    objs = _safe_gc_objects()
+    try:
+        from pympler import muppy
+        return muppy.get_size(objs) // 1024
+    except Exception:
+        total = 0
+        for o in objs:
+            try:
+                total += sys.getsizeof(o, 0)
+            except Exception:
+                pass
+        return total // 1024
 
 
 def pytest_runtest_teardown(item, nextitem):
@@ -521,15 +591,14 @@ def pytest_sessionstart(session):
     """会话开始：构造 pympler baseline（用于会话结束的类型 diff）。"""
     try:
         import gc
-        from pympler import tracker
         gc.collect()
-        _LEAK_CTX["tracker"] = tracker.SummaryTracker()
+        _LEAK_CTX["tracker"] = _make_safe_summary_tracker()
     except ImportError:
         _LEAK_CTX["tracker"] = None  # pympler 未安装：无法检测，报告会提示
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """会话结束（capture 已释放）：输出泄漏检测报告 + 模块覆盖清单。"""
+    """会话结束（capture 已释放）：输出泄漏检测报告 + 全量会话模块覆盖清单。"""
     try:
         import gc as _gc
         _gc.collect()
@@ -537,81 +606,9 @@ def pytest_sessionfinish(session, exitstatus):
     except Exception:
         pass
     try:
-        _report_module_coverage()
+        _report_module_coverage(session)
     except Exception:
         pass
-    try:
-        _report_remaining_uncovered_top()
-    except Exception:
-        pass
-
-
-def _report_remaining_uncovered_top():
-    """在模块覆盖报告后，再额外打印当前未执行模块里的“小而独立”MODULE，
-    方便快速判断哪些最适合补测试。"""
-    from pathlib import Path
-
-    def _exists(rel):
-        return Path(rel.replace(".", "/") + ".py").exists()
-
-    _list = [
-        "cortex.watchdog",
-        "frontend.qt_env",
-        "modules.desktop_pet.proactive",
-    ]
-    missing = [m for m in _list if not _exists(m)]
-    print("\n" + "=" * 60)
-    print("[MODULE-UNCOVERED-HINT] 当前未执行模块（摘录）：")
-    for m in _list:
-        if _exists(m):
-            print(f"  ⚠ {m}  -> 文件存在，尚未被测试 import/执行")
-        else:
-            print(f"  ⚠ {m}  -> 文件缺失/不可 import")
-    if missing:
-        print(f"  （{len(missing)} 个在项目中不存在，需确认是否已移除/重命名）")
-    print("=" * 60)
-
-
-# ---------------------------------------------------------------------------
-# 多模型编排单元测试专用：小负载、全路由、错误恢复路径_coverage
-# ---------------------------------------------------------------------------
-
-def _warning_summary_note():
-    """在模块覆盖报告后，再额外打印当前未执行模块里的“小而独立”MODULE，
-    方便快速判断哪些最适合补测试。"""
-    from pathlib import Path
-
-    def _exists(rel):
-        return Path(rel.replace(".", "/") + ".py").exists()
-
-    _list = [
-        "cortex.watchdog",
-        "frontend.qt_env",
-        "modules.desktop_pet.proactive",
-    ]
-    missing = [m for m in _list if not _exists(m)]
-    print("\n" + "=" * 60)
-    print("[MODULE-UNCOVERED-HINT] 当前未执行模块（摘录）：")
-    for m in _list:
-        if _exists(m):
-            print(f"  ⚠ {m}  -> 文件存在，尚未被测试 import/执行")
-        else:
-            print(f"  ⚠ {m}  -> 文件缺失/不可 import")
-    if missing:
-        print(f"  （{len(missing)} 个在项目中不存在，需确认是否已移除/重命名）")
-    print("=" * 60)
-
-
-def _is_frontend_qt_env_a_real_module():
-    """frontend.qt_env 是否应被当作一个正常生产模块处理。
-
-    如果它仅是启动/环境探测相关的小模块，且在单元测试语境下不适合被
-    直接 import（可能依赖运行时 Qt/os 环境），那么 coverage 豁免比补测试更合适。
-    """
-    from pathlib import Path
-    p = Path(    "frontend/qt_env.py",
-)
-    return p.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -619,15 +616,17 @@ def _is_frontend_qt_env_a_real_module():
 #
 # 泄漏检测是 session 级聚合趋势，只对"被测试执行过"的模块有效。
 # 若某生产模块从未被任何测试 import/执行，它就不在检测范围。
-# 本清单在会话结束对比"全部生产模块"与"实际被执行(import)的模块"，
-# 明确报告哪些模块无测试触及 —— 这些模块需要补测试后才能纳入检测覆盖。
+# 本清单仅在全量测试会话（pytest / pytest tests）或显式设置
+# CORTEX_TEST_MODULE_COVERAGE=1 时输出，避免单文件/局部回归天天刷屏误报。
 #
 # 环境变量:
+#   CORTEX_TEST_MODULE_COVERAGE       auto（默认：仅全量会话）/ 1（强制开启）/ 0（关闭）
 #   CORTEX_TEST_MODULE_UNCOVERED_MAX  允许未覆盖的生产模块数（默认 10，
 #      超限在报告中标 ⚠；设 -1 关闭检查）
 # ---------------------------------------------------------------------------
 _PRODUCTION_DIRS = ("modules", "infra", "utils", "config", "api", "cortex", "frontend")
 _MODULE_UNCOVERED_MAX = int(os.environ.get("CORTEX_TEST_MODULE_UNCOVERED_MAX", "10"))
+_MODULE_COVERAGE_MODE = os.environ.get("CORTEX_TEST_MODULE_COVERAGE", "auto").strip().lower()
 
 # frontend 下依赖 GUI 的启动器/桌面宠物：无显示环境（CI）无法测试，清单豁免。
 # 说明：frontend/server.py 为标准库代理层纳入覆盖；main.py/pet_launch.py/pet_widget.py
@@ -638,6 +637,44 @@ _FRONTEND_EXCLUDE = (
     # 已在其它覆盖手段里处理过，清单里单独豁免，避免放大“未测试模块”噪音。
     "frontend/qt_env.py",
 )
+
+
+def _is_full_suite_run(session) -> bool:
+    """判断本次 pytest 是否为无筛选的全量测试运行（如 `pytest` 或 `pytest tests`）。"""
+    if session is None:
+        return False
+    cfg = getattr(session, "config", None)
+    if cfg is None:
+        return False
+    opt = getattr(cfg, "option", None)
+    if opt is not None:
+        if (
+            getattr(opt, "keyword", "")
+            or getattr(opt, "markexpr", "")
+            or getattr(opt, "lf", False)
+        ):
+            return False
+    args = list(getattr(cfg, "args", None) or [])
+    if not args:
+        return True
+    root = os.path.abspath(str(getattr(cfg, "rootpath", os.getcwd())))
+    tests_dir = os.path.abspath(os.path.join(root, "tests"))
+    for a in args:
+        s = str(a)
+        if "::" in s:
+            return False
+        if os.path.abspath(s) not in (root, tests_dir):
+            return False
+    return True
+
+
+def _should_report_module_coverage(session=None) -> bool:
+    """根据环境变量与运行范围决定是否打印生产模块覆盖清单。"""
+    if _MODULE_UNCOVERED_MAX < 0 or _MODULE_COVERAGE_MODE in ("0", "false", "off", "no"):
+        return False
+    if _MODULE_COVERAGE_MODE in ("1", "true", "on", "yes"):
+        return True
+    return _is_full_suite_run(session)
 
 
 def _all_production_modules() -> set:
@@ -657,9 +694,9 @@ def _all_production_modules() -> set:
     return found
 
 
-def _report_module_coverage() -> None:
+def _report_module_coverage(session=None) -> None:
     """报告未被测试执行（import）的生产模块 —— 这些不在泄漏检测覆盖范围。"""
-    if _MODULE_UNCOVERED_MAX < 0:
+    if not _should_report_module_coverage(session):
         return
     all_mods = _all_production_modules()
     executed = {m for m in sys.modules if m in all_mods}
@@ -724,3 +761,28 @@ def _report_leak_detector(pympler_tracker) -> None:
 
 
 
+
+
+@pytest.fixture(autouse=True)
+def isolated_credential_vault(monkeypatch, tmp_path):
+    """Unit tests must never write API credentials to a user's login keychain."""
+    from infra import secret_store, local_session
+
+    class TestVault:
+        def __init__(self):
+            self.entries = {}
+
+        def set_password(self, service, account, value):
+            self.entries[service, account] = value
+
+        def get_password(self, service, account):
+            return self.entries.get((service, account))
+
+        def delete_password(self, service, account):
+            del self.entries[service, account]
+
+    vault = TestVault()
+    monkeypatch.setattr(secret_store, "backend", lambda: vault)
+    monkeypatch.setattr(local_session, "ROOT", tmp_path / "ui")
+    monkeypatch.setattr(local_session, "_grants", {})
+    return vault

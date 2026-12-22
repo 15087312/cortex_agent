@@ -69,8 +69,8 @@ def save_backend_port(port: int) -> None:
         except Exception:
             try:
                 os.close(fd)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[save_backend_port] 忽略 OSError: %s", _exc)
             raise
         os.replace(tmp_path, _PORT_FILE)
         tmp_path = None
@@ -81,8 +81,8 @@ def save_backend_port(port: int) -> None:
         if tmp_path:
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[save_backend_port] 忽略 OSError: %s", _exc)
 
 
 # @link:block FnUtilsPortDiscoveryReadBackendPort_c85ebd = Structure

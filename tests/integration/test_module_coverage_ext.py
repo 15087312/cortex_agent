@@ -165,11 +165,6 @@ def test_task_notebook():
     assert "任务刚开始" in nb.content  # 无条目时返回默认引导语
 
 
-def test_perception_screen_backends_importable():
-    import modules.perception.screen.touchpoint_backend  # noqa: F401
-    import modules.perception.screen.vision_backend  # noqa: F401
-
-
 
 
 def test_tool_permission_controller():

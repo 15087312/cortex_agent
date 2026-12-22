@@ -113,8 +113,8 @@ def run_in_docker_sandbox(
                 timeout=10,
                 env=minimal_env,
             )
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError) as _exc:
+            logger.warning("[run_in_docker_sandbox] 清理超时容器 %s 失败: %s", container_name, _exc)
         raise
     return SandboxResult(
         stdout=proc.stdout or "",

@@ -131,8 +131,8 @@ class WorkflowThinker:
         try:
             from modules.memory.utils.task_notebook import TaskNotebook
             self.notebook = TaskNotebook(self._session_id)
-        except Exception:
-            pass
+        except (ImportError, OSError, RuntimeError) as _exc:
+            logger.warning("[__init__] 初始化 TaskNotebook 失败，将无笔记本运行: %s", _exc)
 
         self._pending_delegations: Dict[str, Dict[str, Any]] = {}
         self._delegation_results: List[Dict[str, Any]] = []
@@ -653,8 +653,8 @@ class WorkflowThinker:
             runner = getattr(self, "_runner_ref", None)
             if runner is not None:
                 runner._current_question = question or ""
-        except Exception:
-            pass
+        except AttributeError as _exc:
+            logger.debug("[think_once] 写入 runner._current_question 跳过: %s", _exc)
 
         _timeout = getattr(getattr(self, "_runner_ref", None), "THINK_TIMEOUT", None) or self.SINGLE_THINK_TIMEOUT
         _max_wall = self._think_max_wall()
@@ -711,8 +711,8 @@ class WorkflowThinker:
                             asyncio.TimeoutError(last_error),
                             ErrorContext(module="workflow_thinker", function="think_once"),
                         )
-                    except Exception:
-                        pass
+                    except (RuntimeError, AttributeError) as _exc:
+                        logger.warning("[think_once] 上报超时错误至 ErrorBus 失败: %s", _exc)
                     if hasattr(self, "history_thoughts"):
                         self.history_thoughts.append("[思考超时]")
                     dialog = getattr(self, "_get_dialog", None)
@@ -752,8 +752,8 @@ class WorkflowThinker:
                     _cp = getattr(_runner, "_resume_context", None) if _runner is not None else None
                     if _cp and has_completed_tool_progress(_cp):
                         self._request_resume()
-                except Exception:
-                    pass
+                except (ImportError, AttributeError, RuntimeError) as _exc:
+                    logger.warning("[think_once] 检查断点续思考进度失败: %s", _exc)
                 await asyncio.sleep(0.5)
 
         # @link:block ThinkStep_Emit = Emit
@@ -1308,8 +1308,8 @@ class WorkflowThinker:
                 return
             try:
                 getattr(projector, method_name)(*args, **kwargs)
-            except Exception:
-                pass
+            except (AttributeError, TypeError, RuntimeError) as _exc:
+                logger.warning("[_emit_topo] 发射拓扑事件 %s 失败: %s", method_name, _exc)
 
         try:
             for r in range(rounds):

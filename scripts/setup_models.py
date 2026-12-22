@@ -8,6 +8,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -27,7 +28,7 @@ COMPONENTS = {
             "icon_caption/model.safetensors",
         ],
         "target_dir": "OmniParser/weights",
-        "post_cmd": "mv OmniParser/weights/icon_caption OmniParser/weights/icon_caption_florence",
+        "post_rename": ("icon_caption", "icon_caption_florence"),
         "size": "~1.5 GB",
     },
     "qwen-vl-2b": {
@@ -36,7 +37,7 @@ COMPONENTS = {
         "repo": "Qwen/Qwen2-VL-2B-Instruct",
         "files": [],  # 整个仓库
         "target_dir": "models/qwen2-vl-2b",
-        "post_cmd": None,
+        "post_rename": None,
         "size": "~4 GB",
     },
     "qwen-vl-7b-mlx": {
@@ -45,7 +46,7 @@ COMPONENTS = {
         "repo": "mlx-community/Qwen2-VL-7B-Instruct-4bit",
         "files": [],
         "target_dir": "models/qwen2-vl-7b-mlx",
-        "post_cmd": None,
+        "post_rename": None,
         "size": "~4.5 GB",
     },
 }
@@ -60,8 +61,8 @@ def check_huggingface_cli():
             capture_output=True, check=True,
         )
         return "hf"
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        pass
+    except (FileNotFoundError, subprocess.CalledProcessError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[check_huggingface_cli] 忽略 (FileNotFoundError, subprocess.CalledProcessError): %s", _exc)
     return None
 
 
@@ -105,21 +106,16 @@ def download_component(key: str, project_root: str):
         print(f"  ✗ 下载失败: {e}")
         return False
 
-    # 后处理（如重命名目录）
-    if comp["post_cmd"]:
-        print(f"  后处理: {comp['post_cmd']}")
-        post_cmd = comp["post_cmd"]
-        # 相对路径转绝对路径
-        if not os.path.isabs(post_cmd.split()[1]):
-            post_cmd = post_cmd.replace(
-                comp["target_dir"],
-                os.path.join(project_root, comp["target_dir"]),
-                1,
-            )
-        # 只在目标存在时执行
-        parts = post_cmd.split()
-        if os.path.exists(parts[1]) or "mv" not in parts[0]:
-            subprocess.run(post_cmd, shell=True, cwd=project_root)
+    # 后处理（目录重命名，纯 Python 实现，避免 shell=True）
+    if comp.get("post_rename"):
+        src_name, dst_name = comp["post_rename"]
+        src_path = os.path.join(target, src_name)
+        dst_path = os.path.join(target, dst_name)
+        if os.path.exists(src_path):
+            print(f"  后处理: 重命名 {src_name} -> {dst_name}")
+            if os.path.exists(dst_path):
+                shutil.rmtree(dst_path)
+            shutil.move(src_path, dst_path)
 
     print(f"  ✓ {comp['name']} 下载完成")
     return True
@@ -161,8 +157,8 @@ def interactive_select():
             idx = int(c) - 1
             if 0 <= idx < len(keys):
                 selected.append(keys[idx])
-        except ValueError:
-            pass
+        except ValueError as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[interactive_select] 忽略 ValueError: %s", _exc)
     return selected
 
 

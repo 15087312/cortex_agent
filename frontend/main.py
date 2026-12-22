@@ -25,8 +25,8 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)
 try:
     from utils.startup_timer import mark as _startup_mark
     _startup_mark("Qt 进程起点（开始导入模块）")
-except Exception:
-    pass
+except ImportError as _exc:
+    import logging as _logging; _logging.getLogger(__name__).debug("[<module>] 导入 startup_timer 跳过: %s", _exc)
 try:
     from infra.watchdog import enable as _enable_orphan_watchdog, bind_backend as _bind_backend
     _enable_orphan_watchdog()
@@ -54,8 +54,8 @@ _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 try:
     from qt_env import fix_qt_plugin_path as _fix_qt_plugin_path
     _fix_qt_plugin_path()
-except Exception:
-    pass
+except (ImportError, OSError) as _exc:
+    import logging as _logging; _logging.getLogger(__name__).debug("[<module>] 修复 Qt 插件路径跳过: %s", _exc)
 
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QSystemTrayIcon
 from PyQt6.QtCore import QUrl, QSettings, Qt, QRect, QLockFile
@@ -77,17 +77,75 @@ _profile = None  # 持久化 WebEngine profile（命名 profile，非 off-the-re
 
 
 class _CortexWebPage(QWebEnginePage):
-    """本地 Web UI 页面：仅对本机回环页面放行麦克风（与敏感配置权限向导对齐），其余特性与来源一律拒绝。"""
+    """本地 Web UI 页面：仅对本机回环页面放行麦克风与系统通知（兼容 Qt 6.0-6.7 featurePermissionRequested 与 Qt 6.8+ permissionRequested 信号）。"""
 
-    def featurePermissionRequested(self, securityOrigin, feature):
+    _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # PyQt6 中 featurePermissionRequested / permissionRequested 是信号而非虚函数，必须 connect！
+        if hasattr(self, "permissionRequested"):
+            try:
+                self.permissionRequested.connect(self._on_permission_requested)
+            except (TypeError, RuntimeError) as _exc:
+                import logging as _logging; _logging.getLogger(__name__).warning("[__init__] 绑定 permissionRequested 信号失败: %s", _exc)
+        if hasattr(self, "featurePermissionRequested"):
+            try:
+                self.featurePermissionRequested.connect(self._on_feature_permission)
+            except (TypeError, RuntimeError) as _exc:
+                import logging as _logging; _logging.getLogger(__name__).warning("[__init__] 绑定 featurePermissionRequested 信号失败: %s", _exc)
+
+    def _on_permission_requested(self, permission):
+        try:
+            from PyQt6.QtWebEngineCore import QWebEnginePermission
+
+            origin = permission.origin()
+            host = (origin.host() or "").lower() if origin is not None else ""
+            is_local = host in self._LOCAL_HOSTS
+            ptype = permission.permissionType()
+            allowed_types = {QWebEnginePermission.PermissionType.MediaAudioCapture}
+            for attr in ("MediaAudioVideoCapture", "Notifications"):
+                val = getattr(QWebEnginePermission.PermissionType, attr, None)
+                if val is not None:
+                    allowed_types.add(val)
+            if is_local and ptype in allowed_types:
+                permission.grant()
+            else:
+                permission.deny()
+        except Exception:
+            try:
+                permission.deny()
+            except RuntimeError as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[_on_permission_requested] 拒绝权限回调失败: %s", _exc)
+
+    def javaScriptPrompt(self, securityOrigin, msg, defaultValue):
+        if msg != "cortex:credential":
+            return super().javaScriptPrompt(securityOrigin, msg, defaultValue)
+        import json
+        expected = getattr(self, "_trusted_ui", None)
+        if expected is None or any(
+            url.host() != "127.0.0.1" or url.port() != expected.port() or url.scheme() != expected.scheme()
+            for url in (securityOrigin, self.url())
+        ):
+            return False, ""
+        try:
+            from frontend.native_credentials import enter_credential
+            origin = f"{expected.scheme()}://127.0.0.1:{expected.port()}"
+            saved = enter_credential(origin, json.loads(defaultValue))
+            return True, "saved" if saved else ""
+        except Exception:
+            return False, ""
+
+    def _on_feature_permission(self, securityOrigin, feature):
         try:
             host = (securityOrigin.host() or "").lower() if securityOrigin is not None else ""
-            is_local = host in ("127.0.0.1", "localhost", "::1")
-            audio_features = {QWebEnginePage.Feature.MediaAudioCapture}
-            av_feature = getattr(QWebEnginePage.Feature, "MediaAudioVideoCapture", None)
-            if av_feature is not None:
-                audio_features.add(av_feature)
-            if is_local and feature in audio_features:
+            is_local = host in self._LOCAL_HOSTS
+            allowed_features = {QWebEnginePage.Feature.MediaAudioCapture}
+            for attr in ("MediaAudioVideoCapture", "Notifications"):
+                val = getattr(QWebEnginePage.Feature, attr, None)
+                if val is not None:
+                    allowed_features.add(val)
+            if is_local and feature in allowed_features:
                 self.setFeaturePermission(
                     securityOrigin, feature,
                     QWebEnginePage.PermissionPolicy.PermissionGrantedByUser,
@@ -97,8 +155,8 @@ class _CortexWebPage(QWebEnginePage):
                     securityOrigin, feature,
                     QWebEnginePage.PermissionPolicy.PermissionDeniedByUser,
                 )
-        except Exception:
-            super().featurePermissionRequested(securityOrigin, feature)
+        except (AttributeError, RuntimeError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).warning("[_on_feature_permission] 处理特性权限请求失败: %s", _exc)
 
 
 # ── App Icon ──────────────────────────────────────────────
@@ -319,10 +377,11 @@ class MainWindow(QMainWindow):
 
     def _setup_browser(self):
         self.browser = QWebEngineView()
-        # 绑定持久化 profile（命名 profile + persistentStoragePath），否则默认
-        # off-the-record 页面不落盘 localStorage，语言/主题偏好无法持久化
+        # 无论 _profile 是否就绪，一律挂载 _CortexWebPage 确保本地麦克风权限信号被正确放行
         if _profile is not None:
             self.browser.setPage(_CortexWebPage(_profile, self.browser))
+        else:
+            self.browser.setPage(_CortexWebPage(self.browser))
         # 测量页面真实加载完成时间（启动埋点，仅诊断用；异常不影响功能）
         try:
             from utils.startup_timer import mark as _mark, report as _report
@@ -330,8 +389,9 @@ class MainWindow(QMainWindow):
                 _mark(f"页面 loadFinished({ok})")
                 _report("Qt 前端启动耗时")
             self.browser.loadFinished.connect(_on_loaded)
-        except Exception:
-            pass
+        except (ImportError, RuntimeError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_setup_browser] 绑定 loadFinished 计时回调跳过: %s", _exc)
+        self.browser.page()._trusted_ui = QUrl(self._url)
         self.browser.setUrl(QUrl(self._url))
         self.setCentralWidget(self.browser)
 
@@ -354,8 +414,8 @@ class MainWindow(QMainWindow):
             pkg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "package.json")
             with open(pkg_path, encoding="utf-8") as _f:
                 version = "v" + str(_json.load(_f).get("version", "2.0.0"))
-        except Exception:
-            pass
+        except (OSError, ValueError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_show_about] 读取 package.json 版本号失败，使用默认版本: %s", _exc)
         QMessageBox.about(
             self, "About cortex",
             f"<h3>cortex</h3><p>{version}</p>"
@@ -419,8 +479,8 @@ def _stop_server():
         try:
             _server_instance.shutdown()
             print("[OK] 服务已停止")
-        except:
-            pass
+        except Exception as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_stop_server] 忽略 BARE: %s", _exc)
 
 
 # @link:block Pet_Stop = Guard
@@ -501,14 +561,14 @@ def _stop_pet():
                 try:
                     os.kill(pid, 0)
                     os.kill(pid, _signal.SIGKILL)
-                except OSError:
-                    pass
-            except OSError:
-                pass  # 进程已不在
+                except OSError as _exc:
+                    import logging as _logging; _logging.getLogger(__name__).debug("[_kill_pet_via_pid_file] 忽略 OSError: %s", _exc)
+            except OSError as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[_kill_pet_via_pid_file] 忽略 OSError: %s", _exc)  # 进程已不在
             try:
                 pf.unlink()
-            except Exception:
-                pass
+            except OSError as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[_kill_pet_via_pid_file] 删除桌宠 PID 文件失败: %s", _exc)
             return True
         except Exception:
             return False
@@ -538,10 +598,10 @@ def _stop_backend():
             proc.terminate()
             try:
                 proc.wait(timeout=5)
-            except Exception:
+            except subprocess.TimeoutExpired:
                 proc.kill()
-    except Exception:
-        pass
+    except OSError as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[_stop_backend] 终止后端进程失败: %s", _exc)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -593,7 +653,7 @@ def _frontend_healthy(port=8765, timeout=1.0):
     import urllib.request
     try:
         with urllib.request.urlopen(
-            f"http://127.0.0.1:{int(port)}/backend-port", timeout=timeout
+            ("https" if os.getenv("CORTEX_UI_CERT") else "http") + f"://127.0.0.1:{int(port)}/backend-port", timeout=timeout
         ) as resp:
             if resp.status != 200:
                 return False
@@ -640,8 +700,8 @@ def _ensure_backend(port=8080):
     """
     try:
         port = int(os.environ.get("SERVER_PORT") or port)
-    except (TypeError, ValueError):
-        pass
+    except (TypeError, ValueError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[_ensure_backend] 忽略 (TypeError, ValueError): %s", _exc)
 
     # 1) 启动器（cortex --qt / autostart_launcher）已拉起后端并透传了 CORTEX_BACKEND_PID：
     #    后端可能还在 import/lifespan 阶段尚未绑定端口，绝不能再起第二个 uvicorn 抢占 8080。
@@ -652,8 +712,8 @@ def _ensure_backend(port=8080):
             if env_pid > 1 and env_pid != os.getpid() and _pid_alive(env_pid):
                 print(f"[OK] 后端已由启动器拉起 (pid={env_pid})，等待就绪", flush=True)
                 return
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_ensure_backend] 忽略 (TypeError, ValueError): %s", _exc)
 
     # 2) ~/.cortex/backend_pid.json 已指向一个存活的后端进程（正在初始化或已运行）→ 不重复拉起
     try:
@@ -662,8 +722,8 @@ def _ensure_backend(port=8080):
         if existing_pid > 1 and existing_pid != os.getpid() and _pid_looks_like_backend(existing_pid):
             print(f"[OK] 检测到已有后端进程 (pid={existing_pid})，跳过重复启动", flush=True)
             return
-    except Exception:
-        pass
+    except (OSError, ValueError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[_ensure_backend] 检测已有后端 PID 失败: %s", _exc)
 
     try:
         from utils.port_discovery import (
@@ -677,12 +737,14 @@ def _ensure_backend(port=8080):
             # 发现文件过期（后端换了端口），先纠正再返回
             save_backend_port(port)
             return
-    except Exception:
-        pass
+    except (OSError, ValueError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[_ensure_backend] 探测后端健康端口失败: %s", _exc)
 
     try:
         env = dict(os.environ)
         env["SERVER_PORT"] = str(port)
+        # 透传当前已具备 PyQt6 的解释器，避免后端在无 PyQt6 的 venv 中拉起 pet_launch.py 失败
+        env.setdefault("CORTEX_PET_PYTHON", sys.executable)
         # 先落盘：前端代理每次请求按发现文件动态取端口，后端启动后立即可连
         try:
             from utils.port_discovery import save_backend_port
@@ -872,7 +934,8 @@ def main():
         QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True
     )
 
-    window = MainWindow(app, f"http://127.0.0.1:{frontend_port}")
+    scheme = "https" if os.getenv("CORTEX_UI_CERT") else "http"
+    window = MainWindow(app, f"{scheme}://127.0.0.1:{frontend_port}")
     _mark("Qt 窗口构造完成")
     window.show()
     _mark("窗口 show（页面开始加载）")  # 页面打开的标志点
@@ -880,9 +943,11 @@ def main():
     if not _frontend_healthy(frontend_port):
         print(f"[WARN] 前端页面不可访问: http://127.0.0.1:{frontend_port}", file=sys.stderr)
 
-    # 桌宠独立进程：先启动 Qt，再延迟经后端监管器拉起桌宠窗口；
-    # Qt 退出时经监管器停止（_stop_pet / atexit / 信号）。
-    # 所有权收归后端 window_supervisor：崩溃自动重启、Web 页可见状态、防双进程。
+    # 桌宠独立进程：先启动 Qt，再经后端监管器拉起桌宠窗口；
+    # 后端冷启动耗时可能超过 2.5s，连接未就绪时自动重试（最长 60s），避免单次失败后永久不启动。
+    from PyQt6.QtCore import QTimer
+    _pet_retry_state = {"attempts": 0}
+
     def _create_pet_later():
         if os.environ.get("CORTEX_DISABLE_PET", "0") == "1":
             print("[..] 桌宠已禁用 (CORTEX_DISABLE_PET=1)")
@@ -893,6 +958,8 @@ def main():
             return
         import json as _json
         import urllib.request as _urlreq
+        _pet_retry_state["attempts"] += 1
+        attempt = _pet_retry_state["attempts"]
         try:
             # 遵循上次的设置：~/.cortex/settings.json 里 DESKTOP_PET_ENABLED=false 时
             # 不自动拉起桌宠，避免用户每次打开项目都被重新弹出桌宠。
@@ -901,9 +968,12 @@ def main():
             if _cfg.get("DESKTOP_PET_ENABLED") is False:
                 print("[..] 桌宠已关闭（遵循上次设置），不自动启动", flush=True)
                 return
-        except Exception:
-            # 读不到配置时继续走下面的启动请求，由后端 window_supervisor 再校验一次
-            pass
+        except Exception as e:
+            if attempt < 30:
+                QTimer.singleShot(2000, _create_pet_later)
+                return
+            print(f"[..] 桌宠读取配置超时，放弃自动启动: {e}", flush=True)
+            return
         try:
             req = _urlreq.Request(
                 _backend_base() + "/stream/pet/window/start",
@@ -922,10 +992,12 @@ def main():
             else:
                 print(f"[..] 桌宠启动被拒绝: {(data.get('error') if isinstance(data, dict) else None) or 'unknown'}")
         except Exception as e:
-            print(f"[..] 桌宠启动失败: {e}")
+            if attempt < 30:
+                QTimer.singleShot(2000, _create_pet_later)
+            else:
+                print(f"[..] 桌宠启动失败（已重试 {attempt} 次）: {e}", flush=True)
 
-    from PyQt6.QtCore import QTimer
-    QTimer.singleShot(2500, _create_pet_later)
+    QTimer.singleShot(1500, _create_pet_later)
 
     exit_code = app.exec()
     _stop_pet()

@@ -1092,7 +1092,7 @@ async def test_pet_sleep_tool_adds_extra_sleep_on_top_of_base_interval(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_optional_params_not_rejected_and_evolve_self_persists(monkeypatch, _pet_db):
+async def test_optional_params_not_rejected_and_evolve_self_persists(monkeypatch, _pet_db, tmp_path):
     """可选参数不再误判为必填；evolve_self 安全追加人设与写入前端可见记忆本。"""
     import infra.tool_manager.tools  # noqa: F401
     from modules.desktop_pet.store import PetStore
@@ -1103,15 +1103,19 @@ async def test_optional_params_not_rejected_and_evolve_self_persists(monkeypatch
     # 真正必填参数（如 web_fetch.url）仍被识别
     assert "url" in CustomLoop._required_params("web_fetch", {"url": "网页链接", "max_chars": "可选"})
 
-    # 2) evolve_self: add_habit / add_fact 写入 PetStore.pet_memory 且自动去重
+    # 2) evolve_self: add_habit / add_fact 写入 SkydivePetMemory 且自动去重
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+    isolated_mem = SkydivePetMemory(runs_dir=tmp_path / "skydive_runs")
+    monkeypatch.setattr(SkydivePetMemory, "get_instance", classmethod(lambda cls: isolated_mem))
     loop = CustomLoop()
     e = _engine(monkeypatch)
     r1 = await loop._run_tool(e, "evolve_self", {"action": "add_habit", "content": "深夜写代码时先安静观察"})
-    assert "已记入桌宠记忆本" in r1
+    assert "已记入桌宠 Skydive 记忆本" in r1
     r1_dup = await loop._run_tool(e, "evolve_self", {"action": "add_habit", "content": "深夜写代码时先安静观察"})
     assert "已存在" in r1_dup
 
-    mems = PetStore.get_instance().list_memory(limit=20)
+    pid_cur = PetStore.get_instance().get_active_persona_id()
+    mems = isolated_mem.list_facts(persona_id=pid_cur, limit=20)
     assert len(mems) == 1
     assert "【习惯】深夜写代码时先安静观察" in mems[0]["text"]
 

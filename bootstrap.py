@@ -72,16 +72,6 @@ def register_business_capabilities() -> None:
         from modules.cortex.file_history import _default_file_history
         return _default_file_history
 
-    # ── 触控点检测（感知）──
-    def _touchpoint_detector():
-        from modules.perception.detectors.touchpoint_detector import TouchpointDetector
-        return lambda: TouchpointDetector
-
-    # ── 检测路由（感知）──
-    def _detector_router():
-        from modules.perception.screen import get_detector_router
-        return get_detector_router
-
     # ── 价值体系（价值观存储）──
     def _value_system():
         from config.values_store import _default_value_system
@@ -158,11 +148,6 @@ def register_business_capabilities() -> None:
         from config.prompts.loader import _default_loader
         return _default_loader
 
-    # ── 屏幕差异检测器 ──
-    def _difference_detector():
-        from modules.perception.difference.detector import _default_detector
-        return _default_detector
-
     # ── 上下文压缩引擎 ──
     def _compression_engine():
         from modules.thinking.context.compression import _default_compression_engine
@@ -218,26 +203,6 @@ def register_business_capabilities() -> None:
         from modules.memory.event_reducer import _default_reducer
         return _default_reducer
 
-    # ── 感知整合器 ──
-    def _perception_integrator():
-        from modules.perception.integration import _default_perception_integrator
-        return _default_perception_integrator
-
-    # ── 感知系统 ──
-    def _perception_system():
-        from modules.perception.setup import _default_perception_system
-        return _default_perception_system
-
-    # ── 存在心跳 ──
-    def _heartbeat():
-        from modules.perception.difference.heartbeat import _default_heartbeat
-        return _default_heartbeat
-
-    # ── 屏幕差异源 ──
-    def _screen_diff_source():
-        from modules.perception.difference.sources.mcp_screen_source import _default_screen_diff_source
-        return _default_screen_diff_source
-
     # ── 安全系统 API ──
     def _security_api():
         from modules.security_system.api import _default_security_api
@@ -287,8 +252,6 @@ def register_business_capabilities() -> None:
     _safe_register("skill_manager", _skill_manager)
     _safe_register("event_retrieval", _event_retrieval)
     _safe_register("file_history", _file_history)
-    _safe_register("touchpoint_detector", _touchpoint_detector)
-    _safe_register("detector_router", _detector_router)
     _safe_register("value_formatter", _value_formatter)
     _safe_register("value_system", _value_system)
     _safe_register("tool_security_gate", _tool_security_gate)
@@ -311,15 +274,15 @@ def register_business_capabilities() -> None:
         from modules.desktop_pet.store import PetStore
         return PetStore._builtin_instance
 
-    # ── 桌宠记忆 ──
+    # ── 桌宠记忆（统一收口至 Skydive 持久化记忆）──
     def _pet_memory():
-        from modules.desktop_pet.memory import PetMemory
-        return PetMemory._builtin_instance
+        from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+        return SkydivePetMemory._builtin_instance
 
-    # ── 桌宠事件记忆库 ──
+    # ── 桌宠事件记忆库（统一收口至 Skydive 持久化记忆）──
     def _pet_memory_bank():
-        from modules.desktop_pet.memory_bank import PetMemoryBank
-        return PetMemoryBank._builtin_instance
+        from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+        return SkydivePetMemory._builtin_instance
 
     # ── 桌宠任务队列 ──
     def _pet_task_queue():
@@ -382,7 +345,6 @@ def register_business_capabilities() -> None:
     _safe_register("message_bus", _message_bus)
     _safe_register("event_bus", _event_bus)
     _safe_register("prompt_loader", _prompt_loader)
-    _safe_register("difference_detector", _difference_detector)
     _safe_register("compression_engine", _compression_engine)
     _safe_register("identities", _identities)
     _safe_register("model_factory", _model_factory)
@@ -394,10 +356,6 @@ def register_business_capabilities() -> None:
     _safe_register("session_event_repo", _session_event_repo)
     _safe_register("projection_repo", _projection_repo)
     _safe_register("event_reducer", _event_reducer)
-    _safe_register("perception_integrator", _perception_integrator)
-    _safe_register("perception_system", _perception_system)
-    _safe_register("heartbeat", _heartbeat)
-    _safe_register("screen_diff_source", _screen_diff_source)
     _safe_register("security_api", _security_api)
     _safe_register("security_port", _security_port)
     _safe_register("tool_permission_controller", _tool_permission_controller)
@@ -426,11 +384,11 @@ def register_business_capabilities() -> None:
 
     _report_capability_status([
         "blackboard_query", "skill_manager", "event_retrieval", "file_history",
-        "touchpoint_detector", "detector_router", "value_formatter", "value_system",
+        "value_formatter", "value_system",
         "tool_security_gate", "turn_images",
         "context_controller", "event_store", "causal_graph", "knowledge_base",
         "embedding_engine",
-        "session_repo", "message_bus", "event_bus", "prompt_loader", "difference_detector", "compression_engine", "identities", "model_factory", "mcp_tool_service", "mcp_server_manager", "video_analyzer", "cdp_scanner", "db_manager", "session_event_repo", "projection_repo", "event_reducer", "perception_integrator", "perception_system", "heartbeat", "screen_diff_source", "security_api", "security_port", "tool_permission_controller", "authored_plugin_store", "thinking_system", "conscience", "session_graph_store", "probe_permission_manager", "task_manager",
+        "session_repo", "message_bus", "event_bus", "prompt_loader", "compression_engine", "identities", "model_factory", "mcp_tool_service", "mcp_server_manager", "video_analyzer", "cdp_scanner", "db_manager", "session_event_repo", "projection_repo", "event_reducer", "security_api", "security_port", "tool_permission_controller", "authored_plugin_store", "thinking_system", "conscience", "session_graph_store", "probe_permission_manager", "task_manager",
         "pet_store", "pet_memory", "pet_memory_bank", "pet_task_queue", "pet_engine", "pet_window_supervisor", "api_log_store", "knowledge_store", "error_bus", "disk_cache", "tts_output_dir", "context_history_read_limit", "prevent_sleep", "external_identities",
     ])
 

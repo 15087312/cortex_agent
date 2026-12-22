@@ -177,7 +177,6 @@ async def test_process_perception_error(monkeypatch):
     })
     orch._output_reviewer = MagicMock()
     orch._output_reviewer.review = AsyncMock(return_value="r")
-    monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: (_ for _ in ()).throw(RuntimeError("no")))
     import sys as _sys
     cfg = _sys.modules["config.settings"]
     monkeypatch.setattr(cfg, "settings", types.SimpleNamespace(effective_execution_mode="edit"))

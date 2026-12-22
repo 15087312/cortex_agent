@@ -195,8 +195,8 @@ class REPL(Screen):
             loop = asyncio.get_event_loop()
             if loop.is_running():
                 asyncio.ensure_future(self.api.close())
-        except Exception:
-            pass
+        except RuntimeError as _exc:
+            logger.debug("[on_unmount] 关闭 API 客户端跳过（无运行中事件循环）: %s", _exc)
 
 # @link:block FnCliTuiScreensReplOnCommandSelected_b176fd = Structure
     def _on_command_selected(self, cmd: Command):
@@ -563,8 +563,8 @@ class REPL(Screen):
         # 恢复输入框焦点
         try:
             self.query_one(PromptInput).focus()
-        except Exception:
-            pass
+        except (LookupError, RuntimeError, AttributeError) as _exc:
+            logger.debug("[_resolve_security_review] 恢复输入框焦点跳过: %s", _exc)
 
         ml = self._ml
         if ml:
@@ -622,8 +622,8 @@ class REPL(Screen):
             self._send_interactive_response(request_id, {"approved": False, "reason": reason})
         try:
             self.query_one(PromptInput).focus()
-        except Exception:
-            pass
+        except (LookupError, RuntimeError, AttributeError) as _exc:
+            logger.debug("[_respond_mode_change] 恢复输入框焦点跳过: %s", _exc)
 
 # @link:block FnCliTuiScreensReplRespondUserIntent_874abe = Structure
     def _respond_user_intent(self, request_id: str, value: str, custom_text: str):
@@ -636,8 +636,8 @@ class REPL(Screen):
         self._send_interactive_response(request_id, {"answer": answer})
         try:
             self.query_one(PromptInput).focus()
-        except Exception:
-            pass
+        except (LookupError, RuntimeError, AttributeError) as _exc:
+            logger.debug("[_respond_user_intent] 恢复输入框焦点跳过: %s", _exc)
 
 # @link:block FnCliTuiScreensReplSendInteractiveResponse_cfdb6a = Structure
     def _send_interactive_response(self, request_id: str, response: dict):
@@ -1405,8 +1405,8 @@ class REPL(Screen):
         try:
             from config.settings import settings
             self.state.execution_mode = settings.effective_execution_mode
-        except Exception:
-            pass
+        except (ImportError, AttributeError) as _exc:
+            logger.debug("[_sync_execution_mode] 同步本地执行模式失败: %s", _exc)
         self._fetch_execution_mode()
 
 # @link:block FnCliTuiScreensReplFetchExecutionMode_4c8369 = Structure
@@ -1460,8 +1460,6 @@ class REPL(Screen):
             # 只显示重要配置
             important_keys = [
                 "EXECUTION_MODE",
-                "PERCEPTION_ENABLED",
-                "DIFFERENCE_DETECTOR_ENABLED",
                 "APP_ENV",
                 "LOG_LEVEL",
             ]

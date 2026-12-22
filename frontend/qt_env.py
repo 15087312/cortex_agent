@@ -18,5 +18,5 @@ def fix_qt_plugin_path() -> None:
         _qt_plugins = os.path.join(os.path.dirname(_pyqt6.__file__), "Qt6", "plugins")
         if os.path.isdir(_qt_plugins):
             os.environ.setdefault("QT_PLUGIN_PATH", _qt_plugins)
-    except Exception:
-        pass
+    except (ImportError, OSError, AttributeError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[fix_qt_plugin_path] 定位 PyQt6 插件目录跳过: %s", _exc)

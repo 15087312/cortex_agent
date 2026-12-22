@@ -216,8 +216,8 @@ class PerceptionEventBus:
         if loop and not loop.is_closed():
             try:
                 loop.close()
-            except Exception:
-                pass
+            except RuntimeError as _exc:
+                logger.debug("[shutdown] 关闭事件循环跳过: %s", _exc)
         self._async_loop = None
         self._async_thread = None
         PerceptionEventBus._all_instances.discard(self)

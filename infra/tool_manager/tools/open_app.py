@@ -79,10 +79,10 @@ def open_app(app_name: str, activate_only: bool = False) -> dict:
 
     try:
         if sys.platform == "win32":
-            if app_path:
-                os.startfile(app_path)
-            else:
-                subprocess.run(["start", app_name], shell=True, capture_output=True, timeout=15)
+            target = app_path or app_name
+            if not app_path and any(ch in target for ch in ("&", "|", ";", "`", "^", "<", ">", "\n", "\r")):
+                return {"success": False, "error": f"应用名包含非法字符，已拒绝启动: {app_name}"}
+            os.startfile(target)
             logger.info(f"Windows 启动: {app_name}")
             return {"success": True, "action": "launched", "app": app_name, "message": f"已打开 {app_name}"}
         elif sys.platform == "darwin":

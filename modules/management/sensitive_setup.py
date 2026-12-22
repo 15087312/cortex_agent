@@ -33,17 +33,29 @@ from utils.logger import setup_logger
 
 logger = setup_logger("sensitive_setup")
 
-# ── 敏感配置键注册表（旧 PUT /config/{key} 命中后返回 409 USE_SENSITIVE_SETUP）──
+# ── 敏感配置键注册表（仅锁定真实密钥；非密钥参数如模型名/格式/声纹阈值允许直接保存）──
 SENSITIVE_CONFIG_KEYS: Set[str] = {
-    "LARGE_MODEL_API_KEY", "LARGE_MODEL_API_URL", "LARGE_MODEL_NAME", "LARGE_MODEL_API_FORMAT", "LARGE_MODEL_PROVIDER",
-    "MEDIUM_MODEL_API_KEY", "MEDIUM_MODEL_API_URL", "MEDIUM_MODEL_NAME", "MEDIUM_MODEL_PROVIDER",
-    "SMALL_MODEL_API_KEY", "SMALL_MODEL_API_URL", "SMALL_MODEL_NAME", "SMALL_MODEL_PROVIDER",
-    "MEMORY_MODEL_API_KEY", "MEMORY_MODEL_API_URL", "MEMORY_MODEL_NAME", "MEMORY_MODEL_API_FORMAT", "MEMORY_MODEL_PROVIDER",
-    "MENTAL_MODEL_API_KEY", "MENTAL_MODEL_API_URL", "MENTAL_MODEL_NAME", "MENTAL_MODEL_API_FORMAT", "MENTAL_MODEL_PROVIDER",
-    "VISION_API_KEY", "VISION_API_URL", "VISION_API_MODEL", "VISION_API_FORMAT",
+    "LARGE_MODEL_API_KEY",
+    "MEDIUM_MODEL_API_KEY",
+    "SMALL_MODEL_API_KEY",
+    "MEMORY_MODEL_API_KEY",
+    "MENTAL_MODEL_API_KEY",
+    "VISION_API_KEY",
     "OUTPUT_TTS_API_KEY",
-    "VOICEPRINT_ENABLED", "VOICEPRINT_THRESHOLD",
+    "PERCEPTION_VOICE_API_KEY",
     "SIMPLE_API_KEY",
+}
+
+# URL → 配对密钥映射：仅当对应密钥已配置且变更 URL 时才要求走统一向导（防 SSRF / 误把旧 Key 发往新地址）
+URL_TO_KEY_BINDING: Dict[str, str] = {
+    "LARGE_MODEL_API_URL": "LARGE_MODEL_API_KEY",
+    "MEDIUM_MODEL_API_URL": "MEDIUM_MODEL_API_KEY",
+    "SMALL_MODEL_API_URL": "SMALL_MODEL_API_KEY",
+    "MEMORY_MODEL_API_URL": "MEMORY_MODEL_API_KEY",
+    "MENTAL_MODEL_API_URL": "MENTAL_MODEL_API_KEY",
+    "VISION_API_URL": "VISION_API_KEY",
+    "OUTPUT_TTS_API_URL": "OUTPUT_TTS_API_KEY",
+    "PERCEPTION_VOICE_API_URL": "PERCEPTION_VOICE_API_KEY",
 }
 
 MODEL_SECTIONS: Dict[str, Dict[str, str]] = {
@@ -88,6 +100,11 @@ MODEL_SECTIONS: Dict[str, Dict[str, str]] = {
     },
     "tts": {
         "api_key": "OUTPUT_TTS_API_KEY",
+        "api_url": "OUTPUT_TTS_API_URL",
+    },
+    "asr": {
+        "api_key": "PERCEPTION_VOICE_API_KEY",
+        "api_url": "PERCEPTION_VOICE_API_URL",
     },
 }
 
@@ -150,8 +167,8 @@ def _write_setup_state(data: Dict[str, Any]) -> None:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[_write_setup_state] 忽略 OSError: %s", _exc)
         raise
 
 
@@ -288,8 +305,16 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
         issues.append("未配置主模型 API Key")
     if not policy["owner_configured"]:
         issues.append("未录入主人声音记忆（常开麦克风已禁用）")
-    if permissions_out.get("microphone", {}).get("state") in ("denied", "not_determined"):
-        issues.append("未授予麦克风权限")
+    else:
+        import os as _os
+        from infra.data_process.core.speaker_classifier import resolve_campplus_model_path
+        owner_backend = str((policy.get("owner_meta") or {}).get("backend") or "")
+        if owner_backend == "acoustic_mfcc" and _os.path.isfile(resolve_campplus_model_path()):
+            issues.append("声纹模型已升级为 CAM++，请在向导中重新录入主人声音记忆")
+    if permissions_out.get("microphone", {}).get("state") in ("denied", "not_determined", "restricted", "unknown"):
+        issues.append("未授予麦克风权限（实时语音与声纹录入不可用）")
+    if permissions_out.get("notifications", {}).get("state") in ("denied", "not_determined"):
+        issues.append("未授予系统通知权限（盯屏提醒与告警横幅可能无法弹出）")
 
     # 首次未完成配置且缺少核心凭据时提示向导；完成后不重复强制弹出
     requires_setup = bool(
@@ -307,6 +332,267 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
         "auth": auth_out,
         "issues": issues,
     }
+
+
+def _validate_models_section(
+    models_in: Any,
+    settings_updates: Dict[str, Any],
+    applied_sections: List[str],
+    errors: Dict[str, str],
+) -> None:
+    if not isinstance(models_in, dict):
+        errors["models"] = "models 必须为对象"
+        return
+    for tier, cfg in models_in.items():
+        if tier not in MODEL_SECTIONS:
+            errors[f"models.{tier}"] = f"不支持的模型分组: {tier}"
+            continue
+        if not isinstance(cfg, dict):
+            errors[f"models.{tier}"] = "配置必须为对象"
+            continue
+        mapping = MODEL_SECTIONS[tier]
+        tier_changed = False
+        for field, setting_key in mapping.items():
+            if field not in cfg:
+                continue
+            val = cfg[field]
+            if field == "api_key":
+                new_secret, err = _parse_secret_op(val, f"models.{tier}.api_key")
+                if err:
+                    errors[f"models.{tier}.api_key"] = err
+                    continue
+                settings_updates[setting_key] = new_secret
+                tier_changed = True
+            else:
+                if val is None:
+                    errors[f"models.{tier}.{field}"] = "不允许传 null，请省略或传空字符串"
+                    continue
+                settings_updates[setting_key] = str(val).strip()
+                tier_changed = True
+        if tier_changed:
+            applied_sections.append(f"models.{tier}")
+
+
+def _validate_pet_section(
+    pet_in: Any,
+    pet_updates: Dict[str, Any],
+    applied_sections: List[str],
+    errors: Dict[str, str],
+) -> None:
+    if not isinstance(pet_in, dict):
+        errors["pet"] = "pet 必须为对象"
+        return
+    pet_map = {
+        "api_url": "api_url",
+        "model": "api_model",
+        "api_model": "api_model",
+        "format": "api_format",
+        "api_format": "api_format",
+        "provider": "api_provider",
+        "api_provider": "api_provider",
+    }
+    pet_changed = False
+    if "api_key" in pet_in:
+        new_secret, err = _parse_secret_op(pet_in["api_key"], "pet.api_key")
+        if err:
+            errors["pet.api_key"] = err
+        else:
+            pet_updates["api_key"] = new_secret
+            pet_changed = True
+    for src_k, dst_k in pet_map.items():
+        if src_k in pet_in:
+            if pet_in[src_k] is None:
+                errors[f"pet.{src_k}"] = "不允许传 null"
+            else:
+                pet_updates[dst_k] = str(pet_in[src_k]).strip()
+                pet_changed = True
+    if pet_changed:
+        applied_sections.append("pet")
+
+
+def _validate_voice_section(
+    voice_in: Any,
+    settings: Any,
+    settings_updates: Dict[str, Any],
+    pet_updates: Dict[str, Any],
+    applied_sections: List[str],
+    errors: Dict[str, str],
+) -> Dict[str, Any]:
+    opts: Dict[str, Any] = {
+        "delete_owner_req": False,
+        "owner_name_req": "主人",
+        "replace_owner_req": False,
+        "old_owner_action": "demote",
+        "requested_mode": None,
+        "next_vp_enabled": bool(getattr(settings, "VOICEPRINT_ENABLED", False)),
+    }
+    if voice_in is None:
+        return opts
+    if not isinstance(voice_in, dict):
+        errors["voice"] = "voice 必须为对象"
+        return opts
+    if "voiceprint_enabled" in voice_in:
+        if voice_in["voiceprint_enabled"] is None:
+            errors["voice.voiceprint_enabled"] = "不允许传 null"
+        else:
+            opts["next_vp_enabled"] = bool(voice_in["voiceprint_enabled"])
+            settings_updates["VOICEPRINT_ENABLED"] = opts["next_vp_enabled"]
+            applied_sections.append("voice.voiceprint")
+    if "voiceprint_threshold" in voice_in:
+        try:
+            thr = float(voice_in["voiceprint_threshold"])
+            if not (0.1 <= thr <= 0.99):
+                raise ValueError("阈值须在 0.10 - 0.99 之间")
+            settings_updates["VOICEPRINT_THRESHOLD"] = thr
+        except Exception as e:
+            errors["voice.voiceprint_threshold"] = str(e)
+    if "voice_enabled" in voice_in and voice_in["voice_enabled"] is not None:
+        pet_updates["voice_enabled"] = bool(voice_in["voice_enabled"])
+    if "auto_speak" in voice_in and voice_in["auto_speak"] is not None:
+        pet_updates["auto_speak"] = bool(voice_in["auto_speak"])
+    if "requested_mode" in voice_in and voice_in["requested_mode"] is not None:
+        rm = str(voice_in["requested_mode"]).strip().lower()
+        if rm not in ("manual", "always_on"):
+            errors["voice.requested_mode"] = "requested_mode 必须为 manual 或 always_on"
+        else:
+            opts["requested_mode"] = rm
+            pet_updates["realtime_voice"] = (rm == "always_on")
+    if "owner_name" in voice_in and voice_in["owner_name"] is not None:
+        opts["owner_name_req"] = str(voice_in["owner_name"]).strip() or "主人"
+    opts["replace_owner_req"] = bool(voice_in.get("replace_existing_owner", False))
+    opts["old_owner_action"] = str(voice_in.get("old_owner_action") or "demote").strip().lower()
+    opts["delete_owner_req"] = bool(voice_in.get("delete_owner", False))
+    return opts
+
+
+def _validate_credential_url_bindings(
+    settings: Any,
+    settings_updates: Dict[str, Any],
+    pet_updates: Dict[str, Any],
+    errors: Dict[str, str],
+) -> None:
+    """防止已保存密钥静默跟随新 URL/供应商，并要求带密钥服务使用 HTTPS 或回环地址。"""
+    from urllib.parse import urlsplit
+    for tier, mapping in {**MODEL_SECTIONS, "pet": {"api_url": "api_url", "api_key": "api_key"}}.items():
+        updates = pet_updates if tier == "pet" else settings_updates
+        url_field, key_field = mapping["api_url"], mapping["api_key"]
+        provider_field = mapping.get("provider", "api_provider")
+        if not {url_field, key_field, provider_field}.intersection(updates):
+            continue
+        if tier == "pet":
+            store = _resolve_pet_store()
+            if store is None:
+                errors["pet"] = "桌宠存储不可用"
+                continue
+            current = store.get_config().get
+        else:
+            current = lambda k: getattr(settings, k, "")
+        old = str(current(url_field) or "").strip()
+        dest = updates.get(url_field, old)
+        changed_provider = provider_field in updates and updates[provider_field] != current(provider_field)
+        if (dest != old or changed_provider) and current(key_field) and key_field not in updates:
+            errors[tier] = "变更服务地址或供应商时请重新输入或清除对应密钥"
+        if not dest and updates.get(key_field):
+            if tier == "pet":
+                dest = settings_updates.get("LARGE_MODEL_API_URL", settings.resolve_model_tier("large")["base_url"])
+                if dest:
+                    updates[url_field] = dest
+            elif tier == "vision":
+                dest = settings.OPENAI_API_BASE_URL
+        if dest and updates.get(key_field):
+            try:
+                url = urlsplit(dest)
+                if not url.hostname or url.username or url.password or url.query or url.fragment or not (
+                    url.scheme == "https" or (url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"})
+                ):
+                    raise ValueError
+            except ValueError:
+                errors[tier] = "携带密钥的服务需使用 HTTPS 或本机回环地址"
+
+
+def _persist_setup_transaction(
+    settings: Any,
+    store: Any,
+    settings_updates: Dict[str, Any],
+    pet_updates: Dict[str, Any],
+    applied_sections: List[str],
+) -> Optional[Tuple[int, Dict[str, Any]]]:
+    """事务式写入 settings.json 与 pet.db；失败时按写前快照回滚。"""
+    settings_snapshot: Dict[str, Any] = {k: getattr(settings, k, None) for k in settings_updates}
+    pet_snapshot: Dict[str, Any] = dict(store.get_config()) if (pet_updates and store is not None) else {}
+    settings_written = False
+    pet_written = False
+    try:
+        if settings_updates:
+            settings.save_user_config(list(settings_updates.keys()), values=settings_updates)
+            for k, v in settings_updates.items():
+                object.__setattr__(settings, k, v)
+            settings_written = True
+        if pet_updates and store is not None:
+            store.update_config(pet_updates)
+            pet_written = True
+            if "voice" not in applied_sections and any(
+                k in pet_updates for k in ("voice_enabled", "realtime_voice", "auto_speak")
+            ):
+                applied_sections.append("voice.mode")
+        return None
+    except Exception as e:
+        logger.error(f"[sensitive_setup] 写入失败，触发回滚: {redact_sensitive_text(str(e))}")
+        if settings_written and settings_snapshot:
+            try:
+                settings.save_user_config(list(settings_snapshot.keys()), values=settings_snapshot)
+                for k, v in settings_snapshot.items():
+                    object.__setattr__(settings, k, v)
+            except Exception as rb_err:
+                logger.error(f"[sensitive_setup] settings 回滚失败: {rb_err}")
+        if pet_written and pet_snapshot:
+            try:
+                restore_patch = {k: pet_snapshot.get(k) for k in pet_updates if k in pet_snapshot}
+                if restore_patch:
+                    store.update_config(restore_patch)
+            except Exception as rb_err:
+                logger.error(f"[sensitive_setup] pet_config 回滚失败: {rb_err}")
+        return 500, {
+            "success": False,
+            "code": "PERSIST_FAILED",
+            "message": f"配置保存失败并已回滚: {redact_sensitive_text(str(e))}",
+        }
+
+
+async def _run_setup_side_effects(
+    settings_updates: Dict[str, Any],
+    pet_updates: Dict[str, Any],
+    owner_samples: Optional[List[bytes]],
+    delete_owner_req: bool,
+) -> None:
+    """运行配置落盘后的热重载与缓存刷新副作用。"""
+    if any(k.startswith(("LARGE_MODEL_", "MEDIUM_MODEL_", "SMALL_MODEL_", "MEMORY_MODEL_")) for k in settings_updates):
+        try:
+            from modules.thinking.model_factory import get_model_factory
+            await get_model_factory().reload_from_config()
+        except Exception as e:
+            logger.debug(f"[sensitive_setup] 模型工厂热重载跳过: {e}")
+    if any(k.startswith(("MEMORY_MODEL_", "VISION_API_")) for k in settings_updates):
+        try:
+            from modules.memory.event_reducer import reset_memory_model_client
+            reset_memory_model_client()
+        except Exception as e:
+            logger.debug(f"[sensitive_setup] 记忆模型缓存重置跳过: {e}")
+    if "SIMPLE_API_KEY" in settings_updates:
+        try:
+            import api.main as _api_main
+            _api_main._SIMPLE_API_KEY = settings_updates["SIMPLE_API_KEY"]
+        except ImportError as _exc:
+            logger.debug("[apply_sensitive_setup] api.main 未加载，跳过内存 Key 同步: %s", _exc)
+    if owner_samples or delete_owner_req or "VOICEPRINT_ENABLED" in settings_updates or "realtime_voice" in pet_updates:
+        try:
+            from infra.ports import resolve
+            get_engine = resolve("desktop_pet.engine")
+            engine = get_engine() if callable(get_engine) else None
+            if engine is not None:
+                engine.refresh_voice()
+        except Exception as e:
+            logger.debug(f"[sensitive_setup] 刷新桌宠语音状态失败: {e}")
 
 
 async def apply_sensitive_setup(
@@ -337,75 +623,11 @@ async def apply_sensitive_setup(
     applied_sections: List[str] = []
     warnings: List[str] = []
 
-    # ── 1. 校验 models section ──
-    models_in = payload.get("models")
-    if models_in is not None:
-        if not isinstance(models_in, dict):
-            errors["models"] = "models 必须为对象"
-        else:
-            for tier, cfg in models_in.items():
-                if tier not in MODEL_SECTIONS:
-                    errors[f"models.{tier}"] = f"不支持的模型分组: {tier}"
-                    continue
-                if not isinstance(cfg, dict):
-                    errors[f"models.{tier}"] = "配置必须为对象"
-                    continue
-                mapping = MODEL_SECTIONS[tier]
-                tier_changed = False
-                for field, setting_key in mapping.items():
-                    if field not in cfg:
-                        continue
-                    val = cfg[field]
-                    if field == "api_key":
-                        new_secret, err = _parse_secret_op(val, f"models.{tier}.api_key")
-                        if err:
-                            errors[f"models.{tier}.api_key"] = err
-                            continue
-                        settings_updates[setting_key] = new_secret
-                        tier_changed = True
-                    else:
-                        if val is None:
-                            errors[f"models.{tier}.{field}"] = "不允许传 null，请省略或传空字符串"
-                            continue
-                        settings_updates[setting_key] = str(val).strip()
-                        tier_changed = True
-                if tier_changed:
-                    applied_sections.append(f"models.{tier}")
+    if payload.get("models") is not None:
+        _validate_models_section(payload["models"], settings_updates, applied_sections, errors)
+    if payload.get("pet") is not None:
+        _validate_pet_section(payload["pet"], pet_updates, applied_sections, errors)
 
-    # ── 2. 校验 pet section ──
-    pet_in = payload.get("pet")
-    if pet_in is not None:
-        if not isinstance(pet_in, dict):
-            errors["pet"] = "pet 必须为对象"
-        else:
-            pet_map = {
-                "api_url": "api_url",
-                "model": "api_model",
-                "api_model": "api_model",
-                "format": "api_format",
-                "api_format": "api_format",
-                "provider": "api_provider",
-                "api_provider": "api_provider",
-            }
-            pet_changed = False
-            if "api_key" in pet_in:
-                new_secret, err = _parse_secret_op(pet_in["api_key"], "pet.api_key")
-                if err:
-                    errors["pet.api_key"] = err
-                else:
-                    pet_updates["api_key"] = new_secret
-                    pet_changed = True
-            for src_k, dst_k in pet_map.items():
-                if src_k in pet_in:
-                    if pet_in[src_k] is None:
-                        errors[f"pet.{src_k}"] = "不允许传 null"
-                    else:
-                        pet_updates[dst_k] = str(pet_in[src_k]).strip()
-                        pet_changed = True
-            if pet_changed:
-                applied_sections.append("pet")
-
-    # ── 3. 校验 auth section（SIMPLE_API_KEY）──
     auth_in = payload.get("auth")
     if auth_in is not None:
         if not isinstance(auth_in, dict):
@@ -418,50 +640,10 @@ async def apply_sensitive_setup(
                 settings_updates["SIMPLE_API_KEY"] = new_secret
                 applied_sections.append("auth")
 
-    # ── 4. 校验 voice section ──
-    voice_in = payload.get("voice")
-    delete_owner_req = False
-    owner_name_req = "主人"
-    replace_owner_req = False
-    old_owner_action = "demote"
-    requested_mode: Optional[str] = None
-    next_vp_enabled = bool(getattr(settings, "VOICEPRINT_ENABLED", False))
-
-    if voice_in is not None:
-        if not isinstance(voice_in, dict):
-            errors["voice"] = "voice 必须为对象"
-        else:
-            if "voiceprint_enabled" in voice_in:
-                if voice_in["voiceprint_enabled"] is None:
-                    errors["voice.voiceprint_enabled"] = "不允许传 null"
-                else:
-                    next_vp_enabled = bool(voice_in["voiceprint_enabled"])
-                    settings_updates["VOICEPRINT_ENABLED"] = next_vp_enabled
-                    applied_sections.append("voice.voiceprint")
-            if "voiceprint_threshold" in voice_in:
-                try:
-                    thr = float(voice_in["voiceprint_threshold"])
-                    if not (0.1 <= thr <= 0.99):
-                        raise ValueError("阈值须在 0.10 - 0.99 之间")
-                    settings_updates["VOICEPRINT_THRESHOLD"] = thr
-                except Exception as e:
-                    errors["voice.voiceprint_threshold"] = str(e)
-            if "voice_enabled" in voice_in and voice_in["voice_enabled"] is not None:
-                pet_updates["voice_enabled"] = bool(voice_in["voice_enabled"])
-            if "auto_speak" in voice_in and voice_in["auto_speak"] is not None:
-                pet_updates["auto_speak"] = bool(voice_in["auto_speak"])
-            if "requested_mode" in voice_in and voice_in["requested_mode"] is not None:
-                rm = str(voice_in["requested_mode"]).strip().lower()
-                if rm not in ("manual", "always_on"):
-                    errors["voice.requested_mode"] = "requested_mode 必须为 manual 或 always_on"
-                else:
-                    requested_mode = rm
-                    pet_updates["realtime_voice"] = (rm == "always_on")
-            if "owner_name" in voice_in and voice_in["owner_name"] is not None:
-                owner_name_req = str(voice_in["owner_name"]).strip() or "主人"
-            replace_owner_req = bool(voice_in.get("replace_existing_owner", False))
-            old_owner_action = str(voice_in.get("old_owner_action") or "demote").strip().lower()
-            delete_owner_req = bool(voice_in.get("delete_owner", False))
+    voice_opts = _validate_voice_section(
+        payload.get("voice"), settings, settings_updates, pet_updates, applied_sections, errors
+    )
+    _validate_credential_url_bindings(settings, settings_updates, pet_updates, errors)
 
     if errors:
         return 422, {
@@ -471,16 +653,12 @@ async def apply_sensitive_setup(
             "errors": errors,
         }
 
-    # ── 5. 预检主人声纹与常开策略（先校验再落库）──
     from infra.data_process.core.speaker_classifier import get_default_classifier
     classifier = await get_default_classifier()
-    will_have_owner = classifier.has_owner()
-    if delete_owner_req:
-        will_have_owner = False
-    elif owner_samples:
-        will_have_owner = True
+    delete_owner_req = voice_opts["delete_owner_req"]
+    will_have_owner = False if delete_owner_req else (True if owner_samples else classifier.has_owner())
 
-    if requested_mode == "always_on":
+    if voice_opts["requested_mode"] == "always_on":
         if not will_have_owner:
             return 409, {
                 "success": False,
@@ -488,7 +666,7 @@ async def apply_sensitive_setup(
                 "message": "请先录入主人声音记忆，才能开启常开麦克风",
                 "errors": {"voice.requested_mode": "请先录入主人声音记忆"},
             }
-        if not next_vp_enabled:
+        if not voice_opts["next_vp_enabled"]:
             return 409, {
                 "success": False,
                 "code": "VOICEPRINT_DISABLED",
@@ -496,18 +674,16 @@ async def apply_sensitive_setup(
                 "errors": {"voice.requested_mode": "声纹识别开关未开启"},
             }
 
-    # 如果删除主人，强制把 realtime_voice 降级为 False
     if delete_owner_req:
         pet_updates["realtime_voice"] = False
 
-    # ── 6. 先执行主人声纹写入（质量/一致性不通过则直接中止，不写 settings / pet.db）──
     owner_result: Optional[Dict[str, Any]] = None
     if owner_samples:
         enroll_res = await classifier.enroll_owner(
-            owner_name_req,
+            voice_opts["owner_name_req"],
             owner_samples,
-            replace_existing=replace_owner_req,
-            old_owner_action=old_owner_action,
+            replace_existing=voice_opts["replace_owner_req"],
+            old_owner_action=voice_opts["old_owner_action"],
         )
         if not enroll_res.get("success"):
             status_code = 409 if enroll_res.get("code") == "OWNER_ALREADY_EXISTS" else 422
@@ -520,7 +696,7 @@ async def apply_sensitive_setup(
             }
         owner_result = {
             "configured": True,
-            "name": enroll_res.get("speaker", owner_name_req),
+            "name": enroll_res.get("speaker", voice_opts["owner_name_req"]),
             "samples": enroll_res.get("samples", len(owner_samples)),
             "quality": enroll_res.get("quality"),
         }
@@ -531,83 +707,14 @@ async def apply_sensitive_setup(
             owner_result = {"configured": False, "name": "", "samples": 0}
             applied_sections.append("voice.owner.delete")
 
-    # ── 7. 事务式写入 settings.json 与 pet.db（失败按快照回滚）──
-    store = _resolve_pet_store()
-    settings_snapshot: Dict[str, Any] = {k: getattr(settings, k, None) for k in settings_updates}
-    pet_snapshot: Dict[str, Any] = dict(store.get_config()) if (pet_updates and store is not None) else {}
+    persist_err = _persist_setup_transaction(
+        settings, _resolve_pet_store(), settings_updates, pet_updates, applied_sections
+    )
+    if persist_err is not None:
+        return persist_err
 
-    settings_written = False
-    pet_written = False
-    try:
-        if settings_updates:
-            settings.save_user_config(list(settings_updates.keys()), values=settings_updates)
-            for k, v in settings_updates.items():
-                object.__setattr__(settings, k, v)
-            settings_written = True
+    await _run_setup_side_effects(settings_updates, pet_updates, owner_samples, delete_owner_req)
 
-        if pet_updates and store is not None:
-            store.update_config(pet_updates)
-            pet_written = True
-            if "voice" not in applied_sections and any(
-                k in pet_updates for k in ("voice_enabled", "realtime_voice", "auto_speak")
-            ):
-                applied_sections.append("voice.mode")
-    except Exception as e:
-        logger.error(f"[sensitive_setup] 写入失败，触发回滚: {redact_sensitive_text(str(e))}")
-        # 回滚已写入部分
-        if settings_written and settings_snapshot:
-            try:
-                settings.save_user_config(list(settings_snapshot.keys()), values=settings_snapshot)
-                for k, v in settings_snapshot.items():
-                    object.__setattr__(settings, k, v)
-            except Exception as rb_err:
-                logger.error(f"[sensitive_setup] settings 回滚失败: {rb_err}")
-        if pet_written and pet_snapshot:
-            try:
-                restore_patch = {k: pet_snapshot.get(k) for k in pet_updates if k in pet_snapshot}
-                if restore_patch:
-                    store.update_config(restore_patch)
-            except Exception as rb_err:
-                logger.error(f"[sensitive_setup] pet_config 回滚失败: {rb_err}")
-        return 500, {
-            "success": False,
-            "code": "PERSIST_FAILED",
-            "message": f"配置保存失败并已回滚: {redact_sensitive_text(str(e))}",
-        }
-
-    # ── 8. 运行时副作用（热重载模型工厂 / 重置记忆模型缓存 / 刷新桌宠麦克风）──
-    if any(k.startswith(("LARGE_MODEL_", "MEDIUM_MODEL_", "SMALL_MODEL_", "MEMORY_MODEL_")) for k in settings_updates):
-        try:
-            from modules.thinking.model_factory import get_model_factory
-            await get_model_factory().reload_from_config()
-        except Exception as e:
-            logger.debug(f"[sensitive_setup] 模型工厂热重载跳过: {e}")
-
-    if any(k.startswith(("MEMORY_MODEL_", "VISION_API_")) for k in settings_updates):
-        try:
-            from modules.memory.event_reducer import reset_memory_model_client
-            reset_memory_model_client()
-        except Exception as e:
-            logger.debug(f"[sensitive_setup] 记忆模型缓存重置跳过: {e}")
-
-    if "SIMPLE_API_KEY" in settings_updates:
-        try:
-            import api.main as _api_main
-            _api_main._SIMPLE_API_KEY = settings_updates["SIMPLE_API_KEY"]
-        except Exception:
-            pass
-
-    if owner_samples or delete_owner_req or "VOICEPRINT_ENABLED" in settings_updates or "realtime_voice" in pet_updates:
-        try:
-            from infra.ports import resolve
-            get_engine = resolve("desktop_pet.engine")
-            engine = get_engine() if callable(get_engine) else None
-            if engine is not None:
-                engine.refresh_voice()
-        except Exception as e:
-            logger.debug(f"[sensitive_setup] 刷新桌宠语音状态失败: {e}")
-
-    # ── 9. 系统权限申请（如请求）──
     perm_states: Dict[str, str] = {}
     requires_restart = False
     perms_in = payload.get("permissions")
@@ -622,7 +729,6 @@ async def apply_sensitive_setup(
         if req_results:
             applied_sections.append("permissions")
 
-    # ── 10. 持久化完成标记 + 审计日志 ──
     now_iso = datetime.datetime.now().isoformat(timespec="seconds")
     try:
         state_data = _read_setup_state()
@@ -682,6 +788,22 @@ async def sensitive_setup_status(request: Request):
     return {"success": True, "data": get_sensitive_setup_status()}
 
 
+@router.post("/ticket")
+async def credential_ticket(request: Request):
+    from infra.local_session import issue, local_origin, protect_screen, trusted_proxy
+    origin = request.headers.get("origin", "")
+    if not (_is_loopback_request(request) and local_origin(origin) and trusted_proxy(request.headers)):
+        return JSONResponse({"success": False}, status_code=403)
+    if request.query_params.get("entry") == "1":
+        protect_screen()
+        for attr in ("skydive", "skydive_v2"):
+            active = getattr(request.app.state, attr, None)
+            if active:
+                active.stop()
+    token = issue("apply", (origin, request.headers.get("x-api-key", "")), 30)
+    return JSONResponse({"ticket": token}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/apply")
 async def sensitive_setup_apply(
     request: Request,
@@ -694,6 +816,13 @@ async def sensitive_setup_apply(
             status_code=403,
             content={"success": False, "code": "LOOPBACK_ONLY", "message": "敏感配置接口仅允许本机回环访问"},
         )
+    from infra.local_session import trusted_proxy, valid
+    origin = request.headers.get("origin", "")
+    if not trusted_proxy(request.headers) or not valid(
+        request.headers.get("x-cortex-ticket", ""), "apply",
+        (origin, request.headers.get("x-api-key", "")), consume=True,
+    ):
+        return JSONResponse({"success": False, "message": "需要重新授权保存"}, status_code=403)
     try:
         parsed = json.loads(payload) if payload else {}
     except Exception as e:
@@ -702,6 +831,18 @@ async def sensitive_setup_apply(
             content={"success": False, "code": "INVALID_JSON", "message": f"payload JSON 解析失败: {e}"},
         )
 
+    if not isinstance(parsed, dict):
+        return JSONResponse({"success": False, "message": "配置必须为对象"}, status_code=422)
+    models = parsed.get("models")
+    sections = [parsed.get("pet"), parsed.get("auth")]
+    if isinstance(models, dict):
+        sections.extend(models.values())
+    writes_secret = any(
+        isinstance(section, dict) and isinstance(section.get(field), dict) and "set" in section[field]
+        for section in sections for field in ("api_key", "simple_api_key")
+    )
+    if writes_secret and not origin.startswith("https://") and request.headers.get("x-cortex-native") != "1":
+        return JSONResponse({"success": False, "message": "请使用桌面端安全输入或本机 HTTPS"}, status_code=403)
     sample_bytes_list: Optional[List[bytes]] = None
     if owner_samples:
         sample_bytes_list = []
@@ -757,3 +898,49 @@ async def sensitive_setup_open_settings(request: Request, body: dict = None):
     perm = str((body or {}).get("permission") or "").strip().lower()
     opened = open_system_settings(perm)
     return {"success": True, "data": {"permission": perm, "opened": opened}}
+
+
+@router.post("/request-permission")
+async def sensitive_setup_request_permission(request: Request, body: dict = None):
+    """向导/设置页内即时触发指定系统权限检测或授权提示（含麦克风、系统通知、屏幕录制、辅助功能）。"""
+    import asyncio
+
+    if not _is_loopback_request(request):
+        return JSONResponse(
+            status_code=403,
+            content={"success": False, "code": "LOOPBACK_ONLY", "message": "仅允许本机回环访问"},
+        )
+    from modules.management.system_permissions import (
+        SUPPORTED_PERMISSIONS,
+        get_all_permissions_status,
+        request_permissions,
+    )
+
+    data = body or {}
+    raw_list = data.get("permissions")
+    if isinstance(raw_list, list):
+        names = [str(p or "").strip().lower() for p in raw_list if str(p or "").strip()]
+    else:
+        single = str(data.get("permission") or "").strip().lower()
+        names = [single] if single else []
+
+    invalid = [n for n in names if n not in SUPPORTED_PERMISSIONS]
+    if not names or invalid:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "code": "INVALID_PERMISSION",
+                "message": f"不支持的权限项: {', '.join(invalid) or '空'}",
+            },
+        )
+
+    results = await asyncio.to_thread(request_permissions, names)
+    all_status = await asyncio.to_thread(get_all_permissions_status)
+    return {
+        "success": True,
+        "data": {
+            "results": results,
+            "permissions": all_status,
+        },
+    }

@@ -152,10 +152,10 @@ class VersionChecker:
         except json.JSONDecodeError:
             try:
                 cls.CACHE_FILE.unlink()  # 删除损坏缓存文件
-            except OSError:
-                pass
-        except Exception:
-            pass
+            except OSError as _exc:
+                logger.debug("[_read_cache] 忽略 OSError: %s", _exc)
+        except (OSError, ValueError, TypeError) as _exc:
+            logger.debug("[_read_cache] 读取版本检查缓存失败: %s", _exc)
         return None
 
 # @link:block FnCliTuiVersionCheckWriteCache_7d39fe = Structure
@@ -166,8 +166,8 @@ class VersionChecker:
             cls.CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
             with open(cls.CACHE_FILE, "w") as f:
                 json.dump(data, f)
-        except Exception:
-            pass  # 缓存失败不影响功能
+        except (OSError, TypeError) as _exc:
+            logger.debug("[_write_cache] 写入版本检查缓存失败: %s", _exc)
 
 
 # @link:block FnCliTuiVersionCheckGetUpdatePrompt_5615aa = Structure

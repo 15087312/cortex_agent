@@ -57,15 +57,14 @@ def store(tmp_path, monkeypatch):
 
 @pytest.fixture
 def real_bank(tmp_path, monkeypatch):
-    """真 PetMemoryBank（tmp_path 隔离）：断言人设记忆真被删/真统计。"""
-    import modules.desktop_pet.memory_bank as mb
+    """真 SkydivePetMemory（tmp_path 隔离）：断言人设记忆真被删/真统计。"""
+    import modules.desktop_pet.skydive_runtime.pet_memory as sm
 
-    monkeypatch.setattr(mb, "_PET_MEMORY_ROOT", tmp_path)
-    bank = mb.PetMemoryBank()
+    mem = sm.SkydivePetMemory(runs_dir=tmp_path)
     monkeypatch.setattr(
-        mb.PetMemoryBank, "get_instance", classmethod(lambda cls: bank)
+        sm.SkydivePetMemory, "get_instance", classmethod(lambda cls: mem)
     )
-    return bank
+    return mem
 
 
 @pytest.fixture
@@ -117,7 +116,7 @@ def test_move_accumulates_and_resets(client):
     pet_api._pet_move_queues.add(q)
     client.post("/stream/pet/move", json={"dx": 1, "dy": 1})
 
-    assert q.get_nowait() == {"dx": 1.0, "dy": 1.0, "active": True}
+    assert q.get_nowait() == {"type": "move", "dx": 1.0, "dy": 1.0, "active": True}
     # 位移累积到下一次推送，随后归零
     client.post("/stream/pet/move", json={"dx": 0, "dy": 0})
     assert pet_api._pet_move["dx"] == 0.0
@@ -216,18 +215,17 @@ def test_chat_reports_engine_error(client, engine):
 
 def test_chat_synthesizes_voice_when_enabled(client, store, engine, monkeypatch, tmp_path):
     store.update_config({"voice_enabled": True})
-    audio = tmp_path / "reply.mp3"
-    audio.write_bytes(b"ID3")
+    audio = tmp_path / "reply.wav"
+    audio.write_bytes(b"RIFF")
 
-    fake_tts = MagicMock()
-    fake_tts.synthesize_sync.return_value = str(audio)
-    monkeypatch.setattr("modules.output_system.tts.TTSEngine", lambda: fake_tts)
+    fake_synth = MagicMock(return_value=str(audio))
+    monkeypatch.setattr("modules.desktop_pet.voice.tts.synthesize", fake_synth)
 
     engine.tokens = ["<think>想</think>", "你好 *世界*"]
     with client.stream("POST", "/stream/pet/chat", json={"text": "hi"}) as r:
         frames = _frames(r)
-    assert frames[-1]["audio_url"] == "/audio/reply.mp3"
-    spoken = fake_tts.synthesize_sync.call_args.args[0]
+    assert frames[-1]["audio_url"] == "/audio/reply.wav"
+    spoken = fake_synth.call_args.args[0]
     assert "think" not in spoken and "*" not in spoken
     assert "你好" in spoken and "世界" in spoken
 
@@ -235,10 +233,10 @@ def test_chat_synthesizes_voice_when_enabled(client, store, engine, monkeypatch,
 def test_chat_tts_failure_keeps_text_reply(client, store, engine, monkeypatch):
     store.update_config({"voice_enabled": True})
 
-    def boom():
+    def boom(_text):
         raise RuntimeError("tts down")
 
-    monkeypatch.setattr("modules.output_system.tts.TTSEngine", boom)
+    monkeypatch.setattr("modules.desktop_pet.voice.tts.synthesize", boom)
     with client.stream("POST", "/stream/pet/chat", json={"text": "hi"}) as r:
         frames = _frames(r)
     assert frames[-1]["audio_url"] == ""
@@ -284,7 +282,7 @@ def test_put_config_switches_persona(client, store):
 
 def test_put_config_refreshes_voice_only_for_existing_engine(client, engine, monkeypatch):
     monkeypatch.setattr(
-        "modules.desktop_pet.voice.voice_policy.evaluate_voice_policy",
+        "infra.voice_policy.evaluate_voice_policy",
         lambda **kw: {
             "owner_configured": True, "owner_name": "主人", "voiceprint_enabled": True,
             "requested_always_on": True, "always_on_allowed": True,
@@ -298,7 +296,7 @@ def test_put_config_refreshes_voice_only_for_existing_engine(client, engine, mon
 def test_put_config_without_engine_instance_does_not_create_one(client, monkeypatch, store):
     monkeypatch.setattr(PetEngine, "_instance", None, raising=False)
     monkeypatch.setattr(
-        "modules.desktop_pet.voice.voice_policy.evaluate_voice_policy",
+        "infra.voice_policy.evaluate_voice_policy",
         lambda **kw: {
             "owner_configured": True, "owner_name": "主人", "voiceprint_enabled": True,
             "requested_always_on": True, "always_on_allowed": True,
@@ -340,13 +338,10 @@ def test_persona_crud_flow(client, store, monkeypatch):
 
 def test_persona_delete_cleans_memory_and_protects_last(client, store, real_bank):
     pid = store.add_persona("猫娘", "你是猫娘")["id"]
-    # 真写一条记忆，删人设后断言真库里没了（旧版只 assert MagicMock 被调用）
-    from modules.memory.event_store import MemoryEvent
-
-    real_bank.store(pid).save_event(MemoryEvent(fact="记住我喜欢猫"))
-    assert real_bank.stats(pid)["memory_events"] >= 1
+    real_bank.add_fact(pid, "fact", "记住我喜欢猫")
+    assert real_bank.stats(pid)["facts"] >= 1
     assert client.delete("/stream/pet/personas/{}".format(pid)).json()["success"] is True
-    assert real_bank.stats(pid)["memory_events"] == 0
+    assert real_bank.stats(pid)["facts"] == 0
 
     last = store.get_active_persona_id()
     r = client.delete("/stream/pet/personas/{}".format(last)).json()
@@ -355,45 +350,45 @@ def test_persona_delete_cleans_memory_and_protects_last(client, store, real_bank
 
 def test_persona_delete_survives_memory_cleanup_error(client, store, monkeypatch):
     monkeypatch.setattr(
-        "modules.desktop_pet.memory_bank.PetMemoryBank.get_instance",
+        "modules.desktop_pet.skydive_runtime.pet_memory.SkydivePetMemory.get_instance",
         classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("file busy"))),
     )
     pid = store.add_persona("猫娘", "你是猫娘")["id"]
     assert client.delete("/stream/pet/personas/{}".format(pid)).json()["success"] is True
 
 
-# ── 自动记忆（MemoryBank） ──
+# ── Skydive 记忆 ──
 
 def test_memory_events_maps_fields_and_clamps_limit(client, store, monkeypatch):
-    ev = MagicMock()
-    ev.id, ev.fact, ev.thought, ev.lesson = 1, "喜欢猫", "想法", "教训"
-    ev.keywords, ev.importance, ev.type, ev.time = ["猫"], 0.9, "fact", 123
-    ev.causal_node_ids = [7]
-    bank = MagicMock()
-    bank.store.return_value.list_events.return_value = [ev]
-    monkeypatch.setattr("modules.desktop_pet.memory_bank.PetMemoryBank.get_instance", classmethod(lambda cls: bank))
+    mem = MagicMock()
+    mem.list_events.return_value = [{
+        "id": "skydive_1", "fact": "喜欢猫", "thought": "", "lesson": "",
+        "keywords": ["猫"], "importance": 0.9, "type": "fact",
+        "time": "2026-12-22 00:00:00.000", "causal_node_ids": [],
+    }]
+    monkeypatch.setattr("modules.desktop_pet.skydive_runtime.pet_memory.SkydivePetMemory.get_instance", classmethod(lambda cls: mem))
 
     data = client.get("/stream/pet/memory/events?limit=9999").json()["data"]
-    bank.store.return_value.list_events.assert_called_once_with(limit=200)
+    mem.list_events.assert_called_once_with(store.get_active_persona_id(), limit=200)
     assert data["items"][0]["fact"] == "喜欢猫"
-    assert data["items"][0]["causal_node_ids"] == [7]
     assert data["persona_id"] == store.get_active_persona_id()
 
 
 def test_memory_events_degrades_to_empty(client, store, monkeypatch):
     monkeypatch.setattr(
-        "modules.desktop_pet.memory_bank.PetMemoryBank.get_instance",
+        "modules.desktop_pet.skydive_runtime.pet_memory.SkydivePetMemory.get_instance",
         classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("boom"))),
     )
     assert client.get("/stream/pet/memory/events").json()["data"]["items"] == []
 
 
 def test_memory_stats_merges_persona_id(client, store, monkeypatch):
-    bank = MagicMock()
-    bank.stats.return_value = {"events": 3, "nodes": 2, "edges": 1}
-    monkeypatch.setattr("modules.desktop_pet.memory_bank.PetMemoryBank.get_instance", classmethod(lambda cls: bank))
+    mem = MagicMock()
+    mem.stats.return_value = {"backend": "skydive", "events": 3, "facts": 2, "causal_nodes": 0, "causal_edges": 0}
+    monkeypatch.setattr("modules.desktop_pet.skydive_runtime.pet_memory.SkydivePetMemory.get_instance", classmethod(lambda cls: mem))
     data = client.get("/stream/pet/memory/stats").json()["data"]
     assert data["events"] == 3
+    assert data["backend"] == "skydive"
     assert data["persona_id"] == store.get_active_persona_id()
 
 
@@ -414,7 +409,7 @@ def test_history_list_delete_clear(client, store):
 
 # ── 独立记忆 ──
 
-def test_manual_memory_add_list_delete(client, store):
+def test_manual_memory_add_list_delete(client, store, real_bank):
     assert client.post("/stream/pet/memory", json={"text": "  "}).json() == {
         "success": False, "error": "empty text",
     }
@@ -487,7 +482,7 @@ def test_voice_websocket_rejected_when_disabled(client, store, monkeypatch):
 def test_voice_websocket_hands_off_to_handler(client, store, monkeypatch):
     store.update_config({"realtime_voice": True})
     monkeypatch.setattr(
-        "modules.desktop_pet.voice.voice_policy.evaluate_voice_policy",
+        "infra.voice_policy.evaluate_voice_policy",
         lambda **kw: {
             "owner_configured": True, "owner_name": "主人", "voiceprint_enabled": True,
             "requested_always_on": True, "always_on_allowed": True,

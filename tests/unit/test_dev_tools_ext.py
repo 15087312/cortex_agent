@@ -433,7 +433,8 @@ class TestReadWriteTextFile:
         p.write_text("x" * 100, encoding="utf-8")
         r = await dt.read(path=str(p), max_length=10)
         assert r["truncated"] is True
-        assert "[截断]" in r["content"]
+        assert r["content"] == "x" * 10
+        assert r["returned_chars"] == 10
 
     async def test_read_missing(self):
         assert "文件不存在" in (await dt.read(path="/不存在/x.py"))["error"]
@@ -444,7 +445,7 @@ class TestReadWriteTextFile:
     async def test_read_exception(self, tmp_path, monkeypatch):
         p = tmp_path / "a.py"
         p.write_text("x", encoding="utf-8")
-        monkeypatch.setattr(dt.Path, "read_text", MagicMock(side_effect=OSError("boom")))
+        monkeypatch.setattr(dt.Path, "open", MagicMock(side_effect=OSError("boom")))
         r = await dt.read(path=str(p))
         assert "读取失败" in r["error"]
 
@@ -635,7 +636,8 @@ class TestReadImageFile:
         fake = self._fake_analyzer(monkeypatch, description="x" * 150)
         r = await dt.read(path=str(p), prompt="只转写文字", max_length=10)
         assert r["truncated"] is True
-        assert "[截断]" in r["content"]
+        assert r["content"] == "x" * 10
+        assert r["returned_chars"] == 10
         assert fake.analyze.await_args.kwargs["prompt"] == "只转写文字"
 
     async def test_read_image_rejects_non_image_suffix(self, tmp_path):

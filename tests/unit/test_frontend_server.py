@@ -639,3 +639,33 @@ def test_pet_widget_falls_back_8080(tmp_path, monkeypatch):
     import frontend.pet_widget as pw
     importlib.reload(pw)
     assert "8080" in pw.BACKEND_URL
+
+
+def test_proxy_preserves_real_remote_peer_for_desktop(monkeypatch):
+    handler = _make_handler("/api/stream/pet/skydive/start", "POST")
+    handler.client_address = ("10.1.2.3", 12345)
+    handler.headers["X-Forwarded-For"] = "127.0.0.1"
+    monkeypatch.setattr(handler, "_proxy_sse", lambda *args: None)
+    handler._proxy_request("POST")
+    assert handler.headers["X-Forwarded-For"] == "10.1.2.3"
+
+
+def test_credential_proxy_requires_local_origin_and_drops_native_header():
+    from infra.local_session import proxy_secret
+
+    handler = _make_handler("/api/setup/sensitive/ticket?entry=1", "POST")
+    handler.client_address = ("127.0.0.1", 12345)
+    handler.connection = object()
+    handler.send_error = MagicMock()
+    handler.headers = {"Origin": "http://localhost:9999", "Host": "localhost:8765",
+                       "Sec-Fetch-Site": "same-origin", "X-Cortex-Native": "1", "X-Cortex-Bridge": "fake"}
+    with patch("http.client.HTTPConnection") as conn:
+        handler._proxy_request("POST")
+        handler.send_error.assert_called_once_with(403)
+        conn.assert_not_called()
+        handler.headers["Origin"] = "http://localhost:8765"
+        conn.return_value.getresponse.return_value.read.return_value = b"{}"
+        handler._proxy_request("POST")
+        forwarded = conn.return_value.request.call_args.kwargs["headers"]
+        assert "X-Cortex-Native" not in forwarded
+        assert forwarded["X-Cortex-Bridge"] == proxy_secret()

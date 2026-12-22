@@ -296,7 +296,7 @@ def pipeline(monkeypatch):
         "modules.perception.events.bus.get_event_bus", lambda: bus
     )
     monkeypatch.setattr(
-        "modules.perception.voiceprint_gate.evaluate_voiceprint",
+        "infra.voiceprint_gate.evaluate_voiceprint",
         lambda *a, **kw: {
             "enabled": True, "allowed": True, "identified": True, "is_owner": True,
             "speaker": "主人", "role": "owner", "similarity": 0.9, "reason": "owner_matched",
@@ -508,7 +508,7 @@ async def test_ws_handler_startup_failure_is_logged_not_raised(monkeypatch):
 def test_pipeline_without_ws_send_or_bus(monkeypatch):
     """没有前端连接、没有事件总线时，回调必须全部安全空转"""
     monkeypatch.setattr(
-        "modules.perception.voiceprint_gate.evaluate_voiceprint",
+        "infra.voiceprint_gate.evaluate_voiceprint",
         lambda *a, **kw: {"allowed": True, "is_owner": True, "speaker": "主人", "role": "owner", "similarity": 0.9},
     )
     p = RealtimeVoicePipeline()
@@ -671,7 +671,7 @@ def test_pipeline_survives_missing_event_bus(monkeypatch):
 
     monkeypatch.setattr("modules.perception.events.bus.get_event_bus", boom)
     monkeypatch.setattr(
-        "modules.perception.voiceprint_gate.evaluate_voiceprint",
+        "infra.voiceprint_gate.evaluate_voiceprint",
         lambda *a, **kw: {"allowed": True, "is_owner": True, "speaker": "主人", "role": "owner", "similarity": 0.9},
     )
     p = RealtimeVoicePipeline()

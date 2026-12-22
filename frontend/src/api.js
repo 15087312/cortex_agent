@@ -18,7 +18,7 @@ function _init() {
   if (_initialized) return
   _initialized = true
   // API Key 仅存内存，不落 localStorage/sessionStorage（安全：避免 XSS 窃取持久化密钥）。
-  // 刷新/重启后由 autoDetectApiKey() 从 /config/api-key 自动拉取（开发环境明文、生产仅回环）。
+  // 刷新/重启后由 autoDetectApiKey() 从 /config/client-session 自动拉取短期本机会话。
   // 注意：不重置 _memKey——若调用方已通过 setApiKey 设置过 key（如启动时），
   // 首次惰性初始化不得覆盖它。
 }
@@ -36,13 +36,13 @@ function _headers() {
 }
 
 // ═══════════════════════════════════════════
-// API key 自动检测 — 从后端 /config/api-key 拉取，免手动录入
+// API key 自动检测 — 从后端 /config/client-session 拉取，免手动录入
 // ═══════════════════════════════════════════
 
 let _autoDetectPromise = null
 
 /**
- * 启动时调用：若本地无 key，则从后端自动拉取（开发/测试环境后端返回 key）。
+ * 启动时调用：若本地无 key，则从后端自动拉取（仅本机同源代理可换取短期凭证）。
  * 幂等：并发调用共享同一个 Promise。返回最终生效的 key（可能为空串）。
  */
 export async function autoDetectApiKey() {
@@ -51,11 +51,20 @@ export async function autoDetectApiKey() {
   if (!_autoDetectPromise) {
     _autoDetectPromise = (async () => {
       try {
-        const r = await fetch(BASE + '/config/api-key')
+        const r = await fetch(BASE + '/config/client-session', { method: 'POST', cache: 'no-store' })
         if (!r.ok) throw new Error('HTTP ' + r.status)
         const j = await r.json()
-        const k = (j?.data?.api_key) || ''
-        if (k) setApiKey(k)
+        const k = (j?.data?.session_token) || ''
+        if (k) {
+          setApiKey(k)
+          if (j.data.expires_in) {
+            setTimeout(() => {
+              if (_memKey !== k) return
+              _memKey = _autoDetectPromise = null
+              watchApiKey()
+            }, Math.max(1, j.data.expires_in - 60) * 1000)
+          }
+        }
         return k
       } catch (err) {
         // 失败不缓存（后端启动慢时首次可能失败），下次调用自动重试
@@ -113,7 +122,7 @@ export function setApiKey(k) {
  * 后台持续探测 API key，直到拿到或达到最大次数。
  *
  * 快速启动（--qt）下窗口先于后端就绪打开，main.js 首次 autoDetectApiKey() 可能在
- * 后端 /config/api-key 还没起来时失败。此函数用退避重试，确保后端就绪后 key 最终
+ * 后端 /config/client-session 还没起来时失败。此函数用退避重试，确保后端就绪后 key 最终
  * 落到内存（getApiKey() 可见），让后续 WS 连接带上正确 key。不阻塞页面渲染。
  */
 export function watchApiKey(maxAttempts = 12) {
@@ -293,6 +302,7 @@ export const endpoints = {
 
   // ── 统一敏感配置与系统权限出口 ──
   sensitiveSetupStatus: (signal) => request('GET', '/setup/sensitive/status', undefined, signal),
+  credentialTicket: (entry = false) => request('POST', '/setup/sensitive/ticket' + (entry ? '?entry=1' : '')),
   applySensitiveSetup: async (payload, ownerSamples = [], idempotencyKey = '') => {
     const formData = new FormData()
     formData.append('payload', JSON.stringify(payload || {}))
@@ -304,9 +314,11 @@ export const endpoints = {
       const _ext = _type.includes('wav') ? 'wav' : (_type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm'))
       formData.append('owner_samples', blob, `owner_sample_${i + 1}.${_ext}`)
     }
+    const { ticket } = await endpoints.credentialTicket()
     const r = await fetch(BASE + '/setup/sensitive/apply', {
       method: 'POST',
-      headers: _memKey ? { 'X-API-Key': _memKey } : {},
+      redirect: 'error',
+      headers: { ...(_memKey ? { 'X-API-Key': _memKey } : {}), 'X-Cortex-Ticket': ticket },
       body: formData,
     })
     if (!r.ok) {
@@ -334,6 +346,7 @@ export const endpoints = {
     return await r.json()
   },
   openSystemSettings: (permission) => request('POST', '/setup/sensitive/open-settings', { permission }),
+  requestSystemPermissions: (permissions) => request('POST', '/setup/sensitive/request-permission', { permissions }),
 
   // ── 语音识别 ──
   recognizeSpeech: async (audioBlob) => {

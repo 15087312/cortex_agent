@@ -51,7 +51,7 @@ def close_client_session(client) -> None:
                     if connector is not None and not getattr(connector, "closed", True):
                         try:
                             connector._close()
-                        except Exception:
-                            pass
+                        except (OSError, RuntimeError, AttributeError) as _exc:
+                            logger.debug("[close_client_session] 同步关闭 connector 失败: %s", _exc)
     except Exception as _swallowed_err:
         logger.debug(f"[close_client_session] ignored Exception: {_swallowed_err}")

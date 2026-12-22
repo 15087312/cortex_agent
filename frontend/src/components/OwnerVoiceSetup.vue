@@ -28,6 +28,7 @@ const PROMPTS = [
 ]
 
 const recordingIdx = ref(-1)
+const requestingIdx = ref(-1)
 const recordSeconds = ref(0)
 const sampleDurations = ref([0, 0, 0])
 const micError = ref('')
@@ -54,6 +55,58 @@ function _stopStream() {
   _recorder = null
 }
 
+function _pickSupportedMimeType() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return ''
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ]
+  for (const c of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(c)) return c
+    } catch {}
+  }
+  return ''
+}
+
+function _getMicStreamWithTimeout(timeoutMs = 8000) {
+  if (!navigator?.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    return Promise.reject(new Error('当前运行环境不支持浏览器麦克风采集，请点击右侧“上传音频”或检查浏览器安全上下文。'))
+  }
+  if (typeof MediaRecorder === 'undefined') {
+    return Promise.reject(new Error('当前运行环境不支持 MediaRecorder 录音，请使用“上传音频”。'))
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const tid = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error('请求麦克风超时：请在系统设置 → 隐私与安全性 → 麦克风中勾选 Cortex/Python 后重启客户端。'))
+    }, timeoutMs)
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(
+      (stream) => {
+        if (settled) {
+          try { stream.getTracks().forEach((t) => t.stop()) } catch {}
+          return
+        }
+        settled = true
+        clearTimeout(tid)
+        resolve(stream)
+      },
+      (err) => {
+        if (settled) return
+        settled = true
+        clearTimeout(tid)
+        reject(err)
+      },
+    )
+  })
+}
+
 async function toggleRecord(idx) {
   micError.value = ''
   if (recordingIdx.value === idx) {
@@ -62,19 +115,20 @@ async function toggleRecord(idx) {
     }
     return
   }
+  if (requestingIdx.value !== -1) return
   if (recordingIdx.value !== -1) {
     if (_recorder && _recorder.state !== 'inactive') _recorder.stop()
     _stopStream()
   }
+  requestingIdx.value = idx
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const stream = await _getMicStreamWithTimeout(8000)
     _stream = stream
     _chunks = []
-    const mime = (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.('audio/webm;codecs=opus'))
-      ? 'audio/webm;codecs=opus'
-      : 'audio/webm'
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+    const mime = _pickSupportedMimeType()
+    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
     _recorder = rec
+    requestingIdx.value = -1
     recordingIdx.value = idx
     recordSeconds.value = 0
     const startedAt = Date.now()
@@ -87,7 +141,7 @@ async function toggleRecord(idx) {
     }
     rec.onstop = () => {
       const dur = Math.round((Date.now() - startedAt) / 100) / 10
-      const blob = new Blob(_chunks, { type: rec.mimeType || 'audio/webm' })
+      const blob = new Blob(_chunks, { type: rec.mimeType || mime || 'audio/webm' })
       const next = [...(props.samples || [null, null, null])]
       next[idx] = blob
       sampleDurations.value[idx] = dur
@@ -97,7 +151,15 @@ async function toggleRecord(idx) {
     }
     rec.start()
   } catch (e) {
-    micError.value = '无法访问麦克风，请先在“系统权限”中授予麦克风权限。'
+    const name = e?.name || ''
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      micError.value = '麦克风权限被拒绝：请先在“系统权限”步骤授权麦克风，或在系统设置中允许后重启。'
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      micError.value = '未检测到可用麦克风设备，请检查输入设备或改用“上传音频”。'
+    } else {
+      micError.value = e?.message || '无法访问麦克风，请先在“系统权限”中授予麦克风权限。'
+    }
+    requestingIdx.value = -1
     recordingIdx.value = -1
     _stopStream()
   }
@@ -119,10 +181,11 @@ async function runOwnerTest() {
   testing.value = true
   let stream = null
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    stream = await _getMicStreamWithTimeout(8000)
     _testStream = stream
     const chunks = []
-    const rec = new MediaRecorder(stream)
+    const mime = _pickSupportedMimeType()
+    const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
     _testRecorder = rec
     await new Promise((resolve) => {
       rec.ondataavailable = (ev) => { if (ev.data?.size) chunks.push(ev.data) }
@@ -208,7 +271,15 @@ onUnmounted(() => {
         </button>
       </div>
       <div v-if="testResult" class="ov-test-result" data-test="owner-test-result">
-        {{ testResult.matched ? `验证通过（主人：${testResult.speaker}，相似度 ${Math.round((testResult.similarity || 0) * 100)}%）` : `未通过（相似度 ${Math.round((testResult.similarity || 0) * 100)}%，原因：${testResult.reason || '不匹配'}）` }}
+        {{
+          testResult.matched
+            ? `验证通过（主人：${testResult.speaker}，相似度 ${Math.round((testResult.similarity || 0) * 100)}%）`
+            : (testResult.reason === 'embedding_dim_mismatch' || testResult.reason === 'backend_mismatch'
+              ? '未通过：声纹模型已升级，请重新录制并替换主人声纹'
+              : (testResult.reason === 'extract_failed'
+                ? '未通过：录音过短或不够清晰，未能提取声纹'
+                : `未通过（相似度 ${Math.round((testResult.similarity || 0) * 100)}%，原因：${testResult.reason || '不匹配'}）`))
+        }}
       </div>
     </div>
 
@@ -220,10 +291,15 @@ onUnmounted(() => {
             type="button"
             class="btn btn-sm"
             :class="{ 'btn-primary': recordingIdx === idx }"
+            :disabled="requestingIdx !== -1 && requestingIdx !== idx"
             :data-test="`owner-record-btn-${idx}`"
             @click="toggleRecord(idx)"
           >
-            {{ recordingIdx === idx ? `停止录音 (${recordSeconds}s)` : (samples[idx] ? '重新录制' : '开始录制') }}
+            {{
+              requestingIdx === idx
+                ? '正在请求麦克风...'
+                : (recordingIdx === idx ? `停止录音 (${recordSeconds}s)` : (samples[idx] ? '重新录制' : '开始录制'))
+            }}
           </button>
           <label class="btn btn-sm ov-upload-label">
             上传音频

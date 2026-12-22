@@ -5,14 +5,14 @@ import { endpoints } from '@/api.js'
 const FIRST_RUN_DISMISSED_KEY = 'cortex_sensitive_setup_prompted_v1'
 
 export const SENSITIVE_CONFIG_KEYS = new Set([
-  'LARGE_MODEL_API_KEY', 'LARGE_MODEL_API_URL', 'LARGE_MODEL_NAME', 'LARGE_MODEL_API_FORMAT', 'LARGE_MODEL_PROVIDER',
-  'MEDIUM_MODEL_API_KEY', 'MEDIUM_MODEL_API_URL', 'MEDIUM_MODEL_NAME', 'MEDIUM_MODEL_PROVIDER',
-  'SMALL_MODEL_API_KEY', 'SMALL_MODEL_API_URL', 'SMALL_MODEL_NAME', 'SMALL_MODEL_PROVIDER',
-  'MEMORY_MODEL_API_KEY', 'MEMORY_MODEL_API_URL', 'MEMORY_MODEL_NAME', 'MEMORY_MODEL_API_FORMAT', 'MEMORY_MODEL_PROVIDER',
-  'MENTAL_MODEL_API_KEY', 'MENTAL_MODEL_API_URL', 'MENTAL_MODEL_NAME', 'MENTAL_MODEL_API_FORMAT', 'MENTAL_MODEL_PROVIDER',
-  'VISION_API_KEY', 'VISION_API_URL', 'VISION_API_MODEL', 'VISION_API_FORMAT',
+  'LARGE_MODEL_API_KEY',
+  'MEDIUM_MODEL_API_KEY',
+  'SMALL_MODEL_API_KEY',
+  'MEMORY_MODEL_API_KEY',
+  'MENTAL_MODEL_API_KEY',
+  'VISION_API_KEY',
   'OUTPUT_TTS_API_KEY',
-  'VOICEPRINT_ENABLED', 'VOICEPRINT_THRESHOLD',
+  'PERCEPTION_VOICE_API_KEY',
   'SIMPLE_API_KEY',
 ])
 
@@ -82,6 +82,20 @@ export const useSensitiveSetupStore = defineStore('sensitiveSetup', () => {
     return await endpoints.openSystemSettings(permission)
   }
 
+  async function requestSystemPermissions(permissions) {
+    const list = Array.isArray(permissions) ? permissions : [permissions]
+    const res = await endpoints.requestSystemPermissions(list)
+    if (res?.data?.permissions) {
+      status.value = {
+        ...(status.value || {}),
+        permissions: res.data.permissions,
+      }
+    } else {
+      await fetchStatus()
+    }
+    return res?.data || res
+  }
+
   async function checkFirstRunSetup() {
     if (import.meta.env?.MODE === 'test') return
     try {
@@ -120,6 +134,7 @@ export const useSensitiveSetupStore = defineStore('sensitiveSetup', () => {
     applyAll,
     testOwnerVoice,
     openSystemSettings,
+    requestSystemPermissions,
     checkFirstRunSetup,
   }
 })

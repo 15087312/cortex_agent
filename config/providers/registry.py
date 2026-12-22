@@ -99,8 +99,8 @@ class ProviderRegistry:
                     try:
                         from config.settings import settings as _settings
                         key = getattr(_settings, spec.env_key, "") or ""
-                    except Exception:
-                        pass
+                    except (ImportError, AttributeError) as _exc:
+                        import logging as _logging; _logging.getLogger(__name__).debug("[create] 从 settings 读取默认 key 失败: %s", _exc)
             return cls(api_key=key, base_url=url, model_name=model)
 
         cls = self.get_provider_class_by_format(api_format) or self.get_provider_class(base_url)

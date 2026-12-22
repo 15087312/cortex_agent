@@ -59,8 +59,8 @@ async def check_and_extract(session_id: str) -> int:
         from config.settings import settings as cfg
         if not getattr(cfg, "MEMORY_SUMMARY_ENABLED", True):
             return 0
-    except Exception:
-        pass
+    except ImportError as _exc:
+        logger.debug("[check_and_extract] 导入 settings 失败，按默认开启: %s", _exc)
 
     from modules.database.session_repo import get_session_repo
     repo = get_session_repo()
@@ -164,8 +164,8 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> 
             try:
                 from modules.memory.event_reducer import get_reducer
                 get_reducer()._model_client = model_client
-            except Exception:
-                pass
+            except (ImportError, AttributeError) as _exc:
+                logger.debug("[_summarize] 同步 reducer model_client 跳过: %s", _exc)
 
         if model_client is None:
             return False

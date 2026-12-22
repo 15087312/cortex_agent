@@ -6,27 +6,6 @@ from unittest.mock import MagicMock
 import pytest
 
 
-def test_difference_repository_eviction_and_lock():
-    from modules.perception.difference.models import Difference
-    from modules.perception.difference.repository import DifferenceRepository
-
-    repo = DifferenceRepository()
-    # 插入超过 MAX_DIFFERENCES 条记录，其中前 100 条为 dissolved
-    total = repo.MAX_DIFFERENCES + 20
-    for i in range(total):
-        status = "dissolved" if i < 100 else "active"
-        repo.save(Difference(
-            id=f"d_{i}",
-            source_type="screen",
-            category="screen_change",
-            intensity=50.0,
-            status=status,
-        ))
-    stats = repo.get_stats()
-    assert stats["total"] == repo.MAX_DIFFERENCES
-    # 活跃差异应优先保留
-    assert stats["active"] == total - 100
-
 
 def test_clear_memory_scope_guard(monkeypatch):
     from fastapi import HTTPException
@@ -86,21 +65,3 @@ def test_authored_plugin_store_corrupt_json_raises_on_write(tmp_path):
         store.upsert({"id": "p1", "name": "test"}, "print(1)")
 
 
-def test_screen_sources_have_rpc_lock_and_close_pipes():
-    from modules.perception.difference.sources.mcp_screen_source import ScreenDiffSource
-    from modules.perception.difference.sources.screen_monitor_source import ScreenMonitorSource
-
-    for cls in (ScreenDiffSource, ScreenMonitorSource):
-        src = cls(server_script="/nonexistent.py")
-        assert hasattr(src, "_rpc_lock")
-        fake_proc = MagicMock()
-        fake_proc.stdin = MagicMock()
-        fake_proc.stdout = MagicMock()
-        fake_proc.stderr = MagicMock()
-        src._proc = fake_proc
-        src._close_process()
-        fake_proc.terminate.assert_called_once()
-        fake_proc.stdin.close.assert_called_once()
-        fake_proc.stdout.close.assert_called_once()
-        fake_proc.stderr.close.assert_called_once()
-        assert src._proc is None

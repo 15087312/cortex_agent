@@ -34,7 +34,7 @@ class TurnManager:
 # @link:block FnModulesDesktopPetVoiceTurnManagerInit_15ae5d = Structure
     def __init__(
         self,
-        silence_duration: float = 1.5,
+        silence_duration: float = 0.8,
         on_state_change: Optional[Callable[[VoiceState], None]] = None,
         on_interrupt: Optional[Callable[[], None]] = None,
     ):

@@ -207,7 +207,7 @@ def test_get_causal_tree_from_node(tmp_causal):
     assert out["success"] is True
 
 
-# ── database / info-process / perception 端点 ───────────────────────────────
+# ── database / info-process 端点 ────────────────────────────────────────────
 
 def test_get_database_info(monkeypatch):
     from modules.database.disk_cache import disk_cache
@@ -238,16 +238,6 @@ def test_get_info_process_status(monkeypatch):
     assert out["data"]["image_analyzer"]["type"] == "openai"
     assert out["data"]["speech_recognizer"]["model"] == "whisper"
 
-
-def test_get_perception_full(take_over_port):
-    ps = MagicMock()
-    ps._started = True
-    ps.get_status.return_value = {"pipeline": "ok", "voice_available": True, "world_state": {}, "event_bus": {}}
-    # 端点直接 resolve("perception.system")，桩必须打在端口上
-    take_over_port("perception.system", ps)
-    out = _run(api_mod.get_perception_full())
-    assert out["success"] is True
-    assert out["data"]["status"] == "running"
 
 
 # ── memory 事件 CRUD / clear / tool-skills ──────────────────────────────────

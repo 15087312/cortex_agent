@@ -96,49 +96,6 @@ def test_rename_to_existing_name_rejected(store):
     assert store.update_persona(pid, {"name": " 猫娘 "}) is None
 
 
-def test_manual_memory_isolated_per_persona(store):
-    p1 = store.get_active_persona_id()
-    p2 = store.add_persona("猫娘", "你是猫娘")
-    store.add_memory("fact", "属于默认人设")
-    store.set_active_persona(p2["id"])
-    store.add_memory("fact", "属于猫娘")
-    assert [m["text"] for m in store.list_memory()] == ["属于猫娘"]
-    store.set_active_persona(p1)
-    assert [m["text"] for m in store.list_memory()] == ["属于默认人设"]
-    assert [m["text"] for m in store.search_memory(persona_id=p2["id"])] == ["属于猫娘"]
-
-
-def test_delete_persona_removes_manual_memory(store):
-    p2 = store.add_persona("猫娘", "你是猫娘")
-    store.set_active_persona(p2["id"])
-    store.add_memory("fact", "只有猫娘")
-    store.delete_persona(p2["id"])
-    assert store.list_memory(persona_id=p2["id"]) == []
-
-
-def test_memory_extract_counter_per_persona(store):
-    """记忆提炼按人设累计对话轮次，达阈值后重置并推进水位线。"""
-    # 人设 1 累计三轮
-    for hid in (10, 11, 12):
-        assert store.bump_memory_extract_count(1, hid) == (hid - 9)
-    assert store.get_memory_extract_state(1)["pending_count"] == 3
-    # 去重列独立记录 12，已提炼水位线 last_history_id 仍保持 0（不跳过未提炼历史）
-    assert store.get_memory_extract_state(1)["last_counted_history_id"] == 12
-    assert store.get_memory_extract_state(1)["last_history_id"] == 0
-    # 重复/更旧的 id 不重复计数
-    assert store.bump_memory_extract_count(1, 12) == 3
-    assert store.bump_memory_extract_count(1, 9) == 3
-    # 人设 2 独立计数
-    assert store.bump_memory_extract_count(2, 20) == 1
-    assert store.get_memory_extract_state(2)["pending_count"] == 1
-    # 重置后清零并推进水位线
-    store.reset_memory_extract_count(1, last_history_id=12)
-    st = store.get_memory_extract_state(1)
-    assert st["pending_count"] == 0
-    assert st["last_history_id"] == 12
-    assert st["last_extract_time"] is not None
-
-
 def test_get_history_after_id(store):
     """按水位线取未提炼对话（id 严格大于 after_id）。"""
     store.add_history("user", "问1", persona_id=1)   # id 1

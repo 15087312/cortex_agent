@@ -457,40 +457,7 @@ def test_get_causal_what_if(tmp_causal):
         _run(api_mod.get_causal_what_if(node_id=n1.id, target_node_id="nope", relation="causes"))
 
 
-# ── 感知 / 数据库 / 信息处理 / 安全 ────────────────────────────────────────
-
-def test_get_perception_full(monkeypatch):
-    ps = MagicMock()
-    ps._started = True
-    ps.get_status.return_value = {"pipeline": "ok", "voice_available": True, "world_state": {}, "event_bus": {}}
-    # 端点是直接 resolve 端口的，打 perception_mod 的访问器名换不到任何东西
-    _override_port(monkeypatch, "perception.system", ps)
-    out = _run(api_mod.get_perception_full())
-    assert out["success"] is True
-    assert out["data"]["status"] == "running"
-
-
-def test_get_perception_full_no_file_perception(monkeypatch):
-    """无 file_perception 子系统 → watch_paths 为空"""
-    ps = MagicMock()
-    ps._started = True
-    ps.file_perception = None
-    ps.get_status.return_value = {}
-    _override_port(monkeypatch, "perception.system", ps)
-    out = _run(api_mod.get_perception_full())
-    assert out["data"]["watch_paths"] == []
-
-
-def test_get_perception_full_error(monkeypatch):
-    from infra.ports import as_factory
-
-    def boom():
-        raise RuntimeError("fail")
-
-    # 登记成工厂：让 resolve 那一刻就抛，才是这个端点真正的取用失败分支
-    _override_port(monkeypatch, "perception.system", as_factory(boom))
-    with pytest.raises(Exception):
-        _run(api_mod.get_perception_full())
+# ── 数据库 / 信息处理 / 安全 ───────────────────────────────────────────────
 
 
 def _override_port(monkeypatch, name, value):
@@ -500,42 +467,6 @@ def _override_port(monkeypatch, name, value):
     monkeypatch.setitem(ports._PROVIDERS, name, value)
     return value
 
-
-def test_start_perception(monkeypatch):
-    mgr = MagicMock()
-    _override_port(monkeypatch, "perception.manager", mgr)
-    out = _run(api_mod.start_perception())
-    assert out["success"] is True
-    mgr.start_monitoring.assert_called_once()
-
-
-def test_start_perception_error(monkeypatch):
-    mgr = MagicMock()
-    mgr.start_monitoring.side_effect = RuntimeError("fail")
-    _override_port(monkeypatch, "perception.manager", mgr)
-    with pytest.raises(Exception):
-        _run(api_mod.start_perception())
-
-
-def test_stop_perception(monkeypatch):
-    mgr = MagicMock()
-    _override_port(monkeypatch, "perception.manager", mgr)
-    out = _run(api_mod.stop_perception())
-    assert out["success"] is True
-    mgr.stop_monitoring.assert_called_once()
-
-
-def test_stop_perception_error(monkeypatch):
-    mgr = MagicMock()
-    mgr.stop_monitoring.side_effect = RuntimeError("fail")
-    _override_port(monkeypatch, "perception.manager", mgr)
-    with pytest.raises(Exception):
-        _run(api_mod.stop_perception())
-
-
-def test_clear_perception():
-    out = _run(api_mod.clear_perception())
-    assert out["success"] is True
 
 
 def test_get_database_info_with_tables(monkeypatch, tmp_path):

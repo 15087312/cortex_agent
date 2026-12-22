@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace as _replace_dataclass
 import json
 import os
+import sys
 from typing import List, Optional
 
 from utils.logger import setup_logger
@@ -76,30 +77,41 @@ def parse_mcp_servers(raw: str) -> List[MCPServerConfig]:
 
 # @link:block FnInfraMcpServerRegistryResolveMcpScriptPath_78c46e = Structure
 def _resolve_mcp_script_path(config: MCPServerConfig) -> Optional[MCPServerConfig]:
-    """将 MCP server args 中的相对脚本路径解析为项目根目录的绝对路径。
+    """将 MCP server args 中的相对脚本路径解析为项目根目录的绝对路径，
+    并将通用 python/python3 命令解析为当前运行环境的 sys.executable。
 
     screen_monitor_server.py / screen_diff_server.py 等脚本使用相对于
     项目根目录的路径（如 infra/mcp/servers/xxx.py）。MCP 子进程的 CWD
-    可能不在项目根目录，导致 FileNotFoundError。
+    可能不在项目根目录，导致 FileNotFoundError；使用系统 python3 则可能
+    缺少当前虚拟环境依赖（如 pydantic_settings）。
     """
     if not config.args or not config.args[0]:
         return None
 
     arg0 = config.args[0]
-    # 只处理相对路径（不以 / 开头）
+    resolved_path: Optional[str] = None
     if os.path.isabs(arg0):
+        if os.path.isfile(arg0):
+            resolved_path = arg0
+    else:
+        _candidates = [
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),  # repo root
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),  # infra/mcp/..
+            os.getcwd(),
+        ]
+        for _cwd in _candidates:
+            _abs = os.path.join(_cwd, arg0)
+            if os.path.isfile(_abs):
+                resolved_path = _abs
+                break
+
+    if not resolved_path:
         return None
 
-    # 尝试定位项目根目录（向上查找 pyproject.toml）
-    _candidates = [
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),  # repo root
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),  # infra/mcp/..
-        os.getcwd(),
-    ]
-    for _cwd in _candidates:
-        _abs = os.path.join(_cwd, arg0)
-        if os.path.isfile(_abs):
-            if _abs != arg0:
-                new_args = [_abs] + list(config.args[1:])
-                return _replace_dataclass(config, args=new_args)
-    return None
+    updates = {}
+    if resolved_path != arg0:
+        updates["args"] = [resolved_path] + list(config.args[1:])
+    if config.command in ("python", "python3") and resolved_path.endswith(".py") and sys.executable:
+        updates["command"] = sys.executable
+
+    return _replace_dataclass(config, **updates) if updates else None

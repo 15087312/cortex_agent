@@ -66,10 +66,10 @@ def _new_wav_path() -> Path:
         for stale in old[_MAX_KEPT_WAVS:]:
             try:
                 stale.unlink()
-            except OSError:
-                pass
-    except OSError:
-        pass
+            except OSError as _exc:
+                logger.debug("[_new_wav_path] 忽略 OSError: %s", _exc)
+    except OSError as _exc:
+        logger.debug("[_new_wav_path] 忽略 OSError: %s", _exc)
     return d / f"pet_tts_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.wav"
 
 
@@ -227,8 +227,11 @@ def _kokoro_pipeline():
         return None
     key = tuple(str(p) for p in files)
     with _TTS_LOCK:
-        if "pipeline" in _KOKORO_CACHE and _KOKORO_CACHE.get("key") == key:
-            return _KOKORO_CACHE["pipeline"]
+        if _KOKORO_CACHE.get("key") == key:
+            if "pipeline" in _KOKORO_CACHE:
+                return _KOKORO_CACHE["pipeline"]
+            if _KOKORO_CACHE.get("failed"):
+                return None
         try:
             from kokoro import KModel, KPipeline
 
@@ -244,7 +247,17 @@ def _kokoro_pipeline():
             _KOKORO_CACHE.update({"key": key, "pipeline": pipeline, "voice": pack})
             logger.info(f"Kokoro 语音已加载: {voice.name} ({device})")
             return pipeline
+        except ImportError as e:
+            _KOKORO_CACHE.clear()
+            _KOKORO_CACHE.update({"key": key, "failed": True})
+            logger.warning(
+                f"Kokoro 依赖不可用（{e}），本进程已跳过 Kokoro 并回退 Piper；"
+                "如需静默请设 PET_TTS_DISABLE_KOKORO=1 或安装兼容版本的 transformers (<5)"
+            )
+            return None
         except Exception as e:
+            _KOKORO_CACHE.clear()
+            _KOKORO_CACHE.update({"key": key, "failed": True})
             logger.warning(f"Kokoro 语音加载失败，回退 Piper: {e}", exc_info=True)
             return None
 
@@ -320,8 +333,8 @@ def _synth_kokoro(text: str) -> Optional[str]:
         logger.warning(f"Kokoro 合成失败，回退 Piper: {e}", exc_info=True)
     try:
         path.unlink()
-    except OSError:
-        pass
+    except OSError as _exc:
+        logger.debug("[_synth_kokoro] 忽略 OSError: %s", _exc)
     return None
 
 
@@ -340,8 +353,8 @@ def _synth_piper(text: str) -> Optional[str]:
         logger.warning(f"Piper 合成失败: {e}")
     try:
         path.unlink()
-    except OSError:
-        pass
+    except OSError as _exc:
+        logger.debug("[_synth_piper] 忽略 OSError: %s", _exc)
     return None
 
 
@@ -371,8 +384,8 @@ def _synth_say(text: str) -> Optional[str]:
         logger.debug(f"say 合成异常: {e}")
     try:
         path.unlink()
-    except OSError:
-        pass
+    except OSError as _exc:
+        logger.debug("[_synth_say] 忽略 OSError: %s", _exc)
     return None
 
 
@@ -402,8 +415,8 @@ def active_backend() -> str:
         from modules.output_system.tts import TTSEngine
         if TTSEngine().available and _EDGE_HINT["ok"] is not False:
             return "edge"
-    except Exception:
-        pass
+    except (ImportError, RuntimeError) as _exc:
+        logger.debug("[active_backend] 探测 Edge TTS 后端失败: %s", _exc)
     return "none"
 
 

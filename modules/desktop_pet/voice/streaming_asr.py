@@ -25,7 +25,8 @@ class StreamingASR:
     on_final: 最终转写结果（用户说完一句）
     """
 
-    SEGMENT_INTERVAL = 3.0  # 每 3 秒做一次 partial 转写
+    SEGMENT_INTERVAL = 3.0  # Whisper 默认 3 秒做一次 partial 转写
+    SENSEVOICE_PARTIAL_INTERVAL = 0.25  # SenseVoice-Small int8 就绪时自动降至 250ms 增量转写
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrInit_ce085b = Structure
     def __init__(
@@ -39,6 +40,15 @@ class StreamingASR:
         self._language = language
         self._on_partial = on_partial
         self._on_final = on_final
+
+        # 若低延迟 SenseVoice-Small int8 已就绪，实例级自动切换为 250ms 流式增量节奏（与 MiniSkydive 对齐）
+        try:
+            from modules.desktop_pet.voice.asr import active_asr_backend
+
+            if active_asr_backend() == "sensevoice":
+                self.SEGMENT_INTERVAL = self.SENSEVOICE_PARTIAL_INTERVAL
+        except (ImportError, RuntimeError) as _exc:
+            logger.debug("[__init__] 检测 ASR 后端类型失败，使用默认分段间隔: %s", _exc)
 
         self._buffer: list[bytes] = []
         self._buffer_bytes: int = 0

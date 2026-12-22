@@ -289,9 +289,26 @@ def test_auth_sensitive_config_write_requires_key(client, auth_key, reset_rate_l
 
 
 def test_auth_whitelisted_paths_bypass(client, auth_key, reset_rate_limit):
-    for path in ("/health", "/dashboard", "/config"):
+    # 公开只读 GET 端点无需密钥
+    for path in ("/health", "/dashboard"):
         resp = client.get(path)
         assert resp.status_code in (200, 404), path
+    # 非公开业务接口（如 /config）即使本机回环也必须携带有效凭证
+    assert client.get("/config").status_code == 401
+    # 写请求携带跨站 Origin 必须被拒绝
+    assert client.put(
+        "/config/DEBUG",
+        json={"value": True},
+        headers={"X-API-Key": "test-secret-key", "Origin": "https://evil.example"},
+    ).status_code == 403
+    # 写请求携带 Sec-Fetch-Site: cross-site 必须被拒绝
+    assert client.put(
+        "/config/DEBUG",
+        json={"value": True},
+        headers={"X-API-Key": "test-secret-key", "Sec-Fetch-Site": "cross-site"},
+    ).status_code == 403
+    # 公开只读端点也不放行写方法
+    assert client.post("/health").status_code == 401
 
 
 def test_auth_pass_through_non_whitelisted_with_key(client, auth_key, reset_rate_limit):
@@ -466,7 +483,7 @@ def test_register_module_routers_includes_all():
     register_module_routers(app)
     paths = set(_collect_route_paths(app.routes))
     # 核心路由必须注册（fastapi>=0.140 惰性 _IncludedRouter 由 _collect_route_paths 展开）
-    for prefix in ("/tools", "/stream", "/management", "/output", "/security", "/differences"):
+    for prefix in ("/tools", "/stream", "/management", "/output", "/security"):
         assert any(p.startswith(prefix) for p in paths), (
             f"缺失路由 {prefix} | tool_router routes={len(tool_router.routes)}"
             f" | app.routes[:10]={sorted(paths)[:10]}"
@@ -477,15 +494,6 @@ def test_register_module_routers_includes_all():
         f"data-process 未注册: router.routes={len(dp_router.routes)}; "
         f"app.routes 前 20 条={sorted(paths)[:20]}"
     )
-
-
-def test_register_module_routers_skips_difference_when_disabled(monkeypatch):
-    from api.main import register_module_routers
-    monkeypatch.setattr("api.main.settings.DIFFERENCE_DETECTOR_ENABLED", False)
-    app = FastAPI()
-    register_module_routers(app)
-    paths = set(_collect_route_paths(app.routes))
-    assert not any(p.startswith("/differences") for p in paths)
 
 
 # ---------------------------------------------------------------------------
@@ -946,18 +954,20 @@ def test_apply_persona_preset_not_found(client, reset_rate_limit, fake_settings,
 # /config/api-key
 # ---------------------------------------------------------------------------
 
-def test_get_api_key_dev_returns_plaintext(client, reset_rate_limit, auth_key, fake_settings):
+def test_get_api_key_dev_hides_plaintext(client, reset_rate_limit, auth_key, fake_settings):
     resp = client.get("/config/api-key")
     assert resp.status_code == 200
     assert resp.json()["data"]["configured"] is True
-    assert resp.json()["data"]["api_key"] == "test-secret-key"
+    assert resp.json()["data"]["api_key"] == ""
+    assert "test-secret-key" not in resp.text
 
 
-def test_get_api_key_prod_loopback_returns_key(client, reset_rate_limit, auth_key, fake_settings, monkeypatch):
+def test_get_api_key_prod_loopback_hides_key(client, reset_rate_limit, auth_key, fake_settings, monkeypatch):
     fake_settings.APP_ENV = "production"
     monkeypatch.setattr("api.main._get_client_ip", lambda req: "127.0.0.1")
     resp = client.get("/config/api-key")
-    assert resp.json()["data"]["api_key"] == "test-secret-key"
+    assert resp.json()["data"]["api_key"] == ""
+    assert "test-secret-key" not in resp.text
 
 
 def test_get_api_key_prod_remote_hidden(client, reset_rate_limit, auth_key, fake_settings, monkeypatch):
@@ -1118,23 +1128,6 @@ def _patch_lifespan(monkeypatch, tmp_path, take_over):
     take_over("error_bus", lambda: bus)
     mocks["bus"] = bus
 
-    ps = MagicMock()
-    monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: ps)
-    mocks["ps"] = ps
-    pi = MagicMock()
-    monkeypatch.setattr("modules.perception.integration.get_perception_integrator", lambda: pi)
-    mocks["pi"] = pi
-
-    src = MagicMock()
-    monkeypatch.setattr("modules.perception.difference.sources.mcp_screen_source.get_screen_diff_source", lambda: src)
-    mocks["src"] = src
-    sms = MagicMock()
-    monkeypatch.setattr("modules.perception.difference.sources.screen_monitor_source.get_screen_monitor_source", lambda: sms)
-    mocks["sms"] = sms
-
-    hb = MagicMock()
-    monkeypatch.setattr("modules.perception.difference.get_heartbeat", lambda: hb)
-    mocks["hb"] = hb
 
     mocks["tt"] = MagicMock()
 
@@ -1174,11 +1167,6 @@ def test_lifespan_startup_success(life):
     assert life["analyzer"].initialize.await_count == 0
     assert life["mf"].ensure_ready.called
     assert life["init_sys"].await_count == 1
-    assert life["ps"].setup.called and life["ps"].start.called and life["ps"].stop.called
-    assert life["pi"].start.called
-    assert life["src"].start.called and life["src"].stop.called
-    assert not life["sms"].start.called
-    assert life["hb"].start.called and life["hb"].stop.called
     assert life["pwr"].called
     assert life["autostart"].called
     assert life["db"].close.called
@@ -1308,43 +1296,6 @@ def test_lifespan_ws_callback_register_failure(life):
         pass
 
 
-def test_lifespan_perception_failure(life):
-    from api.main import app
-    life["ps"].setup.side_effect = RuntimeError("perception down")
-    with TestClient(app):
-        pass
-
-
-def test_lifespan_perception_integrator_failure(life):
-    from api.main import app
-    life["pi"].start.side_effect = RuntimeError("integrator down")
-    with TestClient(app):
-        pass
-
-
-def test_lifespan_mcp_failure(life):
-    from api.main import app
-    life["src"].start.side_effect = RuntimeError("mcp down")
-    with TestClient(app):
-        pass
-    assert life["hb"].start.called  # 心跳仍正常启动
-
-
-def test_lifespan_screen_monitor_failure(life):
-    from api.main import app
-    life["sms"].start.side_effect = RuntimeError("monitor down")
-    with TestClient(app):
-        pass
-
-
-def test_lifespan_heartbeat_failure(life):
-    from api.main import app
-    life["hb"].start.side_effect = RuntimeError("hb down")
-    with TestClient(app):
-        pass
-
-
-
 def test_lifespan_power_failure(life):
     from api.main import app
     life["pwr"].side_effect = RuntimeError("power fail")
@@ -1361,29 +1312,10 @@ def test_lifespan_autostart_failure(life):
 
 def test_lifespan_shutdown_failures_swallowed(life):
     from api.main import app
-    life["ps"].stop.side_effect = RuntimeError("stop fail")
     life["db"].close.side_effect = RuntimeError("close fail")
     life["mf"].shutdown.side_effect = RuntimeError("shutdown fail")
-    life["src"].stop.side_effect = RuntimeError("src stop fail")
-    life["hb"].stop.side_effect = RuntimeError("hb stop fail")
     with TestClient(app) as c:
         c.get("/")
-
-
-def test_lifespan_perception_and_diff_disabled(life):
-    from api.main import app
-    s = life["settings"]
-    s.PERCEPTION_ENABLED = False
-    s.SCREEN_DIFF_ENABLED = False
-    s.DIFFERENCE_DETECTOR_ENABLED = False
-    s.PERCEPTION_INTERNAL_ENABLED = False
-    s.launch_at_startup = False
-    with TestClient(app) as c:
-        c.get("/")
-    assert not life["ps"].setup.called
-    assert not life["src"].start.called
-    assert not life["hb"].start.called
-    assert not life["ps"].stop.called
 
 
 # ---------------------------------------------------------------------------
@@ -1411,27 +1343,26 @@ def test_lifespan_pairs_every_started_component(life, monkeypatch):
     life["settings"].DESKTOP_PET_ENABLED = True
     with TestClient(app) as c:
         c.get("/")
-    assert life["pi"].start.called and life["pi"].stop.called
     assert life["pet"].start.called and life["pet"].stop.called
     assert life["tasks"].start.called and life["tasks"].stop.called
-    assert not life["sms"].start.called
     # handler 装在事件循环上，不摘就会跟着 loop 活到下一个入口（测试、嵌入式起停）
     assert life["bus"].setup_asyncio_handler.called
     assert life["bus"].restore_asyncio_handler.called
 
 
-def test_lifespan_unwinds_in_reverse_start_order(life):
+def test_lifespan_unwinds_in_reverse_start_order(life, monkeypatch):
     from api.main import app
+    _patch_pet_and_tasks(monkeypatch, life)
+    life["settings"].DESKTOP_PET_ENABLED = True
     order = []
-    life["hb"].stop.side_effect = lambda *a: order.append("heartbeat")
-    life["ps"].stop.side_effect = lambda *a: order.append("perception")
+    life["tasks"].stop.side_effect = lambda *a: order.append("tasks")
+    life["pet"].stop.side_effect = lambda *a: order.append("pet")
     life["mf"].shutdown.side_effect = lambda *a: order.append("model_factory")
     life["db"].close.side_effect = lambda *a: order.append("database")
     with TestClient(app) as c:
         c.get("/")
-    # 启动顺序 模型工厂 → 感知 → 心跳；数据库池懒打开、无启动步，故最早登记、最后撤销。
-    # 旧清单是反的：模型工厂先关，还在用它的感知/心跳后关。
-    assert order == ["heartbeat", "perception", "model_factory", "database"]
+    # 启动顺序 模型工厂 → 桌宠 → 定时任务；数据库池懒打开、无启动步，故最早登记、最后撤销。
+    assert order == ["tasks", "pet", "model_factory", "database"]
 
 
 def test_lifespan_startup_failure_unwinds_what_already_started(life):
@@ -1441,9 +1372,9 @@ def test_lifespan_startup_failure_unwinds_what_already_started(life):
     with pytest.raises(RuntimeError, match="Embedding 模型加载失败"):
         with TestClient(app):
             pass
-    assert life["db"].close.called        # 失败点之前已登记的收尾仍然执行
-    assert not life["ps"].start.called    # 失败点之后的组件没起来
-    assert not life["ps"].stop.called     # 也就不会「停一个没启动过的组件」
+    assert life["db"].close.called            # 失败点之前已登记的收尾仍然执行
+    assert not life["mf"].ensure_ready.called  # 失败点之后的组件没起来
+    assert not life["mf"].shutdown.called      # 也就不会「停一个没启动过的组件」
 
 
 # ---------------------------------------------------------------------------
@@ -1521,13 +1452,11 @@ def test_lifespan_withdraws_authored_tools_after_their_consumers_stopped(life, m
         return await real_unload()
 
     monkeypatch.setattr(pa, "unload_authored", _unload_and_record)
-    life["hb"].stop.side_effect = lambda *a: order.append("heartbeat")
-    life["ps"].stop.side_effect = lambda *a: order.append("perception")
     life["mf"].shutdown.side_effect = lambda *a: order.append("model_factory")
     life["db"].close.side_effect = lambda *a: order.append("database")
     with TestClient(app) as c:
         c.get("/")
-    assert order == ["heartbeat", "perception", "model_factory", "authored", "database"]
+    assert order == ["model_factory", "authored", "database"]
 
 
 # ---------------------------------------------------------------------------
@@ -1706,11 +1635,16 @@ def test_auth_mental_model_config_requires_key(client, auth_key, reset_rate_limi
 
 
 def test_update_config_mental_model_success(client, no_auth, reset_rate_limit, fake_settings, monkeypatch):
-    """心理活动模型敏感字段（NAME/URL/KEY）走 /setup/sensitive/apply（旧口 409），MAX_TOKENS 仍可热更新"""
+    """心理活动模型密钥（API_KEY）走 /setup/sensitive/apply（旧口 409），非密钥参数（NAME/MAX_TOKENS）可热更新"""
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
-    resp = client.put("/config/MENTAL_MODEL_NAME", json={"value": "dots/mental-test"})
+
+    resp = client.put("/config/MENTAL_MODEL_API_KEY", json={"value": "sk-mental-test"})
     assert resp.status_code == 409
+
+    resp = client.put("/config/MENTAL_MODEL_NAME", json={"value": "dots/mental-test"})
+    assert resp.status_code == 200
+    assert fake_settings.MENTAL_MODEL_NAME == "dots/mental-test"
 
     resp = client.put("/config/MENTAL_MODEL_MAX_TOKENS", json={"value": 2048})
     assert resp.status_code == 200

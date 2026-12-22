@@ -44,6 +44,41 @@ def has_active_pipeline() -> bool:
         return bool(_active_pipelines)
 
 
+def apply_skydive_voice_profile(voice_bridge: Any) -> int:
+    """P0-06：Skydive 2.0 活跃时向所有在线实时语音管线注入低延迟 ASR/VAD 参数。"""
+    with _active_lock:
+        targets = list(_active_pipelines)
+    for p in targets:
+        try:
+            voice_bridge.apply_low_latency_profile(p)
+        except Exception as e:
+            logger.debug(f"[voice] 注入 Skydive 低延迟参数失败: {e}")
+    return len(targets)
+
+
+def restore_skydive_voice_profile() -> int:
+    """P0-06：Skydive 2.0 停止后恢复所有实时语音管线的默认参数。"""
+    from modules.desktop_pet.skydive_runtime.voice_bridge import SkydiveVoiceBridge
+
+    with _active_lock:
+        targets = list(_active_pipelines)
+    for p in targets:
+        try:
+            SkydiveVoiceBridge.restore_default_profile(p)
+        except (AttributeError, RuntimeError, ValueError) as _exc:
+            logger.debug("[restore_skydive_voice_profile] 恢复默认语音配置失败: %s", _exc)
+    return len(targets)
+
+
+def _get_active_skydive_orchestrator() -> Any:
+    try:
+        from modules.desktop_pet.skydive_runtime.session import get_session_manager
+
+        return get_session_manager().active_orchestrator
+    except Exception:
+        return None
+
+
 # @link:block FnModulesDesktopPetVoicePipelineNormalizeAudioUrl_1c8b64 = Structure
 def _normalize_audio_url(value: Any) -> Any:
     """把本地音频文件路径转为 /audio/<basename> URL（静态挂载点见 api/main.py）。"""
@@ -89,6 +124,16 @@ def notify_tts_finished() -> None:
         _current_pipeline = None
 
 
+def notify_skydive_turn_idle() -> None:
+    """Skydive 单步/待审批/拦截完成后（未进入 TTS 播报时），将仍停在 THINKING 的管线安全归回 IDLE。"""
+    for p in _notify_targets():
+        try:
+            if p.state == VoiceState.THINKING:
+                p._turn_manager.reset()
+        except (AttributeError, RuntimeError) as _exc:
+            logger.debug("[notify_skydive_turn_idle] 重置语音轮次状态失败: %s", _exc)
+
+
 class RealtimeVoicePipeline:
     """实时语音管线
 
@@ -102,7 +147,7 @@ class RealtimeVoicePipeline:
         sample_rate: int = 16000,
         language: str = "zh",
         vad_threshold: float = 0.5,
-        silence_duration: float = 1.5,
+        silence_duration: float = 0.8,
     ):
         self._sample_rate = sample_rate
         self._language = language
@@ -125,7 +170,8 @@ class RealtimeVoicePipeline:
         self._utterance_pcm: bytearray = bytearray()
         self._ws_send: Optional[Callable[..., Any]] = None
         self._event_bus: Optional[Any] = None
-        self._lock = threading.Lock()
+        # C1：使用可重入锁 RLock，防止 feed_audio -> StreamingASR.feed -> _on_partial 同线程回调自锁
+        self._lock = threading.RLock()
 
 # @link:block FnModulesDesktopPetVoicePipelineStart_b781b8 = Structure
     def start(self, ws_send: Optional[Callable[..., Any]] = None):
@@ -138,6 +184,13 @@ class RealtimeVoicePipeline:
         self._ws_send = ws_send
         with _active_lock:
             _active_pipelines.add(self)
+        # 若 Skydive 2.0 已处于运行状态，新接入的语音管线立即套用低延迟参数
+        active_orch = _get_active_skydive_orchestrator()
+        if active_orch is not None:
+            try:
+                active_orch.voice.apply_low_latency_profile(self)
+            except (AttributeError, RuntimeError, ValueError) as _exc:
+                logger.debug("[start] 应用 Skydive 低延迟语音配置失败: %s", _exc)
         self._asr.start()
 
         try:
@@ -193,6 +246,12 @@ class RealtimeVoicePipeline:
                 if not self._speech_active:
                     self._speech_active = True
                     self._utterance_pcm.clear()
+                    # B1：Skydive 活跃且处于规划/思考期时，用户开口插话同样立即触发打断
+                    if (
+                        self._turn_manager.state == VoiceState.THINKING
+                        and _get_active_skydive_orchestrator() is not None
+                    ):
+                        self._on_interrupt()
                     self._turn_manager.on_speech_start()
                     self._asr.reset()
                 if len(self._utterance_pcm) + len(pcm_chunk) > max_pcm_bytes:
@@ -210,7 +269,7 @@ class RealtimeVoicePipeline:
                         # ASR finalize 前置主人声纹门控：非主人直接丢弃，不触发最终转写
                         if pcm:
                             try:
-                                from modules.perception.voiceprint_gate import evaluate_voiceprint
+                                from infra.voiceprint_gate import evaluate_voiceprint
                                 vp = evaluate_voiceprint(
                                     pcm,
                                     mode="always_on",
@@ -230,8 +289,8 @@ class RealtimeVoicePipeline:
                                                 "reason": vp.get("reason", "not_owner"),
                                                 "similarity": vp.get("similarity", 0.0),
                                             })
-                                        except Exception:
-                                            pass
+                                        except (OSError, RuntimeError) as _exc:
+                                            logger.warning("[feed_audio] 推送声纹拒识通知失败: %s", _exc)
                                     self._asr.reset()
                                     self._turn_manager.reset()
                                     return
@@ -253,7 +312,7 @@ class RealtimeVoicePipeline:
 
 # @link:block FnModulesDesktopPetVoicePipelineOnInterrupt_75d593 = Structure
     def _on_interrupt(self):
-        """用户打断 TTS → 同时停浏览器播放与后端 afplay（barge-in 不再分裂）"""
+        """用户打断 TTS → 同时停浏览器播放、后端 afplay 以及 Skydive 2.0 在途视觉推理与动作队列"""
         if self._ws_send:
             try:
                 self._ws_send({"action": "interrupt_tts"})
@@ -265,22 +324,50 @@ class RealtimeVoicePipeline:
             engine.interrupt_speech()
         except Exception as e:
             logger.debug(f"[voice] 打断后端播放失败（可能未在播放）: {e}")
+        # P0-06：同步全链路打断活跃的 Skydive 2.0 会话（取消推理、待确认动作与鼠标队列）
+        active_orch = _get_active_skydive_orchestrator()
+        if active_orch is not None:
+            try:
+                active_orch.voice.interrupt_all("voice_barge_in")
+            except Exception as e:
+                logger.debug(f"[voice] 打断 Skydive 失败: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineOnPartial_2b4bb6 = Structure
     def _on_partial(self, text: str):
-        """ASR 中间转写 → 通知前端实时显示"""
+        """ASR 中间转写 → 通知前端实时显示；Skydive 活跃且通过声纹门控时才转发非破坏性预定位"""
         if self._ws_send:
             try:
                 self._ws_send({"partial_text": text})
             except Exception as e:
                 logger.warning(f"WS partial 推送失败: {e}")
+        active_orch = _get_active_skydive_orchestrator()
+        if active_orch is not None:
+            try:
+                # 严禁硬编码 owner_verified=True：必须对已累积音频做声纹校验，未通过绝不放行给 Skydive
+                with self._lock:
+                    pcm = bytes(self._utterance_pcm)
+                if not pcm:
+                    return
+                from infra.voiceprint_gate import evaluate_voiceprint
+                vp = evaluate_voiceprint(
+                    pcm,
+                    mode="always_on",
+                    owner_required=True,
+                    sample_rate=self._sample_rate,
+                    is_raw_pcm=True,
+                )
+                if not vp.get("allowed"):
+                    return
+                active_orch.voice.handle_partial(text, owner_verified=bool(vp.get("is_owner", True)))
+            except Exception as e:
+                logger.debug(f"[voice] 转发 partial 给 Skydive 失败: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineOnFinal_af8a24 = Structure
     def _on_final(self, text: str):
         """ASR 最终转写 → 主人声纹门控（fail-closed） → 发布 SPEECH_DETECTED 事件"""
         global _current_pipeline
         try:
-            from modules.perception.voiceprint_gate import evaluate_voiceprint
+            from infra.voiceprint_gate import evaluate_voiceprint
             pcm = getattr(self._asr, "last_final_pcm", b"") or b""
             vp_result = evaluate_voiceprint(
                 pcm,
@@ -305,8 +392,8 @@ class RealtimeVoicePipeline:
                         "reason": vp_result.get("reason", "not_owner"),
                         "similarity": vp_result.get("similarity", 0.0),
                     })
-                except Exception:
-                    pass
+                except (OSError, RuntimeError) as _exc:
+                    logger.warning("[_on_final] 推送声纹拒识通知失败: %s", _exc)
             self._turn_manager.reset()
             return
 
@@ -317,6 +404,32 @@ class RealtimeVoicePipeline:
         with _active_lock:
             _current_pipeline = self  # 本轮回复/TTS 只推给触发它的连接
         logger.info(f"实时语音转写(主人): speaker={speaker or '-'} text={text[:80]}")
+
+        # P0-06：若 Skydive 2.0 会话活跃，按统一路由分流，确保同一句话不会同时进入 Skydive 和普通桌宠聊天
+        active_orch = _get_active_skydive_orchestrator()
+        if active_orch is not None:
+            try:
+                route = active_orch.voice.handle_final(text, owner_verified=is_owner)
+                if route.target == "skydive":
+                    if self._ws_send:
+                        try:
+                            ws_payload: dict[str, Any] = {
+                                "final_text": text,
+                                "owner_verified": is_owner,
+                                "routed_to": "skydive",
+                            }
+                            if speaker:
+                                ws_payload["speaker"] = speaker
+                                ws_payload["speaker_similarity"] = similarity
+                            self._ws_send(ws_payload)
+                        except Exception as _swallowed_err:
+                            logger.warning(f"[_on_final] Skydive 路由结果推送失败: {_swallowed_err}")
+                    # B1：推进至 THINKING（而非 reset 为 IDLE），以便 Skydive 规划/执行/TTS 期间用户插话能触发打断
+                    self._turn_manager.on_thinking_start()
+                    return
+            except Exception as e:
+                logger.warning(f"[voice] Skydive 语音路由异常，回落普通对话: {e}")
+
         if self._ws_send:
             try:
                 ws_payload: dict[str, Any] = {"final_text": text, "owner_verified": is_owner}
@@ -327,6 +440,7 @@ class RealtimeVoicePipeline:
             except Exception as _swallowed_err:
                 logger.warning(f"[_on_final] 最终结果推送失败: {_swallowed_err}")
 
+        dispatched_via_bus = False
         if self._event_bus:
             try:
                 from modules.perception.events.types import PerceptionEvent, PerceptionEventType
@@ -346,9 +460,24 @@ class RealtimeVoicePipeline:
                     payload=ev_payload,
                 )
                 self._event_bus.publish(event)
+                dispatched_via_bus = True
             except Exception as e:
                 # SPEECH_DETECTED 是实时语音回复的唯一触发源
-                logger.warning(f"实时语音事件发布失败，本轮不会触发回复: {e}", exc_info=True)
+                logger.warning(f"实时语音事件发布失败，尝试直连桌宠引擎: {e}", exc_info=True)
+
+        if not dispatched_via_bus:
+            try:
+                from modules.desktop_pet.pet_engine import get_running_pet_engine
+                eng = get_running_pet_engine()
+                if eng is not None:
+                    eng.submit_utterance(
+                        text,
+                        source="realtime_ws",
+                        owner_verified=is_owner,
+                        speaker_role=speaker_role,
+                    )
+            except Exception as e:
+                logger.warning(f"实时语音直连桌宠引擎失败: {e}")
 
         self._turn_manager.on_thinking_start()
 

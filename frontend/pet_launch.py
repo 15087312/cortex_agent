@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from qt_env import fix_qt_plugin_path as _fix_qt_plugin_path
     _fix_qt_plugin_path()
-except Exception:
-    pass
+except (ImportError, OSError) as _exc:
+    import logging as _logging; _logging.getLogger(__name__).debug("[<module>] 修复 Qt 插件路径跳过: %s", _exc)
 # 防残留: 除父进程（Qt）监控外，再绑定后端进程（env > ~/.cortex/backend_pid.json）——
 # 后端退出时桌宠随之退出，避免任何启动路径下的残留。
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

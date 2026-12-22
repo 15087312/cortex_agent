@@ -670,8 +670,8 @@ def phone_close(serial: Optional[str] = None) -> Dict[str, Any]:
         if _device is not None:
             try:
                 _device.service("uiautomator").stop()
-            except Exception:
-                pass
+            except (OSError, RuntimeError, AttributeError) as _exc:
+                logger.warning("[phone_close] 停止 uiautomator 服务失败: %s", _exc)
             _device = None
             _device_serial = None
         _ref_map.clear()

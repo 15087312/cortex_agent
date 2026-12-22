@@ -10,8 +10,7 @@ API 端点：
 4. /modules/{name} - 单个模块详情
 5. /modules/{name}/action - 模块操作
 6. /memory - 记忆模块
-7. /perception - 感知模块
-8. /tool-skills - 工具熟练度
+7. /tool-skills - 工具熟练度
 9. /database - 数据库状态
 10. /resources - 资源状态
 """
@@ -581,14 +580,8 @@ async def list_vision_models():
     return {"success": True, "data": {"models": models, "dir": str(vision_dir)}}
 
 
-# @link:block FnModulesManagementApiInstallVoiceDeps_04326e = Structure
-@router.post("/install-voice-deps")
-async def install_voice_deps():
-    """一键安装语音识别依赖
-
-    安装：SpeechRecognition, pyaudio, openai-whisper, pynput
-    返回安装状态和输出信息
-    """
+def _install_voice_deps_sync() -> dict:
+    """同步安装语音识别依赖（供 asyncio.to_thread 在工作线程中执行）。"""
     import subprocess
     import sys
 
@@ -641,6 +634,19 @@ async def install_voice_deps():
             "message": "所有依赖安装成功" if all_success else "部分依赖安装失败，请查看日志"
         }
     }
+
+
+# @link:block FnModulesManagementApiInstallVoiceDeps_04326e = Structure
+@router.post("/install-voice-deps")
+async def install_voice_deps():
+    """一键安装语音识别依赖
+
+    安装：SpeechRecognition, pyaudio, openai-whisper, pynput
+    返回安装状态和输出信息
+    """
+    import asyncio as _asyncio
+
+    return await _asyncio.to_thread(_install_voice_deps_sync)
 
 
 # ── 前置组件安装（系统体检卡片 + 实时进度条）──────────────────────────────
@@ -1245,97 +1251,6 @@ async def get_causal_what_if(
     }
 
 
-# ==============================================================================
-# 5. 感知模块 (Perception Module)
-# ==============================================================================
-
-# @link:block FnModulesManagementApiGetPerceptionFull_2fb23e = Structure
-@router.get("/perception")
-async def get_perception_full():
-    """获取感知模块完整信息"""
-    try:
-        import platform
-
-        from infra.ports import resolve
-
-        ps = resolve("perception.system")
-        if ps is None:
-            raise AppError(ErrorCode.INTERNAL_ERROR, "感知模块未加载")
-        status = ps.get_status()
-
-        watch_paths = []
-        if getattr(ps, "file_perception", None) and hasattr(ps.file_perception, "watch_paths"):
-            watch_paths = ps.file_perception.watch_paths
-
-        return {
-            "success": True,
-            "data": {
-                "status": "running" if ps._started else "stopped",
-                "platform": platform.system(),
-                "watch_paths": watch_paths,
-                "pipeline": status.get("pipeline"),
-                "voice_available": status.get("voice_available", False),
-                "world_state": status.get("world_state"),
-                "event_bus": status.get("event_bus"),
-            }
-        }
-    except Exception as e:
-        logger.exception("获取感知模块信息失败: %s", e)
-        raise AppError(ErrorCode.INTERNAL_ERROR, "管理操作失败")
-
-
-# @link:block FnModulesManagementApiStartPerception_eacd5e = Structure
-@router.post("/perception/start")
-async def start_perception():
-    """启动感知监控"""
-    try:
-        from infra.ports import resolve
-
-        mgr = resolve("perception.manager")
-        if mgr is None:
-            raise AppError(ErrorCode.INTERNAL_ERROR, "感知模块未加载")
-        mgr.start_monitoring()
-        
-        return {
-            "success": True,
-            "data": {"message": "感知监控已启动"}
-        }
-    except Exception:
-        raise AppError(ErrorCode.INTERNAL_ERROR, "管理操作失败")
-
-
-# @link:block FnModulesManagementApiStopPerception_1a6b53 = Structure
-@router.post("/perception/stop")
-async def stop_perception():
-    """停止感知监控"""
-    try:
-        from infra.ports import resolve
-
-        mgr = resolve("perception.manager")
-        if mgr is None:
-            raise AppError(ErrorCode.INTERNAL_ERROR, "感知模块未加载")
-        mgr.stop_monitoring()
-        
-        return {
-            "success": True,
-            "data": {"message": "感知监控已停止"}
-        }
-    except Exception:
-        raise AppError(ErrorCode.INTERNAL_ERROR, "管理操作失败")
-
-
-# @link:block FnModulesManagementApiClearPerception_13a21d = Structure
-@router.post("/perception/clear")
-async def clear_perception():
-    """清空调知池（已迁移：新架构无独立注意力池）"""
-    try:
-        return {
-            "success": True,
-            "data": {"message": "注意力池功能已迁移至新架构，无需手动清空"}
-        }
-    except Exception:
-        raise AppError(ErrorCode.INTERNAL_ERROR, "管理操作失败")
-
 
 # ==============================================================================
 # 6. 数据库 (Database)
@@ -1346,12 +1261,21 @@ async def clear_perception():
 async def get_database_info():
     """获取数据库信息"""
     try:
+        import os
         from modules.database.disk_cache import get_disk_cache
         import sqlite3
         
         stats = get_disk_cache().get_stats()
         
-        db_path = str(PROJECT_ROOT / "data" / "memory.db")
+        db_path = os.environ.get("SQLITE_PATH") or ""
+        if not db_path:
+            try:
+                from modules.database.connection import get_db_manager
+                db_path = getattr(getattr(get_db_manager(), "config", None), "sqlite_path", "") or ""
+            except Exception:
+                db_path = ""
+        if not db_path:
+            db_path = str(PROJECT_ROOT / "data" / "memory.db")
         tables_info = []
         
         try:
@@ -1547,7 +1471,6 @@ async def root():
                 "system": "/management/system",
                 "modules": "/management/modules",
                 "memory": "/management/memory",
-                "perception": "/management/perception",
                 "database": "/management/database",
                 "info_process": "/management/info-process",
                 "thinking": "/management/thinking",

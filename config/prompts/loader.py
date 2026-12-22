@@ -46,8 +46,8 @@ class PromptLoader:
             with open(path, encoding="utf-8") as f:
                 return yaml.safe_load(f) or {}
         except Exception as e:
-            import sys
-            print(f"[WARNING] 加载 prompt 配置失败 ({path}): {e}", file=sys.stderr)
+            import logging
+            logging.getLogger("prompts_loader").warning("加载 prompt 配置失败 (%s): %s", path, e)
             return None
 
 

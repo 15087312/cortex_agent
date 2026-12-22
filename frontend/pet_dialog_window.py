@@ -1,0 +1,791 @@
+"""独立顶层毛玻璃胶囊对话框（PetDialogWindow）— 与桌宠窗口分离
+
+完全按极简深色胶囊悬浮条设计：
+- 深炭灰半透明磨砂背景 + 细亮描边 + 柔和阴影 + 极圆角胶囊形；
+- 左上角突出圆形半透明关闭按钮 `×`（点击隐藏关掉弹窗）；
+- 中间为清晰大字号文字显示 / 输入区（空闲显示 placeholder "Control computer"），
+  支持直接打字回车发送桌面指令；
+- 右侧为线性麦克风图标按钮，点击一键开关后端实时语音监听；
+- 模型输出新对话（`/stream/pet/last-reply` 或 Skydive 字幕事件）时，
+  即使之前点 `×` 关掉也会自动弹窗到屏幕最上层（`show()` + `raise_()`）；
+- 按住胶囊空白处可自由拖动，并自动向 Skydive 上报排除区域。
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.request
+from typing import Optional
+
+
+def _resolve_local_api_key() -> str:
+    key = (os.environ.get("SIMPLE_API_KEY") or "").strip()
+    if key:
+        return key
+    try:
+        from config.settings import settings
+
+        return str(getattr(settings, "SIMPLE_API_KEY", "") or "").strip()
+    except Exception:
+        return ""
+
+
+def _http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
+    try:
+        headers = {"Accept": "application/json"}
+        api_key = _resolve_local_api_key()
+        if api_key:
+            headers["X-API-Key"] = api_key
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _http_post_json(url: str, payload: dict, timeout: float = 5.0) -> Optional[dict]:
+    try:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        api_key = _resolve_local_api_key()
+        if api_key:
+            headers["X-API-Key"] = api_key
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _http_put_json(url: str, payload: dict, timeout: float = 5.0) -> Optional[dict]:
+    try:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        api_key = _resolve_local_api_key()
+        if api_key:
+            headers["X-API-Key"] = api_key
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method="PUT")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _parse_sse_data(raw_line: bytes) -> Optional[dict]:
+    if not isinstance(raw_line, (bytes, bytearray)) or not raw_line.startswith(b"data:"):
+        return None
+    try:
+        obj = json.loads(bytes(raw_line[5:]).strip())
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+try:
+    from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
+    from PyQt6.QtGui import (
+        QBrush,
+        QColor,
+        QFont,
+        QLinearGradient,
+        QPainter,
+        QPainterPath,
+        QPen,
+    )
+    from PyQt6.QtWidgets import (
+        QApplication,
+        QGraphicsDropShadowEffect,
+        QHBoxLayout,
+        QLabel,
+        QLineEdit,
+        QPushButton,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    _QT_AVAILABLE = True
+except Exception:
+    _QT_AVAILABLE = False
+    QWidget = object  # type: ignore[assignment,misc]
+
+
+if _QT_AVAILABLE:
+
+    class _CloseCircleButton(QPushButton):
+        """左上角突出的圆形半透明关闭按钮 `×`。"""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setFixedSize(30, 30)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip("关闭对话框")
+            self._hovered = False
+
+        def enterEvent(self, event) -> None:
+            self._hovered = True
+            self.update()
+            super().enterEvent(event)
+
+        def leaveEvent(self, event) -> None:
+            self._hovered = False
+            self.update()
+            super().leaveEvent(event)
+
+        def paintEvent(self, event) -> None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            bg = QColor(78, 82, 90, 232) if self._hovered else QColor(58, 61, 68, 224)
+            border = QColor(255, 255, 255, 76 if self._hovered else 48)
+            p.setBrush(QBrush(bg))
+            p.setPen(QPen(border, 1.0))
+            p.drawEllipse(rect)
+
+            cx, cy = self.width() / 2.0, self.height() / 2.0
+            r = 5.2
+            pen = QPen(QColor(232, 235, 240, 245 if self._hovered else 220), 1.9)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(cx - r, cy - r), QPointF(cx + r, cy + r))
+            p.drawLine(QPointF(cx + r, cy - r), QPointF(cx - r, cy + r))
+            p.end()
+
+    class _MicIconButton(QPushButton):
+        """右侧线性风格麦克风按钮。"""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setFixedSize(36, 36)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setToolTip("点击开启/关闭实时语音")
+            self._hovered = False
+            self._state = "off"  # "off" | "ready" | "active"
+
+        def set_voice_state(self, state: str, tooltip: str = "") -> None:
+            if state != self._state:
+                self._state = state
+                self.update()
+            if tooltip:
+                self.setToolTip(tooltip)
+
+        def enterEvent(self, event) -> None:
+            self._hovered = True
+            self.update()
+            super().enterEvent(event)
+
+        def leaveEvent(self, event) -> None:
+            self._hovered = False
+            self.update()
+            super().leaveEvent(event)
+
+        def paintEvent(self, event) -> None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+            if self._state == "active":
+                p.setBrush(QBrush(QColor(255, 95, 143, 60)))
+                p.setPen(QPen(QColor(255, 126, 179, 200), 1.1))
+                p.drawEllipse(QRectF(2, 2, 32, 32))
+                color = QColor(255, 165, 195, 250)
+            elif self._state == "ready":
+                p.setBrush(QBrush(QColor(56, 189, 248, 46)))
+                p.setPen(QPen(QColor(56, 189, 248, 175), 1.0))
+                p.drawEllipse(QRectF(2, 2, 32, 32))
+                color = QColor(125, 211, 252, 245)
+            else:
+                if self._hovered:
+                    p.setBrush(QBrush(QColor(255, 255, 255, 22)))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.drawEllipse(QRectF(2, 2, 32, 32))
+                color = QColor(215, 218, 224, 240 if self._hovered else 195)
+
+            pen = QPen(color, 1.8)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+            cx, cy = self.width() / 2.0, self.height() / 2.0
+            p.drawRoundedRect(QRectF(cx - 4.0, cy - 9.0, 8.0, 12.0), 4.0, 4.0)
+            arc_rect = QRectF(cx - 7.0, cy - 4.5, 14.0, 11.5)
+            p.drawArc(arc_rect, 0, -180 * 16)
+            p.drawLine(QPointF(cx, cy + 7.0), QPointF(cx, cy + 10.5))
+            p.drawLine(QPointF(cx - 3.5, cy + 10.5), QPointF(cx + 3.5, cy + 10.5))
+            p.end()
+
+    class _PillBodyWidget(QWidget):
+        """深炭灰磨砂质感胶囊主体。"""
+
+        def paintEvent(self, event) -> None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+            radius = min(29.0, rect.height() / 2.0)
+
+            grad = QLinearGradient(0.0, 0.0, 0.0, self.height())
+            grad.setColorAt(0.0, QColor(54, 56, 61, 228))
+            grad.setColorAt(0.5, QColor(40, 42, 46, 232))
+            grad.setColorAt(1.0, QColor(32, 34, 38, 236))
+            p.setBrush(QBrush(grad))
+            p.setPen(QPen(QColor(255, 255, 255, 58), 1.0))
+            p.drawRoundedRect(rect, radius, radius)
+            p.end()
+
+    class PetDialogWindow(QWidget):
+        """与桌宠完全分离的独立顶层胶囊对话框。"""
+
+        _show_message_signal = pyqtSignal(str, bool)
+        _voice_state_signal = pyqtSignal(bool, str, str)
+
+        BASE_W = 468
+        MIN_PILL_H = 58
+        MAX_PILL_H = 190
+        PAD_LEFT = 22
+        PAD_TOP = 18
+        PAD_RIGHT = 22
+        PAD_BOTTOM = 24
+
+        def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None, bridge=None):
+            flags = (
+                Qt.WindowType.Window
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+            )
+            super().__init__(parent, flags)
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
+            self.backend_url = backend_url.rstrip("/")
+            self._bridge = bridge
+            self._running = True
+            self._voice_running = False
+            self._drag_offset: Optional[QPoint] = None
+            self._last_reply_time = 0.0
+            self._poll_initialized = False
+            self._started_at = time.time()
+            self._showing_reply = False
+            self._has_placed = False
+            self._session_active = False
+            self._session_paused = False
+            self._session_label = ""
+            self._pending_approval: Optional[dict] = None
+            self._missing_perm_key = ""
+            self._missing_perm_msg = ""
+
+            # 不使用 QGraphicsDropShadowEffect：macOS Retina 下会在透明无框窗周围产生裁切杂线；
+            # 改为在 PetDialogWindow.paintEvent 中直接绘制柔化多层圆角阴影。
+            self._pill = _PillBodyWidget(self)
+
+            outer = QVBoxLayout(self._pill)
+            outer.setContentsMargins(24, 9, 12, 9)
+            outer.setSpacing(6)
+
+            main_row = QHBoxLayout()
+            main_row.setContentsMargins(0, 0, 0, 0)
+            main_row.setSpacing(10)
+
+            self._input = QLineEdit(self._pill)
+            self._input.setPlaceholderText("Control computer")
+            self._input.setFont(QFont("SF Pro Text, PingFang SC, Helvetica Neue, Arial", 17, QFont.Weight.DemiBold))
+            self._input.setStyleSheet(
+                """
+                QLineEdit {
+                    background: transparent;
+                    border: none;
+                    color: #e5e7eb;
+                    selection-background-color: rgba(56, 189, 248, 120);
+                }
+                QLineEdit::placeholder {
+                    color: rgba(210, 214, 220, 180);
+                }
+                """
+            )
+            self._input.returnPressed.connect(self._submit_input)
+
+            self._reply_label = QLabel(self._pill)
+            self._reply_label.setWordWrap(True)
+            self._reply_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self._reply_label.setFont(QFont("PingFang SC, SF Pro Text, Helvetica Neue, Arial", 15, QFont.Weight.Medium))
+            self._reply_label.setStyleSheet("color: #f3f4f6; background: transparent; border: none;")
+            self._reply_label.hide()
+
+            self._mic_btn = _MicIconButton(self._pill)
+            self._mic_btn.clicked.connect(self._toggle_voice)
+
+            main_row.addWidget(self._input, 1)
+            main_row.addWidget(self._reply_label, 1)
+            main_row.addWidget(self._mic_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+            outer.addLayout(main_row)
+
+            # 按需展开的紧凑状态/审批/权限条（空闲时隐藏，保持与极简胶囊完全一致）
+            self._status_bar = QWidget(self._pill)
+            sb_layout = QHBoxLayout(self._status_bar)
+            sb_layout.setContentsMargins(0, 2, 4, 0)
+            sb_layout.setSpacing(6)
+
+            self._status_text = QLabel("", self._status_bar)
+            self._status_text.setFont(QFont("PingFang SC, SF Pro Text, Arial", 11))
+            self._status_text.setStyleSheet("color: #cbd5e1; background: transparent;")
+            self._status_text.setWordWrap(False)
+
+            btn_css = (
+                "QPushButton { background: rgba(255,255,255,0.10); color: #e5e7eb;"
+                " border: 1px solid rgba(255,255,255,0.20); border-radius: 7px;"
+                " padding: 2px 8px; font-size: 11px; }"
+                "QPushButton:hover { background: rgba(255,255,255,0.18); }"
+            )
+            ok_css = (
+                "QPushButton { background: rgba(34,197,94,0.85); color: #ffffff;"
+                " border: none; border-radius: 7px; padding: 2px 10px;"
+                " font-size: 11px; font-weight: 600; }"
+                "QPushButton:hover { background: rgba(34,197,94,1.0); }"
+            )
+            danger_css = (
+                "QPushButton { background: rgba(239,68,68,0.22); color: #fecaca;"
+                " border: 1px solid rgba(248,113,113,0.45); border-radius: 7px;"
+                " padding: 2px 8px; font-size: 11px; }"
+                "QPushButton:hover { background: rgba(239,68,68,0.42); }"
+            )
+
+            self._perm_btn = QPushButton("去授权", self._status_bar)
+            self._perm_btn.setStyleSheet(btn_css)
+            self._perm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._perm_btn.clicked.connect(self._on_open_perm_settings)
+
+            self._approve_btn = QPushButton("确认", self._status_bar)
+            self._approve_btn.setStyleSheet(ok_css)
+            self._approve_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._approve_btn.clicked.connect(self._on_approve_clicked)
+
+            self._reject_btn = QPushButton("取消", self._status_bar)
+            self._reject_btn.setStyleSheet(btn_css)
+            self._reject_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._reject_btn.clicked.connect(self._on_reject_clicked)
+
+            self._pause_btn = QPushButton("暂停", self._status_bar)
+            self._pause_btn.setStyleSheet(btn_css)
+            self._pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._pause_btn.clicked.connect(self._on_pause_clicked)
+
+            self._stop_btn = QPushButton("停", self._status_bar)
+            self._stop_btn.setStyleSheet(danger_css)
+            self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._stop_btn.clicked.connect(self._on_stop_clicked)
+
+            sb_layout.addWidget(self._status_text, 1)
+            for b in (self._perm_btn, self._approve_btn, self._reject_btn, self._pause_btn, self._stop_btn):
+                b.hide()
+                sb_layout.addWidget(b, 0)
+            self._status_bar.hide()
+            outer.addWidget(self._status_bar)
+
+            self._close_btn = _CloseCircleButton(self)
+            self._close_btn.clicked.connect(self._on_close_clicked)
+            self._close_btn.raise_()
+
+            self._show_message_signal.connect(self._apply_model_message)
+            self._voice_state_signal.connect(self._apply_voice_state)
+
+            self._layout_geometry(self.MIN_PILL_H)
+            self._place_default()
+
+            self._poll_thread = None
+            self._sse_thread = None
+            if self._bridge is not None:
+                # 模型的回复/字幕统一弹出到独立的纯黑气泡窗（PetBubbleWindow），不再覆盖输入框
+                self._bridge.voice_status_changed.connect(self._on_bridge_voice_status)
+                self._bridge.session_status_changed.connect(self._on_bridge_session_status)
+                self._bridge.permissions_changed.connect(self._on_bridge_permissions)
+            else:
+                self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True, name="pet-dialog-poll")
+                self._poll_thread.start()
+                self._sse_thread = threading.Thread(target=self._overlay_sse_loop, daemon=True, name="pet-dialog-sse")
+                self._sse_thread.start()
+
+        def _layout_geometry(self, pill_h: int) -> None:
+            ph = max(self.MIN_PILL_H, min(self.MAX_PILL_H, int(pill_h)))
+            win_w = self.BASE_W + self.PAD_LEFT + self.PAD_RIGHT
+            win_h = ph + self.PAD_TOP + self.PAD_BOTTOM
+            old_geo = self.geometry()
+            if self._has_placed and old_geo.height() != win_h:
+                ny = old_geo.y() + (old_geo.height() - win_h)
+                self.setGeometry(old_geo.x(), ny, win_w, win_h)
+            else:
+                self.resize(win_w, win_h)
+            self._pill.setGeometry(self.PAD_LEFT, self.PAD_TOP, self.BASE_W, ph)
+            self._close_btn.move(self.PAD_LEFT - 11, self.PAD_TOP - 8)
+            self._close_btn.raise_()
+
+        def _place_default(self) -> None:
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                geo = screen.availableGeometry()
+                nx = geo.center().x() - self.width() // 2
+                ny = geo.bottom() - self.height() - 28
+                self.move(nx, ny)
+                self._has_placed = True
+                self._report_exclude_region()
+
+        def paintEvent(self, event) -> None:
+            # 在透明外边距内绘制柔化多层胶囊阴影，无矩形边框或裁切杂线
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(Qt.PenStyle.NoPen)
+            pr = self._pill.geometry()
+            if pr.width() > 0 and pr.height() > 0:
+                base_r = min(29.0, pr.height() / 2.0)
+                for spread, dy, alpha in ((10, 6, 16), (7, 4, 24), (4, 3, 32), (2, 2, 38)):
+                    r = QRectF(
+                        pr.x() - spread,
+                        pr.y() - spread * 0.6 + dy,
+                        pr.width() + spread * 2,
+                        pr.height() + spread * 1.6,
+                    )
+                    p.setBrush(QBrush(QColor(0, 0, 0, alpha)))
+                    p.drawRoundedRect(r, base_r + spread * 0.7, base_r + spread * 0.7)
+            p.end()
+
+        def showEvent(self, event) -> None:
+            super().showEvent(event)
+            try:
+                from frontend.pet_bridge import apply_macos_always_on_top
+                apply_macos_always_on_top(self, level=26, has_shadow=False)
+            except (ImportError, RuntimeError, AttributeError) as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用 macOS 置顶层级跳过: %s", _exc)
+
+        def show_on_top(self) -> None:
+            """弹窗到屏幕最上层（即使此前被点 × 关掉也重新呼出）。"""
+            if not self._has_placed:
+                self._place_default()
+            if not self.isVisible():
+                self.show()
+            self.raise_()
+            try:
+                from frontend.pet_bridge import apply_macos_always_on_top
+                apply_macos_always_on_top(self, level=26, has_shadow=False)
+            except (ImportError, RuntimeError, AttributeError) as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[show_on_top] 应用 macOS 置顶层级跳过: %s", _exc)
+            self._report_exclude_region()
+
+        def _on_close_clicked(self) -> None:
+            self.hide()
+            self._report_exclude_region(clear=True)
+
+        def _recompute_height(self) -> None:
+            extra_h = 26 if self._status_bar.isVisible() else 0
+            if self._showing_reply:
+                msg = self._reply_label.text()
+                avail_w = self.BASE_W - 24 - 12 - 36 - 20
+                fm = self._reply_label.fontMetrics()
+                br = fm.boundingRect(0, 0, avail_w, 1000, int(Qt.TextFlag.TextWordWrap), msg)
+                base_h = max(self.MIN_PILL_H, br.height() + 26)
+            else:
+                base_h = self.MIN_PILL_H
+            self._layout_geometry(min(self.MAX_PILL_H, base_h + extra_h))
+
+        def _refresh_status_bar(self) -> None:
+            for b in (self._perm_btn, self._approve_btn, self._reject_btn, self._pause_btn, self._stop_btn):
+                b.hide()
+            if self._pending_approval:
+                dec = self._pending_approval.get("decision") or {}
+                reason = str(dec.get("reason") or dec.get("action") or "高风险操作")[:28]
+                self._status_text.setText(f"待确认：{reason}")
+                self._status_text.setStyleSheet("color: #fde68a; background: transparent;")
+                self._approve_btn.show()
+                self._reject_btn.show()
+                self._status_bar.show()
+                self.show_on_top()
+            elif self._session_active:
+                dot = "⏸" if self._session_paused else "●"
+                color = "#fbbf24" if self._session_paused else "#86efac"
+                self._status_text.setText(f"{dot} {self._session_label}")
+                self._status_text.setStyleSheet(f"color: {color}; background: transparent;")
+                self._pause_btn.setText("恢复" if self._session_paused else "暂停")
+                self._pause_btn.show()
+                self._stop_btn.show()
+                self._status_bar.show()
+            elif self._missing_perm_key:
+                self._status_text.setText(self._missing_perm_msg)
+                self._status_text.setStyleSheet("color: #fde68a; background: transparent;")
+                self._perm_btn.show()
+                self._status_bar.show()
+            else:
+                self._status_bar.hide()
+            self._recompute_height()
+
+        def _on_bridge_voice_status(self, vdata: dict) -> None:
+            running = bool(vdata.get("running"))
+            state = str(vdata.get("state") or "idle")
+            tip = (
+                f"实时语音已开启（{state}），点击关闭"
+                if running
+                else "实时语音未开启，点击开启"
+            )
+            self._apply_voice_state(running, state, tip)
+
+        def _on_bridge_session_status(self, sess: dict, active: bool) -> None:
+            pending = sess.get("pending_approval") if isinstance(sess, dict) else None
+            paused = bool(sess.get("paused")) if isinstance(sess, dict) else False
+            mode = str(sess.get("mode") or "background") if isinstance(sess, dict) else "background"
+            steps = int(sess.get("step_count") or 0) if isinstance(sess, dict) else 0
+            label = "已暂停" if paused else f"{mode} · {steps}步"
+            changed = (
+                active != self._session_active
+                or paused != self._session_paused
+                or label != self._session_label
+                or pending != self._pending_approval
+            )
+            if not changed:
+                return
+            self._session_active = active
+            self._session_paused = paused
+            self._session_label = label
+            self._pending_approval = pending if isinstance(pending, dict) else None
+            self._refresh_status_bar()
+
+        def _on_bridge_permissions(self, key: str, msg: str) -> None:
+            if (key, msg) == (self._missing_perm_key, self._missing_perm_msg):
+                return
+            self._missing_perm_key = key
+            self._missing_perm_msg = msg
+            self._refresh_status_bar()
+
+        def _on_open_perm_settings(self) -> None:
+            if not self._missing_perm_key:
+                return
+            if self._bridge is not None:
+                self._bridge.post_json_async(
+                    "setup/sensitive/open-settings",
+                    {"permission": self._missing_perm_key},
+                )
+
+        def _on_approve_clicked(self) -> None:
+            token = (self._pending_approval or {}).get("token")
+            if not token or self._bridge is None:
+                return
+            self._bridge.post_skydive("session/approve", {"token": token, "continue_loop": True})
+
+        def _on_reject_clicked(self) -> None:
+            if self._bridge is None:
+                return
+            self._bridge.post_skydive("session/pause", {"reason": "dialog_approval_cancelled"})
+
+        def _on_pause_clicked(self) -> None:
+            if self._bridge is None:
+                return
+            if self._session_paused:
+                self._bridge.post_skydive("session/resume", {})
+            else:
+                self._bridge.post_skydive("session/pause", {"reason": "dialog_pause"})
+
+        def _on_stop_clicked(self) -> None:
+            if self._bridge is None:
+                return
+            self._bridge.post_skydive("session/stop", {"reason": "dialog_stop"})
+
+        def _apply_model_message(self, text: str, is_error: bool) -> None:
+            msg = (text or "").strip()
+            if not msg:
+                return
+            self._showing_reply = True
+            self._input.hide()
+            self._reply_label.setText(msg)
+            self._reply_label.setStyleSheet(
+                f"color: {'#fecaca' if is_error else '#f3f4f6'}; background: transparent; border: none;"
+            )
+            self._reply_label.show()
+            self._recompute_height()
+            self.show_on_top()
+
+        def _switch_to_input_mode(self) -> None:
+            if not self._showing_reply:
+                return
+            self._showing_reply = False
+            self._reply_label.hide()
+            self._input.show()
+            self._input.setFocus()
+            self._recompute_height()
+
+        def _submit_input(self) -> None:
+            text = (self._input.text() or "").strip()
+            if not text:
+                return
+            self._input.clear()
+
+            def _send():
+                res = _http_post_json(
+                    f"{self.backend_url}/stream/pet/send",
+                    {"text": text},
+                    timeout=30.0,
+                )
+                if res is None:
+                    self._show_message_signal.emit("无法连接后端服务", True)
+                    return
+                if res.get("success") is False:
+                    err = str(res.get("detail") or (res.get("data") or {}).get("reason") or "请求失败").strip()
+                    self._show_message_signal.emit(err, True)
+                    return
+                d = res.get("data") if isinstance(res.get("data"), dict) else {}
+                reason = str(d.get("reason") or "").strip()
+                if d.get("target") == "skydive" and reason:
+                    self._show_message_signal.emit(reason, False)
+
+            threading.Thread(target=_send, daemon=True, name="pet-dialog-send").start()
+
+        def _apply_voice_state(self, running: bool, state: str, tip: str) -> None:
+            self._voice_running = running
+            if not running:
+                self._mic_btn.set_voice_state("off", tip or "实时语音未开启，点击开启")
+            elif state and state != "idle":
+                self._mic_btn.set_voice_state("active", tip or "正在聆听/识别，点击关闭")
+            else:
+                self._mic_btn.set_voice_state("ready", tip or "实时语音已就绪，点击关闭")
+
+        def _toggle_voice(self) -> None:
+            want = not self._voice_running
+
+            def _run():
+                res = _http_put_json(
+                    f"{self.backend_url}/stream/pet/config",
+                    {"realtime_voice": want},
+                )
+                if res is None:
+                    self._show_message_signal.emit("切换语音失败，无法连接后端", True)
+                elif res.get("success") is False:
+                    msg = str(res.get("message") or (res.get("error") or {}).get("message") or "无法切换实时语音")
+                    self._show_message_signal.emit(msg, True)
+                else:
+                    self._voice_state_signal.emit(
+                        want,
+                        "idle",
+                        "实时语音已开启，可以直接说话" if want else "实时语音已关闭",
+                    )
+
+            threading.Thread(target=_run, daemon=True, name="pet-dialog-voice").start()
+
+        def _poll_loop(self) -> None:
+            while self._running:
+                rep = _http_get_json(f"{self.backend_url}/stream/pet/last-reply")
+                data = rep.get("data") if isinstance(rep, dict) and isinstance(rep.get("data"), dict) else None
+                if data and data.get("time"):
+                    t = float(data["time"])
+                    txt = str(data.get("text") or "").strip()
+                    if not self._poll_initialized:
+                        self._poll_initialized = True
+                        self._last_reply_time = t
+                        if t > self._started_at and txt:
+                            self._show_message_signal.emit(txt, False)
+                    elif t != self._last_reply_time and txt:
+                        self._last_reply_time = t
+                        self._show_message_signal.emit(txt, False)
+
+                vs = _http_get_json(f"{self.backend_url}/stream/pet/voice/status")
+                vdata = vs.get("data") if isinstance(vs, dict) and isinstance(vs.get("data"), dict) else None
+                if vdata is not None:
+                    running = bool(vdata.get("running"))
+                    state = str(vdata.get("state") or "idle")
+                    tip = (
+                        f"实时语音已开启（{state}），点击关闭"
+                        if running
+                        else "实时语音未开启，点击开启"
+                    )
+                    self._voice_state_signal.emit(running, state, tip)
+                time.sleep(1.2)
+
+        def _overlay_sse_loop(self) -> None:
+            """订阅 Skydive 字幕事件，模型在桌面操作中开口说话/提问时同步弹到最上层。"""
+            url = f"{self.backend_url}/stream/pet/skydive/overlay/stream"
+            while self._running:
+                try:
+                    headers = {"Accept": "text/event-stream"}
+                    api_key = _resolve_local_api_key()
+                    if api_key:
+                        headers["X-API-Key"] = api_key
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=45) as resp:
+                        for raw_line in resp:
+                            if not self._running:
+                                break
+                            cmd = _parse_sse_data(raw_line)
+                            if not cmd:
+                                continue
+                            if cmd.get("kind") == "subtitle":
+                                txt = str((cmd.get("payload") or {}).get("text") or "").strip()
+                                if txt:
+                                    self._show_message_signal.emit(txt, False)
+                except Exception:
+                    time.sleep(1.5)
+
+        def _report_exclude_region(self, *, clear: bool = False) -> None:
+            if clear or not self.isVisible():
+                regions: list[list[int]] = []
+            else:
+                g = self.geometry()
+                regions = [[int(g.x()), int(g.y()), int(g.x() + g.width()), int(g.y() + g.height())]]
+            if self._bridge is not None:
+                self._bridge.report_exclude_region("pet_dialog", regions)
+                return
+
+            def _send():
+                _http_post_json(
+                    f"{self.backend_url}/stream/pet/skydive/v2/exclude-regions",
+                    {"source": "pet_dialog", "regions": regions},
+                )
+
+            threading.Thread(target=_send, daemon=True, name="pet-dialog-excl").start()
+
+        def mousePressEvent(self, event) -> None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            super().mousePressEvent(event)
+
+        def mouseDoubleClickEvent(self, event) -> None:
+            if self._showing_reply:
+                self._switch_to_input_mode()
+            super().mouseDoubleClickEvent(event)
+
+        def mouseMoveEvent(self, event) -> None:
+            if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+                self.move(event.globalPosition().toPoint() - self._drag_offset)
+            super().mouseMoveEvent(event)
+
+        def mouseReleaseEvent(self, event) -> None:
+            if self._drag_offset is not None:
+                self._drag_offset = None
+                self._report_exclude_region()
+            super().mouseReleaseEvent(event)
+
+        def closeEvent(self, event) -> None:
+            self._running = False
+            self._report_exclude_region(clear=True)
+            super().closeEvent(event)
+
+else:
+
+    class PetDialogWindow:  # type: ignore[no-redef]
+        """无 PyQt6 环境的占位实现。"""
+
+        def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None, bridge=None):
+            self.backend_url = backend_url.rstrip("/")
+
+        def show_on_top(self) -> None:
+            pass
+
+        def hide(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+
+def create_pet_dialog_window(backend_url: str = "http://127.0.0.1:8080", bridge=None) -> Optional[PetDialogWindow]:
+    if not _QT_AVAILABLE:
+        return None
+    dlg = PetDialogWindow(backend_url=backend_url, bridge=bridge)
+    dlg.show_on_top()
+    return dlg

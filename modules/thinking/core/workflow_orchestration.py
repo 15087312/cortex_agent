@@ -208,8 +208,8 @@ def validate_pipeline_steps(
             try:
                 if not _active_cfg.get_agent_active(identity_key):
                     return False, [], f"第 {idx} 步角色已禁用: {identity_key}（编排页激活开关）"
-            except Exception:
-                pass
+            except (AttributeError, KeyError, OSError) as _exc:
+                logger.warning("[validate_pipeline_steps] 读取角色激活状态失败: %s", _exc)
 
         perm_err = ppm.validate_probe_start(caller_tier, target_tier, identity_key)
         if perm_err:
@@ -725,8 +725,8 @@ class DelegationPipelineRunner:
                 await bus.unsubscribe(self._bus_addr, self._on_bus_message)
                 if self._bus_addr != self.mailbox_id:
                     await bus.unsubscribe(self.mailbox_id, self._on_bus_message)
-            except Exception:
-                pass
+            except (KeyError, RuntimeError) as _exc:
+                logger.warning("[run] 取消订阅消息总线失败: %s", _exc)
             _unregister_pipeline(self.pipeline_id)
 
         results: List[PipelineStepResult] = list(final_state.get("step_results") or [])

@@ -18,6 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from modules.desktop_pet.skydive_api import router as skydive_router
 from utils.logger import setup_logger
 
 logger = setup_logger("desktop_pet_api")
@@ -42,8 +43,8 @@ def _validate_pet_api_url(url: str) -> None:
         ip = ipaddress.ip_address(host)
         if ip.is_link_local or ip.is_multicast:
             raise HTTPException(status_code=400, detail="禁止指向链接本地或组播地址")
-    except ValueError:
-        pass
+    except ValueError as _exc:
+        logger.debug("[_validate_pet_api_url] 忽略 ValueError: %s", _exc)
 
 
 class PetChatRequest(BaseModel):
@@ -54,6 +55,18 @@ class PetMoveRequest(BaseModel):
     dx: float = Field(default=0, allow_inf_nan=False, ge=-10000, le=10000)
     dy: float = Field(default=0, allow_inf_nan=False, ge=-10000, le=10000)
     active: Optional[bool] = None
+
+
+class PetWindowLayoutRequest(BaseModel):
+    width: Optional[int] = Field(default=None, ge=160, le=960)
+    height: Optional[int] = Field(default=None, ge=64, le=920)
+    display_mode: Optional[str] = Field(default=None, pattern=r"^(both|pet_only|bar_only)$")
+    anchor: str = Field(default="bottom_center", pattern=r"^(bottom_center|top_left)$")
+
+
+class PetVoiceRouteRequest(BaseModel):
+    voice_channel: Optional[str] = Field(default=None, pattern=r"^(drive|background|guide|chat)$")
+    auto_execute: Optional[bool] = None
 
 
 class PetConfigRequest(BaseModel):
@@ -90,9 +103,22 @@ class PetMemoryRequest(BaseModel):
     text: str = Field(default="", max_length=4000)
 
 _pet_move = {"dx": 0.0, "dy": 0.0, "active": False}
-_pet_move_queues: set = set()  # SSE 推送连接（Qt 长连接收位移，替代轮询）
+_pet_layout = {"width": 420, "height": 440, "display_mode": "both", "anchor": "bottom_center"}
+_pet_move_queues: set = set()  # SSE 推送连接（Qt 长连接收位移与自适应尺寸变更，替代轮询）
+
+
+def _broadcast_pet_window_event(payload: dict) -> None:
+    for q in list(_pet_move_queues):
+        try:
+            if q.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    q.get_nowait()
+            q.put_nowait(payload)
+        except Exception as _swallowed_err:
+            logger.debug(f"[pet_window] ignored Exception: {_swallowed_err}")
 
 router = APIRouter(prefix="/stream/pet", tags=["桌宠"])
+router.include_router(skydive_router)
 
 # @link:block FnModulesDesktopPetApiPetLastReply_14a3ae = Structure
 @router.get("/last-reply")
@@ -113,18 +139,65 @@ async def pet_move(body: PetMoveRequest):
     if body.active is not None:
         _pet_move["active"] = bool(body.active)
     if _pet_move["dx"] or _pet_move["dy"]:
-        m = {"dx": _pet_move["dx"], "dy": _pet_move["dy"], "active": _pet_move["active"]}
+        m = {"type": "move", "dx": _pet_move["dx"], "dy": _pet_move["dy"], "active": _pet_move["active"]}
         _pet_move["dx"] = 0.0
         _pet_move["dy"] = 0.0
-        for q in list(_pet_move_queues):
-            try:
-                if q.full():
-                    with contextlib.suppress(asyncio.QueueEmpty):
-                        q.get_nowait()
-                q.put_nowait(m)
-            except Exception as _swallowed_err:
-                logger.debug(f"[pet_move] ignored Exception: {_swallowed_err}")
+        _broadcast_pet_window_event(m)
     return {"success": True}
+
+
+@router.get("/window/layout")
+async def pet_window_layout_get():
+    """读取当前桌宠悬浮窗自适应布局状态（宽、高、显示模式）。"""
+    return {"success": True, "data": dict(_pet_layout)}
+
+
+@router.post("/window/layout")
+async def pet_window_layout_set(body: PetWindowLayoutRequest):
+    """更新桌宠悬浮窗自适应尺寸与显示模式（both / pet_only / bar_only），并实时推送 SSE 给 Qt。"""
+    changed = False
+    if body.width is not None and int(body.width) != _pet_layout["width"]:
+        _pet_layout["width"] = int(body.width)
+        changed = True
+    if body.height is not None and int(body.height) != _pet_layout["height"]:
+        _pet_layout["height"] = int(body.height)
+        changed = True
+    if body.display_mode is not None and body.display_mode != _pet_layout["display_mode"]:
+        _pet_layout["display_mode"] = body.display_mode
+        changed = True
+    _pet_layout["anchor"] = body.anchor
+    if changed or body.width is not None or body.height is not None or body.display_mode is not None:
+        _broadcast_pet_window_event({
+            "type": "layout",
+            "width": _pet_layout["width"],
+            "height": _pet_layout["height"],
+            "display_mode": _pet_layout["display_mode"],
+            "anchor": _pet_layout["anchor"],
+        })
+    return {"success": True, "data": dict(_pet_layout)}
+
+
+@router.post("/voice/route")
+async def pet_voice_route_set(body: PetVoiceRouteRequest):
+    """切换语音指令路由通道与 auto_execute（需鉴权，不放入免鉴权回环白名单）。"""
+    if body.voice_channel is not None or body.auto_execute is not None:
+        try:
+            from modules.desktop_pet.pet_engine import get_running_pet_engine
+            eng = get_running_pet_engine()
+            if eng is not None:
+                if hasattr(eng, "set_voice_route"):
+                    eng.set_voice_route(body.voice_channel, body.auto_execute)
+                if hasattr(eng, "bind_event_loop"):
+                    eng.bind_event_loop(asyncio.get_running_loop())
+        except (ImportError, RuntimeError, AttributeError) as _exc:
+            logger.warning("[pet_voice_route_set] 更新桌宠语音路由失败: %s", _exc)
+    return {
+        "success": True,
+        "data": {
+            "voice_channel": body.voice_channel,
+            "auto_execute": body.auto_execute,
+        },
+    }
 
 # @link:block FnModulesDesktopPetApiPetMoveStream_4f6e01 = Structure
 @router.get("/move/stream")
@@ -150,6 +223,66 @@ async def pet_move_stream():
     return EventSourceResponse(gen())
 
 # @link:block FnModulesDesktopPetApiPetChatStream_8dab52 = Structure
+@router.post("/send")
+async def pet_unified_send(body: PetChatRequest):
+    """统一对话入口（供悬浮胶囊对话框与外部客户端共用同一条 pet_history 时间线）。
+
+    复用 SkydiveVoiceBridge.route_utterance() 分流：
+    - 活跃 Skydive 会话或明确控屏意图 → 交由 SkydiveOrchestrator 执行（仅把摘要回写 pet_history）；
+    - 普通对话 → 交由 PetEngine.chat() 执行并写入 pet_history(source='chat') + 更新 last_reply。
+    """
+    from modules.desktop_pet.pet_engine import PetEngine
+    from modules.desktop_pet.skydive_runtime.session import ControlMode, get_session_manager
+    from modules.desktop_pet.skydive_runtime.voice_bridge import SkydiveVoiceBridge
+
+    text = (body.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="empty text")
+
+    mgr = get_session_manager()
+    active_orch = mgr.get_active_orchestrator()
+    bridge = SkydiveVoiceBridge(is_skydive_active=lambda: active_orch is not None)
+    route = bridge.route_utterance(text, owner_verified=True, is_partial=False)
+
+    if route.target == "skydive":
+        if active_orch is not None:
+            res = await active_orch.handle_instruction(
+                text, owner_verified=True, auto_execute=True, continuous=True
+            )
+            return {"success": True, "data": {"target": "skydive", **res}}
+        from modules.desktop_pet.skydive_runtime.access import DiveError, check_access
+        from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
+
+        try:
+            check_access(PetEngine.get_instance())
+        except DiveError as exc:
+            return JSONResponse(
+                status_code=403,
+                content={"success": False, "detail": str(exc), "data": {"target": "skydive", "status": "blocked", "reason": str(exc)}},
+            )
+        sess = mgr.start_session(goal=text, mode=ControlMode.BACKGROUND, allowed_apps=[])
+        orch = SkydiveOrchestrator(sess, auto_execute_default=True)
+        orch.start(auto_run_goal=True, auto_execute=True, register_global=True)
+        return {"success": True, "data": {"target": "skydive", "status": "started", "session_id": sess.session_id}}
+
+    engine = PetEngine.get_instance()
+    if not engine.enabled:
+        raise HTTPException(status_code=409, detail="desktop pet disabled")
+    reply = await engine.chat(text)
+    if reply:
+        try:
+            import time as _time
+            from modules.desktop_pet.speech import split_speech
+
+            visible, _ = split_speech(reply)
+            clean_reply = (visible or reply).strip()
+            if clean_reply:
+                engine.last_reply = {"time": _time.time(), "text": clean_reply}
+        except (ImportError, AttributeError) as _exc:
+            logger.debug("[pet_unified_send] 同步桌宠 last_reply 跳过: %s", _exc)
+    return {"success": True, "data": {"target": "pet_chat", "reply": reply or ""}}
+
+
 @router.post("/chat")
 async def pet_chat_stream(body: PetChatRequest):
     """互动对话（SSE 流式）：互动提示词 → 独立 ReAct 循环 → 保存独立历史"""
@@ -244,15 +377,15 @@ async def pet_chat_stream(body: PetChatRequest):
                             try:
                                 sleep_info = json.loads(val[len("\x00SLEEP\x00"):])
                                 yield {"event": "sleep", "data": json.dumps(sleep_info, ensure_ascii=False)}
-                            except Exception:
-                                pass
+                            except (json.JSONDecodeError, TypeError, ValueError) as _exc:
+                                logger.warning("[gen] 解析 SLEEP 哨兵事件失败: %s", _exc)
                         elif isinstance(val, str) and val.startswith("\x00TOOL\x00"):
                             # 工具事件哨兵 → 标准 tool 帧（含 tool_view 渲染意图）
                             try:
                                 tool = json.loads(val[len("\x00TOOL\x00"):])
                                 yield {"event": "tool", "data": json.dumps({"tool": tool}, ensure_ascii=False)}
-                            except Exception:
-                                pass
+                            except (json.JSONDecodeError, TypeError, ValueError) as _exc:
+                                logger.warning("[gen] 解析 TOOL 哨兵事件失败: %s", _exc)
                         else:
                             reply_parts.append(val)
                             yield {"event": "token", "data": json.dumps({"token": val}, ensure_ascii=False)}
@@ -280,11 +413,10 @@ async def pet_chat_stream(body: PetChatRequest):
                 reply_text = reply_text.replace("*", "").replace("#", "").strip()
             audio_url = ""
             if voice_on and reply_text:
-                # 拼接完整回复文本，合成 MP3 → 静态目录（/audio 挂载）→ 相对 URL（放到线程池避免阻塞事件循环）
+                # 统一走 Skydive/桌宠 TTS 链（Kokoro → Piper → macOS say → edge-tts 兜底）
                 try:
-                    from modules.output_system.tts import TTSEngine
-                    tts = TTSEngine()
-                    path = await asyncio.to_thread(tts.synthesize_sync, reply_text)
+                    from modules.desktop_pet.voice import tts as pet_tts
+                    path = await asyncio.to_thread(pet_tts.synthesize, reply_text)
                     if path:
                         audio_url = "/audio/" + os.path.basename(path)
                 except Exception as e:
@@ -314,19 +446,20 @@ async def pet_get_config():
 async def pet_update_config(body: PetConfigRequest):
     """更新桌宠独立配置（仅更新传入字段）"""
     from modules.desktop_pet.store import PetStore
-    from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
+    from infra.voice_policy import evaluate_voice_policy
 
     store = PetStore.get_instance()
     patch = {k: v for k, v in body.model_dump(exclude_none=True).items()}
     pid = patch.pop("active_persona_id", None)
 
+    if "api_key" in patch:
+        raise HTTPException(409, "请在敏感配置向导中设置桌宠密钥")
     if "api_url" in patch:
         _validate_pet_api_url(patch["api_url"])
         cur_url = str(store.get_config().get("api_url") or "").strip()
         new_url = str(patch["api_url"] or "").strip()
-        # 切换 api_url 但未显式传入新 api_key 时，清空旧密钥防止原密钥发送到新目标地址
-        if new_url and new_url != cur_url and "api_key" not in patch:
-            patch["api_key"] = ""
+        if new_url != cur_url and store.get_config().get("api_key"):
+            raise HTTPException(409, "请在敏感配置向导中变更地址并重新输入或清除密钥")
 
     # 守卫：禁止在未配置主人声纹或未开启声纹开关时开启常开麦克风
     if patch.get("realtime_voice") is True:
@@ -358,6 +491,8 @@ async def pet_update_config(body: PetConfigRequest):
             # 引擎还没启动时不要为了刷新开关而创建实例（会丢掉事件总线绑定）
             engine = get_running_pet_engine()
             if engine is not None:
+                if hasattr(engine, "bind_event_loop"):
+                    engine.bind_event_loop(asyncio.get_running_loop())
                 engine.refresh_voice()
         except Exception as e:
             logger.warning(f"实时语音开关应用失败: {e}")
@@ -409,11 +544,11 @@ async def pet_persona_delete(pid: int):
     if not ok:
         return {"success": False, "error": "cannot delete last persona or not found"}
     try:
-        from modules.desktop_pet.memory_bank import PetMemoryBank
-        PetMemoryBank.get_instance().delete_persona(pid)
+        from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+        SkydivePetMemory.get_instance().delete_persona(pid)
     except Exception as e:
         # DB 行已删除，文件残留且响应报成功 → 孤儿记忆永远不会被清理
-        logger.warning(f"[pet] 清理人设 {pid} 记忆文件失败（DB 记录已删除）: {e}", exc_info=True)
+        logger.warning(f"[pet] 清理人设 {pid} Skydive 记忆目录失败（DB 记录已删除）: {e}", exc_info=True)
         return {"success": True, "warning": f"记忆文件清理失败: {e}"}
     return {"success": True}
 
@@ -430,41 +565,27 @@ async def pet_persona_activate(pid: int):
 # @link:block FnModulesDesktopPetApiPetMemoryEvents_c6a8f4 = Structure
 @router.get("/memory/events")
 async def pet_memory_events(limit: int = 50):
-    """当前人设的自动记忆事件（按人设隔离）"""
+    """当前人设的 Skydive 记忆事件（按人设隔离）"""
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
     from modules.desktop_pet.store import PetStore
-    from modules.desktop_pet.memory_bank import PetMemoryBank
     pid = PetStore.get_instance().get_active_persona_id()
     try:
-        events = PetMemoryBank.get_instance().store(pid).list_events(
-            limit=max(1, min(200, limit))
+        items = SkydivePetMemory.get_instance().list_events(
+            pid, limit=max(1, min(200, limit))
         )
     except Exception as e:
-        logger.debug(f"[pet] 读取自动记忆失败: {e}")
-        events = []
-    items = [
-        {
-            "id": ev.id,
-            "fact": ev.fact,
-            "thought": ev.thought,
-            "lesson": ev.lesson,
-            "keywords": ev.keywords,
-            "importance": ev.importance,
-            "type": ev.type,
-            "time": ev.time,
-            "causal_node_ids": ev.causal_node_ids,
-        }
-        for ev in events
-    ]
+        logger.debug(f"[pet] 读取 Skydive 记忆事件失败: {e}")
+        items = []
     return {"success": True, "data": {"items": items, "persona_id": pid}}
 
 # @link:block FnModulesDesktopPetApiPetMemoryStats_9e5055 = Structure
 @router.get("/memory/stats")
 async def pet_memory_stats():
-    """当前人设的自动记忆事件数 / 因果节点数 / 边数"""
+    """当前人设的 Skydive 记忆统计"""
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
     from modules.desktop_pet.store import PetStore
-    from modules.desktop_pet.memory_bank import PetMemoryBank
     pid = PetStore.get_instance().get_active_persona_id()
-    return {"success": True, "data": {"persona_id": pid, **PetMemoryBank.get_instance().stats(pid)}}
+    return {"success": True, "data": {"persona_id": pid, **SkydivePetMemory.get_instance().stats(pid)}}
 
 # ── 桌宠独立对话历史 ──
 
@@ -509,28 +630,34 @@ async def pet_history_clear(persona_id: Optional[int] = None):
 # @link:block FnModulesDesktopPetApiPetMemoryList_8d711c = Structure
 @router.get("/memory")
 async def pet_memory_list(limit: int = 50):
-    """桌宠独立记忆列表"""
+    """桌宠 Skydive 记忆列表"""
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
     from modules.desktop_pet.store import PetStore
-    rows = PetStore.get_instance().list_memory(limit=max(1, min(200, limit)))
+    pid = PetStore.get_instance().get_active_persona_id()
+    rows = SkydivePetMemory.get_instance().list_facts(persona_id=pid, limit=max(1, min(200, limit)))
     return {"success": True, "data": {"items": rows}}
 
 # @link:block FnModulesDesktopPetApiPetMemoryAdd_47b10d = Structure
 @router.post("/memory")
 async def pet_memory_add(body: PetMemoryRequest):
-    """新增桌宠独立记忆"""
+    """新增桌宠 Skydive 记忆"""
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
     from modules.desktop_pet.store import PetStore
     text = (body.text or "").strip()
     if not text:
-        return {"success": False, "error": "empty text"}
-    item = PetStore.get_instance().add_memory(body.kind, text)
+        return JSONResponse(status_code=422, content={"success": False, "error": "empty text"})
+    pid = PetStore.get_instance().get_active_persona_id()
+    item = SkydivePetMemory.get_instance().add_fact(pid, body.kind, text)
     return {"success": True, "data": item}
 
 # @link:block FnModulesDesktopPetApiPetMemoryDelete_836eb9 = Structure
 @router.delete("/memory/{mid}")
 async def pet_memory_delete(mid: int):
-    """删除一条桌宠独立记忆"""
+    """删除一条桌宠 Skydive 记忆"""
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
     from modules.desktop_pet.store import PetStore
-    ok = PetStore.get_instance().delete_memory(mid)
+    pid = PetStore.get_instance().get_active_persona_id()
+    ok = SkydivePetMemory.get_instance().delete_fact(pid, mid)
     if not ok:
         return {"success": False, "error": "not found"}
     return {"success": True}
@@ -568,8 +695,8 @@ async def pet_window_stop():
 @router.get("/voice/status")
 async def pet_voice_status():
     """实时语音状态：麦克风是否在听、待唤醒段数、冷却、策略状态、TTS 后端"""
-    from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
-    from modules.perception.voiceprint_gate import get_dropped_segments_count
+    from infra.voice_policy import evaluate_voice_policy
+    from infra.voiceprint_gate import get_dropped_segments_count
 
     try:
         from modules.desktop_pet.pet_engine import get_running_pet_engine
@@ -577,6 +704,8 @@ async def pet_voice_status():
         # 一个没有事件总线的单例（会让后续 start() 失去语音订阅）
         engine = get_running_pet_engine()
         if engine is not None:
+            if hasattr(engine, "bind_event_loop"):
+                engine.bind_event_loop(asyncio.get_running_loop())
             data = engine.voice_status()
         else:
             policy = evaluate_voice_policy()
@@ -608,6 +737,11 @@ async def pet_voice_status():
             "last_rejected_reason": "",
         }
     try:
+        from modules.desktop_pet.store import PetStore
+        data["last_history_id"] = PetStore.get_instance().get_last_history_id()
+    except Exception:
+        data["last_history_id"] = 0
+    try:
         from modules.desktop_pet.voice import tts as pet_tts
         data["tts_backend"] = pet_tts.active_backend()
     except Exception:
@@ -621,7 +755,7 @@ async def pet_voice_transcribe(
     language: str = Form("zh"),
 ):
     """手动点击录音转写端点：有主人声纹时先验证主人（非主人返回 403 且不 ASR），无主人时直接转写。"""
-    from modules.perception.voiceprint_gate import evaluate_voiceprint_async
+    from infra.voiceprint_gate import evaluate_voiceprint_async
 
     chunks = []
     total = 0
@@ -702,7 +836,7 @@ async def pet_voice_websocket(websocket: WebSocket):
 
     from config.settings import settings
     from modules.desktop_pet.store import PetStore
-    from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
+    from infra.voice_policy import evaluate_voice_policy
 
     pet_cfg = PetStore.get_instance().get_config()
     want_realtime = bool(pet_cfg.get("realtime_voice") or getattr(settings, "PERCEPTION_VOICE_REALTIME", False))
@@ -723,5 +857,5 @@ try:
     from infra.ports import register as _register_port
     from modules.desktop_pet.pet_engine import get_running_pet_engine as _get_running_pet_engine
     _register_port("desktop_pet.engine", lambda: _get_running_pet_engine())
-except Exception:
-    pass
+except ImportError as _exc:
+    logger.debug("[<module>] 注册 desktop_pet.engine 端口跳过: %s", _exc)

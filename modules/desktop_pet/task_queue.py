@@ -90,6 +90,7 @@ class PetTaskQueue:
         self._worker: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._running_kind = ""  # 当前正在执行的任务类型（诊断用）
+        self._current_task: Optional[PetTask] = None
 
 # @link:block FnModulesDesktopPetTaskQueueGetInstance_bbb149 = Structure
     @classmethod
@@ -118,6 +119,33 @@ class PetTaskQueue:
 
     # ── 对外接口 ──
 
+    def preempt_auto_think(self) -> bool:
+        """用户主动说话或发送消息时，立即打断正在进行的后台主动思考（例如 60~300s sleep），避免语音回复被堵死。"""
+        preempted = False
+        cur = getattr(self, "_current_task", None)
+        if cur is not None and self._running_kind == "auto_think":
+            cur.cancel()
+            preempted = True
+        q = self._queue
+        if q is not None:
+            kept: List[PetTask] = []
+            while True:
+                try:
+                    t = q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if t.kind == "auto_think":
+                    t.cancel()
+                    preempted = True
+                    q.task_done()
+                else:
+                    kept.append(t)
+            for t in kept:
+                q.put_nowait(t)
+        if preempted:
+            logger.info("[Pet] 用户语音/消息到达，已抢占后台主动思考任务")
+        return preempted
+
 # @link:block FnModulesDesktopPetTaskQueueSubmit_f39f65 = Structure
     async def submit(self, kind: str, factory: Callable[[], Coroutine[Any, Any, Any]]) -> Optional[asyncio.Future]:
         """入队一个任务，返回绑定调用方循环的 Future（await 它拿结果）。
@@ -125,6 +153,8 @@ class PetTaskQueue:
         kind 仅用于日志（chat / stream / auto_think ...）。
         """
         self._ensure_worker()
+        if kind in ("chat", "stream"):
+            self.preempt_auto_think()
         task = PetTask(kind, factory)
         assert self._queue is not None
         depth = self._queue.qsize()
@@ -201,6 +231,7 @@ class PetTaskQueue:
                 queue.task_done()
                 continue
             self._running_kind = task.kind
+            self._current_task = task
             # 每个任务独立 task 运行：单个任务被取消（SSE 断开）不影响 worker；
             # 同步绑定 task._task 消除 create_task 到 execute 启动之间的取消竞态窗口
             job = asyncio.create_task(task.execute())
@@ -213,10 +244,12 @@ class PetTaskQueue:
                 job.cancel()
                 if self._queue is queue:
                     self._running_kind = ""
+                    self._current_task = None
                 raise
             except Exception as e:
                 logger.error(f"[Pet] 任务执行失败 kind={task.kind}: {e}")
             finally:
                 if self._queue is queue:
                     self._running_kind = ""
+                    self._current_task = None
                 queue.task_done()

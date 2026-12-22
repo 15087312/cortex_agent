@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 
 from infra.tool_manager.tool_registry import ToolRegistry
+from infra.tool_output import stream_budgets, tool_result_budget
 from utils.logger import setup_logger
 
 logger = setup_logger("exec")
@@ -370,6 +371,24 @@ def _run_subprocess(command, *, shell: bool = False, cwd=None, timeout: int = DE
     return _CommandResult(stdout or "", stderr or "", proc.returncode)
 
 
+def _command_output(result, elapsed: float) -> Dict[str, Any]:
+    """命令自身的硬上限与模型正文预算分开，标记残缺输出，防止被归档为原文。"""
+    out = {"exit_code": result.returncode, "elapsed_seconds": round(elapsed, 2)}
+    out.update(stdout=result.stdout or "", stderr=result.stderr or "")
+    if max(len(out["stdout"]), len(out["stderr"])) > MAX_OUTPUT_LENGTH:
+        limits = stream_budgets(out["stdout"], out["stderr"], tool_result_budget())
+        for key, limit in zip(("stdout", "stderr"), limits):
+            text = out[key]
+            if len(text) > limit:
+                marker = f"\n... (截断, {len(text)} 字符)"
+                count = max(0, limit - len(marker))
+                out[key] = text[:count] + marker
+                out["truncated"] = True
+                out.setdefault("truncated_fields", {})[key] = count
+        out["returned_chars"] = sum(out.get("truncated_fields", {}).get(k, len(out[k])) for k in ("stdout", "stderr"))
+    return out
+
+
 # @link:block FnInfraToolManagerToolsExecCommandExecCommand_fb3426 = Structure
 @ToolRegistry.register(
     "exec_command",
@@ -445,13 +464,7 @@ def exec_command(command: str, timeout: Optional[int] = None, workdir: Optional[
         else:
             result = _run_subprocess(command, shell=True, cwd=workdir, timeout=timeout)
         elapsed = time.time() - start
-        stdout = result.stdout or ""
-        stderr = result.stderr or ""
-        if len(stdout) > MAX_OUTPUT_LENGTH:
-            stdout = stdout[:MAX_OUTPUT_LENGTH] + f"\n... (截断, {len(stdout)} 字符)"
-        if len(stderr) > MAX_OUTPUT_LENGTH:
-            stderr = stderr[:MAX_OUTPUT_LENGTH] + f"\n... (截断, {len(stderr)} 字符)"
-        resp = {"stdout": stdout, "stderr": stderr, "exit_code": result.returncode, "elapsed_seconds": round(elapsed, 2)}
+        resp = _command_output(result, elapsed)
         if danger_warnings:
             resp["security_warnings"] = danger_warnings
             logger.warning(f"exec_command 危险命令检测: {danger_warnings}, command={command[:100]}")
@@ -513,13 +526,7 @@ def run_command(command: str, timeout: Optional[int] = None, workdir: Optional[s
         start = time.time()
         result = _run_subprocess(cmd_parts, shell=False, cwd=workdir, timeout=effective_timeout)
         elapsed = time.time() - start
-        stdout = result.stdout or ""
-        stderr = result.stderr or ""
-        if len(stdout) > MAX_OUTPUT_LENGTH:
-            stdout = stdout[:MAX_OUTPUT_LENGTH] + f"\n... (截断, {len(stdout)} 字符)"
-        if len(stderr) > MAX_OUTPUT_LENGTH:
-            stderr = stderr[:MAX_OUTPUT_LENGTH] + f"\n... (截断, {len(stderr)} 字符)"
-        return {"stdout": stdout, "stderr": stderr, "exit_code": result.returncode, "elapsed_seconds": round(elapsed, 2)}
+        return _command_output(result, elapsed)
     except subprocess.TimeoutExpired:
         return {"error": f"超时（{effective_timeout}秒）", "exit_code": -1}
     except Exception as e:
@@ -597,13 +604,7 @@ def run_script(code: str, language: str = "python", timeout: Optional[int] = 30)
         cmd = interp + [script_path]
         result = _run_subprocess(cmd, shell=False, cwd=script_dir, timeout=timeout + 2)
         elapsed = time.time() - start
-
-        return {
-            "stdout": (result.stdout or "")[:MAX_OUTPUT_LENGTH],
-            "stderr": (result.stderr or "")[:MAX_OUTPUT_LENGTH],
-            "exit_code": result.returncode,
-            "elapsed_seconds": round(elapsed, 2),
-        }
+        return _command_output(result, elapsed)
     except subprocess.TimeoutExpired:
         return {"error": f"超时（{timeout}秒）", "exit_code": -1}
     except Exception as e:

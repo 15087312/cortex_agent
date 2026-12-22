@@ -1,0 +1,687 @@
+"""
+ModelRunnerManager — 多模型 Runner 生命周期与探针命令管理器
+
+从 model_runner.py 拆出，专职负责：
+- 创建 / 停止 / 列出 ModelRunner 及每层并发上限控制
+- 监听 MessageBus 上的 probe_started / probe_stopped / terminate_session 命令
+- 孤儿 runner 定时清扫与交互式 Future 响应路由
+"""
+import asyncio
+import json
+import re as _re
+import threading
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from utils.logger import setup_logger
+
+logger = setup_logger("model_runner")
+
+
+class ModelRunnerManager:
+    """管理所有 ModelRunner 的生命周期
+
+    职责：
+    - 创建/销毁 ModelRunner
+    - 监听 MessageBus 上的 probe_start/probe_stop 命令
+    - 限制每层 runner 数量
+    - 将注入请求（memory/persona）路由到正确的 runner
+    """
+
+    MAX_RUNNERS = {
+        "large": 1,
+        "supervisor": 3,
+        "expert": 8,
+    }
+
+    # @link:block FnModulesThinkingCoreModelRunnerInit_aa3630 = Structure
+    def __init__(self, session_id: str = "", blackboard: Any = None, turn_context: Any = None):
+        from modules.thinking.communication.interface import get_message_bus_port
+
+        self.blackboard = blackboard
+        self.turn_context = turn_context
+        self.session_id = session_id or str(uuid.uuid4())
+        from modules.thinking.communication.addressing import runner_manager_channel
+
+        self._channel = runner_manager_channel(self.session_id)
+        self._runners: Dict[str, Any] = {}  # model_id → ModelRunner
+        self._count_by_tier: Dict[str, int] = {"large": 0, "supervisor": 0, "expert": 0}
+        self._lock = threading.RLock()  # 保护 _runners / _count_by_tier / _probe_map
+        self._probe_map: Dict[str, str] = {}  # probe_id → model_id (用于 probe_stop O(1) 查找)
+        self._bus = get_message_bus_port()
+        self._listen_task: Optional[asyncio.Task] = None
+        self._running = False
+        self._message_event = asyncio.Event()  # 消息到达唤醒
+        self._orphan_event = asyncio.Event()  # 孤儿检查唤醒
+
+        logger.debug(
+            f"[ModelRunnerManager] 初始化: session={self.session_id[:8]}"
+        )
+
+    # ------------------------------------------------------------------
+    # Runner 生命周期
+    # ------------------------------------------------------------------
+
+    # @link:block FnModulesThinkingCoreModelRunnerStartRunner_ae92ba = Structure
+    async def start_runner(
+        self,
+        identity_key: str,
+        task_description: str,
+        probe_id: str = "",
+        task_id: str = "",
+        return_to_model_id: str = "",
+        return_to_session_id: str = "",
+        skill_id: str = "",
+        think_timeout: Optional[float] = None,
+        parent_delegation_id: str = "",
+        origin_task_id: str = "",
+        caller_model_id: str = "",
+        caller_tier: str = "",
+        workdir: str = "",
+    ) -> Optional[str]:
+        """创建并启动一个 ModelRunner"""
+        try:
+            from modules.thinking.core.model_runner import ModelRunner
+            from modules.thinking.identity import get_identities, ModelIdentity
+            from modules.thinking.model_factory import get_model_factory
+
+            # 解析身份
+            if identity_key not in get_identities():
+                logger.error(f"未知身份模板: {identity_key}")
+                return None
+
+            template = get_identities()[identity_key]
+            tier = template.get("tier", "expert")
+            base_model_id = template.get("model_id", "")
+
+            # 创建 ModelIdentity（先获取模板权限）
+            identity = ModelIdentity.from_template(identity_key)
+
+            # ── 激活开关：编排页禁用（agent_active=False）的 agent 拒绝启动 ──
+            try:
+                from config.settings import settings as _active_cfg
+
+                if _active_cfg.get_agent_active(identity_key) is False:
+                    logger.warning(
+                        f"[ModelRunnerManager] {identity_key} 已被禁用（编排页激活开关），拒绝启动"
+                    )
+                    return None
+            except Exception as _swallowed_err:
+                logger.debug(f"[start_runner] ignored Exception: {_swallowed_err}")
+
+            # ── 多实例支持：为 model_id 生成唯一后缀 ──
+            base = _re.sub(r"_\d{3}$", "", base_model_id) if base_model_id else identity_key
+            with self._lock:
+                existing = [mid for mid in self._runners if mid.startswith(base)]
+                instance_num = len(existing) + 1
+                model_id = f"{base}_{instance_num:03d}"
+
+            # ── 容量检查 ──
+            from modules.thinking.identity import get_permissions as _get_perm
+
+            perms = _get_perm(identity_key)
+            max_per_role = getattr(perms, "max_concurrent_runners", 1)
+            max_tier = self.MAX_RUNNERS.get(tier, 8)
+
+            with self._lock:
+                if instance_num > max_per_role:
+                    logger.warning(
+                        f"[ModelRunnerManager] {identity_key} 实例已达上限 "
+                        f"({instance_num-1}/{max_per_role})，拒绝创建 {model_id}"
+                    )
+                    return None
+                current = self._count_by_tier.get(tier, 0)
+                if current >= max_tier:
+                    logger.warning(
+                        f"[ModelRunnerManager] {tier} runner 已达上限 "
+                        f"({current}/{max_tier})，拒绝创建 {identity_key}"
+                    )
+                    return None
+
+            # 更新 identity 为唯一 model_id
+            identity.model_id = model_id
+
+            factory = get_model_factory()
+
+            if tier == "large":
+                instance = factory.create_large(identity=identity)
+            elif tier == "supervisor":
+                instance = factory.create_supervisor(identity=identity)
+            else:
+                instance = factory.create_expert(identity=identity)
+
+            # 创建 runner
+            runner = ModelRunner(
+                model_instance=instance,
+                session_id=self.session_id,
+                manager=self,
+                blackboard=self.blackboard,
+                turn_context=self.turn_context,
+            )
+
+            # 工作区：委托时显式指定则锚定到该目录；未指定则继承当前上下文
+            _wd = (workdir or "").strip()
+            if not _wd:
+                try:
+                    from infra.workspace import get_current_workdir
+
+                    _wd = get_current_workdir()
+                except Exception:
+                    _wd = ""
+            if not _wd:
+                try:
+                    from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
+
+                    _wd = _resolve_wd("", "")
+                except Exception:
+                    _wd = ""
+            runner.workdir = _wd
+            if _wd:
+                logger.info(f"[ModelRunnerManager] {model_id} 工作区锚定: {_wd}")
+
+            # 委托场景：上级指定下级思考超时（无默认，强制设置）；非委托（主动搭话）用默认值
+            if think_timeout:
+                runner.THINK_TIMEOUT = max(1.0, float(think_timeout))
+                logger.info(
+                    f"[ModelRunnerManager] {model_id} 思考超时由上级委托指定: "
+                    f"{runner.THINK_TIMEOUT}s (think_timeout={think_timeout})"
+                )
+
+            # 委托链身份：本 runner 是哪个委托节点（probe_id）、根任务来自哪
+            if probe_id:
+                runner._delegation_id = probe_id
+            if origin_task_id:
+                runner._origin_task_id = origin_task_id
+
+            # 记录本 runner 为委托链节点（probe_started 激活即产生一个委托节点）
+            bb = getattr(self, "blackboard", None)
+            if probe_id and bb is not None and hasattr(bb, "write_delegation"):
+                try:
+                    _existing = bb.delegations.get(probe_id) if hasattr(bb, "delegations") else None
+                    if _existing is None:
+                        bb.write_delegation(
+                            role=getattr(identity, "role", "") or identity_key,
+                            task=task_description[:500],
+                            delegation_id=probe_id,
+                            caller_model_id=caller_model_id or "orchestrator",
+                            caller_tier=caller_tier,
+                            parent_delegation_id=parent_delegation_id,
+                            return_to_model_id=return_to_model_id or "orchestrator",
+                            return_to_session_id=return_to_session_id,
+                            origin_task_id=origin_task_id or task_id,
+                            probe_id=probe_id,
+                            target_tier=tier,
+                        )
+                    else:
+                        if hasattr(bb, "update_delegation_progress"):
+                            bb.update_delegation_progress(
+                                probe_id,
+                                target_model_id=model_id,
+                                status=_existing.status,
+                            )
+                    if hasattr(bb, "persist"):
+                        bb.persist()
+                except Exception as e:
+                    logger.debug(f"[ModelRunnerManager] 委托节点记录失败 (非致命): {e}")
+
+            # 注册并启动
+            with self._lock:
+                self._runners[model_id] = runner
+                self._count_by_tier[tier] = current + 1
+                if probe_id:
+                    self._probe_map[probe_id] = model_id
+            runner.identity_key = identity_key
+
+            # 技能注入：大模型可按技能扮演角色，专家可按默认技能加载
+            effective_skill_id = ""
+            forced_skill_id = ""
+            try:
+                from config.settings import settings as _settings
+
+                forced_skill_id = _settings.get_forced_skill()
+            except Exception:
+                forced_skill_id = ""
+            if forced_skill_id:
+                effective_skill_id = forced_skill_id
+            else:
+                effective_skill_id = skill_id or identity.default_skill
+            if effective_skill_id:
+                try:
+                    from modules.thinking.skills import get_skill_manager
+
+                    skill = get_skill_manager().get_skill(effective_skill_id)
+                    if skill and skill.enabled:
+                        runner._active_skill = skill
+                        runner._active_skill_tool_rules = skill.tool_rules
+                        if forced_skill_id:
+                            source = "forced"
+                        else:
+                            source = "auto-match" if skill_id else "default"
+                        logger.info(
+                            f"[ModelRunnerManager] 技能已注入 ({source}): {effective_skill_id} → {model_id}"
+                        )
+                    else:
+                        logger.warning(
+                            f"[ModelRunnerManager] 技能不可用（不存在或已禁用），跳过注入: {effective_skill_id}"
+                        )
+                except Exception as e:
+                    logger.debug(f"[ModelRunnerManager] 技能注入失败 (非致命): {e}")
+
+            await runner.start(
+                task_description,
+                task_id=task_id,
+                return_to_model_id=return_to_model_id,
+                return_to_session_id=return_to_session_id or self.session_id,
+            )
+
+            logger.info(
+                f"[ModelRunnerManager] 启动 runner: {model_id} "
+                f"({identity_key}, tier={tier}), "
+                f"当前 {tier} 数量: {self._count_by_tier[tier]}"
+            )
+
+            return model_id
+
+        except Exception as e:
+            logger.error(f"[ModelRunnerManager] 启动 runner 失败: {e}")
+            return None
+
+    # @link:block FnModulesThinkingCoreModelRunnerGetActiveRunners_e24afc = Structure
+    def get_active_runners(self) -> Dict[str, Any]:
+        """获取所有活跃的 runner（线程安全快照）"""
+        with self._lock:
+            return dict(self._runners)
+
+    # @link:block FnModulesThinkingCoreModelRunnerStopRunner_3302ed = Structure
+    async def stop_runner(self, model_id: str) -> bool:
+        """停止并清理一个 ModelRunner"""
+        with self._lock:
+            runner = self._runners.pop(model_id, None)
+            stale_probes = [pid for pid, mid in self._probe_map.items() if mid == model_id]
+            for pid in stale_probes:
+                del self._probe_map[pid]
+
+        if runner is None:
+            logger.warning(f"[ModelRunnerManager] runner 不存在: {model_id}")
+            return False
+
+        await runner.stop()
+        tier = runner.tier
+        with self._lock:
+            self._count_by_tier[tier] = max(0, self._count_by_tier.get(tier, 1) - 1)
+
+        try:
+            from modules.thinking.model_factory import get_model_factory
+
+            get_model_factory().destroy(model_id)
+        except Exception as e:
+            logger.debug(f"[ModelRunnerManager] 销毁实例失败: {e}")
+
+        logger.info(
+            f"[ModelRunnerManager] 停止 runner: {model_id}, "
+            f"当前 {tier} 数量: {self._count_by_tier[tier]}"
+        )
+        return True
+
+    # @link:block FnModulesThinkingCoreModelRunnerListRunners_f657b7 = Structure
+    def list_runners(self) -> List[Dict[str, Any]]:
+        """列出所有活跃 runner"""
+        return [
+            {
+                "model_id": r.model_id,
+                "tier": r.tier,
+                "name": r.identity.name,
+                "role": r.identity.role,
+                "round": len(r._thinker.history_thoughts) if r._thinker and r._thinker.history_thoughts else 0,
+                "running": r._running,
+                "status": r._status,
+                "status_detail": r._status_detail,
+                "max_turns": r.MAX_CHAT_TOOL_TURNS,
+                "react_loop": r._react_loop,
+                "think_loop": r._think_loop_state,
+                "last_thought": (r._thinker.history_thoughts[-1] if r._thinker and r._thinker.history_thoughts else "")[:200],
+                "task": r._task_description[:100],
+                "started_at": r._started_at,
+                "supervisor": r.supervisor,
+                "context_tokens": r.context_tokens,
+                "context_window_size": r.context_window_size,
+                "active_skill": r._active_skill.name if r._active_skill else "",
+            }
+            for r in self._runners.values()
+        ]
+
+    # ------------------------------------------------------------------
+    # 消息注入 (供 probe_tools 中转)
+    # ------------------------------------------------------------------
+
+    # @link:block FnModulesThinkingCoreModelRunnerInjectToRunner_3996cb = Structure
+    def inject_to_runner(
+        self, model_id: str, action: str, content: str, importance: float = 0.5
+    ) -> bool:
+        """向指定 runner 注入引导"""
+        runner = self._runners.get(model_id)
+        if runner is None:
+            logger.warning(f"[ModelRunnerManager] 目标 runner 不存在: {model_id}")
+            return False
+
+        if action == "persona_inject":
+            runner.inject_guidance(content)
+        else:
+            logger.warning(f"[ModelRunnerManager] 未知注入动作: {action}")
+            return False
+
+        return True
+
+    # ------------------------------------------------------------------
+    # MessageBus 监听 (probe_start/probe_stop 命令)
+    # ------------------------------------------------------------------
+
+    # @link:block FnModulesThinkingCoreModelRunnerStartListening_c47953 = Structure
+    async def start_listening(self) -> None:
+        """启动 MessageBus 命令监听（asyncio Task，非阻塞）"""
+        if self._running:
+            return
+
+        try:
+            from modules.thinking.identity import load_external_identities
+
+            load_external_identities()
+        except Exception as e:
+            logger.debug(f"[ModelRunnerManager] 外部身份加载跳过: {e}")
+
+        self._running = True
+        self._message_event.clear()
+        self._orphan_event.clear()
+        await self._bus.subscribe(self._channel, self._on_runner_message)
+        self._listen_task = asyncio.create_task(
+            self._listen_loop(),
+            name=f"runner_mgr_{self.session_id[:8]}",
+        )
+        logger.debug("[ModelRunnerManager] 开始监听 probe 命令 (事件驱动)")
+
+    # @link:block FnModulesThinkingCoreModelRunnerStopListening_dd63c8 = Structure
+    async def stop_listening(self) -> None:
+        """停止监听"""
+        self._running = False
+        self._message_event.set()
+        self._orphan_event.set()
+        try:
+            await self._bus.unsubscribe(self._channel, self._on_runner_message)
+        except Exception as e:
+            logger.debug(f"[ModelRunnerManager] 取消订阅失败 (非致命): {e}")
+        if self._listen_task and not self._listen_task.done():
+            self._listen_task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(self._listen_task), timeout=2)
+            except (asyncio.CancelledError, asyncio.TimeoutError) as _swallowed_err:
+                logger.debug(
+                    f"[stop_listening] ignored (asyncio.CancelledError, asyncio.TimeoutError): {_swallowed_err}"
+                )
+        logger.info("[ModelRunnerManager] 停止监听 probe 命令")
+
+    # @link:block FnModulesThinkingCoreModelRunnerOnRunnerMessage_df2a5f = Structure
+    def _on_runner_message(self, _msg) -> None:
+        """MessageBus 回调：只唤醒后台消费者，避免回调线程内消费队列漏处理"""
+        self._message_event.set()
+
+    # @link:block FnModulesThinkingCoreModelRunnerListenLoop_dca83b = Structure
+    async def _listen_loop(self) -> None:
+        """后台消费者循环：消息事件只负责唤醒，醒来后 drain 队列直到空"""
+        orphan_check_interval = 30.0
+        last_orphan_check = time.time()
+        consecutive_errors = 0
+
+        while self._running:
+            try:
+                try:
+                    await asyncio.wait_for(self._message_event.wait(), timeout=1.0)
+                except asyncio.TimeoutError as _swallowed_err:
+                    logger.debug(f"[_listen_loop] ignored asyncio.TimeoutError: {_swallowed_err}")
+                self._message_event.clear()
+
+                if self._running:
+                    await self._drain_runner_messages()
+                consecutive_errors = 0
+
+                now = time.time()
+                if now - last_orphan_check >= orphan_check_interval:
+                    self._sweep_orphaned_runners()
+                    last_orphan_check = now
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                consecutive_errors += 1
+                logger.warning(
+                    f"[ModelRunnerManager] 监听循环异常（连续 {consecutive_errors} 次）: {e}",
+                    exc_info=True,
+                )
+
+    # @link:block FnModulesThinkingCoreModelRunnerDrainRunnerMessages_12267f = Structure
+    async def _drain_runner_messages(self) -> None:
+        """消费 model_runner_manager 队列中的所有待处理命令"""
+        handled = 0
+        while self._running:
+            raw = await self._bus.receive(self._channel)
+            if not raw:
+                break
+
+            messages = raw if isinstance(raw, list) else [raw]
+            for msg in messages:
+                content = msg.content if hasattr(msg, "content") else msg.get("content", {})
+                if isinstance(content, str):
+                    try:
+                        content = json.loads(content)
+                    except json.JSONDecodeError:
+                        content = {"raw": content}
+
+                action = content.get("action", "") if isinstance(content, dict) else ""
+                identity_key = content.get("identity_key", "") if isinstance(content, dict) else ""
+                probe_id = content.get("probe_id", "") if isinstance(content, dict) else ""
+                logger.debug(
+                    f"[ModelRunnerManager] 处理命令: action={action} "
+                    f"identity={identity_key} probe={probe_id}"
+                )
+
+                if action == "probe_started":
+                    await self._handle_probe_started(content)
+                    handled += 1
+                elif action == "probe_stopped":
+                    await self._handle_probe_stopped(content)
+                    handled += 1
+                elif action == "terminate_session":
+                    await self._handle_terminate_session(content)
+                    handled += 1
+
+        if handled:
+            logger.debug(f"[ModelRunnerManager] probe 命令处理完成: {handled} 条")
+
+    # @link:block FnModulesThinkingCoreModelRunnerHandleProbeStarted_bc552a = Structure
+    async def _handle_probe_started(self, content: Dict[str, Any]) -> None:
+        """处理 probe_started 命令"""
+        identity_key = content.get("identity_key", "")
+        task_description = content.get("task_description", "")
+        probe_id = content.get("probe_id", "")
+        task_id = content.get("task_id", "")
+        return_to_model_id = content.get("return_to_model_id", "")
+        return_to_session_id = content.get("return_to_session_id", self.session_id)
+        skill_id = content.get("skill_id", "")
+        think_timeout = content.get("think_timeout")
+        parent_delegation_id = content.get("parent_delegation_id", "")
+        origin_task_id = content.get("origin_task_id", "")
+        caller_model_id = content.get("caller_model_id", "")
+        caller_tier = content.get("caller_tier", "")
+        workdir = str(content.get("workdir", "") or "").strip()
+
+        if return_to_session_id and return_to_session_id != self.session_id:
+            return
+
+        if not identity_key or not task_description:
+            logger.warning(f"[ModelRunnerManager] probe_started 参数不完整: {content}")
+            return
+
+        model_id = await self.start_runner(
+            identity_key,
+            task_description,
+            probe_id=probe_id,
+            task_id=task_id,
+            return_to_model_id=return_to_model_id,
+            return_to_session_id=return_to_session_id,
+            skill_id=skill_id,
+            think_timeout=think_timeout,
+            parent_delegation_id=parent_delegation_id,
+            origin_task_id=origin_task_id,
+            caller_model_id=caller_model_id,
+            caller_tier=caller_tier,
+            workdir=workdir,
+        )
+        if model_id:
+            logger.info(
+                f"[ModelRunnerManager] probe → runner 已激活: "
+                f"probe={probe_id} → runner={model_id}"
+            )
+        else:
+            logger.warning(
+                f"[ModelRunnerManager] probe → runner 创建失败: "
+                f"probe={probe_id} identity={identity_key}，回传失败信号"
+            )
+            try:
+                from modules.thinking.communication.interface import (
+                    Message,
+                    MessageType,
+                    get_message_bus_port,
+                )
+                from modules.thinking.communication.addressing import return_bus_addr
+
+                bus = get_message_bus_port()
+                await bus.send(
+                    Message(
+                        msg_type=MessageType.SYSTEM,
+                        sender="model_runner_manager",
+                        recipient=return_bus_addr(
+                            return_to_model_id or "orchestrator",
+                            return_to_session_id or self.session_id,
+                        ),
+                        content={
+                            "action": "thinking_result",
+                            "result": (
+                                f"【委托失败】{identity_key} 的 runner 创建失败"
+                                f"（实例已达上限或已被禁用）。"
+                                f"请勿重复委托同一角色；如需并行请先等待现有实例完成，"
+                                f"或改用其他角色。"
+                            ),
+                            "delegation_id": probe_id,
+                            "task_id": task_id,
+                            "source_model_id": "model_runner_manager",
+                            "source_tier": "system",
+                            "failed": True,
+                        },
+                    )
+                )
+            except Exception as e:
+                logger.error(f"[ModelRunnerManager] 回传委托失败信号失败: {e}")
+
+    # @link:block FnModulesThinkingCoreModelRunnerHandleProbeStopped_652ee6 = Structure
+    async def _handle_probe_stopped(self, content: Dict[str, Any]) -> None:
+        """处理 probe_stopped 命令 — 使用 O(1) probe_id→model_id 映射"""
+        probe_id = content.get("probe_id", "")
+
+        with self._lock:
+            model_id = self._probe_map.get(probe_id, "")
+
+        if model_id and model_id in self.get_active_runners():
+            await self.stop_runner(model_id)
+            logger.info(
+                f"[ModelRunnerManager] probe_stopped: {probe_id} → {model_id}"
+            )
+            return
+
+        logger.warning(f"[ModelRunnerManager] 无法找到 probe_stopped 对应的 runner: {probe_id}")
+
+    # @link:block FnModulesThinkingCoreModelRunnerHandleTerminateSession_82a427 = Structure
+    async def _handle_terminate_session(self, content: Dict[str, Any]) -> None:
+        """处理安全系统会话终止信号 — 取消所有活跃的 runner"""
+        reason = content.get("reason", "安全系统终止")
+        risk_level = content.get("risk_level", "critical")
+        logger.critical(
+            f"[ModelRunnerManager] 安全终止信号: risk={risk_level} reason={reason[:100]}"
+        )
+
+        with self._lock:
+            runners_snapshot = list(self._runners.items())
+
+        for model_id, runner in runners_snapshot:
+            try:
+                await runner.stop()
+                logger.info(f"[ModelRunnerManager] 已终止 runner: {model_id}")
+            except Exception as e:
+                logger.warning(f"[ModelRunnerManager] 终止 runner 失败: {model_id} {e}")
+
+        self._running = False
+        self._message_event.set()
+
+    # ------------------------------------------------------------------
+    # 内部工具方法
+    # ------------------------------------------------------------------
+
+    # @link:block FnModulesThinkingCoreModelRunnerSweepOrphanedRunners_1c0774 = Structure
+    def _sweep_orphaned_runners(self) -> None:
+        """清理已崩溃但未从 _runners 移除的 runner（task 已结束但仍在字典中）"""
+        with self._lock:
+            orphaned = []
+            for model_id, runner in list(self._runners.items()):
+                task = getattr(runner, "_task", None)
+                if task and task.done():
+                    orphaned.append(model_id)
+
+        for model_id in orphaned:
+            logger.warning(f"[ModelRunnerManager] 清理孤儿 runner: {model_id}")
+            with self._lock:
+                runner = self._runners.pop(model_id, None)  # type: ignore[arg-type]
+                if runner:
+                    self._count_by_tier[runner.tier] = max(
+                        0, self._count_by_tier.get(runner.tier, 1) - 1
+                    )
+                    stale = [p for p, m in self._probe_map.items() if m == model_id]
+                    for pid in stale:
+                        del self._probe_map[pid]
+
+        if orphaned:
+            logger.info(
+                f"[ModelRunnerManager] 孤儿清理完成: {len(orphaned)} 个, "
+                f"当前 runners: {len(self._runners)}"
+            )
+
+    # ------------------------------------------------------------------
+    # 交互式响应路由
+    # ------------------------------------------------------------------
+
+    # @link:block FnModulesThinkingCoreModelRunnerResolveUserResponse_bbf5de = Structure
+    def resolve_user_response(self, request_id: str, response: Dict[str, Any]) -> bool:
+        """在所有 runner 中查找并 resolve 等待中的交互式 Future"""
+        with self._lock:
+            runners = list(self._runners.values())
+        for runner in runners:
+            pending = getattr(runner, "_pending_user_responses", None)
+            if pending and request_id in pending:
+                runner.resolve_user_response(request_id, response)
+                return True
+        return False
+
+    # ------------------------------------------------------------------
+    # 清理
+    # ------------------------------------------------------------------
+
+    # @link:block FnModulesThinkingCoreModelRunnerShutdown_7c0098 = Structure
+    async def shutdown(self) -> None:
+        """关闭所有 runner 并清理"""
+        await self.stop_listening()
+        with self._lock:
+            model_ids = list(self._runners.keys())
+        for model_id in model_ids:
+            await self.stop_runner(model_id)
+        with self._lock:
+            self._runners.clear()
+            self._probe_map.clear()
+            self._count_by_tier = {"large": 0, "supervisor": 0, "expert": 0}
+        logger.info("[ModelRunnerManager] 已完全关闭")

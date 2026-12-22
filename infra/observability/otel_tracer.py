@@ -213,8 +213,8 @@ def estimate_cost_usd(
             c = float(explicit_cost)
             if c >= 0:
                 return round(c, 8)
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc:
+            logger.debug("[estimate_cost_usd] 忽略 (TypeError, ValueError): %s", _exc)
 
     m = (model or "").lower()
     in_price, out_price, cache_price = (0.50, 1.50, 0.05)  # 默认中性估算

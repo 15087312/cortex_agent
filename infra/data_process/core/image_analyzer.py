@@ -104,23 +104,24 @@ class ImageAnalyzer:
     async def analyze(
         self,
         image_data: bytes,
-        prompt: str = "详细描述这张图片"
+        prompt: str = "详细描述这张图片",
+        *,
+        extra_images: Optional[List[bytes]] = None,
+        model_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        分析图像
-        
-        Args:
-            image_data: 图像字节数据
-            prompt: 分析提示词
-        
-        Returns:
-            分析结果
+        分析图像（支持传入 extra_images 实现当前高清帧 + 多帧拼图联合推理）
         """
         if not self._initialized:
             await self.initialize()
 
         if self.model_type == "openai":
-            return await self._analyze_openai(image_data, prompt)
+            return await self._analyze_openai(
+                image_data,
+                prompt,
+                extra_images=extra_images,
+                model_override=model_override,
+            )
         return {
             "error": "视觉后端不可用：未配置云端 VISION_API_KEY",
             "description": "",
@@ -131,14 +132,18 @@ class ImageAnalyzer:
     async def _analyze_openai(
         self,
         image_data: bytes,
-        prompt: str
+        prompt: str,
+        *,
+        extra_images: Optional[List[bytes]] = None,
+        model_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         """使用云端视觉 API 分析（OpenAI / DeepSeek / DashScope / 兼容接口）"""
         from config.settings import settings
         import openai
         import httpx
 
-        image_b64 = base64.b64encode(image_data).decode()
+        all_images = [image_data] + [img for img in (extra_images or []) if img]
+        images_b64 = [base64.b64encode(img).decode() for img in all_images]
 
         api_key = settings.effective_vision_api_key
         api_url = settings.effective_vision_api_url
@@ -147,7 +152,7 @@ class ImageAnalyzer:
         api_url = api_url.rstrip("/")
         if api_url.endswith("/chat/completions"):
             api_url = api_url.rsplit("/chat/completions", 1)[0]
-        model = settings.effective_vision_api_model
+        model = (model_override or "").strip() or settings.effective_vision_api_model
 
         # 创建自定义 httpx client，避免 openai 库的 proxies 参数错误
         # 本地模型较慢时增加超时（300s = 5分钟）
@@ -159,28 +164,29 @@ class ImageAnalyzer:
         )
 
         try:
-            # 检测 API 类型：DeepSeek/DashScope 走 base64 内联，OpenAI 走 image_url。
-            # 优先用 VISION_API_FORMAT 配置，未配置时按 URL 推断。
+            # 检测 API 类型：仅 DeepSeek 原生格式走 base64 内联文本，OpenAI/DashScope(Qwen-VL)/OpenRouter 均走标准 image_url 数组
             api_format = str(getattr(settings, "VISION_API_FORMAT", "") or "").lower()
-            is_deepseek = api_format in ("deepseek", "dashscope") or (
+            is_deepseek = api_format == "deepseek" or (
                 not api_format and "deepseek" in api_url.lower()
             )
 
             if is_deepseek:
-                # DeepSeek: 使用 base64 图片内联在 content 中
+                # DeepSeek: 使用 base64 图片内联在 content 中（支持多图顺序拼接）
+                inline_imgs = "\n".join(
+                    f"[image: data:image/jpeg;base64,{b64}]" for b64 in images_b64
+                )
                 messages: List[Dict[str, Any]] = [{
                     "role": "user",
-                    "content": f"[image: data:image/jpeg;base64,{image_b64}]\n{prompt}"
+                    "content": f"{inline_imgs}\n{prompt}"
                 }]
             else:
-                # OpenAI/DashScope: 使用标准 image_url 格式
-                messages = [{
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
-                        {"type": "text", "text": prompt}
-                    ]
-                }]
+                # OpenAI/DashScope: 使用标准多图 image_url 数组格式
+                content_parts: List[Dict[str, Any]] = [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
+                    for b64 in images_b64
+                ]
+                content_parts.append({"type": "text", "text": prompt})
+                messages = [{"role": "user", "content": content_parts}]
 
             create_kwargs: Dict[str, Any] = {
                 "model": model,
@@ -209,7 +215,9 @@ class ImageAnalyzer:
                 "objects": [],
                 "scene": "unknown",
                 "colors": [],
-                "format": "openai"
+                "format": api_format or ("deepseek" if is_deepseek else "openai"),
+                "model": model,
+                "image_count": len(all_images),
             }
         finally:
             await client.close()
@@ -370,9 +378,9 @@ class ImageAnalyzer:
 每行一个元素，bounds为[x1,y1,x2,y2]像素坐标。"""
 
         try:
-            # 与 _analyze_openai 一致：优先 VISION_API_FORMAT，未配置时按 URL 推断
+            # 与 _analyze_openai 一致：仅 DeepSeek 原生格式走内联文本，OpenAI/DashScope(Qwen-VL) 均走标准 image_url 数组
             api_format = str(getattr(settings, "VISION_API_FORMAT", "") or "").lower()
-            is_deepseek = api_format in ("deepseek", "dashscope") or (
+            is_deepseek = api_format == "deepseek" or (
                 not api_format and "deepseek" in api_url.lower()
             )
 
@@ -424,14 +432,14 @@ class ImageAnalyzer:
 
             try:
                 return json.loads(content)
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 # 围栏外若还有说明文字，截取最外层 JSON 对象再试
                 start, end = content.find("{"), content.rfind("}")
                 if start >= 0 and end > start:
                     try:
                         return json.loads(content[start:end + 1])
-                    except Exception:
-                        pass
+                    except (json.JSONDecodeError, TypeError, ValueError) as _exc:
+                        logger.warning("[_detect_ui_openai] 模型返回 JSON 解析失败，回退 mock: %s", _exc)
                 return await self._detect_ui_mock(image_data, element_types)
         finally:
             await client.close()

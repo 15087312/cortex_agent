@@ -176,9 +176,6 @@ def test_process_activity_notify_error(monkeypatch):
     o._get_context_controller = lambda: None
     o._get_output_reviewer = lambda: None
     o._review_output = AsyncMock(return_value="ok")
-    import modules.perception.setup as ps_mod
-    ps = MagicMock()
-    monkeypatch.setattr(ps_mod, "get_perception_system", lambda: ps)
     # 后续 _execute_multi_model_thinking 走 mock
     o._execute_multi_model_thinking = MagicMock()
     async def fake_exec(user_input, session_id, expert_guidance, event_callback, **kw):

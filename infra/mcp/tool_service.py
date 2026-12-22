@@ -58,7 +58,12 @@ class MCPToolService:
 
     # @link:block MCPToolService_execute_Emit = Emit
     def execute(self, request: ToolCallRequest) -> ToolCallResult:
+        from infra.local_session import entering_credentials
         from infra.observability.otel_tracer import get_tracer
+
+        if entering_credentials():
+            return ToolCallResult(success=False, result=None, error="正在录入密钥，暂停工具调用",
+                                  tool_name=request.tool_name, source=request.source)
 
         with get_tracer().span(
             "gen_ai.execute_tool",

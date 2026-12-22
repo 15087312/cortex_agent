@@ -60,7 +60,7 @@ class BackendMicListener:
             )
             self._silence_duration = float(
                 silence_duration if silence_duration is not None
-                else getattr(settings, "PERCEPTION_VOICE_SILENCE_DURATION", 1.5) or 1.5
+                else getattr(settings, "PERCEPTION_VOICE_SILENCE_DURATION", 0.8) or 0.8
             )
             self._max_utterance = float(
                 max_utterance_seconds if max_utterance_seconds is not None
@@ -68,7 +68,7 @@ class BackendMicListener:
             )
         except Exception:
             self._energy_threshold = float(energy_threshold or 300)
-            self._silence_duration = float(silence_duration or 1.5)
+            self._silence_duration = float(silence_duration or 0.8)
             self._max_utterance = float(max_utterance_seconds or 60)
 
         self._running = False
@@ -89,6 +89,11 @@ class BackendMicListener:
         self._calib_rms: list = []
         self._heard_anything = False   # 本次 start 后是否识别到过文字（测试/排查用）
         self.last_rejected_reason: str = ""
+        self.last_rejected_time: float = 0.0
+        self.last_similarity: float = 0.0
+        self.last_transcript: str = ""
+        self.last_transcript_time: float = 0.0
+        self.last_asr_empty_time: float = 0.0
 
     # ── 属性 ──
 
@@ -104,11 +109,24 @@ class BackendMicListener:
 
 # @link:block FnModulesDesktopPetVoiceMicListenerStatus_7417a1 = Structure
     def status(self) -> dict:
+        asr_backend = "unknown"
+        try:
+            from modules.desktop_pet.voice.asr import active_asr_backend
+
+            asr_backend = active_asr_backend()
+        except (ImportError, RuntimeError) as _exc:
+            logger.debug("[status] 查询当前 ASR 后端失败: %s", _exc)
         return {
             "running": self._running,
             "state": self._state,
+            "asr_backend": asr_backend,
             "last_error": self.last_error,
             "last_rejected_reason": self.last_rejected_reason,
+            "last_rejected_time": self.last_rejected_time,
+            "last_similarity": round(float(self.last_similarity or 0.0), 4),
+            "last_transcript": self.last_transcript,
+            "last_transcript_time": self.last_transcript_time,
+            "last_asr_empty_time": self.last_asr_empty_time,
             "energy_threshold": round(self._threshold(), 1),
             "noise_floor": round(self._noise_floor, 1),
             "calibrating": len(self._calib_rms) > 0 and self._noise_floor <= 0,
@@ -145,8 +163,8 @@ class BackendMicListener:
                 logger.warning(self.last_error)
                 try:
                     pa.terminate()  # type: ignore[possibly-undefined]
-                except Exception:
-                    pass
+                except (OSError, RuntimeError) as _exc:
+                    logger.debug("[start] 释放 PyAudio 句柄失败: %s", _exc)
                 return False
 
             self._pa = pa
@@ -196,8 +214,8 @@ class BackendMicListener:
             try:
                 if pa is not None:
                     pa.terminate()
-            except Exception:
-                pass
+            except (OSError, RuntimeError) as _exc:
+                logger.debug("[stop] 终止 PyAudio 失败: %s", _exc)
         else:
             logger.warning("麦克风采集线程未在 2s 内退出，跳过关闭设备以免崩溃")
         # 排空队列后推入退出哨兵，确保 _asr_thread 及时退出
@@ -208,8 +226,8 @@ class BackendMicListener:
                 break
         try:
             self._asr_queue.put_nowait(b"")
-        except queue.Full:
-            pass
+        except queue.Full as _exc:
+            logger.debug("[stop] 忽略 queue.Full: %s", _exc)
         if asr_thread is not None and asr_thread.is_alive():
             asr_thread.join(timeout=2.0)
         self._state = "idle"
@@ -337,7 +355,7 @@ class BackendMicListener:
 # @link:block FnModulesDesktopPetVoiceMicListenerAsrLoop_343dde = Structure
     def _asr_loop(self) -> None:
         from modules.desktop_pet.voice.asr import transcribe_pcm
-        from modules.perception.voiceprint_gate import evaluate_voiceprint
+        from infra.voiceprint_gate import evaluate_voiceprint
 
         while True:
             try:
@@ -362,11 +380,16 @@ class BackendMicListener:
                 )
                 if not vp.get("allowed"):
                     self.last_rejected_reason = str(vp.get("reason") or "not_owner")
+                    self.last_rejected_time = time.time()
+                    self.last_similarity = float(vp.get("similarity") or 0.0)
                     logger.info(
                         f"常开麦克风丢弃非主人音频 (reason={self.last_rejected_reason}, "
                         f"sim={vp.get('similarity', 0.0):.3f})"
                     )
                     continue
+
+                self.last_rejected_reason = ""
+                self.last_similarity = float(vp.get("similarity") or 0.0)
 
                 # 确认为主人后立即打断正在播放的 TTS
                 if self._on_speech_start:
@@ -381,15 +404,21 @@ class BackendMicListener:
                     language=self._language,
                 )
             except Exception as e:
+                self.last_error = f"语音识别异常: {e}"
                 logger.warning(f"语音识别异常，本段语音丢弃: {e}")
                 text = None
             finally:
                 self._state = "idle"
             if text:
                 self._heard_anything = True
+                self.last_error = ""
+                self.last_transcript = text
+                self.last_transcript_time = time.time()
                 logger.info(f"麦克风识别(主人): {text[:80]}")
                 try:
                     self._on_utterance(text)
                 except Exception as e:
                     # 已经打印"麦克风识别"，但识别结果没进对话 → 必须告警
                     logger.warning(f"on_utterance 回调失败，本段语音丢弃: {e}", exc_info=True)
+            else:
+                self.last_asr_empty_time = time.time()

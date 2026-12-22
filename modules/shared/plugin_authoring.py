@@ -478,8 +478,8 @@ class AuthoredPluginStore:
                 except Exception:
                     try:
                         _os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                    except OSError as _exc:
+                        logger.debug("[_write] 忽略 OSError: %s", _exc)
                     raise
         except Exception as e:
             logger.warning(f"[plugin] 自制插件存储写入失败: {e}")

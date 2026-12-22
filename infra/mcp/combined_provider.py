@@ -8,8 +8,11 @@ import concurrent.futures
 import threading
 import time
 from concurrent.futures import CancelledError
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from infra.tool_output import ARTIFACT_ROOT, MAX_TOOL_RESULT_CHARS, is_artifact, stream_budgets, tool_result_budget
+from infra.tool_output import truncate_text as _truncate_text
 from utils.logger import setup_logger
 from .ports import ToolExecutorPort, ToolProviderPort
 from .server_manager import MCPServerManager
@@ -38,15 +41,6 @@ def _get_async_pool() -> concurrent.futures.ThreadPoolExecutor:
 # 单工具返回结果上限（字符）：防止工具返回超大文本（如 directory_tree 全目录树、
 # read 大文件、exec_command 长输出）把模型上下文撑爆。
 # 字段级截断：字符串直接截断；dict/list 递归截断其中的长文本，保留 exit_code 等短字段。
-MAX_TOOL_RESULT_CHARS = 4000
-
-
-# @link:block FnInfraMcpCombinedProviderTruncateText_0a01ec = Structure
-def _truncate_text(text: str, limit: int = MAX_TOOL_RESULT_CHARS) -> str:
-    if len(text) <= limit:
-        return text
-    return text[:limit] + f"\n...[已截断 {len(text) - limit} 字符]"
-
 
 # @link:block FnInfraMcpCombinedProviderLimitToolResult_1d2490 = Structure
 def _limit_tool_result(result: Any, limit: int = MAX_TOOL_RESULT_CHARS) -> Any:
@@ -54,10 +48,43 @@ def _limit_tool_result(result: Any, limit: int = MAX_TOOL_RESULT_CHARS) -> Any:
     if isinstance(result, str):
         return _truncate_text(result, limit)
     if isinstance(result, dict):
-        return {k: _limit_tool_result(v, limit) for k, v in result.items()}
+        out = {}
+        clipped = {}
+        streams = {}
+        if isinstance(result.get("stdout"), str) and isinstance(result.get("stderr"), str):
+            streams = dict(zip(("stdout", "stderr"), stream_budgets(result["stdout"], result["stderr"], limit)))
+        for key, value in result.items():
+            if key in streams and len(value) > streams[key]:
+                clipped[key] = streams[key]
+                out[key] = value[:streams[key]]
+                continue
+            if isinstance(value, str) and len(value) > limit:
+                clipped[key] = limit
+                # 原文与提示分离，便于按返回字数无损续读。
+                out[key] = value[:limit] if key in ("content", "stdout", "stderr") else _truncate_text(value, limit)
+            else:
+                out[key] = _limit_tool_result(value, limit)
+        if clipped:
+            out["truncated"] = True
+            out["returned_chars"] = sum(streams.values()) if streams else sum(clipped.values())
+            out["truncated_fields"] = clipped
+            if "content" in clipped and "start_line" in out:
+                page = out["content"]
+                out["end_line"] = out["start_line"] + page.count("\n") - int(page.endswith("\n"))
+        return out
     if isinstance(result, (list, tuple)):
         return [_limit_tool_result(v, limit) for v in result]
     return result
+
+
+def _limit_metadata(raw: Any, limited: Any, budget: int) -> dict:
+    if isinstance(raw, str) and len(raw) > budget:
+        return {"truncated": True, "returned_chars": budget, "original_chars": len(raw)}
+    if isinstance(limited, dict) and limited.get("truncated"):
+        return {"truncated": True, "returned_chars": limited.get("returned_chars")}
+    if isinstance(raw, (list, tuple, dict)) and raw != limited:
+        return {"truncated": True}
+    return {}
 
 
 # @link:block FnInfraMcpCombinedProviderRunAsyncInThread_f8bf69 = Structure
@@ -272,6 +299,14 @@ class CombinedToolExecutor(ToolExecutorPort):
 
         from infra.workspace import apply_workspace_defaults
         effective_params = apply_workspace_defaults(request.tool_name, request.params, func=func)
+        # 只有模型侧已安装归档器的调用才延迟正文裁剪；不接受模型参数开启此行为。
+        metadata = request.metadata or {}
+        defer = request.source == "model_runner" and metadata.get("archive_original") is True
+        if request.tool_name == "read":
+            effective_params.pop("_defer_limit", None)
+            defer = defer and func.__module__ == "infra.tool_manager.tools.dev_tools"
+            if defer and not is_artifact(effective_params.get("path"), Path(metadata.get("artifact_root") or ARTIFACT_ROOT)):
+                effective_params["_defer_limit"] = True
 
         try:
             if _asyncio.iscoroutinefunction(func):
@@ -288,9 +323,15 @@ class CombinedToolExecutor(ToolExecutorPort):
                 timeout = 120
                 result = future.result(timeout=timeout)
             latency = (time.time() - start) * 1000
+            budget = tool_result_budget()
+            raw = defer and isinstance(result, dict) and request.tool_name in {
+                "read", "exec_command", "run_command", "run_script"
+            }
+            limited = result if raw else _limit_tool_result(result, budget)
             return ToolCallResult(
                 success=True,
-                result=_limit_tool_result(result),
+                result=limited,
+                metadata=_limit_metadata(result, limited, budget),
                 tool_name=request.tool_name,
                 latency_ms=latency,
             )
@@ -403,9 +444,12 @@ class CombinedToolExecutor(ToolExecutorPort):
                     # 回退：尝试提取有用的错误描述
                     error_text = result.get("message", "") or str(result)
 
+        budget = tool_result_budget()
+        limited = _truncate_text(content_text, budget)
         return ToolCallResult(
             success=not is_error,
-            result=_truncate_text(content_text),
+            result=limited,
+            metadata=_limit_metadata(content_text, limited, budget),
             error=error_text,
             tool_name=request.tool_name,
             source="mcp",

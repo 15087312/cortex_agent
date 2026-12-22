@@ -174,11 +174,11 @@ def _ctx_engine(monkeypatch):
     return e
 
 
-def _patch_pet_memory(monkeypatch, mems):
-    import modules.desktop_pet.memory as mem_mod
+def _patch_pet_memory(monkeypatch, mem_text):
+    import modules.desktop_pet.skydive_runtime.pet_memory as mem_mod
     fake_mem = MagicMock()
-    fake_mem.retrieve = AsyncMock(return_value=mems)
-    monkeypatch.setattr(mem_mod.PetMemory, "get_instance", lambda: fake_mem)
+    fake_mem.build_context_text = MagicMock(return_value=mem_text)
+    monkeypatch.setattr(mem_mod.SkydivePetMemory, "get_instance", lambda: fake_mem)
     return fake_mem
 
 
@@ -188,7 +188,7 @@ def test_build_context_all_sources(monkeypatch):
     frag = MagicMock()
     frag.content = "感知环境信息"
     monkeypatch.setattr(ps_mod, "PerceptionSource", lambda: _FakePerception(frag))
-    _patch_pet_memory(monkeypatch, [{"created_at": "1700000000", "text": "用户喜欢猫"}])
+    _patch_pet_memory(monkeypatch, "【桌宠记忆】\n- 用户喜欢猫")
     out = asyncio.run(e._build_context("q"))
     assert "当前时间" in out and "感知环境信息" in out and "用户喜欢猫" in out
 
@@ -197,7 +197,7 @@ def test_build_context_empty_perception_and_memory(monkeypatch):
     import modules.thinking.context.sources.perception_source as ps_mod
     e = _ctx_engine(monkeypatch)
     monkeypatch.setattr(ps_mod, "PerceptionSource", lambda: _FakePerception(None))
-    _patch_pet_memory(monkeypatch, [])
+    _patch_pet_memory(monkeypatch, "")
     out = asyncio.run(e._build_context("q"))
     assert "感知环境信息" not in out
     assert "桌宠记忆" not in out
@@ -206,7 +206,7 @@ def test_build_context_empty_perception_and_memory(monkeypatch):
 def test_build_context_perception_raises(monkeypatch):
     import modules.thinking.context.sources.perception_source as ps_mod
     e = _ctx_engine(monkeypatch)
-    _patch_pet_memory(monkeypatch, [])
+    _patch_pet_memory(monkeypatch, "")
     monkeypatch.setattr(
         ps_mod, "PerceptionSource",
         lambda: (_ for _ in ()).throw(RuntimeError("no camera")),
@@ -219,21 +219,21 @@ def test_build_context_memory_raises(monkeypatch):
     import modules.thinking.context.sources.perception_source as ps_mod
     e = _ctx_engine(monkeypatch)
     monkeypatch.setattr(ps_mod, "PerceptionSource", lambda: _FakePerception(None))
-    import modules.desktop_pet.memory as mem_mod
+    import modules.desktop_pet.skydive_runtime.pet_memory as mem_mod
     fake_mem = MagicMock()
-    fake_mem.retrieve = AsyncMock(side_effect=RuntimeError("mem down"))
-    monkeypatch.setattr(mem_mod.PetMemory, "get_instance", lambda: fake_mem)
+    fake_mem.build_context_text = MagicMock(side_effect=RuntimeError("mem down"))
+    monkeypatch.setattr(mem_mod.SkydivePetMemory, "get_instance", lambda: fake_mem)
     out = asyncio.run(e._build_context("q"))
     assert "桌宠记忆" not in out
 
 
-def test_build_context_memory_unknown_date(monkeypatch):
+def test_build_context_memory_includes_skydive_text(monkeypatch):
     import modules.thinking.context.sources.perception_source as ps_mod
     e = _ctx_engine(monkeypatch)
     monkeypatch.setattr(ps_mod, "PerceptionSource", lambda: _FakePerception(None))
-    _patch_pet_memory(monkeypatch, [{"created_at": "abc", "text": "x"}])
+    _patch_pet_memory(monkeypatch, "【桌宠记忆】\n- x")
     out = asyncio.run(e._build_context("q"))
-    assert "未知日期" in out
+    assert "桌宠记忆" in out and "x" in out
 
 
 # ── build_messages（PetStore 历史 + 配置人设） ────────────────────────────

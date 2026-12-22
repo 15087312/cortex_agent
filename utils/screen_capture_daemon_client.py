@@ -142,15 +142,22 @@ def get_frame_bytes(
     max_width: int = 1280,
     region: tuple = None,
     timeout: float = DEFAULT_TIMEOUT,
+    *, fresh: bool = False,
 ) -> Optional[bytes]:
     """从 daemon 取最新帧，返回 PNG bytes；失败返回 None。"""
+    started = time.time()
     params: dict = {"max_width": max_width}
+    if fresh:
+        params["fresh"] = True
     if region and len(region) == 4:
         params["region"] = list(region)
     resp = _rpc("frame", params, timeout=timeout)
     if not resp or "result" not in resp:
         return None
     try:
+        # 旧版 daemon 可能在 TTL 内忽略 fresh，不能把过期画面交给执行器。
+        if fresh and float(resp["result"].get("ts", 0)) < started:
+            return None
         return base64.b64decode(resp["result"]["png"])
     except Exception:
         return None

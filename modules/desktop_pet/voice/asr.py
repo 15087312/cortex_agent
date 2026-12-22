@@ -99,6 +99,28 @@ def pcm_to_wav(pcm_data: bytes, sample_rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
+def active_asr_backend() -> str:
+    """返回当前生效的语音识别后端名称：sensevoice / whisper / api / none。"""
+    try:
+        from config.settings import settings
+
+        backend = getattr(settings, "PERCEPTION_VOICE_BACKEND", "local")
+        if backend == "api":
+            return "api"
+        try:
+            from modules.desktop_pet.voice.sensevoice_asr import get_sensevoice_asr
+
+            if get_sensevoice_asr().is_available():
+                return "sensevoice"
+        except (ImportError, RuntimeError, OSError) as _exc:
+            logger.debug("[active_asr_backend] 探测 SenseVoice 后端失败，回退 Whisper: %s", _exc)
+        if resolve_whisper_size(getattr(settings, "PERCEPTION_VOICE_MODEL", "base")):
+            return "whisper"
+        return "none"
+    except Exception:
+        return "none"
+
+
 # @link:block FnModulesDesktopPetVoiceAsrTranscribePcm_f20336 = Structure
 def transcribe_pcm(
     pcm_data: bytes,
@@ -106,7 +128,7 @@ def transcribe_pcm(
     language: Optional[str] = None,
     model_size: Optional[str] = None,
 ) -> Optional[str]:
-    """PCM(16bit mono) → 文本；失败返回 None"""
+    """PCM(16bit mono) → 文本；本地模式优先使用低延迟 SenseVoice-Small int8，未就绪自动回落 Whisper。"""
     if not pcm_data:
         return None
     wav_data = pcm_to_wav(pcm_data, sample_rate)
@@ -119,6 +141,17 @@ def transcribe_pcm(
             from infra.data_process.core.speech_recognizer import transcribe_with_api
             text = transcribe_with_api(wav_data, lang, sample_rate)
             return (text or "").strip() or None
+        # 优先尝试移植自 MiniSkydive 的低延迟本地 SenseVoice-Small int8（~20-40ms）
+        try:
+            from modules.desktop_pet.voice.sensevoice_asr import get_sensevoice_asr
+
+            sv = get_sensevoice_asr()
+            if sv.is_available():
+                sv_text = sv.transcribe_pcm(pcm_data, sample_rate=sample_rate)
+                if sv_text:
+                    return sv_text
+        except Exception as sv_err:
+            logger.debug(f"SenseVoice 识别回落 Whisper: {sv_err}")
         model = load_whisper(size)
         if model is None:
             return None
@@ -132,8 +165,8 @@ def transcribe_pcm(
         finally:
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[transcribe_pcm] 忽略 OSError: %s", _exc)
         return (result.get("text", "") or "").strip() or None
     except Exception as e:
         logger.warning(f"语音识别失败，本段语音丢弃: {e}")

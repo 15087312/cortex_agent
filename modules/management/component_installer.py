@@ -246,8 +246,8 @@ def _download_file_with_progress(
         try:
             if tmp_path.exists():
                 tmp_path.unlink()
-        except OSError:
-            pass
+        except OSError as _exc:
+            logger.debug("[_download_file_with_progress] 忽略 OSError: %s", _exc)
         raise
 
 
@@ -288,8 +288,8 @@ def _download_zip_binaries_with_progress(
         try:
             if tmp_zip.exists():
                 tmp_zip.unlink()
-        except OSError:
-            pass
+        except OSError as _exc:
+            logger.debug("[_download_zip_binaries_with_progress] 忽略 OSError: %s", _exc)
 
 
 _PIP_SIZE_RE = re.compile(r"\(([\d.]+)\s*(kB|KB|MB|GB|bytes)\)", re.IGNORECASE)
@@ -415,8 +415,8 @@ def _pip_install_with_progress(
     except Exception as e:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except OSError as _exc:
+            logger.debug("[_pip_install_with_progress] 强杀 pip 子进程失败: %s", _exc)
         return False, str(e)
 
 
@@ -476,8 +476,8 @@ def _run_cmd_with_progress(
     except Exception as e:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except OSError as _exc:
+            logger.debug("[_run_cmd_with_progress] 强杀子进程失败: %s", _exc)
         return False, str(e)
 
 

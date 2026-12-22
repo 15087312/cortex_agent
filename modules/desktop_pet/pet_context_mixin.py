@@ -1,0 +1,328 @@
+"""桌宠上下文构建、多模态截屏与回复后处理 Mixin。
+
+拆分自 modules/desktop_pet/pet_engine.py，由 PetEngine 继承。
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from typing import Any, Optional
+
+from config.settings import settings
+from utils.logger import setup_logger
+
+logger = setup_logger("pet_engine")
+
+
+class PetContextMixin:
+    """上下文拼装、视觉截屏编码、消息构建与回复落盘/去重能力。"""
+
+    async def build_context(self, query: str = "") -> str:
+        """上下文：时间/用户身份 + 感知环境（仅自主探索开启时）+ 桌宠独立记忆（不用全局事件库）"""
+        extras = []
+        try:
+            from datetime import datetime
+            from config.settings import settings as _cfg
+            extras.append(f"【当前时间】{datetime.now().strftime('%Y-%m-%d %H:%M')}")
+            extras.append(f"【对话对象】{getattr(_cfg, 'USER_NAME', '用户') or '用户'}")
+        except Exception as _swallowed_err:
+            logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
+        # 自主探索关闭时不采集屏幕/窗口/剪贴板等感知内容，避免隐私被动注入上下文。
+        if self.config.get("self_exploration_enabled", False):
+            try:
+                from modules.thinking.context.sources.perception_source import PerceptionSource
+                frag = await PerceptionSource().collect()
+                if frag and getattr(frag, "content", ""):  # type: ignore[arg-type]
+                    extras.append(frag.content)
+            except Exception as _swallowed_err:
+                logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
+        try:
+            from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+            from modules.desktop_pet.store import PetStore
+            # memory_enabled 开关：关闭时跳过记忆检索（只保留 Skydive 记忆）
+            if self.config.get("memory_enabled", True):
+                store = PetStore.get_instance()
+                pid = store.get_active_persona_id()
+                mem_text = SkydivePetMemory.get_instance().build_context_text(
+                    pid, query=query or "用户与桌宠互动", max_facts=4
+                )
+                if mem_text:
+                    extras.append(mem_text)
+        except Exception as _swallowed_err:
+            logger.warning(f"[build_context] Skydive 记忆上下文获取失败: {_swallowed_err}")
+        return "\n\n".join(extras)
+
+    # ── 同 API 多模态直传判定（不再做独立的视觉文本注入） ──
+
+    _SCREEN_IMG_CACHE_TTL = 8.0
+
+# @link:block FnModulesDesktopPetPetEngineIsVisionSameAsTextApi_5e2a91 = Structure
+    def is_vision_same_as_text_api(self) -> bool:
+        """判断云端视觉 API 与桌宠当前文本 API 是否一致。
+
+        - 一致时：本轮消息可按标准多模态格式（image_url / image）随文本一起附屏截图，
+          不额外多调一次独立视觉 API。
+        - 不一致时：绝不自动调用视觉 API，仅由桌宠按需调用 understand_screen 工具。
+        """
+        try:
+            if getattr(self, "_client_override", None) is not None:
+                return settings.vision_matches_text_api("large")
+            cfg = self.config or {}
+            return settings.vision_matches_text_api(
+                "large",
+                api_url=str(cfg.get("api_url") or ""),
+                api_key=str(cfg.get("api_key") or ""),
+                model_name=str(cfg.get("api_model") or ""),
+            )
+        except Exception:
+            return False
+
+# @link:block FnModulesDesktopPetPetEngineCaptureScreenImageDataurl_91b4c2 = Structure
+    def capture_screen_image_dataurl(self, max_width: int = 1024) -> Optional[str]:
+        """优先通过 Skydive ScreenCaptureKit 内存流截屏并编码为 JPEG dataURL，失败时回落 capture_screen_bytes。"""
+        now = time.time()
+        cache = getattr(self, "_screen_img_cache", None)
+        if cache and cache.get("dataurl") and (now - cache.get("time", 0.0) < self._SCREEN_IMG_CACHE_TTL):
+            return cache["dataurl"]
+        try:
+            import base64
+            import io
+            import sys
+            from PIL import Image
+
+            img = None
+            if sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    from modules.desktop_pet.skydive_runtime.native_capture import ScreenCaptureKitStream
+                    sck = getattr(self, "_sck_stream", None)
+                    if sck is None:
+                        sck = ScreenCaptureKitStream(max_edge=max_width, jpeg_quality=0.8, fps=4.0)
+                        if sck.start():
+                            self._sck_stream = sck
+                        else:
+                            sck = None
+                    if sck is not None and sck.running:
+                        pkt = sck.get_latest_frame(max_age_s=1.2)
+                        if pkt is not None and pkt.image is not None:
+                            img = pkt.image.convert("RGB")
+                except Exception as _sck_err:
+                    logger.debug(f"[Pet] ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")
+
+            if img is None:
+                from utils.screen_capture import capture_screen_bytes
+                raw = capture_screen_bytes(max_width=max_width)
+                if not raw:
+                    return None
+                img = Image.open(io.BytesIO(raw)).convert("RGB")
+
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=80)
+            dataurl = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+            self._screen_img_cache = {"time": time.time(), "dataurl": dataurl}
+            return dataurl
+        except Exception as e:
+            logger.debug(f"[Pet] 同 API 屏幕截屏编码失败: {e}")
+            return None
+
+# @link:block FnModulesDesktopPetPetEngineBuildMessages_d7f109 = Structure
+    def build_messages(self, text: str, extra_system: str = ""):
+        """独立历史（最近 max_history 条，默认 8）+ 配置化桌宠人设 + 用户消息。
+        text 为空时 = 主动思考模式：不加 user 消息，让模型自己决定说什么。"""
+        from infra.model.base_model import ChatMessage
+
+        cfg = {}
+        try:
+            cfg = self.config
+        except Exception:
+            logger.warning("[Pet] 读取桌宠配置失败，使用默认人设")
+
+        history = []
+        try:
+            from modules.desktop_pet.store import PetStore
+            limit = int(cfg.get("max_history") or 8)
+            for m in PetStore.get_instance().get_history(limit=max(1, limit), include_sources=["chat", "skydive"]):
+                role = m.get("role")
+                content = m.get("content")
+                if role in ("user", "assistant") and content:
+                    history.append(ChatMessage(role=role, content=content))
+        except Exception as _swallowed_err:
+            logger.warning(f"[build_messages] 上下文获取失败，prompt 将缺少该部分: {_swallowed_err}")
+
+        system = cfg.get("persona") or (
+            "你是桌面上的 AI 桌宠助手，像 Siri 一样用语音和用户交流。"
+            "性格友善、可爱、贴心。回答要简短自然（通常一两句话），适合语音朗读。"
+            "用中文回答。"
+        )
+        # 输出规则：正文只写说出口的话；内心活动不写进正文，避免气泡里全是画外音。
+        system = system + (
+            "\n\n【输出规则】\n"
+            "- 正文只写要对主人说的话，不要写内心独白、观察、回忆、计划、犹豫等画外音；\n"
+            "- 说出口的话可以包在 <say>…</say> 里（会被语音朗读）；用户正在说话时也可以直接用正文回答；\n"
+            "- 自己安静思考时，没有想说的就保持沉默，不要用内心独白填充正文。\n"
+            "示例：<say>你今天看起来好累，要不要休息一下？</say>"
+        )
+        # 自主探索开关：关闭时不注入探索提示、不自动截屏，并明确隐私边界。
+        exploration_on = bool(cfg.get("self_exploration_enabled", False))
+        if exploration_on:
+            system = system + (
+                "\n\n【自主探索 · 当前开启】\n"
+                "- 可以在有分寸的前提下主动查看屏幕、本地文件和搜索网络，用来更好地理解主人；\n"
+                "- 不要翻看与当前话题无关的隐私内容，也不要主动打开密码、聊天记录等敏感内容。\n"
+            )
+            # 屏幕截图是系统自动附带的上下文，不是用户特意发送的新消息。
+            # 明确告诉模型，避免它每次回复都复述「你发了截图 / 我看到了屏幕」。
+            system = system + (
+                "\n\n【关于屏幕截图】\n"
+                "- 系统在自动调用/主动思考时会自动截取当前屏幕，并随本轮消息一起发送给你；\n"
+                "- 这是系统行为，不是用户特意发送的截图，也不代表用户在向你展示屏幕；\n"
+                "- 不要每次回复都特地提及截图、屏幕或「你发了截图」，"
+                "除非当前话题确实与屏幕内容有关。\n"
+            )
+        if extra_system:
+            system = system + "\n\n" + extra_system
+        # 隐私边界放在最后：即使人设或外部注入的 extra_system 提到探索，也以本段为准。
+        if not exploration_on:
+            system = system + (
+                "\n\n【隐私边界 · 自主探索已关闭】\n"
+                "- 不要主动查看屏幕、窗口、剪贴板、本地文件，也不要主动搜索网络；\n"
+                "- 不要主动引用或提及之前自动采集的屏幕、窗口或文件细节；\n"
+                "- 只使用当前对话、记忆和基础工具；即使人设里写了「探索/观察」，本段优先；\n"
+                "- 如果主人要求查看屏幕/文件或搜索，告诉主人需要先在设置里打开「自主探索」。\n"
+            )
+        msgs = [ChatMessage(role="system", content=system)] + history
+        if text and text.strip():
+            msgs.append(ChatMessage(role="user", content=text))
+        else:
+            # 主动思考：spark 等本地服务器对「assistant 结尾续写」的请求会返回空
+            # content/reasoning（实测 real[:6] 以 assistant 结尾 → 完全空回）。
+            # 补一条弱引导 user 消息触发正式输出（仅本轮请求使用，不落库）。
+            if exploration_on:
+                guide = (
+                    "（主人这会儿没说话。你可以感受一下当前氛围，看看他在忙什么、在看什么；"
+                    "或者去看看用户的电脑都有什么东西，亦或探索搜索自己喜欢的东西。"
+                    "有想聊的再用 <say>…</say> 轻声搭话，没什么想说的就保持沉默，不要输出内心独白。）"
+                )
+            else:
+                guide = (
+                    "（主人这会儿没说话。你可以安静陪着，回想刚才的对话；"
+                    "有想聊的再用 <say>…</say> 轻声搭话，没什么想说的就保持沉默，"
+                    "不要输出内心独白，也不要主动查看屏幕、文件或搜索。）"
+                )
+            msgs.append(ChatMessage(role="user", content=guide))
+        return msgs
+
+# @link:block FnModulesDesktopPetPetEngineSavePair_777b9e = Structure
+    def save_pair(self, text: str, reply: str) -> None:
+        """写入桌宠独立历史（pet.db，不再写 sessions 表）"""
+        try:
+            from modules.desktop_pet.store import PetStore
+            store = PetStore.get_instance()
+            store.add_history("user", text)
+            store.add_history("assistant", reply)
+        except Exception as e:
+            # 桌宠历史的唯一落库点：失败会让整段对话从历史中消失
+            logger.warning(f"[Pet] 对话历史落库失败: {e}", exc_info=True)
+
+# @link:block FnModulesDesktopPetPetEngineEmitReply_5140bb = Structure
+    async def emit_reply(self, reply: str) -> None:
+        """广播回复（统一推送出口；历史已由 save_pair 持久化，不重复落库）"""
+        try:
+            from modules.thinking.frontend_channel import push_content
+            await push_content(
+                "pet",
+                msg_type="pet",
+                event="pet_reply",
+                content=reply,
+                role="assistant",
+                data={"session_id": "pet"},
+                persist=False,
+            )
+        except Exception as e:
+            logger.warning(f"[Pet] 广播回复失败，前端看不到回复气泡: {e}", exc_info=True)
+
+# @link:block FnModulesDesktopPetPetEngineAfterReply_0aef08 = Structure
+    async def _after_reply(self, reply: str, user_turn: bool = True) -> None:
+        """回复后：只朗读 <say> 内容 + 广播完整文本（气泡显示全部）
+
+        发声规则（桌宠自己决定）：
+        - 打了 <say> 标签 → 只读标签内的内容，其余是内心独白
+        - 没打标签 + 用户刚说话 → 整段当回答读出来
+        - 没打标签 + 自己思考 → 内心独白，不朗读
+        """
+        from modules.desktop_pet.speech import clean_for_tts, has_say, split_speech
+        visible, spoken = split_speech(reply)
+        if not has_say(reply):
+            auto_speak = False
+            try:
+                from modules.desktop_pet.store import PetStore
+                auto_speak = bool(PetStore.get_instance().get_config().get("auto_speak"))
+            except Exception as e:
+                logger.debug(f"[Pet] 读取 auto_speak 配置失败: {e}")
+            # 开关打开后，每次文本输出都朗读（包括自主思考的回复）；
+            # 显式 <say> 标记仍然优先，只朗读标记内容。
+            spoken = visible if (user_turn or auto_speak) else ""
+        self.last_reply = {"time": time.time(), "text": visible or reply}
+        tts_text = clean_for_tts(spoken)
+
+        # 实时语音：把状态机从 THINKING 推进到 SPEAKING，并在 TTS 就绪时推 URL 给前端。
+        # 没有活跃的实时语音管线时这些调用是 no-op（半双工路径不受影响）。
+        notify_reply_started: Any = None
+        notify_tts_ready: Any = None
+        notify_tts_finished: Any = None
+        realtime_active = False
+        try:
+            from modules.desktop_pet.voice.pipeline import (
+                notify_reply_started, notify_tts_ready, notify_tts_finished,
+                has_active_pipeline,
+            )
+            notify_reply_started()
+            # 全双工连接存在时音频只经 WS 推给浏览器播放，避免本地 afplay 双播放
+            realtime_active = has_active_pipeline()
+        except Exception as e:
+            logger.warning(f"[Pet] 实时语音通知不可用: {e}")
+
+        if tts_text:
+            try:
+                from modules.desktop_pet.voice import tts as pet_tts
+                path = await asyncio.to_thread(pet_tts.synthesize, tts_text)
+                player = getattr(self, "_player", None)
+                if path and player is not None and not realtime_active:
+                    player.play_async(path)
+                if path and notify_tts_ready:
+                    notify_tts_ready(path)
+            except Exception as e:
+                logger.warning(f"[Pet] TTS 失败，用户听不到回复: {e}", exc_info=True)
+                if notify_tts_finished:
+                    notify_tts_finished()
+        elif notify_tts_finished:
+            # 无需播报（内心独白）→ 直接回 IDLE，避免状态机卡住
+            notify_tts_finished()
+        await self.emit_reply(visible or reply)
+
+# @link:block FnModulesDesktopPetPetEngineIsActive_71f960 = Structure
+    def is_active(self) -> bool:
+        return self._running
+
+# @link:block FnModulesDesktopPetPetEngineLastAssistantSameAs_6f3911 = Structure
+    @staticmethod
+    def _last_assistant_same_as(engine_self, message: str, store) -> bool:
+        """主动思考防重轴缘：库内最近一条 assistant 是否与 message 内容一致
+
+        纯函数路径，便于测试直接调用（不走实例生命周期/队列/事件总线）。
+        基于最新一条 assistant 做比对（get_history 已改为取最新 N 条）。
+        """
+        try:
+            rows = store.get_history(limit=10, include_sources=["chat"])
+            if not rows:
+                return False
+            last_assistant = None
+            for r in reversed(rows):
+                if r.get("role") == "assistant" and r.get("content"):
+                    last_assistant = r.get("content")
+                    break
+            if not last_assistant:
+                return False
+            return last_assistant.strip() == message.strip()
+        except Exception:
+            return False

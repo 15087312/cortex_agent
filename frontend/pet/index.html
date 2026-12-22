@@ -2,77 +2,377 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>桌宠</title>
+<title>桌宠 · Skydive 悬浮助手</title>
 <style>
+  *, *::before, *::after { box-sizing: border-box; }
   html, body {
-    margin: 0; padding: 0; width: 100%; height: 100%;
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
     overflow: hidden; background: transparent;
-    font-family: system-ui, -apple-system, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
   }
-  #stage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 
-  /* ── 气泡 ── */
+  /* ── 根节点：底边居中锚定，严禁使用 vw/vh 相对单位避免与 Qt 自适应窗口形成抖动反馈环 ── */
+  #pet-shell {
+    position: fixed;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px 10px;
+    width: max-content;
+    max-width: 900px;
+  }
+
+  /* ── 桌宠气泡（自然参与布局流，展开时窗口自动向上增高不裁剪） ── */
   #bubble {
-    position: absolute; left: 50%; top: 8px; transform: translateX(-50%);
-    max-width: 240px; min-width: 50px;
-    background: rgba(255,255,255,.92); color: #333;
-    border-radius: 12px; padding: 7px 11px; font-size: 12px; line-height: 1.5;
-    box-shadow: 0 5px 18px rgba(0,0,0,.16), 0 0 0 1px rgba(255,255,255,.5);
-    opacity: 0; pointer-events: none; z-index: 5;
-    transition: opacity .22s ease, transform .22s ease;
+    display: none;
+    position: relative;
+    max-width: 340px;
+    min-width: 80px;
+    background: rgba(15, 23, 42, 0.90);
+    color: #f8fafc;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 14px;
+    padding: 8px 26px 8px 12px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(14px);
+    word-break: break-word;
+    user-select: text;
   }
-  #bubble.visible { opacity: 1; transform: translateX(-50%) translateY(4px); }
+  #bubble.visible { display: block; }
+  #bubble-close {
+    position: absolute; top: 5px; right: 6px;
+    width: 18px; height: 18px; border: none; border-radius: 50%;
+    background: transparent; color: #94a3b8; cursor: pointer;
+    font-size: 13px; line-height: 1; padding: 0;
+  }
+  #bubble-close:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
 
-  /* ── 麦克风按钮（实时语音，角色下方）── */
-  #mic-bar {
-    position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%);
-    display: flex; align-items: center;
-    padding: 5px 12px; border-radius: 14px; z-index: 6;
-    background: linear-gradient(135deg, rgba(255,255,255,.82), rgba(255,240,245,.62));
-    backdrop-filter: blur(10px);
-    box-shadow: 0 6px 20px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.7);
+  /* ── Live2D 角色容器（仅在 both / pet_only 模式显示，bar_only 隐藏并停帧省资源） ── */
+  #stage-wrap {
+    position: relative;
+    width: 248px;
+    height: 272px;
+    flex-shrink: 0;
+    cursor: grab;
+  }
+  #stage-wrap:active { cursor: grabbing; }
+  body[data-display-mode="pet_only"] #stage-wrap {
+    width: 256px;
+    height: 316px;
+  }
+  body[data-display-mode="bar_only"] #stage-wrap {
+    display: none;
+  }
+  #stage {
+    display: block;
+    width: 100%;
+    height: 100%;
   }
 
-  /* ── 麦克风按钮（实时语音） ── */
-  #mic-btn {
-    width: 28px; height: 28px; border-radius: 50%; border: none; cursor: pointer;
-    display: flex; align-items: center; justify-content: center;
-    background: linear-gradient(135deg, rgba(255,255,255,.9), rgba(240,240,245,.8));
-    box-shadow: 0 2px 8px rgba(0,0,0,.12);
-    color: #888; transition: all .2s ease;
+  /* ── 仅桌宠模式下的迷你切换胶囊（可随时一键切回双开或仅悬浮框） ── */
+  #pet-mini-bar {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.82);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.26);
   }
-  #mic-btn:hover { transform: scale(1.1); }
-  #mic-btn.active {
+  body[data-display-mode="pet_only"] #pet-mini-bar {
+    display: inline-flex;
+  }
+  body[data-standalone="1"] #pet-mini-bar,
+  body[data-standalone="1"] #skydive-dock,
+  body[data-standalone="1"] #bubble {
+    display: none !important;
+  }
+
+  /* ── Skydive 风格悬浮指令与语音控制框（使用固定绝对像素宽度，绝不用 vw 避免缩放振荡） ── */
+  #skydive-dock {
+    width: 412px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 18px;
+    background: linear-gradient(160deg, rgba(15, 23, 42, 0.90), rgba(22, 33, 56, 0.88));
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    box-shadow: 0 14px 36px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(18px);
+    color: #e2e8f0;
+  }
+  body[data-display-mode="pet_only"] #skydive-dock {
+    display: none;
+  }
+
+  /* 顶部拖拽栏 + 三模式切换 + 通道/状态 */
+  .dock-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: grab;
+    min-height: 24px;
+  }
+  .dock-header:active { cursor: grabbing; }
+  .grip-dots {
+    display: inline-flex;
+    align-items: center;
+    color: #64748b;
+    font-size: 12px;
+    letter-spacing: -1px;
+    padding-right: 2px;
+  }
+  .seg-group {
+    display: inline-flex;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 999px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: #f8fafc; }
+  .seg-btn.active {
+    background: linear-gradient(135deg, #0ea5e9, #38bdf8);
+    color: #082f49;
+    font-weight: 600;
+  }
+
+  .channel-select {
+    margin-left: auto;
+    background: rgba(15, 23, 42, 0.72);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 8px;
+    font-size: 11px;
+    padding: 3px 6px;
+    outline: none;
+    cursor: pointer;
+  }
+  .channel-select:focus { border-color: #38bdf8; }
+
+  .session-pill {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #7dd3fc;
+  }
+  .session-pill.active { display: inline-flex; }
+  .dot-live {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+  }
+  .dot-live.paused { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.7); }
+
+  .icon-chip {
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    border-radius: 7px;
+    padding: 2px 6px;
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .icon-chip:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+  .icon-chip.danger { border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
+  .icon-chip.danger:hover { background: rgba(239, 68, 68, 0.25); color: #fff; }
+  .icon-chip.auto-on { border-color: rgba(34, 197, 94, 0.65); color: #86efac; background: rgba(34, 197, 94, 0.16); }
+
+  /* 权限缺失引导提示条（未授予辅助功能/屏幕录制时直接提示并提供一键跳转系统设置） */
+  #perm-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 6px 9px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    font-size: 11px;
+    color: #fde68a;
+  }
+  #perm-banner.visible { display: flex; }
+  .perm-banner-actions { display: inline-flex; gap: 5px; flex-shrink: 0; }
+
+  /* 待确认审批卡片（有待审批动作时自动展开，窗口自适应长高） */
+  #approval-card {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    font-size: 12px;
+    color: #fef3c7;
+  }
+  #approval-card.visible { display: flex; }
+  .approval-risk { font-size: 11px; color: #fcd34d; }
+  .approval-actions { display: flex; gap: 6px; }
+  .btn-approve {
+    border: none; border-radius: 8px; padding: 4px 10px;
+    font-size: 11.5px; font-weight: 600; cursor: pointer;
+    background: linear-gradient(135deg, #22c55e, #16a34a); color: #fff;
+  }
+  .btn-approve:hover { filter: brightness(1.08); }
+
+  /* 悬浮框回复/状态抽屉（自适应伸展，可一键收起） */
+  #dock-reply {
+    display: none;
+    position: relative;
+    padding: 7px 24px 7px 10px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    font-size: 12px;
+    line-height: 1.5;
+    color: #e2e8f0;
+    max-height: 140px;
+    overflow-y: auto;
+    word-break: break-word;
+    user-select: text;
+  }
+  #dock-reply.visible { display: block; }
+  #dock-reply.error {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(248, 113, 113, 0.4);
+    color: #fecaca;
+  }
+  #dock-reply-close {
+    position: absolute; top: 4px; right: 5px;
+    width: 18px; height: 18px; border: none; border-radius: 50%;
+    background: transparent; color: #94a3b8; cursor: pointer; font-size: 13px;
+  }
+  #dock-reply-close:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+
+  /* 主输入与语音行 */
+  .input-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
+  .mic-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.08);
+    color: #94a3b8;
+    transition: all 0.2s ease;
+  }
+  .mic-btn:hover { transform: scale(1.06); color: #f8fafc; border-color: #38bdf8; }
+  .mic-btn.ready {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.38));
+    border-color: #38bdf8;
+    color: #e0f2fe;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.35);
+  }
+  .mic-btn.active {
     background: linear-gradient(135deg, #ff5f8f, #ff7eb3);
-    color: #fff; animation: micPulse 1.2s ease-in-out infinite;
+    border-color: #fda4af;
+    color: #fff;
+    animation: micPulse 1.2s ease-in-out infinite;
   }
-  #mic-btn .lucide { width: 14px; height: 14px; }
+  .mic-btn.mini { width: 28px; height: 28px; }
+  .mic-btn .lucide { width: 15px; height: 15px; }
   @keyframes micPulse {
-    0%, 100% { box-shadow: 0 2px 8px rgba(255,95,143,.4); }
-    50% { box-shadow: 0 2px 16px rgba(255,95,143,.7); }
+    0%, 100% { box-shadow: 0 0 8px rgba(255, 95, 143, 0.45); }
+    50% { box-shadow: 0 0 18px rgba(255, 95, 143, 0.85); }
   }
 
-  /* ── 模型选择器（换装） ── */
+  #cmd-input {
+    flex: 1;
+    min-height: 34px;
+    max-height: 96px;
+    resize: none;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.26);
+    background: rgba(2, 6, 23, 0.52);
+    color: #f8fafc;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 7px 10px;
+    outline: none;
+    overflow-y: auto;
+    user-select: text;
+  }
+  #cmd-input::placeholder { color: #64748b; }
+  #cmd-input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18); }
+
+  #send-btn {
+    height: 34px;
+    padding: 0 13px;
+    border: none;
+    border-radius: 12px;
+    cursor: pointer;
+    flex-shrink: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #082f49;
+    background: linear-gradient(135deg, #38bdf8, #7dd3fc);
+    transition: all 0.16s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  #send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+  #send-btn:disabled { opacity: 0.45; cursor: default; }
+
+  /* ── 模型选择器（换装：双击桌宠打开） ── */
   #picker {
     position: fixed; inset: 0; z-index: 20;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(0,0,0,.35);
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, .35);
+    border-radius: 18px;
   }
   .picker-card {
-    background: linear-gradient(135deg, rgba(255,255,255,.96), rgba(245,240,250,.96));
+    background: linear-gradient(135deg, rgba(255, 255, 255, .96), rgba(245, 240, 250, .96));
     border-radius: 18px; padding: 16px 18px;
-    box-shadow: 0 16px 48px rgba(0,0,0,.3);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, .3);
     min-width: 260px; text-align: center;
   }
   .picker-title { font-size: 15px; font-weight: 600; color: #444; margin-bottom: 12px; }
   .picker-grid { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
   .picker-item {
     width: 74px; padding: 8px 4px; border-radius: 12px; cursor: pointer;
-    background: rgba(255,255,255,.8); border: 2px solid transparent;
+    background: rgba(255, 255, 255, .8); border: 2px solid transparent;
     transition: all .18s ease;
   }
-  .picker-item:hover { transform: translateY(-2px); box-shadow: 0 4px 14px rgba(0,0,0,.14); }
-  .picker-item.active { border-color: #ff5f8f; background: rgba(255,95,143,.1); }
+  .picker-item:hover { transform: translateY(-2px); box-shadow: 0 4px 14px rgba(0, 0, 0, .14); }
+  .picker-item.active { border-color: #ff5f8f; background: rgba(255, 95, 143, .1); }
   .picker-thumb {
     width: 46px; height: 52px; margin: 0 auto 6px; border-radius: 8px;
     background: radial-gradient(circle at 30% 30%, #ffb3c6, #ff5f8f);
@@ -90,11 +390,81 @@
   .picker-close { background: linear-gradient(135deg, #a0a0b0, #7a7a88); }
 </style>
 </head>
-<body>
-<div id="bubble"></div>
-<div id="mic-bar"><button id="mic-btn" title="实时语音"><div data-lucide="mic"></div></button></div>
-<div id="picker" style="display:none"></div>
-<canvas id="stage"></canvas>
+<body data-display-mode="pet_only">
+<div id="pet-shell">
+  <!-- 气泡（桌宠/双开模式显示） -->
+  <div id="bubble"><span id="bubble-text"></span><button id="bubble-close" title="收起">×</button></div>
+
+  <!-- Live2D 桌宠角色（both / pet_only 显示；bar_only 自动隐藏并释放渲染） -->
+  <div id="stage-wrap">
+    <canvas id="stage"></canvas>
+  </div>
+
+  <!-- 仅桌宠模式下的轻量切换条 -->
+  <div id="pet-mini-bar">
+    <button id="mic-btn-mini" class="mic-btn mini" title="点击开启/关闭实时语音"><div data-lucide="mic"></div></button>
+    <div class="seg-group" role="group" aria-label="显示模式">
+      <button type="button" class="seg-btn active" data-mode-btn="pet_only">仅宠</button>
+      <button type="button" class="seg-btn" data-mode-btn="both">双开</button>
+      <button type="button" class="seg-btn" data-mode-btn="bar_only">仅框</button>
+    </div>
+  </div>
+
+  <!-- Skydive 风格悬浮指令与语音控制框（both / bar_only 显示） -->
+  <div id="skydive-dock">
+    <div class="dock-header" data-drag-handle="1">
+      <span class="grip-dots" title="按住此处拖动悬浮窗">⋮⋮</span>
+      <div class="seg-group" role="group" aria-label="悬浮窗显示模式">
+        <button type="button" class="seg-btn" data-mode-btn="pet_only" title="仅显示桌宠角色">仅宠</button>
+        <button type="button" class="seg-btn active" data-mode-btn="both" title="同时显示桌宠与悬浮对话框">双开</button>
+        <button type="button" class="seg-btn" data-mode-btn="bar_only" title="仅显示悬浮对话框与语音按键">仅框</button>
+      </div>
+      <span id="session-pill" class="session-pill">
+        <span id="session-dot" class="dot-live"></span>
+        <span id="session-label">运行中</span>
+        <button type="button" id="pause-btn" class="icon-chip" title="暂停/恢复">暂停</button>
+        <button type="button" id="stop-btn" class="icon-chip danger" title="停止桌面助手">停</button>
+      </span>
+      <button type="button" id="auto-exec-btn" class="icon-chip auto-on" title="开启后常规桌面操作连续自动执行（高风险仍需确认，动键鼠随时接管）">连续·开</button>
+      <select id="channel-select" class="channel-select" aria-label="指令通道">
+        <option value="background">无障碍·虚拟光标</option>
+        <option value="guide">仅指路 Guide</option>
+        <option value="chat">对话 Chat</option>
+        <option value="drive">兼容全桌面</option>
+      </select>
+    </div>
+
+    <div id="perm-banner">
+      <span id="perm-banner-text"></span>
+      <span class="perm-banner-actions">
+        <button type="button" id="perm-open-btn" class="icon-chip">打开系统设置</button>
+        <button type="button" id="perm-recheck-btn" class="icon-chip">重检</button>
+      </span>
+    </div>
+
+    <div id="approval-card">
+      <div id="approval-summary"></div>
+      <div id="approval-risk" class="approval-risk"></div>
+      <div class="approval-actions">
+        <button type="button" id="approve-btn" class="btn-approve">确认执行</button>
+        <button type="button" id="reject-btn" class="icon-chip">暂停取消</button>
+      </div>
+    </div>
+
+    <div id="dock-reply">
+      <span id="dock-reply-text"></span>
+      <button id="dock-reply-close" title="收起">×</button>
+    </div>
+
+    <div class="input-row">
+      <button id="mic-btn" class="mic-btn" title="点击开启/关闭实时语音"><div data-lucide="mic"></div></button>
+      <textarea id="cmd-input" rows="1" maxlength="2000" placeholder="输入桌面操作指令（macOS 无障碍点击 + 模拟虚拟光标动画，不移动物理鼠标）…"></textarea>
+      <button type="button" id="send-btn">发送</button>
+    </div>
+  </div>
+</div>
+
+<div id="picker"></div>
 
 <script src="lib/pixi.min.js"></script>
 <script src="lib/live2dcubismcore.min.js"></script>
@@ -105,11 +475,6 @@
 <script src="lib/lucide.min.js"></script>
 <script>
 (function () {
-  console.log('[PET] cubismcore =', typeof Live2DCubismCore,
-    '| live2d(c2) =', typeof Live2D,
-    '| pixi =', typeof PIXI,
-    '| live2dNS =', typeof (window.PIXI && window.PIXI.live2d));
-  var MODEL_URL = 'models/hiyori/Hiyori.model3.json';
   var MODELS = [
     { dir: 'hiyori', file: 'Hiyori.model3.json', name: 'Hiyori' },
     { dir: 'haru', file: 'Haru.model3.json', name: 'Haru' },
@@ -117,45 +482,282 @@
     { dir: 'ren', file: 'Ren.model3.json', name: 'Ren' },
   ];
   var curModelIdx = 0;
-  var bubbleEl = document.getElementById('bubble');
   var model = null;
   var app = null;
   var live2d = null;
 
-  /* ═══════════ Live2D ═══════════ */
+  var shellEl = document.getElementById('pet-shell');
+  var stageWrapEl = document.getElementById('stage-wrap');
+  var bubbleEl = document.getElementById('bubble');
+  var bubbleTextEl = document.getElementById('bubble-text');
+  var bubbleCloseEl = document.getElementById('bubble-close');
+  var pickerEl = document.getElementById('picker');
+  var channelSelectEl = document.getElementById('channel-select');
+  var cmdInputEl = document.getElementById('cmd-input');
+  var sendBtnEl = document.getElementById('send-btn');
+  var micBtnEl = document.getElementById('mic-btn');
+  var micBtnMiniEl = document.getElementById('mic-btn-mini');
+  var sessionPillEl = document.getElementById('session-pill');
+  var sessionDotEl = document.getElementById('session-dot');
+  var sessionLabelEl = document.getElementById('session-label');
+  var pauseBtnEl = document.getElementById('pause-btn');
+  var stopBtnEl = document.getElementById('stop-btn');
+  var approvalCardEl = document.getElementById('approval-card');
+  var approvalSummaryEl = document.getElementById('approval-summary');
+  var approvalRiskEl = document.getElementById('approval-risk');
+  var approveBtnEl = document.getElementById('approve-btn');
+  var rejectBtnEl = document.getElementById('reject-btn');
+  var dockReplyEl = document.getElementById('dock-reply');
+  var dockReplyTextEl = document.getElementById('dock-reply-text');
+  var dockReplyCloseEl = document.getElementById('dock-reply-close');
+  var autoExecBtnEl = document.getElementById('auto-exec-btn');
+  var permBannerEl = document.getElementById('perm-banner');
+  var permBannerTextEl = document.getElementById('perm-banner-text');
+  var permOpenBtnEl = document.getElementById('perm-open-btn');
+  var permRecheckBtnEl = document.getElementById('perm-recheck-btn');
+  var apiKey = '';
+  var isStandalone = /[?&]standalone=1(?:&|$)/.test(window.location.search || '');
+  if (isStandalone) {
+    document.body.setAttribute('data-standalone', '1');
+  }
+  var displayMode = 'pet_only';
+  if (!isStandalone) {
+    try {
+      var savedMode = localStorage.getItem('pet_display_mode');
+      if (savedMode === 'both' || savedMode === 'pet_only' || savedMode === 'bar_only') {
+        displayMode = savedMode;
+      }
+    } catch (e) {}
+  }
+
+  var skydiveActive = false;
+  var skydivePaused = false;
+  var skydiveMode = 'background';
+  var skydiveAutoExec = true;
+  try {
+    var savedAuto = localStorage.getItem('skydive_dock_auto_exec');
+    if (savedAuto === '0') skydiveAutoExec = false;
+  } catch (e) {}
+  var missingPermKey = '';
+  var pendingApproval = null;
+  var busySending = false;
+  var skydiveWs = null;
+  var skydiveWsRetry = null;
+
+  function syncVoiceRoute() {
+    var ch = (channelSelectEl && channelSelectEl.value) || 'background';
+    fetch('/stream/pet/voice/route', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ voice_channel: ch, auto_execute: !!skydiveAutoExec }),
+    }).catch(function () {});
+  }
+
+  function renderAutoExecBtn() {
+    if (!autoExecBtnEl) return;
+    autoExecBtnEl.classList.toggle('auto-on', skydiveAutoExec);
+    autoExecBtnEl.textContent = skydiveAutoExec ? '连续·开' : '逐步确认';
+    autoExecBtnEl.title = skydiveAutoExec
+      ? '连续自动操作已开启：可跨页面连续执行（高风险自动确认，动键鼠/双击Esc随时接管）'
+      : '当前每步操作都需要点击确认，点击切换为连续自动执行';
+  }
+  renderAutoExecBtn();
+  if (autoExecBtnEl) {
+    autoExecBtnEl.addEventListener('click', function () {
+      skydiveAutoExec = !skydiveAutoExec;
+      try { localStorage.setItem('skydive_dock_auto_exec', skydiveAutoExec ? '1' : '0'); } catch (e) {}
+      renderAutoExecBtn();
+      syncVoiceRoute();
+    });
+  }
+
+  function refreshDesktopPermissions() {
+    fetch('/setup/sensitive/status', { headers: authHeaders() })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        var perms = j && j.data && j.data.permissions;
+        if (!perms || !permBannerEl) return;
+        var scState = perms.screen_recording && perms.screen_recording.state;
+        var axState = perms.accessibility && perms.accessibility.state;
+        if (scState && scState !== 'granted') {
+          missingPermKey = 'screen_recording';
+          permBannerTextEl.textContent = '未授予「屏幕录制」权限，无法观察桌面页面（授权后需重启）';
+          permOpenBtnEl.textContent = '开启屏幕录制';
+          permBannerEl.classList.add('visible');
+        } else if (axState && axState !== 'granted') {
+          missingPermKey = 'accessibility';
+          permBannerTextEl.textContent = '未授予「辅助功能」权限，无法点击/操作其他应用页面（授权后需重启）';
+          permOpenBtnEl.textContent = '开启辅助功能';
+          permBannerEl.classList.add('visible');
+        } else {
+          missingPermKey = '';
+          permBannerEl.classList.remove('visible');
+        }
+        reportAdaptiveSize(false);
+      })
+      .catch(function () {});
+  }
+  if (permOpenBtnEl) {
+    permOpenBtnEl.addEventListener('click', function () {
+      if (!missingPermKey) return;
+      fetch('/setup/sensitive/open-settings', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ permission: missingPermKey }),
+      }).catch(function () {});
+    });
+  }
+  if (permRecheckBtnEl) {
+    permRecheckBtnEl.addEventListener('click', refreshDesktopPermissions);
+  }
+
+  /* ═══════════ 本地短期会话 ═══════════ */
+  function authHeaders(extra) {
+    var h = Object.assign({ 'Accept': 'application/json' }, extra || {});
+    if (apiKey) h['X-API-Key'] = apiKey;
+    return h;
+  }
+  function loadApiKey(attempt) {
+    fetch('/config/client-session', { method: 'POST', cache: 'no-store', redirect: 'error' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('无法建立本机会话');
+        return r.json();
+      })
+      .then(function (j) {
+        apiKey = j.data.session_token || '';
+        if (apiKey) setTimeout(function () { loadApiKey(0); }, 840000);
+        connectSkydiveWs();
+        syncVoiceRoute();
+        refreshSkydiveStatus();
+        refreshVoiceStatus();
+        refreshDesktopPermissions();
+      })
+      .catch(function () {
+        if ((attempt || 0) < 5) {
+          setTimeout(function () { loadApiKey((attempt || 0) + 1); }, 1500);
+        }
+      });
+  }
+
+  /* ═══════════ 自适应窗口尺寸上报（防抖 + 滞回阈值，杜绝随打字/换行抖动振荡） ═══════════ */
+  var lastReported = { w: 0, h: 0, mode: '' };
+  var layoutTimer = null;
+  var suppressObserver = false;
+  function reportAdaptiveSize(force) {
+    clearTimeout(layoutTimer);
+    layoutTimer = setTimeout(function () {
+      var rect = shellEl.getBoundingClientRect();
+      // 按 4px 网格量化 + 预留 10px 阴影余量，避免亚像素舍入引发循环缩放
+      var rawW = Math.ceil(rect.width) + 10;
+      var rawH = Math.ceil(rect.height) + 10;
+      var w = Math.max(180, Math.min(940, Math.ceil(rawW / 4) * 4));
+      var h = Math.max(72, Math.min(900, Math.ceil(rawH / 4) * 4));
+      if (pickerEl.style.display === 'flex') {
+        w = Math.max(w, 320);
+        h = Math.max(h, 300);
+      }
+      var modeChanged = displayMode !== lastReported.mode;
+      if (!force && !modeChanged && Math.abs(w - lastReported.w) < 8 && Math.abs(h - lastReported.h) < 8) {
+        return;
+      }
+      lastReported = { w: w, h: h, mode: displayMode };
+      fetch('/stream/pet/window/layout', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          width: w,
+          height: h,
+          display_mode: displayMode,
+          anchor: 'bottom_center',
+        }),
+      }).catch(function () {});
+    }, force ? 40 : 120);
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    var ro = new ResizeObserver(function () {
+      if (suppressObserver) return;
+      reportAdaptiveSize(false);
+    });
+    ro.observe(shellEl);
+  }
+
+  /* ═══════════ 显示模式切换：both / pet_only / bar_only ═══════════ */
+  function syncLive2DCanvasSize() {
+    if (!app || displayMode === 'bar_only') return;
+    var w = stageWrapEl.clientWidth || 248;
+    var h = stageWrapEl.clientHeight || 272;
+    try {
+      app.renderer.resize(w, h);
+      if (model) {
+        model.anchor.set(0.5, 1);
+        model.position.set(w / 2, h - 2);
+        var fit = Math.min((w * 0.92) / (model.internalModel ? model.internalModel.originalWidth : model.width || 1),
+          (h * 0.92) / (model.internalModel ? model.internalModel.originalHeight : model.height || 1));
+        if (fit > 0 && isFinite(fit)) model.scale.set(fit);
+      }
+    } catch (e) {}
+  }
+
+  function setDisplayMode(mode) {
+    if (isStandalone) mode = 'pet_only';
+    if (mode !== 'both' && mode !== 'pet_only' && mode !== 'bar_only') return;
+    displayMode = mode;
+    document.body.setAttribute('data-display-mode', mode);
+    try { localStorage.setItem('pet_display_mode', mode); } catch (e) {}
+    document.querySelectorAll('[data-mode-btn]').forEach(function (btn) {
+      btn.classList.toggle('active', btn.getAttribute('data-mode-btn') === mode);
+    });
+    if (app) {
+      if (mode === 'bar_only') {
+        try { app.stop(); } catch (e) {}
+      } else {
+        try { app.start(); } catch (e) {}
+        setTimeout(syncLive2DCanvasSize, 40);
+      }
+    }
+    reportAdaptiveSize(true);
+  }
+  window.__setPetDisplayMode = setDisplayMode;
+
+  document.querySelectorAll('[data-mode-btn]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      setDisplayMode(btn.getAttribute('data-mode-btn'));
+    });
+  });
+
+  /* ═══════════ Live2D 初始化 ═══════════ */
   try {
     live2d = (window.PIXI && window.PIXI.live2d) || window.live2d;
     var dpr = window.devicePixelRatio || 1;
     app = new PIXI.Application({
       view: document.getElementById('stage'),
-      width: window.innerWidth, height: window.innerHeight,
-      transparent: true, autoStart: true, resizeTo: window,
-      antialias: true, autoDensity: true, resolution: dpr,
+      width: stageWrapEl.clientWidth || 248,
+      height: stageWrapEl.clientHeight || 272,
+      transparent: true,
+      autoStart: displayMode !== 'bar_only',
+      antialias: true,
+      autoDensity: true,
+      resolution: dpr,
     });
     loadModel(curModelIdx);
   } catch (err) { console.error('Live2D 初始化失败:', err); }
 
   function loadModel(idx) {
+    if (!live2d || !app) return;
     curModelIdx = idx % MODELS.length;
     var cfg = MODELS[curModelIdx];
-    // 先加载新模型，成功后再销毁旧的（避免 destroy 后立即加载导致渲染资源冲突）
     live2d.Live2DModel.from('models/' + cfg.dir + '/' + cfg.file, { autoInteract: false })
       .then(function (m) {
         if (model) { try { model.destroy(); } catch (e) {} model = null; }
-        console.log('[PET] Live2D 模型加载成功:', cfg.name);
         model = m;
-        model.anchor.set(0.5, 1);
-        model.position.set(window.innerWidth / 2, window.innerHeight - 2);
-        var fit = Math.min(window.innerWidth / model.width, (window.innerHeight * 0.55) / model.height);
-        model.scale.set(fit);
         app.stage.addChild(model);
+        syncLive2DCanvasSize();
         if (typeof m.internalModel !== 'undefined' && m.internalModel.coreModel) {
           try { m.internalModel.coreModel.startRandomMotionGroup('Idle'); } catch (e) {}
         }
       })
-      .catch(function (err) {
-        console.error('[PET] 模型加载失败:', cfg.dir + '/' + cfg.file, err, err && err.stack ? err.stack.split('\n')[0] : '');
-        // 后端可能尚未就绪（cortex --qt 后端启动慢），最多重试 6 次（每 3s）
+      .catch(function () {
         loadModel._tries = (loadModel._tries || 0) + 1;
         if (loadModel._tries <= 6) {
           setTimeout(function () { loadModel(idx); }, 3000);
@@ -163,55 +765,473 @@
       });
   }
 
-  // 诊断：区分 wasm / 网络 / 渲染 哪个环节失败
-  (function () {
-    setTimeout(function () {
-      var diag = { cubism: typeof Live2DCubismCore, live2d: typeof (window.PIXI && window.PIXI.live2d) };
-      fetch('models/mao/Mao.model3.json')
-        .then(function (r) { diag.model3_status = r.status; return r.json(); })
-        .then(function (d) {
-          var moc = (d.FileReferences || {}).Moc;
-          if (moc) return fetch('models/mao/' + moc).then(function (r2) { diag.moc3_status = r2.status; return r2.arrayBuffer(); });
-        })
-        .then(function (buf) {
-          if (buf) {
-            var v = new Uint8Array(buf.slice(0, 4));
-            diag.moc3_magic = Array.from(v).map(function (b) { return b.toString(16); }).join('');
-          }
-          console.log('[PET] 诊断:', JSON.stringify(diag));
-        })
-        .catch(function (e) { diag.fetch_err = String(e); console.error('[PET] 诊断:', JSON.stringify(diag)); });
-    }, 3000);
-  })();
-
-  /* ═══════════ 气泡 ═══════════ */
+  /* ═══════════ 气泡与悬浮回复区 ═══════════ */
   var bubbleTimer = null;
-  function showBubble(text) {
-    bubbleEl.textContent = text || '';
-    bubbleEl.classList.add('visible');
-    clearTimeout(bubbleTimer);
-    bubbleTimer = setTimeout(function () { bubbleEl.classList.remove('visible'); }, 9000);
-  }
-  function appendBubble(token) {
-    bubbleEl.textContent += token;
-    bubbleEl.classList.add('visible');
-    clearTimeout(bubbleTimer);
-    bubbleTimer = setTimeout(function () { bubbleEl.classList.remove('visible'); }, 9000);
-  }
-  function clearBubble() {
-    bubbleEl.textContent = '';
-    bubbleEl.classList.add('visible');
-    clearTimeout(bubbleTimer);
-    bubbleTimer = setTimeout(function () { bubbleEl.classList.remove('visible'); }, 9000);
+  function showNotice(text, isError) {
+    if (isStandalone) return;
+    var msg = (text || '').trim();
+    if (!msg) return;
+    if (displayMode === 'pet_only') {
+      bubbleTextEl.textContent = msg;
+      bubbleEl.classList.add('visible');
+      clearTimeout(bubbleTimer);
+      bubbleTimer = setTimeout(function () {
+        bubbleEl.classList.remove('visible');
+        reportAdaptiveSize(false);
+      }, 9000);
+    } else {
+      dockReplyTextEl.textContent = msg;
+      dockReplyEl.classList.toggle('error', !!isError);
+      dockReplyEl.classList.add('visible');
+      if (displayMode === 'both' && !isError && msg.length <= 90) {
+        bubbleTextEl.textContent = msg;
+        bubbleEl.classList.add('visible');
+        clearTimeout(bubbleTimer);
+        bubbleTimer = setTimeout(function () {
+          bubbleEl.classList.remove('visible');
+          reportAdaptiveSize(false);
+        }, 7000);
+      }
+    }
+    reportAdaptiveSize(false);
   }
 
-  /* ═══════════ 麦克风按钮（实时语音） ═══════════ */
-  if (window.lucide) lucide.createIcons();
-  var micBtn = document.getElementById('mic-btn');
-  if (micBtn) micBtn.addEventListener('click', showVoiceStatus);
+  bubbleCloseEl.addEventListener('click', function () {
+    bubbleEl.classList.remove('visible');
+    reportAdaptiveSize(false);
+  });
+  dockReplyCloseEl.addEventListener('click', function () {
+    dockReplyEl.classList.remove('visible');
+    dockReplyEl.classList.remove('error');
+    reportAdaptiveSize(false);
+  });
 
-  /* ═══════════ 模型选择器（换装：双击桌宠打开） ═══════════ */
-  var pickerEl = document.getElementById('picker');
+  /* ═══════════ 文本输入框自适应高度（仅在真正换行时才更新高度，防止每敲一字抖动） ═══════════ */
+  var lastTextareaH = 34;
+  function autoGrowTextarea() {
+    suppressObserver = true;
+    var prevH = cmdInputEl.style.height;
+    cmdInputEl.style.height = '34px';
+    var nextH = Math.max(34, Math.min(96, cmdInputEl.scrollHeight));
+    cmdInputEl.style.height = nextH + 'px';
+    suppressObserver = false;
+    if (Math.abs(nextH - lastTextareaH) >= 4) {
+      lastTextareaH = nextH;
+      reportAdaptiveSize(false);
+    } else if (!prevH) {
+      lastTextareaH = nextH;
+    }
+  }
+  cmdInputEl.addEventListener('input', autoGrowTextarea);
+  cmdInputEl.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitCommand();
+    }
+  });
+  channelSelectEl.addEventListener('change', function () {
+    var ch = channelSelectEl.value;
+    if (ch === 'chat') {
+      cmdInputEl.placeholder = '和桌宠直接对话…';
+    } else if (ch === 'guide') {
+      cmdInputEl.placeholder = '输入指引指令（只画虚拟指针不点击，如：指出运行按钮位置）…';
+    } else if (ch === 'background') {
+      cmdInputEl.placeholder = '输入桌面操作指令（macOS 无障碍点击 + 模拟虚拟光标动画，不移动物理鼠标）…';
+    } else {
+      cmdInputEl.placeholder = '输入桌面操作指令（macOS 下同样仅走无障碍 + 模拟虚拟光标动画）…';
+    }
+    syncVoiceRoute();
+    if (ch !== 'chat' && skydiveActive && ch !== skydiveMode) {
+      fetch('/stream/pet/skydive/v2/session/mode', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ mode: ch }),
+      }).then(function () { refreshSkydiveStatus(); }).catch(function () {});
+    }
+  });
+
+  /* ═══════════ Skydive 2.x 会话状态、审批与 WebSocket 实时同步 ═══════════ */
+  function renderSkydiveState(sess, active) {
+    skydiveActive = !!active;
+    skydivePaused = !!(sess && sess.paused);
+    if (sess && sess.mode) {
+      skydiveMode = sess.mode;
+      if (channelSelectEl && channelSelectEl.value !== 'chat' && (sess.mode === 'drive' || sess.mode === 'background' || sess.mode === 'guide')) {
+        channelSelectEl.value = sess.mode;
+      }
+    }
+    pendingApproval = (sess && sess.pending_approval) || null;
+
+    sessionPillEl.classList.toggle('active', skydiveActive);
+    sessionDotEl.classList.toggle('paused', skydivePaused);
+    if (skydiveActive) {
+      var modeLabel = skydiveMode === 'background' ? '无障碍' : (skydiveMode === 'drive' ? '全桌面' : (skydiveMode === 'guide' ? '指路' : skydiveMode));
+      sessionLabelEl.textContent = skydivePaused
+        ? '已暂停'
+        : (modeLabel + ' · ' + (sess.step_count || 0) + '步');
+      pauseBtnEl.textContent = skydivePaused ? '恢复' : '暂停';
+    }
+
+    if (pendingApproval) {
+      var dec = pendingApproval.decision || {};
+      approvalSummaryEl.textContent = '待确认：' + (dec.action || 'action') + (dec.reason ? (' — ' + dec.reason) : '');
+      approvalRiskEl.textContent = pendingApproval.risk_reason || '点击确认后将重新校验画面再执行';
+      approvalCardEl.classList.add('visible');
+    } else {
+      approvalCardEl.classList.remove('visible');
+    }
+    reportAdaptiveSize(false);
+  }
+
+  function refreshSkydiveStatus() {
+    fetch('/stream/pet/skydive/v2/session/status', { headers: authHeaders() })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var d = j && j.data;
+        if (d) renderSkydiveState(d.session, d.active);
+      })
+      .catch(function () {});
+  }
+
+  function connectSkydiveWs() {
+    if (typeof WebSocket === 'undefined' || skydiveWs) return;
+    try {
+      var proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      var qs = apiKey ? ('?api_key=' + encodeURIComponent(apiKey)) : '';
+      var ws = new WebSocket(proto + '//' + window.location.host + '/stream/pet/skydive/ws' + qs);
+      skydiveWs = ws;
+      ws.onmessage = function (ev) {
+        try {
+          var msg = JSON.parse(ev.data);
+          if (msg.event === 'connected' || msg.event === 'status') {
+            renderSkydiveState(msg.session, msg.active);
+            return;
+          }
+          if (msg.event === 'watch_alert' && msg.data) {
+            showNotice('盯屏提醒：' + (msg.data.goal || '画面发生变化'), false);
+          } else if (msg.event === 'ask_user' && msg.data && msg.data.reason) {
+            showNotice(msg.data.reason, false);
+          } else if (msg.event === 'step_failed') {
+            showNotice((msg.data && msg.data.reason) || '执行发生异常，已停止', true);
+          }
+          if (['approval_required', 'step_completed', 'step_failed', 'paused', 'resumed', 'stopped', 'mode_changed', 'done', 'ask'].indexOf(msg.event) >= 0) {
+            refreshSkydiveStatus();
+          }
+        } catch (e) {}
+      };
+      ws.onclose = function () {
+        if (skydiveWs === ws) skydiveWs = null;
+        clearTimeout(skydiveWsRetry);
+        skydiveWsRetry = setTimeout(connectSkydiveWs, 3000);
+      };
+      ws.onerror = function () {};
+    } catch (e) {}
+  }
+
+  /* ═══════════ 发送指令（Skydive 2.1.2 或 桌宠流式对话） ═══════════ */
+  function submitCommand() {
+    var text = (cmdInputEl.value || '').trim();
+    if (!text || busySending) return;
+    var ch = channelSelectEl.value;
+    busySending = true;
+    sendBtnEl.disabled = true;
+
+    if (ch === 'chat') {
+      cmdInputEl.value = '';
+      autoGrowTextarea();
+      streamPetChat(text);
+      return;
+    }
+
+    var promise;
+    if (cmdInputEl && cmdInputEl.blur) cmdInputEl.blur();
+    if (!skydiveActive) {
+      promise = fetch('/stream/pet/skydive/v2/session/start', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          goal: text,
+          mode: ch,
+          allowed_apps: [],
+          allowed_region: null,
+          allowed_region_ratio: null,
+          auto_execute: skydiveAutoExec,
+          auto_run_goal: true,
+        }),
+      });
+    } else {
+      promise = fetch('/stream/pet/skydive/v2/session/instruction', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          text: text,
+          is_partial: false,
+          auto_execute: skydiveAutoExec,
+          continuous: skydiveAutoExec,
+        }),
+      });
+    }
+
+    promise
+      .then(function (r) {
+        return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
+      })
+      .then(function (res) {
+        if (!res.ok) {
+          var errMsg = (res.body && (res.body.detail || (res.body.error && res.body.error.message))) || ('请求失败 (' + res.status + ')');
+          showNotice(errMsg, true);
+          return;
+        }
+        cmdInputEl.value = '';
+        autoGrowTextarea();
+        var d = (res.body && res.body.data) || {};
+        if (d.reason) {
+          showNotice(d.reason, false);
+        } else if (d.status) {
+          showNotice('已提交（' + d.status + '）', false);
+        } else {
+          showNotice('已启动 ' + ch + ' 模式处理：' + text, false);
+        }
+        refreshSkydiveStatus();
+      })
+      .catch(function () {
+        showNotice('无法连接后端服务', true);
+      })
+      .finally(function () {
+        busySending = false;
+        sendBtnEl.disabled = false;
+      });
+  }
+
+  function streamPetChat(text) {
+    dockReplyEl.classList.remove('error');
+    dockReplyTextEl.textContent = '思考中…';
+    dockReplyEl.classList.add('visible');
+    reportAdaptiveSize(false);
+
+    fetch('/stream/pet/chat', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json', 'Accept': 'text/event-stream' }),
+      body: JSON.stringify({ text: text }),
+    })
+      .then(function (resp) {
+        if (!resp.ok || !resp.body) {
+          return resp.json().catch(function () { return {}; }).then(function (j) {
+            showNotice((j && j.detail) || '桌宠对话不可用', true);
+          });
+        }
+        var reader = resp.body.getReader();
+        var decoder = new TextDecoder('utf-8');
+        var buf = '';
+        var acc = '';
+        function pump() {
+          return reader.read().then(function (chunk) {
+            if (chunk.done) return;
+            buf += decoder.decode(chunk.value, { stream: true });
+            var lines = buf.split('\n');
+            buf = lines.pop() || '';
+            for (var i = 0; i < lines.length; i++) {
+              var line = lines[i].trim();
+              if (!line.startsWith('data:')) continue;
+              try {
+                var obj = JSON.parse(line.slice(5).trim());
+                if (obj.token) {
+                  acc += obj.token;
+                  dockReplyTextEl.textContent = acc;
+                  reportAdaptiveSize(false);
+                } else if (obj.text && !acc) {
+                  acc = obj.text;
+                  dockReplyTextEl.textContent = acc;
+                  reportAdaptiveSize(false);
+                }
+              } catch (e) {}
+            }
+            return pump();
+          });
+        }
+        return pump();
+      })
+      .catch(function () {
+        showNotice('对话连接中断', true);
+      })
+      .finally(function () {
+        busySending = false;
+        sendBtnEl.disabled = false;
+      });
+  }
+
+  sendBtnEl.addEventListener('click', submitCommand);
+
+  pauseBtnEl.addEventListener('click', function () {
+    var req = skydivePaused
+      ? fetch('/stream/pet/skydive/v2/session/resume', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({}),
+        })
+      : fetch('/stream/pet/skydive/v2/session/pause', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ reason: 'floating_dock_pause' }),
+        });
+    req.then(function () { refreshSkydiveStatus(); }).catch(function () {});
+  });
+
+  stopBtnEl.addEventListener('click', function () {
+    fetch('/stream/pet/skydive/v2/session/stop', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ reason: 'floating_dock_stop' }),
+    }).then(function () {
+      showNotice('已停止虚拟指针助手', false);
+      refreshSkydiveStatus();
+    }).catch(function () {});
+  });
+
+  approveBtnEl.addEventListener('click', function () {
+    if (!pendingApproval || !pendingApproval.token) return;
+    approveBtnEl.disabled = true;
+    fetch('/stream/pet/skydive/v2/session/approve', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ token: pendingApproval.token, continue_loop: skydiveAutoExec }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var d = (j && j.data) || {};
+        showNotice(d.reason || ('审批结果：' + (d.status || 'ok')), d.status === 'rejected' || d.status === 'blocked');
+        refreshSkydiveStatus();
+      })
+      .catch(function () { showNotice('审批提交失败', true); })
+      .finally(function () { approveBtnEl.disabled = false; });
+  });
+
+  rejectBtnEl.addEventListener('click', function () {
+    fetch('/stream/pet/skydive/v2/session/pause', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ reason: 'approval_cancelled' }),
+    }).then(function () {
+      showNotice('已取消待确认动作并暂停', false);
+      refreshSkydiveStatus();
+    }).catch(function () {});
+  });
+
+  /* ═══════════ 语音开关按钮（一键启停后端实时监听 + 展示实时状态、转写与拦截原因） ═══════════ */
+  var voiceRunning = false;
+  var voiceActive = false;
+  var lastVoiceTranscriptTime = 0;
+  var lastVoiceDispatchTime = 0;
+  var lastVoiceRejectedTime = 0;
+  var lastVoiceErrorShown = '';
+
+  function formatVoiceRejectReason(reason, sim) {
+    if (reason === 'not_owner') {
+      var s = typeof sim === 'number' && sim > 0 ? ('（相似度 ' + sim.toFixed(2) + '）') : '';
+      return '声纹未匹配主人' + s + '，已忽略本次语音';
+    }
+    if (reason === 'embedding_dim_mismatch' || reason === 'backend_mismatch') {
+      return '声纹模型已升级，请在设置中重新录入主人声纹';
+    }
+    if (reason === 'extract_failed') {
+      return '本次语音过短或不够清晰，未能提取声纹';
+    }
+    if (reason === 'owner_not_configured' || reason === 'owner_voiceprint_required') {
+      return '请先在设置中录入主人声纹后才能自动响应常开语音';
+    }
+    if (reason === 'voiceprint_disabled') {
+      return '请先在设置中开启声纹识别';
+    }
+    return '语音被声纹门控忽略（' + reason + '）';
+  }
+
+  function updateMicButtons(tip) {
+    [micBtnEl, micBtnMiniEl].forEach(function (btn) {
+      if (!btn) return;
+      btn.classList.toggle('ready', voiceRunning && !voiceActive);
+      btn.classList.toggle('active', voiceActive);
+      if (tip) btn.title = tip;
+    });
+  }
+
+  function refreshVoiceStatus() {
+    fetch('/stream/pet/voice/status', { headers: authHeaders() })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var v = (d && d.data) || {};
+        voiceRunning = !!v.running;
+        voiceActive = !!(v.running && v.state && v.state !== 'idle');
+        var tip = v.running
+          ? ('实时语音已开启（' + (v.state === 'listening' ? '正在听' : v.state === 'transcribing' ? '识别中' : '待命中') + '），点击关闭')
+          : '实时语音未开启，点击开启';
+        updateMicButtons(tip);
+
+        if (v.last_error && v.last_error !== lastVoiceErrorShown) {
+          lastVoiceErrorShown = v.last_error;
+          showNotice('语音监听提示：' + v.last_error, true);
+        } else if (!v.last_error) {
+          lastVoiceErrorShown = '';
+        }
+
+        if (v.last_transcript_time && v.last_transcript_time > lastVoiceTranscriptTime && v.last_transcript) {
+          var isFresh = lastVoiceTranscriptTime > 0 || v.last_transcript_time > pageLoadTime;
+          lastVoiceTranscriptTime = v.last_transcript_time;
+          if (isFresh) {
+            var ch = (channelSelectEl && channelSelectEl.value) || 'drive';
+            var targetLabel = ch === 'chat' ? '桌宠对话' : ('桌面控制·' + ch);
+            showNotice('🎤「' + v.last_transcript + '」→ 自动发送（' + targetLabel + '）', false);
+          }
+        }
+
+        var disp = v.last_voice_dispatch;
+        if (disp && disp.time && disp.time > lastVoiceDispatchTime) {
+          var dispFresh = lastVoiceDispatchTime > 0 || disp.time > pageLoadTime;
+          lastVoiceDispatchTime = disp.time;
+          if (dispFresh && disp.target === 'skydive') {
+            refreshSkydiveStatus();
+            if (disp.status === 'blocked' && disp.detail) {
+              showNotice('语音未能启动桌面控制：' + disp.detail, true);
+            }
+          }
+        }
+
+        if (v.last_rejected_time && v.last_rejected_time > lastVoiceRejectedTime && v.last_rejected_reason) {
+          var rejFresh = lastVoiceRejectedTime > 0 || v.last_rejected_time > pageLoadTime;
+          lastVoiceRejectedTime = v.last_rejected_time;
+          if (rejFresh) {
+            showNotice('🎤 ' + formatVoiceRejectReason(v.last_rejected_reason, v.last_similarity), true);
+          }
+        }
+      })
+      .catch(function () {});
+  }
+
+  function toggleVoice() {
+    var want = !voiceRunning;
+    fetch('/stream/pet/config', {
+      method: 'PUT',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ realtime_voice: want }),
+    })
+      .then(function (r) {
+        return r.json().then(function (j) { return { ok: r.ok, body: j }; });
+      })
+      .then(function (res) {
+        if (!res.ok) {
+          var msg = (res.body && (res.body.message || (res.body.error && res.body.error.message))) || '无法切换实时语音';
+          showNotice(msg, true);
+          return;
+        }
+        showNotice(want ? '实时语音监听已开启，可以直接说话' : '实时语音监听已关闭', false);
+        setTimeout(refreshVoiceStatus, 300);
+      })
+      .catch(function () { showNotice('切换语音失败，无法连接后端', true); });
+  }
+
+  if (micBtnEl) micBtnEl.addEventListener('click', toggleVoice);
+  if (micBtnMiniEl) micBtnMiniEl.addEventListener('click', toggleVoice);
+
+  /* ═══════════ 模型选择器（双击桌宠换装） ═══════════ */
   var PICKER_PAGE_SIZE = 4;
   var pickerPage = 0;
 
@@ -219,8 +1239,12 @@
     pickerPage = 0;
     renderPicker();
     pickerEl.style.display = 'flex';
+    reportAdaptiveSize(true);
   }
-  function closePicker() { pickerEl.style.display = 'none'; }
+  function closePicker() {
+    pickerEl.style.display = 'none';
+    reportAdaptiveSize(true);
+  }
   function renderPicker() {
     var total = MODELS.length;
     var pages = Math.max(1, Math.ceil(total / PICKER_PAGE_SIZE));
@@ -246,7 +1270,7 @@
         var idx = parseInt(el.getAttribute('data-idx'), 10);
         loadModel(idx);
         closePicker();
-        showBubble('换上新造型啦，我是 ' + MODELS[idx].name + '！');
+        showNotice('换上新造型啦，我是 ' + MODELS[idx].name + '！', false);
       };
     });
     var prev = document.getElementById('pk-prev');
@@ -258,8 +1282,8 @@
     pickerEl.onclick = function (e) { if (e.target === pickerEl) closePicker(); };
   }
 
-  /* ═══════════ 交互：拖动移动窗口（fetch 后端桥 → Qt 轮询）/ 双击换装 ═══════════ */
-  var dragging = false, pressPos = null, lastScreen = null;
+  /* ═══════════ 拖动窗口（仅限桌宠画布与悬浮框顶栏，不干扰输入与点击） ═══════════ */
+  var dragging = false, lastScreen = null;
   function postMove(body) {
     fetch('/stream/pet/move', {
       method: 'POST',
@@ -267,11 +1291,17 @@
       body: JSON.stringify(body),
     }).catch(function () {});
   }
+  function isInteractiveTarget(target) {
+    if (!target || !target.closest) return false;
+    return !!target.closest('button, input, textarea, select, option, #bubble, #dock-reply, #approval-card, #perm-banner, #picker');
+  }
   document.addEventListener('mousedown', function (e) {
-    pressPos = { x: e.clientX, y: e.clientY };
+    if (e.button !== 0 || isInteractiveTarget(e.target)) return;
+    var allowDrag = !!(e.target.closest && (e.target.closest('#stage-wrap') || e.target.closest('[data-drag-handle]')));
+    if (!allowDrag) return;
     lastScreen = { x: e.screenX, y: e.screenY };
     dragging = true;
-    postMove({ active: true });  // 通知 Qt 开始拖动（加快轮询）
+    postMove({ active: true });
   });
   document.addEventListener('mousemove', function (e) {
     if (!dragging || !lastScreen) return;
@@ -280,75 +1310,18 @@
     if (dx || dy) postMove({ dx: dx, dy: dy });
   });
   document.addEventListener('mouseup', function () {
+    if (!dragging) return;
     dragging = false;
-    pressPos = null;
     lastScreen = null;
     postMove({ active: false });
   });
-  document.addEventListener('dblclick', function (e) {
-    if (!model || pickerEl.style.display === 'flex') return;
-    var mw = (model.width || 200) * 0.5 + 24;
-    var mh = (model.height || 400) + 16;
-    if (Math.abs(e.clientX - model.position.x) <= mw && e.clientY >= model.position.y - mh) {
-      openModelPicker();
-    }
+  stageWrapEl.addEventListener('dblclick', function () {
+    if (pickerEl.style.display === 'flex') return;
+    openModelPicker();
   });
 
-  /* ═══════════ 实时监听状态（后端常驻麦克风，窗口只显示状态） ═══════════ */
-  /* 麦克风由后端直接采集：窗口/浏览器不再抢麦，也不会因 QWebEngine 权限被拒 */
-  var rtActive = false;
-
-  function refreshVoiceStatus() {
-    fetch('/stream/pet/voice/status', { headers: { 'Accept': 'application/json' } })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        var v = (d && d.data) || {};
-        rtActive = !!(v.running && v.state !== 'idle');
-        updateMicBtn();
-        var btn = document.getElementById('mic-btn');
-        if (btn) {
-          btn.title = v.running
-            ? ('实时监听：' + (v.state === 'listening' ? '正在听' : v.state === 'transcribing' ? '识别中' : '空闲'))
-            : '实时监听未开启（桌宠页 → 设置 → 实时监听）';
-        }
-      })
-      .catch(function () {});
-  }
-
-  function showVoiceStatus() {
-    fetch('/stream/pet/voice/status', { headers: { 'Accept': 'application/json' } })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        var v = (d && d.data) || {};
-        if (!v.running) {
-          showBubble('实时监听未开启：桌宠页 → 设置 → 实时监听');
-          return;
-        }
-        var label = v.state === 'listening' ? '正在听…' : v.state === 'transcribing' ? '识别中…' : '空闲（等待你说话）';
-        var extra = v.pending ? ('，待唤醒 ' + v.pending + ' 段') : '';
-        showBubble(label + extra);
-      })
-      .catch(function () { showBubble('无法连接后端'); });
-  }
-
-  function updateMicBtn() {
-    var btn = document.getElementById('mic-btn');
-    if (btn) {
-      if (rtActive) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
-    }
-  }
-
-  setInterval(refreshVoiceStatus, 5000);
-  refreshVoiceStatus();
-
-  /* ═══════════ 回复轮询（语音/排队中动作的回复显示；互动 SSE 直显 token） ═══════════ */
-  /* 只显示页面打开后产生的新回复：首次轮询仅同步基线不展示，避免每次打开都刷一次旧对话 */
+  /* ═══════════ 回复轮询（语音/后台任务的新回复实时显示） ═══════════ */
   var lastReplyTime = 0;
-  var lastPollText = '';
   var pollInitialized = false;
   var pageLoadTime = Date.now() / 1000;
   setInterval(function () {
@@ -357,33 +1330,27 @@
       .then(function (d) {
         var data = d && d.data;
         if (!data || !data.time) return;
-        // 首次轮询只同步基线：页面加载之后才产生的时间戳才视为新对话
         if (!pollInitialized) {
           pollInitialized = true;
           lastReplyTime = data.time;
           if (data.time > pageLoadTime && data.text) {
-            lastPollText = data.text;
-            showBubble(data.text);
+            showNotice(data.text, false);
           }
           return;
         }
-        // ① 时间变化且文本非空 → 直接显示（语音/按键触发回复，页面未开 SSE 时也可见）
         if (data.time !== lastReplyTime && data.text) {
           lastReplyTime = data.time;
-          lastPollText = data.text;
-          showBubble(data.text);
-          return;
-        }
-        // ② 时间未变但气泡已被本地流式清空/覆盖 → 本地显示已完成，恢复轮询基线
-        if (data.time === lastReplyTime && bubbleEl.textContent === '' && lastPollText) {
-          lastPollText = '';
+          showNotice(data.text, false);
         }
       })
       .catch(function () {});
   }, 1500);
 
-  })();
-
+  if (window.lucide) lucide.createIcons();
+  setDisplayMode(displayMode);
+  setInterval(refreshVoiceStatus, 1500);
+  loadApiKey(0);
+})();
 </script>
 </body>
 </html>

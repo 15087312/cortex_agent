@@ -54,8 +54,8 @@ def count_tokens(text: str) -> int:
     if _ENCODER is not None:
         try:
             return len(_ENCODER.encode(text))
-        except Exception:
-            pass
+        except (ValueError, TypeError, RuntimeError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[count_tokens] tiktoken 编码失败，回退字符估算: %s", _exc)
     cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
     return cjk + (len(text) - cjk) // 4 + 1
 

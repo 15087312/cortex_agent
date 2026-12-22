@@ -425,12 +425,10 @@ def test_build_context_uses_pet_memory(monkeypatch, pet_db):
     pe._perception_sub_ids = []  # 感知事件订阅（start/stop 用）
     pe.last_reply = None
     pe._loop = None
-    import modules.desktop_pet.memory as mem_mod
+    import modules.desktop_pet.skydive_runtime.pet_memory as mem_mod
     fake_mem = MagicMock()
-    fake_mem.retrieve = AsyncMock(return_value=[
-        {"created_at": "1700000000", "text": "用户喜欢猫"},
-    ])
-    monkeypatch.setattr(mem_mod.PetMemory, "get_instance", lambda: fake_mem)
+    fake_mem.build_context_text.return_value = "【桌宠记忆（Skydive）】\n  [1] (2026-12-22 · fact) 用户喜欢猫"
+    monkeypatch.setattr(mem_mod.SkydivePetMemory, "get_instance", classmethod(lambda cls: fake_mem))
     import modules.thinking.context.sources.perception_source as ps_mod
     frag = MagicMock()
     frag.content = "感知信息"
@@ -457,10 +455,10 @@ def test_build_context_skips_perception_when_exploration_disabled(monkeypatch, p
     pe._perception_sub_ids = []
     pe.last_reply = None
     pe._loop = None
-    import modules.desktop_pet.memory as mem_mod
+    import modules.desktop_pet.skydive_runtime.pet_memory as mem_mod
     fake_mem = MagicMock()
-    fake_mem.retrieve = AsyncMock(return_value=[])
-    monkeypatch.setattr(mem_mod.PetMemory, "get_instance", lambda: fake_mem)
+    fake_mem.build_context_text.return_value = ""
+    monkeypatch.setattr(mem_mod.SkydivePetMemory, "get_instance", classmethod(lambda cls: fake_mem))
     import modules.thinking.context.sources.perception_source as ps_mod
     collect = AsyncMock()
     monkeypatch.setattr(ps_mod, "PerceptionSource", lambda: MagicMock(collect=collect))

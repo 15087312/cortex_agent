@@ -222,7 +222,7 @@ def transcribe_with_api(audio_bytes: bytes, language: str = "zh",
         url = getattr(settings, "PERCEPTION_VOICE_API_URL", "") \
             or "https://api.openai.com/v1/audio/transcriptions"
         key = getattr(settings, "PERCEPTION_VOICE_API_KEY", "") \
-            or getattr(settings, "OPENAI_API_KEY", "")
+            or (getattr(settings, "OPENAI_API_KEY", "") if url == "https://api.openai.com/v1/audio/transcriptions" else "")
         model = getattr(settings, "PERCEPTION_VOICE_API_MODEL", "") or "whisper-1"
         if not key:
             logger.warning("STT 云端 API 未配置 Key，请设置 PERCEPTION_VOICE_API_KEY")

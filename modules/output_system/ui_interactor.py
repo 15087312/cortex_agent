@@ -86,8 +86,8 @@ class UIInteractor:
             if isinstance(bounds, dict):
                 return (int(float(bounds.get("x", 0))), int(float(bounds.get("y", 0))),
                         int(float(bounds.get("width", 0))), int(float(bounds.get("height", 0))))
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc:
+            logger.debug("[_parse_bounds] 忽略 (TypeError, ValueError): %s", _exc)
         return 0, 0, 0, 0
 
     @staticmethod
@@ -210,8 +210,8 @@ class UIInteractor:
                         y = max(0, min(y, screen_h))
                         w = max(0, min(w, screen_w - x))
                         h = max(0, min(h, screen_h - y))
-                    except Exception:
-                        pass
+                    except (ImportError, OSError, RuntimeError) as _exc:
+                        logger.debug("[detect_ui_elements] 获取屏幕尺寸跳过裁剪: %s", _exc)
 
                 element = UIElement(
                     element_type=item.get("type", "unknown"),

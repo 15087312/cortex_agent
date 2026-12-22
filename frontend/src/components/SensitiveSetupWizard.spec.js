@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import SensitiveSetupWizard from './SensitiveSetupWizard.vue'
@@ -9,6 +9,11 @@ describe('SensitiveSetupWizard', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   function mockStatus(overrides = {}) {
@@ -33,8 +38,10 @@ describe('SensitiveSetupWizard', () => {
           auto_speak: false,
         },
         permissions: {
-          microphone: { state: 'not_determined', can_request: true, restart_required: false, settings_url: 'x-apple://mic', message: '未申请' },
-          screen_recording: { state: 'denied', can_request: true, restart_required: true, settings_url: 'x-apple://sc', message: '需重启' },
+          microphone: { state: 'not_determined', can_request: true, restart_required: false, settings_url: 'x-apple://mic', guide: '系统设置 → 隐私与安全性 → 麦克风', message: '未申请' },
+          notifications: { state: 'not_determined', can_request: true, restart_required: false, settings_url: 'x-apple://notif', guide: '系统设置 → 通知', message: '尚未检测系统通知' },
+          screen_recording: { state: 'denied', can_request: true, restart_required: true, settings_url: 'x-apple://sc', guide: '系统设置 → 隐私与安全性 → 屏幕录制', message: '需重启' },
+          accessibility: { state: 'not_determined', can_request: true, restart_required: true, settings_url: 'x-apple://ax', guide: '系统设置 → 隐私与安全性 → 辅助功能', message: '未授予' },
         },
         ...overrides,
       },
@@ -61,6 +68,8 @@ describe('SensitiveSetupWizard', () => {
   })
 
   it('submits apply once with key changes and shows restart warning', async () => {
+    vi.stubGlobal('location', {protocol: 'https:'})
+    vi.spyOn(endpoints, 'credentialTicket').mockResolvedValue({ ticket: 'mock' })
     const statusSpy = vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus({
       voice: {
         owner_configured: true,
@@ -84,6 +93,10 @@ describe('SensitiveSetupWizard', () => {
     const wrapper = mount(SensitiveSetupWizard)
     await flushPromises()
 
+    vi.unstubAllGlobals()
+    await wrapper.find('[data-test="unlock"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="vision-api-key-input"]').setValue('test-vision-key')
     // 输入新 Key
     await wrapper.find('[data-test="large-api-key-input"]').setValue('sk-new-secret-9999')
 
@@ -103,15 +116,104 @@ describe('SensitiveSetupWizard', () => {
 
     expect(applySpy).toHaveBeenCalledTimes(1)
     const [payload] = applySpy.mock.calls[0]
+    expect(payload.models.vision.api_key).toEqual({set:'test-vision-key'})
     expect(payload.models.large.api_key).toEqual({ set: 'sk-new-secret-9999' })
-    expect(payload.permissions.request).toContain('microphone')
+    expect(payload.permissions.request).toEqual(['microphone', 'notifications', 'screen_recording', 'accessibility'])
     expect(wrapper.find('[data-test="wizard-restart-notice"]').exists()).toBe(true)
   })
 
-  it('exports SENSITIVE_CONFIG_KEYS covering model keys and voiceprint switches', () => {
+  it('guides and immediately tests microphone and system notifications permissions', async () => {
+    vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus())
+    const reqPermSpy = vi.spyOn(endpoints, 'requestSystemPermissions').mockImplementation(async (perms) => ({
+      success: true,
+      data: {
+        results: Object.fromEntries(perms.map(p => [p, { state: 'granted', message: '已授权' }])),
+        permissions: {
+          ...mockStatus().data.permissions,
+          ...Object.fromEntries(perms.map(p => [p, {
+            ...mockStatus().data.permissions[p],
+            state: 'granted',
+            message: '已授权',
+          }])),
+        },
+      },
+    }))
+
+    const stopTrack = vi.fn()
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: stopTrack }] })
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0',
+      mediaDevices: { getUserMedia },
+      permissions: { query: vi.fn().mockResolvedValue({ state: 'prompt' }) },
+    })
+    const notifReq = vi.fn().mockResolvedValue('granted')
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission: notifReq })
+
+    const store = useSensitiveSetupStore()
+    store.openWizard('owner')
+    const wrapper = mount(SensitiveSetupWizard)
+    await flushPromises()
+
+    // Step 2 主人声纹页在麦克风未授权时展示引导条，并可一键检测授权
+    expect(wrapper.find('[data-test="owner-mic-permission-guide"]').exists()).toBe(true)
+    await wrapper.find('[data-test="owner-guide-request-mic"]').trigger('click')
+    await flushPromises()
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
+    expect(stopTrack).toHaveBeenCalled()
+    expect(reqPermSpy).toHaveBeenCalledWith(['microphone'])
+
+    // 切到 Step 4 系统权限页，点击系统通知「申请 / 发送测试通知」同时触发页面与系统通知检测
+    await wrapper.find('[data-test="wizard-tab-permissions"]').trigger('click')
+    expect(wrapper.find('[data-test="perm-row-notifications"]').text()).toContain('系统设置 → 通知')
+    await wrapper.find('[data-test="request-perm-notifications"]').trigger('click')
+    await flushPromises()
+    expect(notifReq).toHaveBeenCalledTimes(1)
+    expect(reqPermSpy).toHaveBeenCalledWith(['notifications'])
+    wrapper.unmount()
+  })
+
+  it('keeps all nine key inputs outside of the Qt document', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'QtWebEngine/6.8' })
+    vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus())
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('saved')
+    useSensitiveSetupStore().openWizard('credentials')
+    const wrapper = mount(SensitiveSetupWizard)
+    await flushPromises()
+    expect(wrapper.findAll('input[type=password]')).toHaveLength(0)
+    const buttons = wrapper.findAll('button').filter(b => b.text() === '安全输入并保存')
+    expect(buttons).toHaveLength(9)
+    await buttons[0].trigger('click')
+    expect(prompt).toHaveBeenCalledWith('cortex:credential', JSON.stringify({
+      tier: 'large', url: 'https://api.example.com',
+    }))
+    wrapper.unmount()
+  })
+
+  it('removes unsaved key values after the HTTPS entry timeout', async () => {
+    vi.stubGlobal('location', { protocol: 'https:' })
+    vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus())
+    vi.spyOn(endpoints, 'credentialTicket').mockResolvedValue({ ticket: 'mock' })
+    useSensitiveSetupStore().openWizard('credentials')
+    const wrapper = mount(SensitiveSetupWizard)
+    await flushPromises()
+    vi.useFakeTimers()
+    await wrapper.find('[data-test="unlock"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    const input = wrapper.find('[data-test="vision-api-key-input"]')
+    expect(input.element.disabled).toBe(false)
+    await input.setValue('test-placeholder')
+    await vi.advanceTimersByTimeAsync(55000)
+    expect(input.element.value).toBe('')
+    expect(input.element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('exports SENSITIVE_CONFIG_KEYS covering secret keys only (non-secret params save directly)', () => {
     expect(SENSITIVE_CONFIG_KEYS.has('LARGE_MODEL_API_KEY')).toBe(true)
-    expect(SENSITIVE_CONFIG_KEYS.has('VOICEPRINT_ENABLED')).toBe(true)
     expect(SENSITIVE_CONFIG_KEYS.has('SIMPLE_API_KEY')).toBe(true)
+    expect(SENSITIVE_CONFIG_KEYS.has('VOICEPRINT_ENABLED')).toBe(false)
+    expect(SENSITIVE_CONFIG_KEYS.has('VOICEPRINT_THRESHOLD')).toBe(false)
+    expect(SENSITIVE_CONFIG_KEYS.has('LARGE_MODEL_NAME')).toBe(false)
     expect(SENSITIVE_CONFIG_KEYS.has('USER_NAME')).toBe(false)
   })
 })

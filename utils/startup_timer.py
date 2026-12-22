@@ -18,10 +18,7 @@ def mark(label: str) -> None:
     """记录一个阶段完成的时间点。相邻 mark 的差值 = 上一阶段耗时。"""
     if not _ENABLED:
         return
-    try:
-        _MARKS.append((label, time.perf_counter()))
-    except Exception:
-        pass
+    _MARKS.append((label, time.perf_counter()))
 
 
 # @link:block FnUtilsStartupTimerReport_61f85d = Structure
@@ -39,5 +36,5 @@ def report(title: str = "启动耗时") -> None:
             prev_label = label
         lines.append(f"  累计（至最后一标记）: {prev_t - _T0:.2f}s")
         print("\n".join(lines), file=sys.stderr, flush=True)
-    except Exception:
-        pass
+    except OSError as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[report] 输出启动耗时失败: %s", _exc)

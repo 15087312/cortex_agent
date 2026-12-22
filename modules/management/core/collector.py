@@ -273,8 +273,8 @@ class StatusCollector:
                 if conn is not None:
                     try:
                         conn.close()
-                    except Exception:
-                        pass
+                    except OSError as _exc:
+                        logger.debug("[_collect_database] 关闭数据库连接失败: %s", _exc)
             
             return {
                 "status": "healthy" if db_ok else "error",

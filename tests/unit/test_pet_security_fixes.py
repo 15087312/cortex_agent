@@ -8,10 +8,12 @@ import pytest
 
 def test_api_main_secret_redaction_masks_json_strings():
     """api/main.py _sanitize_body 必须脱敏 JSON 字符串格式的 api_key/token/password。"""
-    from api.main import _sanitize_body, _AUTH_WHITELIST_PREFIXES
+    from api.main import _sanitize_body, _PUBLIC_READ_PATHS, _PUBLIC_STATIC_PREFIXES
 
-    assert "/stream/pet/" not in _AUTH_WHITELIST_PREFIXES
-    assert "/management/api-requests" not in _AUTH_WHITELIST_PREFIXES
+    assert "/stream/pet/" not in _PUBLIC_STATIC_PREFIXES
+    assert "/management/api-requests" not in _PUBLIC_STATIC_PREFIXES
+    assert "/config" not in _PUBLIC_READ_PATHS
+    assert "/management/modules" not in _PUBLIC_READ_PATHS
 
     body = '{"api_url": "https://openrouter.ai/api/v1", "api_key": "sk-or-v1-secret987654321"}'
     sanitized = _sanitize_body(body)
@@ -106,27 +108,3 @@ def test_sleep_tool_rejects_nan_and_non_dict():
     assert "失败" in out
     out2 = asyncio.run(loop._run_tool(MagicMock(), "sleep", ["bad"]))  # type: ignore[arg-type]
     assert "seconds" in out2
-
-
-def test_store_watermark_preserves_unextracted_history(tmp_path):
-    """bump_memory_extract_count 不得覆盖已提炼水位线 last_history_id，确保批量提炼读到全部历史。"""
-    from modules.desktop_pet.store import PetStore
-
-    st = PetStore(db_path=str(tmp_path / "pet.db"))
-    u1 = st.add_history("user", "第一句", persona_id=1)
-    st.bump_memory_extract_count(1, u1)
-    st.add_history("assistant", "回复1", persona_id=1)
-    u2 = st.add_history("user", "第二句", persona_id=1)
-    st.bump_memory_extract_count(1, u2)
-    a2 = st.add_history("assistant", "回复2", persona_id=1)
-
-    state = st.get_memory_extract_state(1)
-    assert state["pending_count"] == 2
-    assert state["last_history_id"] == 0
-    rows = st.get_history_after_id(1, state["last_history_id"])
-    assert len(rows) == 4
-
-    st.reset_memory_extract_count(1, last_history_id=a2)
-    state2 = st.get_memory_extract_state(1)
-    assert state2["pending_count"] == 0
-    assert state2["last_history_id"] == a2

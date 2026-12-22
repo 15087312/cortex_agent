@@ -156,8 +156,8 @@ class CDPScanner:
             if ws is not None:
                 try:
                     ws.close()
-                except Exception:
-                    pass
+                except OSError as _exc:
+                    logger.debug("[_scan_via_ws] 关闭 WebSocket 连接失败: %s", _exc)
 
         return elements
 

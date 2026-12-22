@@ -1,0 +1,537 @@
+"""桌宠 Skydive 2.0 虚拟鼠标与桌面标注状态机（60 FPS 插值引擎）。
+
+核心原则：
+- 桌宠拥有独立的虚拟指针坐标，绝不改动用户的系统物理鼠标；
+- 纯数据结构与数学插值层与 PyQt6 绘制解耦，支持在无头测试环境中精确验证 60 FPS 动画、
+  速度倾斜（velocity tilt）、呼吸光晕、点击闪光/波纹、丝带拖尾、圆圈/矩形/箭头标注与自动淡出。
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def _point_to_segment_distance(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    """计算点 `(px, py)` 到线段 `(x1, y1)-(x2, y2)` 的最短距离。"""
+    dx = x2 - x1
+    dy = y2 - y1
+    len_sq = dx * dx + dy * dy
+    if len_sq <= 1e-9:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    return math.hypot(px - proj_x, py - proj_y)
+
+
+def _ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, float(t)))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def _ease_out_back_soft(t: float, overshoot: float = 0.72) -> float:
+    """柔和的 ease-out 回弹曲线，模拟 Skydive 指针落点时的轻盈弹性停靠。"""
+    t = max(0.0, min(1.0, float(t)))
+    u = t - 1.0
+    return 1.0 + u * u * ((overshoot + 1.0) * u + overshoot)
+
+
+@dataclass
+class TrailPoint:
+    x: float
+    y: float
+    created_at: float
+    ttl: float = 0.45
+
+    def opacity(self, now: float) -> float:
+        age = max(0.0, now - self.created_at)
+        return max(0.0, 1.0 - age / max(0.05, self.ttl))
+
+    def width_factor(self, now: float) -> float:
+        """用于丝带拖尾收窄的衰减系数（平方衰减让尾尖更锐利丝滑）。"""
+        op = self.opacity(now)
+        return op * op
+
+
+@dataclass
+class ClickRipple:
+    x: float
+    y: float
+    created_at: float
+    duration: float = 0.52
+    max_radius: float = 38.0
+    color: str = "#38bdf8"
+
+    def progress(self, now: float) -> float:
+        return max(0.0, min(1.0, (now - self.created_at) / max(0.05, self.duration)))
+
+    def alive(self, now: float) -> bool:
+        return (now - self.created_at) < self.duration
+
+
+@dataclass
+class AnnotationItem:
+    kind: str  # circle / rect / arrow / label
+    x: float
+    y: float
+    created_at: float
+    ttl: float = 3.5
+    radius: float = 28.0
+    width: float = 0.0
+    height: float = 0.0
+    end_x: float = 0.0
+    end_y: float = 0.0
+    label: str = ""
+    color: str = "#38bdf8"
+    points: List[Tuple[float, float]] = field(default_factory=list)
+    stroke_width: float = 3.0
+    display_id: Optional[int] = None
+
+    def opacity(self, now: float) -> float:
+        age = max(0.0, now - self.created_at)
+        if age >= self.ttl:
+            return 0.0
+        fade_window = min(0.6, self.ttl * 0.25)
+        remain = self.ttl - age
+        return 1.0 if remain >= fade_window else max(0.0, remain / max(0.05, fade_window))
+
+    def alive(self, now: float) -> bool:
+        return (now - self.created_at) < self.ttl
+
+
+@dataclass
+class ScreenRect:
+    x: int
+    y: int
+    width: int
+    height: int
+    scale: float = 1.0
+
+
+def map_image_to_screen(
+    x: float,
+    y: float,
+    image_size: Tuple[int, int],
+    screen: ScreenRect,
+) -> Tuple[float, float]:
+    """将截图坐标映射到指定显示器的逻辑桌面坐标（支持多屏与 HiDPI 缩放）。"""
+    iw, ih = max(1, int(image_size[0])), max(1, int(image_size[1]))
+    sx = screen.x + (float(x) / iw) * screen.width
+    sy = screen.y + (float(y) / ih) * screen.height
+    return round(sx, 2), round(sy, 2)
+
+
+class VirtualCursorEngine:
+    """虚拟鼠标 + 桌面标注 60 FPS 状态引擎。"""
+
+    TARGET_FPS = 60
+    FRAME_INTERVAL_MS = 16  # ~60 FPS
+    MAX_TILT_DEG = 16.0
+    BREATH_PERIOD_S = 2.6
+    CLICK_FLASH_DURATION = 0.22
+
+    def __init__(self, *, color: str = "#38bdf8", max_trail: int = 32):
+        self.color = color
+        self.max_trail = max_trail
+        self.visible: bool = False
+        self.x: float = 0.0
+        self.y: float = 0.0
+        self.label: str = ""
+        self.subtitle: str = ""
+        self._subtitle_until: float = 0.0
+
+        # 平滑动画起止点
+        self._anim_start_x: float = 0.0
+        self._anim_start_y: float = 0.0
+        self._anim_target_x: float = 0.0
+        self._anim_target_y: float = 0.0
+        self._anim_started_at: float = 0.0
+        self._anim_duration: float = 0.0
+        self._cursor_until: float = 0.0
+        self._last_tick_at: Optional[float] = None
+
+        # 速度追踪与 Skydive 动效倾斜角（px/s 与 degrees）
+        self.vx: float = 0.0
+        self.vy: float = 0.0
+        self.tilt_deg: float = 0.0
+
+        # 模拟虚拟光标点击按压与闪光状态（到达目标点后触发按压缩放 + 闪光 + 双环波纹，支持单击/双击）
+        self.press_scale: float = 1.0
+        self.pressing: bool = False
+        self._press_started_at: float = 0.0
+        self._press_duration: float = 0.22
+        self._click_flash_at: float = 0.0
+        self._pending_clicks: List[Tuple[float, float, float]] = []  # (fire_at, x, y)
+
+        self.trail: List[TrailPoint] = []
+        self.ripples: List[ClickRipple] = []
+        self.annotations: List[AnnotationItem] = []
+
+    def breath_phase(self, now: Optional[float] = None) -> float:
+        """返回平滑呼吸光晕相位 `[0.0, 1.0]`，让静止悬停的虚拟鼠标保持生命感。"""
+        t = time.monotonic() if now is None else now
+        return 0.5 + 0.5 * math.sin((2.0 * math.pi * t) / self.BREATH_PERIOD_S)
+
+    def click_flash_opacity(self, now: Optional[float] = None) -> float:
+        """点击瞬间的光标尖端高光闪烁强度 `[0.0, 1.0]`。"""
+        if self._click_flash_at <= 0.0:
+            return 0.0
+        t = time.monotonic() if now is None else now
+        age = t - self._click_flash_at
+        if age < 0.0 or age >= self.CLICK_FLASH_DURATION:
+            return 0.0
+        return (1.0 - age / self.CLICK_FLASH_DURATION) ** 1.8
+
+    def move_to(
+        self,
+        x: float,
+        y: float,
+        *,
+        duration: float = 0.26,
+        label: str = "",
+        ttl: float = 4.0,
+        now: Optional[float] = None,
+    ) -> None:
+        t = time.monotonic() if now is None else now
+        if not self.visible:
+            self.x, self.y = float(x), float(y)
+            self._anim_start_x, self._anim_start_y = self.x, self.y
+            self.vx, self.vy, self.tilt_deg = 0.0, 0.0, 0.0
+        else:
+            self._anim_start_x, self._anim_start_y = self.x, self.y
+        self._anim_target_x = float(x)
+        self._anim_target_y = float(y)
+        self._anim_started_at = t
+        self._anim_duration = max(0.0, float(duration))
+        self.visible = True
+        self.label = label or ""
+        self._cursor_until = t + max(0.5, float(ttl))
+        if self._anim_duration <= 0.0:
+            self.x, self.y = self._anim_target_x, self._anim_target_y
+            self.vx, self.vy, self.tilt_deg = 0.0, 0.0, 0.0
+
+    def trigger_click(
+        self,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        *,
+        now: Optional[float] = None,
+        clicks: int = 1,
+        delay: float = 0.0,
+        double_ring: bool = False,
+    ) -> None:
+        t = time.monotonic() if now is None else now
+        cx = self.x if x is None else float(x)
+        cy = self.y if y is None else float(y)
+        self.visible = True
+        self._cursor_until = max(self._cursor_until, t + 3.2)
+        count = max(1, min(2, int(clicks or 1)))
+        d = max(0.0, float(delay))
+        if d <= 0.001:
+            self._fire_click_visual(cx, cy, t, double_ring=double_ring)
+            if count >= 2:
+                self._pending_clicks.append((t + 0.16, cx, cy))
+        else:
+            self._pending_clicks.append((t + d, cx, cy))
+            if count >= 2:
+                self._pending_clicks.append((t + d + 0.16, cx, cy))
+
+    def _fire_click_visual(self, cx: float, cy: float, t: float, *, double_ring: bool = False) -> None:
+        self._press_started_at = t
+        self._click_flash_at = t
+        self.pressing = True
+        self.press_scale = 0.78
+        self.ripples.append(ClickRipple(x=cx, y=cy, created_at=t, duration=0.52, max_radius=40.0, color=self.color))
+        if double_ring:
+            self.ripples.append(ClickRipple(x=cx, y=cy, created_at=t + 0.045, duration=0.42, max_radius=24.0, color="#ffffff"))
+
+    def add_annotation(
+        self,
+        kind: str,
+        x: float,
+        y: float,
+        *,
+        radius: float = 28.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        end_x: float = 0.0,
+        end_y: float = 0.0,
+        label: str = "",
+        color: Optional[str] = None,
+        points: Optional[List[Tuple[float, float]]] = None,
+        stroke_width: float = 3.0,
+        display_id: Optional[int] = None,
+        ttl: float = 3.5,
+        now: Optional[float] = None,
+    ) -> AnnotationItem:
+        t = time.monotonic() if now is None else now
+        item = AnnotationItem(
+            kind=kind,
+            x=float(x),
+            y=float(y),
+            created_at=t,
+            ttl=max(0.2, float(ttl)),
+            radius=float(radius),
+            width=float(width),
+            height=float(height),
+            end_x=float(end_x),
+            end_y=float(end_y),
+            label=label,
+            color=color or self.color,
+            points=list(points or []),
+            stroke_width=max(1.0, float(stroke_width or 3.0)),
+            display_id=display_id,
+        )
+        self.annotations.append(item)
+        if len(self.annotations) > 32:
+            self.annotations = self.annotations[-32:]
+        return item
+
+    def set_subtitle(self, text: str, *, ttl: float = 4.0, now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else now
+        self.subtitle = (text or "").strip()
+        self._subtitle_until = t + max(0.5, float(ttl)) if self.subtitle else 0.0
+
+    def erase_at(
+        self,
+        x: float,
+        y: float,
+        *,
+        radius: float = 28.0,
+        display_id: Optional[int] = None,
+    ) -> int:
+        """局部橡皮：擦除覆盖层中落在 `(x, y, radius)` 内的笔画或标记，不影响底层文档。"""
+        ex, ey = float(x), float(y)
+        r = max(4.0, float(radius or 28.0))
+        kept: List[AnnotationItem] = []
+        removed = 0
+        for ann in self.annotations:
+            if display_id is not None and ann.display_id is not None and ann.display_id != display_id:
+                kept.append(ann)
+                continue
+            hit = False
+            if ann.kind == "stroke" and ann.points:
+                if len(ann.points) == 1:
+                    hit = math.hypot(ann.points[0][0] - ex, ann.points[0][1] - ey) <= r
+                else:
+                    hit = any(
+                        _point_to_segment_distance(ex, ey, p1[0], p1[1], p2[0], p2[1]) <= r
+                        for p1, p2 in zip(ann.points, ann.points[1:])
+                    )
+            else:
+                hit = math.hypot(ann.x - ex, ann.y - ey) <= (r + max(0.0, ann.radius if ann.kind == "circle" else 0.0))
+            if hit:
+                removed += 1
+            else:
+                kept.append(ann)
+        self.annotations = kept
+        return removed
+
+    def clear(self) -> None:
+        self.visible = False
+        self.label = ""
+        self.subtitle = ""
+        self._subtitle_until = 0.0
+        self.vx = 0.0
+        self.vy = 0.0
+        self.tilt_deg = 0.0
+        self.press_scale = 1.0
+        self.pressing = False
+        self._press_started_at = 0.0
+        self._click_flash_at = 0.0
+        self._last_tick_at = None
+        self._pending_clicks.clear()
+        self.trail.clear()
+        self.ripples.clear()
+        self.annotations.clear()
+
+    def apply_command(self, cmd: Dict[str, Any], *, now: Optional[float] = None) -> None:
+        """消费后端 OverlayCommand dict，更新虚拟指针与标注状态。"""
+        t = time.monotonic() if now is None else now
+        kind = str(cmd.get("kind") or "").strip().lower()
+        payload = cmd.get("payload") or {}
+        ttl = max(0.3, float(cmd.get("ttl_ms") or 3500) / 1000.0)
+
+        if kind in ("clear", "hide"):
+            self.clear()
+            return
+        if kind == "cursor_move":
+            self.move_to(
+                float(payload.get("x", self.x)),
+                float(payload.get("y", self.y)),
+                duration=float(payload.get("duration", 0.26)),
+                label=str(payload.get("label") or ""),
+                ttl=ttl,
+                now=t,
+            )
+            return
+        if kind == "cursor_click":
+            dur = float(payload.get("duration", 0.20))
+            clicks = int(payload.get("clicks", 1) or 1)
+            glide_then_click = bool(payload.get("glide_then_click", False))
+            was_visible = self.visible
+            if "x" in payload and "y" in payload:
+                self.move_to(
+                    float(payload["x"]),
+                    float(payload["y"]),
+                    duration=dur,
+                    label=str(payload.get("label") or ""),
+                    ttl=ttl,
+                    now=t,
+                )
+            # 启用 glide_then_click 时等滑行到位后再触发按压回弹与双环波纹；否则立即触发波纹（兼容直接点击指令）
+            arrive_delay = dur if (glide_then_click and was_visible and dur > 0.02 and self._anim_duration > 0.0) else 0.0
+            self.trigger_click(
+                payload.get("x"),
+                payload.get("y"),
+                now=t,
+                clicks=clicks,
+                delay=arrive_delay,
+                double_ring=glide_then_click,
+            )
+            return
+        if kind in ("stroke", "ink", "curve", "polyline"):
+            raw_pts = payload.get("points") or []
+            pts: List[Tuple[float, float]] = []
+            for pt in raw_pts:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    try:
+                        fx, fy = float(pt[0]), float(pt[1])
+                        if math.isfinite(fx) and math.isfinite(fy):
+                            pts.append((fx, fy))
+                    except (TypeError, ValueError):
+                        continue
+            if pts:
+                self.add_annotation(
+                    "stroke",
+                    pts[0][0],
+                    pts[0][1],
+                    label=str(payload.get("label") or ""),
+                    color=str(payload.get("color") or "#22d3ee"),
+                    points=pts,
+                    stroke_width=float(payload.get("stroke_width", 3.0)),
+                    display_id=payload.get("display_id"),
+                    ttl=ttl,
+                    now=t,
+                )
+            return
+        if kind in ("erase", "eraser"):
+            self.erase_at(
+                float(payload.get("x", 0)),
+                float(payload.get("y", 0)),
+                radius=float(payload.get("radius", 28)),
+                display_id=payload.get("display_id"),
+            )
+            return
+        if kind in ("circle", "rect", "arrow", "label"):
+            self.add_annotation(
+                kind,
+                float(payload.get("x", 0)),
+                float(payload.get("y", 0)),
+                radius=float(payload.get("radius", 28)),
+                width=float(payload.get("width", 120)),
+                height=float(payload.get("height", 44)),
+                end_x=float(payload.get("end_x", 0)),
+                end_y=float(payload.get("end_y", 0)),
+                label=str(payload.get("label") or ""),
+                color=str(payload.get("color") or self.color),
+                display_id=payload.get("display_id"),
+                ttl=ttl,
+                now=t,
+            )
+            return
+        if kind == "subtitle":
+            self.set_subtitle(str(payload.get("text") or ""), ttl=ttl, now=t)
+
+    def tick(self, now: Optional[float] = None) -> bool:
+        """推进一帧（60FPS 调用）。返回是否仍有可见绘制元素。"""
+        t = time.monotonic() if now is None else now
+        dt = 1.0 / self.TARGET_FPS if self._last_tick_at is None else max(0.001, min(0.1, t - self._last_tick_at))
+        self._last_tick_at = t
+
+        prev_x, prev_y = self.x, self.y
+        moving = False
+
+        if self.visible:
+            if self._anim_duration > 0.0:
+                progress = (t - self._anim_started_at) / self._anim_duration
+                if progress >= 1.0:
+                    self.x, self.y = self._anim_target_x, self._anim_target_y
+                    self._anim_duration = 0.0
+                else:
+                    moving = True
+                    e = _ease_out_back_soft(progress, overshoot=0.65)
+                    nx = self._anim_start_x + (self._anim_target_x - self._anim_start_x) * e
+                    ny = self._anim_start_y + (self._anim_target_y - self._anim_start_y) * e
+                    if math.hypot(nx - self.x, ny - self.y) >= 1.5:
+                        self.trail.append(TrailPoint(x=self.x, y=self.y, created_at=t))
+                        if len(self.trail) > self.max_trail:
+                            self.trail = self.trail[-self.max_trail:]
+                    self.x, self.y = nx, ny
+            if t >= self._cursor_until:
+                self.visible = False
+                self.label = ""
+                self.vx, self.vy, self.tilt_deg = 0.0, 0.0, 0.0
+
+        # 速度追踪 + 轻柔水平倾斜阻尼（模拟高速移动时指针随惯性微倾）
+        if moving:
+            inst_vx = (self.x - prev_x) / dt
+            inst_vy = (self.y - prev_y) / dt
+            self.vx = self.vx * 0.45 + inst_vx * 0.55
+            self.vy = self.vy * 0.45 + inst_vy * 0.55
+            target_tilt = max(-self.MAX_TILT_DEG, min(self.MAX_TILT_DEG, self.vx * 0.011))
+            self.tilt_deg = self.tilt_deg * 0.55 + target_tilt * 0.45
+        else:
+            damp = max(0.0, 1.0 - dt * 14.0)
+            self.vx *= damp
+            self.vy *= damp
+            self.tilt_deg *= damp
+            if abs(self.tilt_deg) < 0.05:
+                self.tilt_deg = 0.0
+
+        # 到点触发延迟的模拟点击按压与波纹
+        if self._pending_clicks:
+            still_pending: List[Tuple[float, float, float]] = []
+            for fire_at, cx, cy in self._pending_clicks:
+                if t >= fire_at:
+                    self._fire_click_visual(cx, cy, t, double_ring=True)
+                else:
+                    still_pending.append((fire_at, cx, cy))
+            self._pending_clicks = still_pending
+
+        # 更新按压回弹缩放比例（触达瞬间 0.78 -> 最低 0.74 -> 弹性回弹 1.04 -> 1.0）
+        if self._press_started_at > 0.0:
+            p_age = t - self._press_started_at
+            if p_age >= self._press_duration:
+                self.press_scale = 1.0
+                self.pressing = False
+                self._press_started_at = 0.0
+            elif p_age > 0.0:
+                down_end = self._press_duration * 0.36
+                if p_age <= down_end:
+                    self.press_scale = 0.78 - 0.04 * (p_age / max(0.01, down_end))
+                    self.pressing = True
+                else:
+                    rebound_t = (p_age - down_end) / max(0.01, self._press_duration - down_end)
+                    self.press_scale = 0.74 + 0.26 * _ease_out_back_soft(rebound_t, overshoot=1.35)
+                    self.pressing = False
+
+        if self._click_flash_at > 0.0 and (t - self._click_flash_at) >= self.CLICK_FLASH_DURATION:
+            self._click_flash_at = 0.0
+
+        self.trail = [p for p in self.trail if p.opacity(t) > 0.01]
+        self.ripples = [r for r in self.ripples if r.alive(t)]
+        self.annotations = [a for a in self.annotations if a.alive(t)]
+        if self.subtitle and t >= self._subtitle_until:
+            self.subtitle = ""
+
+        return bool(
+            self.visible
+            or self.trail
+            or self.ripples
+            or self.annotations
+            or self.subtitle
+            or self._pending_clicks
+        )

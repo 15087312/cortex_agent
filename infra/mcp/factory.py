@@ -85,6 +85,7 @@ def _default_mcp_tool_service() -> MCPToolService:
                 # 仅在已运行的持久事件循环上调度 MCP 启动，保留强引用避免 Task 被 GC；
                 # 无运行循环时绝不调用 asyncio.run()（临时循环结束即关闭会导致所有 transport 绑定到死循环）
                 try:
+                    asyncio.get_running_loop()
                     task = asyncio.create_task(server_mgr.start_all())
                     _startup_tasks.add(task)
                     if hasattr(task, "add_done_callback"):

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from contextlib import AsyncExitStack, asynccontextmanager
 import os
 import sys
+import threading
 import time
 import uuid
 import hmac
@@ -50,6 +51,7 @@ from modules.desktop_pet.api import router as desktop_pet_router
 from modules.management.api import router as management_router
 from modules.management.sensitive_setup import (
     SENSITIVE_CONFIG_KEYS as _SENSITIVE_CONFIG_KEYS,
+    URL_TO_KEY_BINDING as _URL_TO_KEY_BINDING,
     router as sensitive_setup_router,
 )
 from modules.output_system.api import router as output_router
@@ -62,9 +64,6 @@ from config.settings import settings
 from bootstrap import register_business_capabilities
 register_business_capabilities()
 
-# 条件导入差异检测器路由
-if settings.DIFFERENCE_DETECTOR_ENABLED:
-    from modules.perception.difference.api import router as difference_router
 from utils.logger import setup_logger
 
 logger = setup_logger("api_main")
@@ -133,27 +132,209 @@ def _apply_prevent_sleep(enabled: bool) -> None:
         register(manager.name, proc)
 
 
+def _register_process_anchor(stack: AsyncExitStack) -> None:
+    """进程锚定：写入 PID 文件（跳过 pytest 与同端口已有健康实例），并登记收尾清理。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from infra.watchdog import (
+            _parent_alive,
+            _read_backend_pid_file,
+            clear_backend_pid_file,
+            write_backend_pid_file,
+        )
+        from utils.port_discovery import probe_health, read_backend_port
+
+        _prev_pid = _read_backend_pid_file()
+        _my_port = int(os.environ.get("SERVER_PORT", str(settings.SERVER_PORT)))
+        _prev_port = read_backend_port()
+        _same_port_alive = (
+            _prev_pid > 1
+            and _prev_pid != os.getpid()
+            and _parent_alive(_prev_pid)
+            and _prev_port == _my_port
+            and probe_health(_prev_port)
+        )
+        if _same_port_alive:
+            logger.warning(
+                f"[lifespan] 端口 {_my_port} 已有健康后端运行 (pid={_prev_pid})，保留原 PID 锚点不覆盖"
+            )
+        else:
+            write_backend_pid_file(os.getpid())
+
+# @link:block FnApiMainUnanchorPidFile_cbc7e6 = Structure
+            def _unanchor_pid_file() -> None:
+                clear_backend_pid_file(os.getpid())
+
+            _push(stack, _unanchor_pid_file)
+    except Exception as e:
+        logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
+
+
+def _preload_embedding_and_knowledge() -> None:
+    """按配置预加载 Embedding 模型并触发知识库后台增量摄取。"""
+    from modules.memory.embedding import get_embedding_engine
+    eng = get_embedding_engine()
+
+# @link:block FnApiMainStartKnowledgeWarmup_f82890 = Structure
+    def _start_knowledge_warmup() -> None:
+        try:
+            from modules.knowledge.warmup import start_background_ingest
+            if start_background_ingest() is not None:
+                logger.info("✓ 知识库后台增量摄取已启动")
+        except Exception as e:
+            logger.warning(f"知识库后台增量摄取启动失败 (非致命): {e}")
+
+    if not getattr(settings, "EMBEDDING_PRELOAD_ON_STARTUP", True):
+        logger.info("✓ Embedding 模型开机预加载已关闭（EMBEDDING_PRELOAD_ON_STARTUP=False），将按需加载")
+    elif getattr(settings, "EMBEDDING_PRELOAD_BLOCKING", False):
+        logger.debug("开始加载 Embedding 模型...")
+        if not eng._load_model():
+            raise RuntimeError("Embedding 模型加载失败，无法启动（请检查网络或代理，模型自动下载需要访问 huggingface.co）")
+        logger.debug(f"Embedding 模型加载完成，dim={eng.dim}")
+        logger.info(f"✓ Embedding 模型已预加载 (dim={eng.dim})")
+        _start_knowledge_warmup()
+    else:
+        import threading as _emb_threading
+
+# @link:block FnApiMainBgPreloadEmbedding_42b11a = Structure
+        def _bg_preload_embedding() -> None:
+            try:
+                if eng._load_model():
+                    logger.info(f"✓ Embedding 模型后台预加载完成 (dim={eng.dim})")
+                    _start_knowledge_warmup()
+                else:
+                    logger.warning("Embedding 模型后台预加载失败，将在首次检索时重试或降级为关键词检索")
+            except Exception as _emb_err:
+                logger.warning(f"Embedding 模型后台预加载异常 (非致命): {_emb_err}")
+
+        _emb_thread = _emb_threading.Thread(
+            target=_bg_preload_embedding, name="embedding-preload", daemon=True
+        )
+        _emb_thread.start()
+        logger.info("✓ Embedding 模型与知识库后台预热已启动（非阻塞）")
+
+
+def _init_error_bus_and_ws(stack: AsyncExitStack) -> None:
+    """初始化全局错误总线 asyncio 处理器与前端推送回调。"""
+    try:
+        from infra.error_bus import get_error_bus
+        bus = get_error_bus()
+        loop = asyncio.get_running_loop()
+        bus.setup_asyncio_handler(loop)
+        logger.info("✓ 全局错误总线已初始化")
+
+# @link:block FnApiMainRestoreErrorBus_2195c2 = Structure
+        def _restore_error_bus() -> None:
+            bus.restore_asyncio_handler(loop)
+            logger.info("✓ 全局错误总线 handler 已摘除")
+
+        _push(stack, _restore_error_bus)
+    except Exception as e:
+        logger.error(f"✗ 全局错误总线初始化失败: {e}")
+
+    try:
+        from infra.error_bus import get_error_bus
+        from modules.thinking.api_stream import connection_manager
+
+# @link:block FnApiMainOnError_724dd0 = Structure
+        def _on_error(error_type: str, error_msg: str, ctx: dict):
+            """错误回调：推送到所有活跃前端出口（WebSocket ∪ SSE）"""
+            from modules.thinking.api_stream import _build_event
+            for session_id in connection_manager.push_sessions():
+                envelope = _build_event(
+                    session_id=session_id,
+                    msg_type="error",
+                    event="system_error",
+                    content=error_msg,
+                    role="system",
+                    data={
+                        "error_type": error_type,
+                        "error_message": f"[{error_type}] {error_msg}",
+                        "module": ctx.get("module", ""),
+                        "function": ctx.get("function", ""),
+                        "phase": "error",
+                    },
+                )
+                connection_manager.send_json_from_thread(session_id, envelope)
+        get_error_bus().set_ws_callback(_on_error)
+        _push(stack, lambda: get_error_bus().set_ws_callback(None))
+        logger.info("✓ 错误总线 WebSocket 回调已注册")
+    except Exception as e:
+        logger.warning(f"错误总线 WebSocket 回调注册失败，前端收不到实时错误卡片: {e}", exc_info=True)
+
+
+def _start_desktop_pet_and_window(stack: AsyncExitStack) -> None:
+    """按开关启动桌宠引擎与 GUI 窗口监管器。"""
+    if not settings.DESKTOP_PET_ENABLED:
+        return
+    try:
+        from modules.desktop_pet.pet_engine import PetEngine
+        from modules.perception.events.bus import get_event_bus
+        _pet_bus = get_event_bus()
+        pet = PetEngine.get_instance(_pet_bus)
+        pet.start()
+        logger.info("✓ 桌宠已启动")
+
+# @link:block FnApiMainStopPet_e6bf48 = Structure
+        def _stop_pet() -> None:
+            pet.stop()
+            logger.info("✓ 桌宠已停止")
+
+        _push(stack, _stop_pet)
+    except Exception as e:
+        logger.warning(f"桌面宠物启动失败: {e}")
+
+    if _should_auto_launch_pet_window():
+        def _auto_launch_pet_window() -> None:
+            try:
+                from modules.desktop_pet.window_supervisor import get_pet_window_supervisor
+                res = get_pet_window_supervisor().start()
+                if res.get("ok"):
+                    logger.info(f"✓ 桌宠窗口已自动启动 (pid={res.get('pid')})")
+                else:
+                    logger.warning(f"桌宠窗口自动启动跳过: {res.get('reason')}")
+            except Exception as _win_err:
+                logger.warning(f"桌宠窗口自动启动失败: {_win_err}")
+
+        _pet_win_timer = threading.Timer(1.5, _auto_launch_pet_window)
+        _pet_win_timer.daemon = True
+        _pet_win_timer.start()
+
+        def _stop_pet_window() -> None:
+            _pet_win_timer.cancel()
+            try:
+                from modules.desktop_pet.window_supervisor import get_pet_window_supervisor
+                get_pet_window_supervisor().shutdown()
+            except (ImportError, OSError, RuntimeError) as _exc:
+                logger.warning("[_stop_pet_window] 关闭桌宠窗口管理器失败: %s", _exc)
+
+        _push(stack, _stop_pet_window)
+
+
+def _apply_startup_system_settings() -> None:
+    """启动时应用系统级设置：防休眠 + 开机启动。"""
+    try:
+        _apply_prevent_sleep(bool(getattr(settings, "prevent_sleep", False)))
+    except Exception as e:
+        logger.warning(f"防休眠设置应用失败: {e}", exc_info=True)
+    try:
+        from utils.autostart import apply as _apply_autostart
+        if getattr(settings, "launch_at_startup", False):
+            _apply_autostart(True)
+    except Exception as e:
+        logger.warning(f"开机启动设置应用失败: {e}", exc_info=True)
+
+
 # @link:block FnApiMainLifespan_bba00f = Structure
 @asynccontextmanager
 # @link:block App
 async def lifespan(app: FastAPI):
-    """应用生命周期管理 — 每一步把「怎么撤」登记在「怎么起」旁边。
-
-    原先是 250 行顺序启动 + 一份手写的收尾清单，两份清单对不上：收尾顺序不是启动
-    的逆序（模型工厂先关，还在用它的感知/心跳后关），有 5 个组件只有启动没有收尾
-    （感知集成器、桌宠引擎、会话定时任务、屏幕内容分析、错误总线装在 loop 上的
-    handler），且启动走到一半失败时整段收尾被异常跳过。AsyncExitStack 让配对由结构
-    保证：登记即时效，卸载必然逆序，中途失败也把已起的部分撤干净。
-
-    每步的 try/except 与日志级别保持原语义——哪些失败致命（API Key、Embedding）、
-    哪些降级继续（视觉预加载、感知、MCP），是这一步的约定，不是巧合。
-    """
+    """应用生命周期管理 — 每一步把「怎么撤」登记在「怎么起」旁边。"""
     logger.info("Starting Humanoid AGI...")
     from utils.startup_timer import mark as _mark, report as _report
-    _mark("后端 lifespan 开始")  # 进程起点含 uvicorn import + api.main 导入（58 能力/86 工具）
+    _mark("后端 lifespan 开始")
     async with AsyncExitStack() as stack:
-        # 数据库连接池是被业务懒打开的，没有对应的启动步骤，所以它作为最早登记
-        # 的时效放上栈 —— 于是它在所有组件都停下之后才关（原清单里也排最后）。
 # @link:block FnApiMainCloseDatabase_d261d9 = Structure
         def _close_database() -> None:
             from modules.database.connection import get_db_manager
@@ -161,68 +342,20 @@ async def lifespan(app: FastAPI):
             logger.info("✓ 数据库连接已关闭")
 
         _push(stack, _close_database)
+        _register_process_anchor(stack)
 
-        # 进程锚定: 把自身 PID 写入发现文件，所有卫星进程（前端代理/Qt/桌宠/
-        # 截图 daemon/MCP server）通过它绑定后端；后端退出时全体随之退出。
-        # 防误伤：
-        # 1) pytest 内跑 TestClient 不写全局 PID 文件，避免测试退出把正在运行的桌面客户端杀掉；
-        # 2) 若同端口已有健康存活的后端，不覆盖它的 PID 文件（本进程随后会绑定失败退出，覆盖会拖垮原实例）。
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
-            try:
-                from infra.watchdog import (
-                    _parent_alive,
-                    _read_backend_pid_file,
-                    clear_backend_pid_file,
-                    write_backend_pid_file,
-                )
-                from utils.port_discovery import probe_health, read_backend_port
-
-                _prev_pid = _read_backend_pid_file()
-                _my_port = int(os.environ.get("SERVER_PORT", str(settings.SERVER_PORT)))
-                _prev_port = read_backend_port()
-                _same_port_alive = (
-                    _prev_pid > 1
-                    and _prev_pid != os.getpid()
-                    and _parent_alive(_prev_pid)
-                    and _prev_port == _my_port
-                    and probe_health(_prev_port)
-                )
-                if _same_port_alive:
-                    logger.warning(
-                        f"[lifespan] 端口 {_my_port} 已有健康后端运行 (pid={_prev_pid})，保留原 PID 锚点不覆盖"
-                    )
-                else:
-                    write_backend_pid_file(os.getpid())
-
-# @link:block FnApiMainUnanchorPidFile_cbc7e6 = Structure
-                    def _unanchor_pid_file() -> None:
-                        # kill -9 时文件残留，卫星进程靠「PID 不存在」探测自动退出。
-                        clear_backend_pid_file(os.getpid())
-
-                    _push(stack, _unanchor_pid_file)
-            except Exception as e:
-                logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
-
-        # 自己拉起的子进程（截图 daemon/MCP server/caffeinate…）随本进程收编。
-        # 排在 PID 之前撤销：先收编孩子，再放开锚点。
         try:
-            from cortex.process_registry import shutdown_all_children
+            from infra.process_registry import shutdown_all_children
             _push(stack, shutdown_all_children)
         except Exception as e:
             logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
 
-        # MCP client 侧收尾：子进程由 shutdown_all_children 收编，但 client 的
-        # session/stdio context 它管不到；登记在子进程之后 → 逆序时先关连接再收编进程。
         try:
             from infra.mcp.factory import shutdown_mcp_async
             _push_async(stack, shutdown_mcp_async)
         except Exception as e:
             logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
 
-        # 桌宠窗口监管器收尾：停监控线程 + 终止 adopt 的外来窗口 + 清
-        # pet_window_pid.json（shutdown_all_children 只收编 Popen 登记，收编来的
-        # adopted_pid 与残留 pid 文件要这里清）。它不受桌宠开关约束：单例可能被
-        # pet_launch / desktop_pet 路由摸到过，没启动桌宠也得收一次。
 # @link:block FnApiMainShutdownPetWindows_ccc2fd = Structure
         def _shutdown_pet_windows() -> None:
             from modules.desktop_pet.window_supervisor import get_pet_window_supervisor
@@ -231,16 +364,13 @@ async def lifespan(app: FastAPI):
 
         _push(stack, _shutdown_pet_windows)
 
-        # SEC-2: 生产环境必须配置 API Key
         # @link:block App_Guard = Guard
         if settings.APP_ENV == "production" and not _SIMPLE_API_KEY:
             logger.error("FATAL: API Key not configured in production mode. Set SIMPLE_API_KEY environment variable.")
             raise RuntimeError("API Key must be configured in production mode")
 
-        # 校验生产环境关键配置
         settings.validate_production()
 
-        # 初始化 ~/.cordex/ 本地存储目录
         try:
             from pathlib import Path
             base = Path.home() / ".cordex"
@@ -250,80 +380,22 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"~/.cordex/ 目录初始化失败 (非致命): {e}")
 
-        # 检测屏幕录制权限（一次检测，全局生效）
         try:
             from utils.screen_capture import init_screen_permission
             init_screen_permission()
         except Exception as e:
             logger.debug(f"屏幕权限检测跳过: {e}")
 
-        # 启动时应用当前记忆库（含同步 backend 纯对话链路的记忆路径）。
-        # 主 settings 构造期因循环 import 跳过了 backend 同步，此处补上。
         try:
             settings._apply_current_memory_lib()
         except Exception as e:
             logger.warning(f"应用当前记忆库失败，沿用旧路径: {e}", exc_info=True)
 
-        _mark(" lifespan 基础初始化完成")  # DB/密钥/目录/屏幕权限/daemon（阶段 1）
+        _mark(" lifespan 基础初始化完成")
 
-        # 预加载 Embedding 模型与知识库增量摄取
-        # 默认后台异步预热（EMBEDDING_PRELOAD_BLOCKING=False），将冷启动从 ~15s 缩短至 ~2-3s；
-        # EmbeddingEngine._load_model() 内置双检锁，业务提前调用 embed() 时会安全串行等待。
         # @link:block App_Retrieve = Retrieve
-        from modules.memory.embedding import get_embedding_engine
-        eng = get_embedding_engine()
+        _preload_embedding_and_knowledge()
 
-# @link:block FnApiMainStartKnowledgeWarmup_f82890 = Structure
-        def _start_knowledge_warmup() -> None:
-            try:
-                from modules.knowledge.warmup import start_background_ingest
-                if start_background_ingest() is not None:
-                    logger.info("✓ 知识库后台增量摄取已启动")
-            except Exception as e:
-                logger.warning(f"知识库后台增量摄取启动失败 (非致命): {e}")
-
-        if not getattr(settings, "EMBEDDING_PRELOAD_ON_STARTUP", True):
-            logger.info("✓ Embedding 模型开机预加载已关闭（EMBEDDING_PRELOAD_ON_STARTUP=False），将按需加载")
-        elif getattr(settings, "EMBEDDING_PRELOAD_BLOCKING", False):
-            print("[DEBUG] 开始加载 Embedding 模型...", flush=True)
-            if not eng._load_model():
-                raise RuntimeError("Embedding 模型加载失败，无法启动（请检查网络或代理，模型自动下载需要访问 huggingface.co）")
-            print(f"[DEBUG] Embedding 模型加载完成，dim={eng.dim}", flush=True)
-            logger.info(f"✓ Embedding 模型已预加载 (dim={eng.dim})")
-            _start_knowledge_warmup()
-        else:
-            import threading as _emb_threading
-
-# @link:block FnApiMainBgPreloadEmbedding_42b11a = Structure
-            def _bg_preload_embedding() -> None:
-                try:
-                    if eng._load_model():
-                        logger.info(f"✓ Embedding 模型后台预加载完成 (dim={eng.dim})")
-                        _start_knowledge_warmup()
-                    else:
-                        logger.warning("Embedding 模型后台预加载失败，将在首次检索时重试或降级为关键词检索")
-                except Exception as _emb_err:
-                    logger.warning(f"Embedding 模型后台预加载异常 (非致命): {_emb_err}")
-
-            _emb_thread = _emb_threading.Thread(
-                target=_bg_preload_embedding, name="embedding-preload", daemon=True
-            )
-            _emb_thread.start()
-            logger.info("✓ Embedding 模型与知识库后台预热已启动（非阻塞）")
-
-        # 视觉模型仅走云端 API（按需调用，不预加载本地权重）
-
-        # 运行期自制插件（模型自己提交源码挂上的那一批）：按创建顺序挂回来。
-        #
-        # 收尾登记排在挂载**之前** — AsyncExitStack 登记即生效，所以挂载走到一半
-        # 失败（第三条源码炸了）也已经有人把挂上的那部分卸干净。这一层的
-        # load_authored 自己不抛：单条失败记在它自己那一行上然后跳过；这里的
-        # try/except 兜的是「机件 import 不动」那种起不来，按降级继续算——一个插件
-        # 不该是进程起不来的理由。
-        #
-        # 位置在致命校验之后、第一个会调用工具的组件之前：撤销走逆序，于是模型工厂、
-        # 感知、心跳、桌宠、定时任务都先停下，工具才从它们脚下抽走。同名接管的
-        # 「谁在位」也因此重启前后一致（挂载与撤销都按创建顺序的逆序回来）。
         try:
             from modules.shared.plugin_authoring import (
                 get_default_store,
@@ -343,12 +415,12 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"自制插件恢复失败 (非致命): {e}")
 
-        # 初始化模型调度管理器
         try:
             from modules.thinking.model_factory import get_model_factory
             get_model_factory().ensure_ready()
-            print("[DEBUG] 模型实例工厂就绪", flush=True)
+            logger.debug("模型实例工厂就绪")
             logger.info("✓ 模型实例工厂已就绪")
+
 # @link:block FnApiMainShutdownModels_f4a3ad = Structure
             def _shutdown_models() -> None:
                 get_model_factory().shutdown()
@@ -358,69 +430,20 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"✗ 模型调度管理器初始化失败: {e}")
 
-        # 初始化流式思考系统
         # @link:block App_Think = Think
         try:
             from modules.thinking.api_stream import initialize_system
-            print("[DEBUG] 开始初始化流式思考系统...", flush=True)
+            logger.debug("开始初始化流式思考系统...")
             await initialize_system()
-            print("[DEBUG] 流式思考系统就绪", flush=True)
+            logger.debug("流式思考系统就绪")
             logger.info("✓ 流式思考系统已初始化")
         except Exception as e:
             logger.error(f"✗ 流式思考系统初始化失败: {e}")
 
-        # 初始化全局错误总线的asyncio处理器
         # @link:block App_Write = Write
-        try:
-            from infra.error_bus import get_error_bus
-            bus = get_error_bus()
-            loop = asyncio.get_running_loop()
-            bus.setup_asyncio_handler(loop)
-            logger.info("✓ 全局错误总线已初始化")
-            # 这个 handler 是装在事件循环上的，原来没人摘：Loop 之后被别的
-            # 入口复用时（测试、嵌入式起停）还带着本进程的 error_bus。
-# @link:block FnApiMainRestoreErrorBus_2195c2 = Structure
-            def _restore_error_bus() -> None:
-                bus.restore_asyncio_handler(loop)
-                logger.info("✓ 全局错误总线 handler 已摘除")
-
-            _push(stack, _restore_error_bus)
-        except Exception as e:
-            logger.error(f"✗ 全局错误总线初始化失败: {e}")
-
-        # 注册错误总线 WebSocket 回调 — 枚举可推送出口（Retrieve）后逐个发送（Emit）
         # @link:block App_Emit = Retrieve · Emit
-        try:
-            from infra.error_bus import get_error_bus
-            from modules.thinking.api_stream import connection_manager
+        _init_error_bus_and_ws(stack)
 
-# @link:block FnApiMainOnError_724dd0 = Structure
-            def _on_error(error_type: str, error_msg: str, ctx: dict):
-                """错误回调：推送到所有活跃前端出口（WebSocket ∪ SSE）"""
-                from modules.thinking.api_stream import _build_event
-                for session_id in connection_manager.push_sessions():
-                    envelope = _build_event(
-                        session_id=session_id,
-                        msg_type="error",
-                        event="system_error",
-                        content=error_msg,
-                        role="system",
-                        data={
-                            "error_type": error_type,
-                            "error_message": f"[{error_type}] {error_msg}",
-                            "module": ctx.get("module", ""),
-                            "function": ctx.get("function", ""),
-                            "phase": "error",
-                        },
-                    )
-                    connection_manager.send_json_from_thread(session_id, envelope)
-            get_error_bus().set_ws_callback(_on_error)
-            _push(stack, lambda: get_error_bus().set_ws_callback(None))
-            logger.info("✓ 错误总线 WebSocket 回调已注册")
-        except Exception as e:
-            logger.warning(f"错误总线 WebSocket 回调注册失败，前端收不到实时错误卡片: {e}", exc_info=True)
-
-        # 注册 ApiLogStore 优雅停机钩子（仅当运行期初始化过实例时 flush 并关闭 SQLite 连接）
         def _stop_api_log_store():
             from modules.management.api_log_store import ApiLogStore
             inst = getattr(ApiLogStore, "_instance", None)
@@ -428,59 +451,8 @@ async def lifespan(app: FastAPI):
                 inst.stop()
         _push(stack, _stop_api_log_store)
 
-        # 启动感知系统（统一由 PerceptionSystem 管理：屏幕/文件/对话/语音+主动触发）
-        if settings.PERCEPTION_ENABLED:
-            try:
-                from modules.perception.setup import get_perception_system
-                ps = get_perception_system()
-                ps.setup()
-                ps.start()
-                logger.info("✓ 感知系统已启动")
+        _start_desktop_pet_and_window(stack)
 
-# @link:block FnApiMainStopPerception_c029a1 = Structure
-                def _stop_perception() -> None:
-                    ps.stop()
-                    logger.info("✓ 感知系统已停止")
-
-                _push(stack, _stop_perception)
-
-                # 启动感知集成器（订阅事件并注入模型上下文）
-                # 原来只有 start，没有配对的 stop：主动注入的订阅在收尾时一直挂着。
-                from modules.perception.integration import get_perception_integrator
-                integrator = get_perception_integrator()
-                integrator.start()
-
-# @link:block FnApiMainStopIntegrator_46578a = Structure
-                def _stop_integrator() -> None:
-                    integrator.stop()
-                    logger.info("✓ 感知集成器已停止")
-
-                _push(stack, _stop_integrator)
-
-                # 桌面宠物（语音触发 + 主会话对话；由装配层拉起，
-                # 不挂在感知系统内部以保持 perception 不反向依赖 desktop_pet）
-                if settings.DESKTOP_PET_ENABLED:
-                    try:
-                        from modules.desktop_pet.pet_engine import PetEngine
-                        pet = PetEngine.get_instance(ps.event_bus)
-                        pet.start()
-                        logger.info("✓ 桌宠已启动")
-
-# @link:block FnApiMainStopPet_e6bf48 = Structure
-                        def _stop_pet() -> None:
-                            pet.stop()
-                            logger.info("✓ 桌宠已停止")
-
-                        _push(stack, _stop_pet)
-                    except Exception as e:
-                        logger.warning(f"桌面宠物启动失败: {e}")
-            except Exception as e:
-                logger.error(f"✗ 感知系统启动失败: {e}")
-
-        # 会话定时任务（每会话独立，到点调用逻辑）
-        # 由装配层拉起：定时任务属思考侧生命周期，若挂在 perception.start() 内会让
-        # perception 反向依赖 thinking，与 thinking → perception 形成逻辑循环。
-        # 同时放在感知开关之外，使「关掉感知」不再连带禁用定时任务。
         try:
             from modules.thinking.scheduled_tasks import get_task_manager
             task_manager = get_task_manager()
@@ -496,58 +468,9 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"会话定时任务启动失败: {e}")
 
-        _mark(" lifespan 模型/感知初始化完成")  # Embedding/视觉/模型工厂/感知/定时任务（阶段 2）
-
-        # MCP 屏幕差异检测（独立子进程，像素级帧差）
-        if settings.SCREEN_DIFF_ENABLED and settings.DIFFERENCE_DETECTOR_ENABLED and settings.PERCEPTION_MCP_ENABLED:
-            try:
-                from modules.perception.difference.sources.mcp_screen_source import get_screen_diff_source
-                src = get_screen_diff_source()
-                # 从 settings 读取配置（interval 在运行时可通过 REST API 调整）
-                src.interval = settings.SCREEN_DIFF_INTERVAL
-                src.start()
-                logger.info("✓ MCP 屏幕差异检测已启动 (screen_diff_server)")
-
-# @link:block FnApiMainStopScreenDiff_bf73fb = Structure
-                def _stop_screen_diff() -> None:
-                    src.stop()
-                    logger.info("✓ MCP 屏幕差异检测已停止")
-
-                _push(stack, _stop_screen_diff)
-            except Exception as e:
-                logger.warning(f"MCP 屏幕差异检测启动失败: {e}")
-
-        # 启动差异检测器心跳（1Hz 扫描 TimeDifferenceSource — 空闲检测/时间差异）
-        if settings.DIFFERENCE_DETECTOR_ENABLED and settings.PERCEPTION_INTERNAL_ENABLED:
-            try:
-                from modules.perception.difference import get_heartbeat
-                heartbeat = get_heartbeat()
-                heartbeat.start()
-                logger.info("✓ 差异检测器心跳已启动 (1Hz)")
-
-# @link:block FnApiMainStopHeartbeat_d0f189 = Structure
-                def _stop_heartbeat() -> None:
-                    heartbeat.stop()
-                    logger.info("✓ 差异检测器心跳已停止")
-
-                _push(stack, _stop_heartbeat)
-            except Exception as e:
-                logger.warning(f"差异检测器心跳启动失败: {e}")
-
-        # 启动时应用系统级设置（真实生效，非摆设）：
-        # 防休眠（caffeinate 保系统不睡）+ 开机启动（LaunchAgent）
-        try:
-            _apply_prevent_sleep(bool(getattr(settings, "prevent_sleep", False)))
-        except Exception as e:
-            logger.warning(f"防休眠设置应用失败: {e}", exc_info=True)
-        try:
-            from utils.autostart import apply as _apply_autostart
-            if getattr(settings, "launch_at_startup", False):
-                _apply_autostart(True)
-        except Exception as e:
-            logger.warning(f"开机启动设置应用失败: {e}", exc_info=True)
-
-        _mark(" lifespan MCP 屏幕源启动完成")  # screen_diff + screen_monitor(OCR)（阶段 3，关键路径）
+        _mark(" lifespan 模型/桌宠/定时任务初始化完成")
+        _apply_startup_system_settings()
+        _mark(" lifespan MCP 屏幕源启动完成")
         _report("后端启动耗时（到端口就绪前）")
         yield
         logger.info("Shutting down Humanoid AGI...")
@@ -653,48 +576,30 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 
 _SIMPLE_API_KEY = settings.SIMPLE_API_KEY
-_AUTH_WHITELIST = {
+# 单一 fail-closed 鉴权策略（取代原先叠加的 4 套白名单与 _sensitive_write 补丁）
+# 1) 仅限只读 GET/HEAD 的公开端点（健康检查、发现文档、法律/许可声明、看板）
+_PUBLIC_READ_PATHS = frozenset({
     "/", "/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico",
-    "/dashboard", "/dashboard/",
-    # 会话端点：前端无需录入 key 即可建会话/查询状态（低风险写操作，WS 不走 HTTP 中间件）
-    "/stream/session", "/stream/status",
-    "/stream/sessions", "/stream/sessions/",
-    "/management/sessions", "/management/sessions/",
-    "/config", "/config/",
-    # 只读状态/列表接口：前端各页面 init 即调用，无 key 也可浏览
-    "/management/dashboard",
-    "/management/modules",
-    "/management/thinking",
-    "/management/database",
-    "/management/info-process",
-    "/management/models",
-    "/management/perception",
-    "/attention/status",
-    "/tools", "/tools/", "/tools/events",
-    "/security/status", "/security/audit",
     "/system/licenses", "/system/legal",
     "/.well-known/agent.json",
-}
-_AUTH_WHITELIST_PREFIXES = ("/management/causal-graph", "/management/memory",
-                             "/stream/session/", "/stream/sessions/",
-                               "/management/sessions/", "/config/",
-                               "/management/open-folder",
-                               "/management/pick-folder",
-                               "/management/vision-models",
-                               "/management/orchestration",
-                               "/management/persona-presets",
-                               "/management/skills",
-                               "/management/config/",
-                               "/management/todos",
-                              "/tools/info/", "/tools/enabled/", "/tools/ai", "/tools/source/",
-                              "/audio", "/pet/")  # TTS 音频供前端 <audio> 无鉴权播放；/pet/ 桌宠 Live2D 资源
-
-# Qt 本地桌宠窗口拖拽/气泡展示端点：仅允许本机回环免鉴权，禁止暴露给远程来源
-_PET_LOOPBACK_ONLY_PATHS = frozenset({
-    "/stream/pet/move",
-    "/stream/pet/move/stream",
-    "/stream/pet/last-reply",
+    "/dashboard", "/dashboard/",
 })
+# 2) 仅限只读 GET/HEAD 的静态资源前缀（<audio> 与 Live2D 无法附带自定义请求头）
+_PUBLIC_STATIC_PREFIXES = ("/docs/", "/redoc/", "/audio/", "/pet/")
+# 3) 本机会话换取入口：放行至处理器内，由其强制校验 loopback + local_origin + X-Cortex-Bridge
+_SESSION_BOOTSTRAP_PATH = "/config/client-session"
+_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _should_auto_launch_pet_window() -> bool:
+    """判断当前运行环境是否应自动拉起桌宠 GUI 窗口（测试/禁用/打包版不自动拉起）。"""
+    if os.environ.get("CORTEX_DISABLE_PET", "0") == "1":
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+        return False
+    if getattr(sys, "frozen", False):
+        return False
+    return True
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
@@ -714,73 +619,90 @@ def _is_loopback_client(request: Request) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
+def _is_cross_site_browser_request(request: Request) -> bool:
+    """拒绝来自恶意网页的跨站请求（即使目标为本机回环）。"""
+    from infra.local_session import local_origin
+
+    fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site == "cross-site":
+        return True
+    origin = (request.headers.get("Origin") or "").strip()
+    if origin and not local_origin(origin):
+        return True
+    return False
+
+
 # @link:block FnApiMainApiKeyMiddleware_c74ee8 = Structure
 @app.middleware("http")
 async def api_key_middleware(request: Request, call_next):
-    # CORS 预检请求不携带自定义认证头，必须放行交由 CORSMiddleware 处理
+    # CORS 预检请求不携带自定义认证头，交由 CORSMiddleware 处理
     if request.method == "OPTIONS":
         return await call_next(request)
-    # 高危写操作绝不走宽泛白名单豁免（模型/密钥/执行模式/工作区/FFmpeg 路径/动态工具代码注册）
-    _cfg_key_upper = (
-        (request.url.path[len("/config/"):] or "").split("/")[0].upper()
-        if request.url.path.startswith("/config/")
-        else ""
-    )
-    _sensitive_write = (
-        (
-            request.method in ("PUT", "POST", "PATCH", "DELETE")
-            and (
-                request.url.path.startswith("/tools/ai")
-                or request.url.path.startswith("/tools/enabled/")
-                or request.url.path.startswith("/management/pick-folder")
-                or request.url.path.startswith("/management/open-folder")
-                or request.url.path.startswith("/management/skills")
-                or request.url.path.startswith("/management/todos")
-                or request.url.path.startswith("/management/config/")
-            )
-        )
-        or (
-            request.method == "PUT"
-            and request.url.path.startswith("/config/")
-            and (
-                _cfg_key_upper in (_MODEL_CONFIG_KEYS | _MENTAL_MODEL_CONFIG_KEYS | {
-                    "EXECUTION_MODE", "WORKSPACE_DIR", "VIDEO_FFMPEG_PATH",
-                    "PERCEPTION_VOICE_API_KEY", "CORTEXFLOW_PASSWORD", "CORTEXFLOW_TOKEN",
-                })
-                or any(tok in _cfg_key_upper for tok in ("API_KEY", "SECRET", "PASSWORD", "TOKEN"))
-            )
-        )
-    )
-    # 本机 Qt 桌宠拖拽/气泡端点：仅本机回环免鉴权
-    if request.url.path in _PET_LOOPBACK_ONLY_PATHS and _is_loopback_client(request):
+
+    path = request.url.path
+    method = request.method.upper()
+    is_loopback = _is_loopback_client(request)
+
+    # 桌面操控端点：仅限本机回环（后续仍走统一凭证校验）
+    if path.startswith("/stream/pet/skydive/") and not is_loopback:
+        return JSONResponse(status_code=403, content={"detail": "桌面操作仅限本机"})
+
+    # 公开只读 GET/HEAD 端点与静态资源（绝不放行任何写方法）
+    if method in ("GET", "HEAD") and (
+        path in _PUBLIC_READ_PATHS or path.startswith(_PUBLIC_STATIC_PREFIXES)
+    ):
         return await call_next(request)
-    # 白名单路径跳过
-    if not _sensitive_write and (request.url.path in _AUTH_WHITELIST or request.url.path.startswith("/docs") or request.url.path.startswith("/redoc") or any(request.url.path.startswith(p) for p in _AUTH_WHITELIST_PREFIXES)):
+
+    # 本机会话换取端点：交由处理器自行强校验 loopback + local_origin + X-Cortex-Bridge
+    if method == "POST" and path == _SESSION_BOOTSTRAP_PATH:
         return await call_next(request)
+
+    # 所有写请求强制拦截跨站浏览器来源（防 CSRF / 恶意网页打本机端口）
+    if method in _STATE_CHANGING_METHODS and _is_cross_site_browser_request(request):
+        return JSONResponse(
+            status_code=403,
+            content=error_response(ErrorCode.FORBIDDEN, "拒绝跨站来源请求").model_dump(),
+        )
+
+    from infra.local_session import trusted_proxy, valid
+
     # 未配置 API Key 时：仅本机回环（且未开启 AUTH_FAIL_CLOSED）放行；
-    # 所有非回环远程来源强制 fail-closed 拒绝，防止暴露在局域网/公网造成未授权访问。
+    # 所有非回环远程来源强制 fail-closed 拒绝，并拦截跨站浏览器请求。
     if not _SIMPLE_API_KEY:
         force_fail_closed = bool(getattr(settings, "AUTH_FAIL_CLOSED", False))
-        if force_fail_closed or not _is_loopback_client(request):
+        if force_fail_closed or not is_loopback:
             logger.warning(
                 "API Key 未配置且拒绝非受信任来源访问 (fail-closed): host=%s path=%s",
                 getattr(getattr(request, "client", None), "host", ""),
-                request.url.path,
+                path,
             )
             return JSONResponse(
                 status_code=401,
-                content=error_response(ErrorCode.UNAUTHORIZED, "未配置 API Key，已按 fail-closed 策略拒绝访问").model_dump()
+                content=error_response(ErrorCode.UNAUTHORIZED, "未配置 API Key，已按 fail-closed 策略拒绝访问").model_dump(),
             )
-        logger.warning("API Key not configured, authentication is disabled for local loopback")
+        if _is_cross_site_browser_request(request):
+            return JSONResponse(
+                status_code=403,
+                content=error_response(ErrorCode.FORBIDDEN, "拒绝跨站来源请求").model_dump(),
+            )
         return await call_next(request)
-    # 验证 X-API-Key 头 - 使用 hmac.compare_digest 防止时序攻击
+
+    # 已配置 API Key 时：默认 fail-closed，必须提供以下三种有效凭证之一：
+    # 1) 静态 X-API-Key（hmac.compare_digest）
+    # 2) /config/client-session 签发的短期 ui 会话令牌
+    # 3) 本机 Qt/代理持有的每用户凭据 X-Cortex-Bridge（仅限回环且非跨站浏览器请求）
     api_key = request.headers.get("X-API-Key", "")
-    if not hmac.compare_digest(api_key, _SIMPLE_API_KEY):
-        return JSONResponse(
-            status_code=401,
-            content=error_response(ErrorCode.UNAUTHORIZED, "未授权访问").model_dump()
-        )
-    return await call_next(request)
+    if api_key.isascii() and hmac.compare_digest(api_key, _SIMPLE_API_KEY):
+        return await call_next(request)
+    if is_loopback and valid(api_key, "ui", _SIMPLE_API_KEY):
+        return await call_next(request)
+    if is_loopback and not _is_cross_site_browser_request(request) and trusted_proxy(request.headers):
+        return await call_next(request)
+
+    return JSONResponse(
+        status_code=401,
+        content=error_response(ErrorCode.UNAUTHORIZED, "未授权访问").model_dump(),
+    )
 
 
 # 请求 ID 中间件
@@ -862,7 +784,7 @@ _API_GET_IGNORE = {
 }
 
 # 敏感路径：严禁将请求/响应体写入 SQLite 请求日志（防嵌套 {"set": "sk-..."} 与密钥回显外泄）
-_API_SENSITIVE_BODY_PREFIXES = ("/setup/sensitive/", "/config/api-key")
+_API_SENSITIVE_BODY_PREFIXES = ("/setup/sensitive/", "/config/api-key", "/config/client-session", "/stream/pet/skydive/")
 
 # 不记录 body 的内容类型（流式 / 二进制 / 音视频 / 字体 / WASM）
 _API_BODY_IGNORE_CT = (
@@ -1005,6 +927,35 @@ async def rate_limit_middleware(request: Request, call_next):
 
 
 # 路由挂载函数（供不同入口复用）
+from api.errors import (  # noqa: E402, F401
+    app_error_handler,
+    general_exception_handler,
+    http_exception_handler,
+    register_exception_handlers,
+    validation_exception_handler,
+)
+from api.routers.config import (  # noqa: E402, F401
+    MemoryLibRequest,
+    PutConfigRequest,
+    router as config_router,
+)
+from api.routers.knowledge import (  # noqa: E402, F401
+    KnowledgeIngestRequest,
+    KnowledgeReindexRequest,
+    KnowledgeSearchRequest,
+    _kb_service,
+    router as knowledge_router,
+)
+from api.routers.management import router as custom_management_router  # noqa: E402
+from api.routers.system import (  # noqa: E402, F401
+    _GITHUB_REPO,
+    _cmp_versions,
+    _fetch_latest_release_version,
+    _parse_tag_version,
+    router as system_router,
+)
+
+
 # @link:block FnApiMainRegisterModuleRouters_5c2121 = Structure
 def register_module_routers(app: FastAPI) -> None:
     """挂载所有业务模块路由"""
@@ -1017,1038 +968,15 @@ def register_module_routers(app: FastAPI) -> None:
     app.include_router(sensitive_setup_router)
     app.include_router(output_router)
     app.include_router(security_router)
+    app.include_router(system_router)
+    app.include_router(config_router)
+    app.include_router(knowledge_router)
+    app.include_router(custom_management_router)
     # 自制插件（运行期提交源码那一层）的 HTTP 入口：默认关闭，仅显式开启 PLUGIN_AUTHORING_HTTP_ENABLED 时挂载
     if bool(getattr(settings, "PLUGIN_AUTHORING_HTTP_ENABLED", False)):
         app.include_router(authored_plugin_router)
-    if settings.DIFFERENCE_DETECTOR_ENABLED:
-        app.include_router(difference_router)
 
 
-# 挂载所有模块的路由
+# 挂载所有模块的路由与全局异常处理器
 register_module_routers(app)
-
-
-# ---------------------------------------------------------------------------
-# 全局异常处理器 — 统一错误响应格式
-# ---------------------------------------------------------------------------
-
-# @link:block FnApiMainAppErrorHandler_8afe67 = Structure
-@app.exception_handler(AppError)
-async def app_error_handler(request: Request, exc: AppError):
-    """处理 AppError → 统一错误格式"""
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=error_response(exc.code, exc.message).model_dump()
-    )
-
-
-# @link:block FnApiMainHttpExceptionHandler_5dff87 = Structure
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
-    """将 FastAPI 原生 HTTPException 转换为统一格式"""
-    # 映射 HTTP 状态码到 ErrorCode
-    code_map = {
-        400: ErrorCode.BAD_REQUEST,
-        401: ErrorCode.UNAUTHORIZED,
-        403: ErrorCode.FORBIDDEN,
-        404: ErrorCode.NOT_FOUND,
-        413: ErrorCode.PAYLOAD_TOO_LARGE,
-        415: ErrorCode.UNSUPPORTED_MEDIA_TYPE,
-        422: ErrorCode.VALIDATION_ERROR,
-        429: ErrorCode.RATE_LIMITED,
-        500: ErrorCode.INTERNAL_ERROR,
-    }
-    code = code_map.get(exc.status_code, ErrorCode.INTERNAL_ERROR)
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=error_response(code, exc.detail if isinstance(exc.detail, str) else "请求错误").model_dump()
-    )
-
-
-# @link:block FnApiMainValidationExceptionHandler_8e39bc = Structure
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    """Pydantic 校验错误 → 统一格式"""
-    # 提取第一个校验错误的可读描述
-    messages = []
-    for error in exc.errors():
-        loc = ".".join(str(l) for l in error["loc"])
-        messages.append(f"{loc}: {error['msg']}")
-    detail = "; ".join(messages[:3]) if messages else "请求参数校验失败"
-    return JSONResponse(
-        status_code=422,
-        content=error_response(ErrorCode.VALIDATION_ERROR, detail).model_dump()
-    )
-
-
-# @link:block FnApiMainGeneralExceptionHandler_2efe67 = Structure
-@app.exception_handler(Exception)
-async def general_exception_handler(request: Request, exc: Exception):
-    """未预期异常 → 500 通用响应，过滤敏感信息"""
-    logger.error(f"[未处理异常] {request.method} {request.url.path}: {type(exc).__name__}: {exc}")
-    from infra.error_bus import ErrorContext, get_error_bus
-    get_error_bus().report_error(
-        exc,
-        ErrorContext(
-            module="api.main",
-            function="general_exception_handler",
-            extra={"method": request.method, "path": request.url.path},
-        )
-    )
-    return JSONResponse(
-        status_code=500,
-        content=error_response(ErrorCode.INTERNAL_ERROR, "服务内部错误").model_dump()
-    )
-
-
-# @link:block FnApiMainRoot_b7e90a = Structure
-@app.get("/")
-async def root():
-    """根路径"""
-    return {"success": True, "data": {
-        "name": "Humanoid AGI",
-        "version": _CORTEX_VERSION,
-        "status": "running",
-        "storage_path": getattr(settings, "storage_path", "") or "",
-    }}
-
-
-# @link:block FnApiMainA2aAgentCard_61a103 = Structure
-@app.get("/.well-known/agent.json")
-async def a2a_agent_card(request: Request):
-    """标准 A2A (Agent2Agent) Agent Card 发现端点。
-
-    架构边界声明：
-    - 进程内紧耦合多角色协作走 CognitiveBlackboard + ContextSlicer；
-    - 外部工具与数据源接入走 MCP（stdio / SSE / Streamable HTTP）；
-    - 跨服务 / 跨组织智能体发现与任务委托遵循 A2A Agent Card 规范。
-    """
-    base_url = str(request.base_url).rstrip("/")
-    skills_list = [
-        {
-            "id": "multi-agent-orchestration",
-            "name": "Multi-Agent Orchestration",
-            "description": "Event-driven CognitiveBlackboard & ContextSlicer (Large -> Supervisor -> Expert) with durable SQLite WAL checkpoints.",
-            "tags": ["orchestration", "blackboard", "checkpoint", "hitl"],
-        },
-        {
-            "id": "hybrid-knowledge-rag",
-            "name": "Hybrid Knowledge RAG & Causal Memory",
-            "description": "SQLite FTS5 BM25 + FAISS dense vector retrieval fused via RRF (k=60), plus structured episodic & causal memory.",
-            "tags": ["rag", "hybrid-search", "rrf", "memory"],
-        },
-        {
-            "id": "mcp-tool-execution",
-            "name": "MCP & Sandboxed Tool Execution",
-            "description": "Progressive tool disclosure (core_only + Hybrid tools_search), multi-transport MCP hot-swap, fail-closed gate & Docker sandbox.",
-            "tags": ["mcp", "tools", "sandbox", "security"],
-        },
-    ]
-    # 同步扫描仓库内置 SKILL.md 目录摘要
-    try:
-        skills_root = Path(__file__).resolve().parents[1] / "skills"
-        if skills_root.is_dir():
-            for skill_md in sorted(skills_root.glob("*/SKILL.md"))[:20]:
-                sid = skill_md.parent.name
-                skills_list.append(
-                    {
-                        "id": f"skill:{sid}",
-                        "name": sid,
-                        "description": f"Progressive disclosure skill loaded from skills/{sid}/SKILL.md",
-                        "tags": ["skill", "progressive-disclosure"],
-                    }
-                )
-    except Exception:
-        pass
-
-    return {
-        "name": "Cortex Agent",
-        "description": "Production-oriented Multi-Agent Runtime & Harness (Context Engineering, MCP, OTel GenAI, Fail-Closed Sandbox, Evals-as-Code).",
-        "url": base_url,
-        "version": _CORTEX_VERSION,
-        "protocolVersion": "0.2.6",
-        "capabilities": {
-            "streaming": True,
-            "pushNotifications": False,
-            "stateTransitionHistory": True,
-        },
-        "defaultInputModes": ["text/plain", "application/json", "image/jpeg"],
-        "defaultOutputModes": ["text/plain", "text/event-stream", "application/json"],
-        "skills": skills_list,
-        "endpoints": {
-            "sse": f"{base_url}/stream/sse/{{session_id}}",
-            "websocket": f"{base_url}/stream/ws/{{session_id}}",
-            "observability": f"{base_url}/observability/traces",
-            "health": f"{base_url}/health",
-        },
-        "protocols": {
-            "intra_process": "CognitiveBlackboard + ContextSlicer",
-            "tool_data_layer": "MCP (stdio / SSE / Streamable HTTP)",
-            "cross_service": "A2A Agent Card (/.well-known/agent.json)",
-        },
-    }
-
-
-# @link:block FnApiMainListObservabilityTraces_30a101 = Structure
-@app.get("/observability/traces")
-async def list_observability_traces(limit: int = 50):
-    """查询最近 Agent Trace 聚合列表（延迟 / TTFT / Token / KV-Cache 命中率 / 估算费用）。"""
-    from infra.observability.otel_tracer import get_tracer
-
-    tracer = get_tracer()
-    items = tracer.store.list_traces(limit=limit) if tracer.store is not None else []
-    return {"success": True, "data": {"items": items, "count": len(items)}}
-
-
-# @link:block FnApiMainGetObservabilityTrace_30a102 = Structure
-@app.get("/observability/traces/{trace_id}")
-async def get_observability_trace(trace_id: str):
-    """查询单条 Trace 的完整有序 Span 瀑布树。"""
-    from infra.observability.otel_tracer import get_tracer
-
-    tracer = get_tracer()
-    detail = tracer.store.get_trace(trace_id) if tracer.store is not None else None
-    if detail is None:
-        return JSONResponse(
-            status_code=404,
-            content=error_response(ErrorCode.NOT_FOUND, f"Trace 不存在: {trace_id}").model_dump(),
-        )
-    return {"success": True, "data": detail}
-
-
-# @link:block FnApiMainHealthCheck_e7c568 = Structure
-@app.get("/health")
-async def health_check():
-    """健康检查 — 验证关键依赖"""
-    checks = {}
-    all_healthy = True
-    checks["version"] = _CORTEX_VERSION
-
-    # 检查模型管理器
-    try:
-        from modules.thinking.model_factory import get_model_factory
-        checks["model_manager"] = "ok" if get_model_factory().is_ready else "not_initialized"
-    except Exception as e:
-        logger.debug("健康检查: 模型管理器不可用: %s", e)
-        checks["model_manager"] = "unavailable"
-        all_healthy = False
-
-    # 检查数据库
-    try:
-        from modules.database.connection import get_db_manager
-        from sqlalchemy import text
-        # get_session 是 @contextmanager 生成器，必须用 with 进入
-        # （错误用法 get_session().close() 会抛 AttributeError，误报 unavailable）
-        # 执行真实查询：确保每次检查都真正验证数据库可用（session 惰性连接）
-        with get_db_manager().get_session() as session:
-            session.execute(text("SELECT 1"))
-        checks["database"] = "ok"
-    except Exception as e:
-        logger.debug("健康检查: 数据库不可用: %s", e)
-        checks["database"] = "unavailable"
-        all_healthy = False
-
-    status = "healthy" if all_healthy else "degraded"
-    return {
-        "success": True,
-        "data": {"status": status, "checks": checks, "version": _CORTEX_VERSION},
-    }
-
-
-# ── 检查更新：GitHub 最新 release 版本号（服务端代理，规避浏览器 CORS 与 API 限流）──
-
-_GITHUB_REPO = "15087312/cortex_agent"
-
-
-# @link:block FnApiMainParseTagVersion_49b302 = Structure
-def _parse_tag_version(tag: str) -> str:
-    """从 tag 提取版本号（去 v 前缀）：'v2.4.0' → '2.4.0'"""
-    return (tag or "").strip().lstrip("vV").strip()
-
-
-# @link:block FnApiMainCmpVersions_948c72 = Structure
-def _cmp_versions(a: str, b: str) -> int:
-    """x.y.z 数值分段比较：a>b 返回 1，a<b 返回 -1，相等返回 0"""
-# @link:block FnApiMainParts_32aeab = Structure
-    def parts(v: str):
-        return [int(p) if p.isdigit() else 0 for p in (v or "").split(".")]
-    pa, pb = parts(a), parts(b)
-    for i in range(max(len(pa), len(pb))):
-        x = pa[i] if i < len(pa) else 0
-        y = pb[i] if i < len(pb) else 0
-        if x != y:
-            return 1 if x > y else -1
-    return 0
-
-
-# @link:block FnApiMainFetchLatestReleaseVersion_0d2b3a = Structure
-def _fetch_latest_release_version(timeout: float = 8.0) -> dict:
-    """获取 GitHub 最新 release 版本。
-
-    优先用 releases/latest 页面重定向（不受 REST API 60次/小时限流），
-    失败再回退 GitHub API。
-    """
-    import requests as _requests
-
-    # 1) 重定向技巧：/releases/latest → 302 Location: .../tag/vX.Y.Z（无 API 配额）
-    try:
-        r = _requests.get(
-            f"https://github.com/{_GITHUB_REPO}/releases/latest",
-            allow_redirects=False,
-            timeout=timeout,
-            headers={"User-Agent": "cortex-agent-update-check"},
-        )
-        loc = r.headers.get("Location", "") or ""
-        if r.status_code in (301, 302, 303, 307, 308) and "/tag/" in loc:
-            tag = loc.rstrip("/").rsplit("/tag/", 1)[-1]
-            version = _parse_tag_version(tag)
-            if version:
-                return {"latest": version, "url": f"https://github.com/{_GITHUB_REPO}/releases/tag/{tag}", "source": "redirect"}
-    except Exception as e:
-        logger.debug(f"检查更新: 重定向方式失败: {e}")
-
-    # 2) 回退 GitHub API（有限流）
-    try:
-        r = _requests.get(
-            f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest",
-            timeout=timeout,
-            headers={"User-Agent": "cortex-agent-update-check", "Accept": "application/vnd.github+json"},
-        )
-        if r.ok:
-            j = r.json()
-            tag = j.get("tag_name") or ""
-            version = _parse_tag_version(tag)
-            if version:
-                return {"latest": version, "url": j.get("html_url") or f"https://github.com/{_GITHUB_REPO}/releases/latest", "source": "api"}
-    except Exception as e:
-        logger.debug(f"检查更新: API 方式失败: {e}")
-
-    raise RuntimeError("无法获取最新版本（GitHub 不可达或无发布）")
-
-
-# @link:block FnApiMainSystemDoctor_56ed94 = Structure
-@app.get("/system/doctor")
-async def system_doctor():
-    """前置自检 — ffmpeg/原生依赖/密钥/权重逐项体检（放到线程池避免阻塞事件循环）"""
-    from api.doctor import run_doctor
-    return await asyncio.to_thread(run_doctor)
-
-
-# @link:block FnApiMainSystemLicenses_ec62ec = Structure
-@app.get("/system/licenses")
-async def system_licenses():
-    """第三方许可声明（含 GPL ffmpeg 源码获取告知）— SVG 打包态从 _MEIPASS 读，开发态从项目根读"""
-    candidates = []
-    base = getattr(sys, "_MEIPASS", "")
-    if base:
-        candidates.append(Path(base) / "THIRD_PARTY_LICENSES.md")
-    candidates.append(Path(__file__).resolve().parents[1] / "THIRD_PARTY_LICENSES.md")
-    for p in candidates:
-        if p.is_file():
-            return {"success": True, "data": {"content": p.read_text(encoding="utf-8")}}
-    return JSONResponse(status_code=404, content={
-        "success": False,
-        "error": {"code": "LICENSES_NOT_FOUND", "message": "未找到许可声明文件"},
-    })
-
-
-# @link:block FnApiMainSystemLegal_46040a = Structure
-@app.get("/system/legal")
-async def system_legal():
-    """法律声明与免责条款（纯本地工具声明，不提供任何 AI 服务）"""
-    candidates = []
-    base = getattr(sys, "_MEIPASS", "")
-    if base:
-        candidates.append(Path(base) / "LEGAL_NOTICE.md")
-    candidates.append(Path(__file__).resolve().parents[1] / "LEGAL_NOTICE.md")
-    for p in candidates:
-        if p.is_file():
-            return {"success": True, "data": {"content": p.read_text(encoding="utf-8")}}
-    return JSONResponse(status_code=404, content={
-        "success": False,
-        "error": {"code": "LEGAL_NOTICE_NOT_FOUND", "message": "未找到法律声明文件"},
-    })
-
-
-# @link:block FnApiMainLatestVersion_39b804 = Structure
-@app.get("/system/latest-version")
-async def latest_version():
-    """检查更新 — 比较 GitHub 最新 release 与当前版本"""
-    cur = _CORTEX_VERSION.lstrip("vV")
-    try:
-        info = await asyncio.to_thread(_fetch_latest_release_version)
-    except Exception as e:
-        return JSONResponse(status_code=502, content={
-            "success": False,
-            "error": {"code": "UPDATE_CHECK_FAILED", "message": str(e)},
-            "data": {"current": cur},
-        })
-    latest = info["latest"]
-    return {
-        "success": True,
-        "data": {
-            "current": cur,
-            "latest": latest,
-            "update_available": _cmp_versions(latest, cur) > 0,
-            "release_url": info.get("url", ""),
-            "source": info.get("source", ""),
-        },
-    }
-
-
-# ---------------------------------------------------------------------------
-# Config Update API
-# ---------------------------------------------------------------------------
-
-class PutConfigRequest(BaseModel):
-    value: str | int | float | bool
-    system_override: Optional[str] = None  # 高级设置：完整系统提示词覆盖（可选）
-
-
-class MemoryLibRequest(BaseModel):
-    name: str = ""        # 新建 / 切换时用的记忆库名
-    old_name: str = ""    # 重命名：旧名
-    new_name: str = ""    # 重命名：新名
-
-
-# @link:block FnApiMainGetConfig_3c8351 = Structure
-@app.get("/config")
-async def get_config():
-    """读取当前运行时配置（仅返回可修改的配置项；所有密钥/口令类字段强制脱敏，绝不回传明文）"""
-    config_data = {}
-    for key in _MODIFIABLE_CONFIG_KEYS:
-        val = getattr(settings, key, None)
-        if val is None:
-            val = getattr(settings, key.lower(), None)
-        if val is not None:
-            actual = key if key in type(settings).model_fields else key.lower()
-            ku = actual.upper()
-            if ku in _SENSITIVE_CONFIG_KEYS or any(tok in ku for tok in ("API_KEY", "SECRET", "PASSWORD", "TOKEN")):
-                config_data[actual] = "***" if str(val).strip() else ""
-            else:
-                config_data[actual] = val
-    return {"data": config_data}
-
-
-# @link:block FnApiMainGetPersonas_2899c0 = Structure
-@app.get("/config/personas")
-async def get_personas():
-    """返回所有角色的人设：默认 / 自定义 / 当前生效（供设置页编辑）"""
-    from config.prompts.loader import get_loader
-    roles = (get_loader().load("roles") or {}).get("roles") or {}
-    result = []
-    for key, data in roles.items():
-        custom = settings.get_persona(key)
-        result.append({
-            "role": key,
-            "name": data.get("name", key),
-            "tier": data.get("tier", ""),
-            "default": data.get("personality", ""),
-            "custom": custom,
-            "system_override": settings.get_system_override(key),
-        })
-    return {"success": True, "data": {"personas": result}}
-
-
-# ── 记忆库管理（多记忆库切换 + 命名）──
-
-# @link:block FnApiMainGetMemoryLibs_f53968 = Structure
-@app.get("/config/memory-libs")
-async def get_memory_libs():
-    """列出所有记忆库（含当前库与事件数）"""
-    data = settings.get_memory_libs()
-    current = data.get("current", "")
-    libs = []
-    for name, lib in (data.get("libs", {}) or {}).items():
-        libs.append({
-            "name": name,
-            "current": name == current,
-            "event_count": settings.memory_lib_event_count(name),
-        })
-    return {"success": True, "data": {"current": current, "libs": libs}}
-
-
-# @link:block FnApiMainCreateMemoryLib_b00221 = Structure
-@app.post("/config/memory-libs")
-async def create_memory_lib(body: MemoryLibRequest):
-    """创建并命名一个新记忆库，并切换过去"""
-    name = (body.name or "").strip()
-    if not name:
-        return JSONResponse(status_code=422, content=error_response(ErrorCode.VALIDATION_ERROR, "记忆库名不能为空").model_dump())
-    try:
-        lib = settings.create_memory_lib(name)
-    except Exception as e:
-        logger.error(f"记忆库创建失败: {name} - {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"创建失败: {e}").model_dump())
-    if lib is None:
-        return JSONResponse(status_code=409, content=error_response(ErrorCode.BAD_REQUEST, f"记忆库 '{name}' 已存在").model_dump())
-    return {"success": True, "data": {"name": name, "lib": lib}}
-
-
-# @link:block FnApiMainSwitchMemoryLib_f9c883 = Structure
-@app.put("/config/memory-libs/current")
-async def switch_memory_lib(body: MemoryLibRequest):
-    """切换当前记忆库"""
-    name = (body.name or "").strip()
-    try:
-        if not settings.switch_memory_lib(name):
-            return JSONResponse(status_code=404, content=error_response(ErrorCode.NOT_FOUND, f"记忆库 '{name}' 不存在").model_dump())
-    except Exception as e:
-        logger.error(f"记忆库切换失败: {name} - {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"切换失败: {e}").model_dump())
-    return {"success": True, "data": {"current": name}}
-
-
-# @link:block FnApiMainRenameMemoryLib_161427 = Structure
-@app.put("/config/memory-libs/rename")
-async def rename_memory_lib(body: MemoryLibRequest):
-    """重命名记忆库"""
-    old = (body.old_name or "").strip()
-    new = (body.new_name or "").strip()
-    if not old or not new:
-        return JSONResponse(status_code=422, content=error_response(ErrorCode.VALIDATION_ERROR, "需提供 old_name 与 new_name").model_dump())
-    try:
-        if not settings.rename_memory_lib(old, new):
-            return JSONResponse(status_code=409, content=error_response(ErrorCode.BAD_REQUEST, "重命名失败（记忆库不存在或名称冲突）").model_dump())
-    except Exception as e:
-        logger.error(f"记忆库重命名失败: {old} -> {new} - {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"重命名失败: {e}").model_dump())
-    return {"success": True, "data": {"old_name": old, "new_name": new}}
-
-
-# @link:block FnApiMainDeleteMemoryLib_ae8b70 = Structure
-@app.delete("/config/memory-libs/{name}")
-async def delete_memory_lib(name: str):
-    """删除记忆库（默认库不可删；若删的是当前库则切回默认）"""
-    try:
-        if not settings.delete_memory_lib(name):
-            return JSONResponse(status_code=404, content=error_response(ErrorCode.NOT_FOUND, f"记忆库 '{name}' 不存在或不可删除").model_dump())
-    except Exception as e:
-        logger.error(f"记忆库删除失败: {name} - {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"删除失败: {e}").model_dump())
-    return {"success": True, "data": {"deleted": name}}
-
-
-# ── 知识库（文档 RAG，独立于事件记忆）──
-
-class KnowledgeIngestRequest(BaseModel):
-    path: str = ""                      # 空 = 按 KNOWLEDGE_ROOTS 白名单全量增量摄取
-
-
-class KnowledgeSearchRequest(BaseModel):
-    query: str = ""
-    top_k: int = 5
-    path_prefix: str = ""
-
-
-class KnowledgeReindexRequest(BaseModel):
-    full: bool = False
-
-
-# @link:block FnApiMainKbService_82c9fe = Structure
-def _kb_service():
-    """知识库门面（惰性导入：请求到来时才引入 knowledge 依赖链）"""
-    from modules.knowledge.service import get_knowledge_service
-    return get_knowledge_service()
-
-
-# @link:block FnApiMainListKnowledgeDocs_e38e04 = Structure
-@app.get("/knowledge/docs")
-async def list_knowledge_docs(limit: int = 50, offset: int = 0):
-    """列出已入库的知识文档（标题/路径/块数/更新时间）"""
-    try:
-        docs = await asyncio.to_thread(_kb_service().list_docs, max(1, min(200, limit)), max(0, offset))
-    except Exception as e:
-        logger.error(f"知识库文档列表读取失败: {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"读取失败: {e}").model_dump())
-    return {"success": True, "data": {"documents": docs, "count": len(docs)}}
-
-
-# @link:block FnApiMainIngestKnowledge_229389 = Structure
-@app.post("/knowledge/ingest")
-async def ingest_knowledge(body: KnowledgeIngestRequest = None):
-    """摄取文件或目录（路径必须在 KNOWLEDGE_ROOTS 白名单内；空则全量增量）"""
-    path = ((body.path if body else "") or "").strip()
-    try:
-        result = await asyncio.to_thread(_kb_service().ingest, path)
-    except Exception as e:
-        logger.error(f"知识库摄取失败: {path} - {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"摄取失败: {e}").model_dump())
-    if result.get("error"):
-        return JSONResponse(status_code=422, content=error_response(ErrorCode.VALIDATION_ERROR, result["error"]).model_dump())
-    return {"success": True, "data": result}
-
-
-# @link:block FnApiMainDeleteKnowledgeDoc_daada1 = Structure
-@app.delete("/knowledge/docs/{doc_id}")
-async def delete_knowledge_doc(doc_id: str):
-    """删除知识文档（连带片段与向量）"""
-    try:
-        result = await asyncio.to_thread(_kb_service().delete, doc_id)
-    except Exception as e:
-        logger.error(f"知识库删除失败: {doc_id} - {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"删除失败: {e}").model_dump())
-    if not result.get("deleted"):
-        return JSONResponse(status_code=404, content=error_response(ErrorCode.NOT_FOUND, result.get("reason", "文档不存在")).model_dump())
-    return {"success": True, "data": result}
-
-
-# @link:block FnApiMainSearchKnowledge_2ddee2 = Structure
-@app.post("/knowledge/search")
-async def search_knowledge(body: KnowledgeSearchRequest):
-    """知识检索（调试/前端用；模型侧走 knowledge_search 工具）"""
-    query = (body.query or "").strip()
-    if not query:
-        return JSONResponse(status_code=422, content=error_response(ErrorCode.VALIDATION_ERROR, "query 不能为空").model_dump())
-    try:
-        hits = await asyncio.to_thread(_kb_service().search, query, body.top_k, body.path_prefix.strip())
-    except Exception as e:
-        logger.error(f"知识库检索失败: {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"检索失败: {e}").model_dump())
-    return {"success": True, "data": {"hits": hits, "count": len(hits)}}
-
-
-# @link:block FnApiMainReindexKnowledge_dcfe3f = Structure
-@app.post("/knowledge/reindex")
-async def reindex_knowledge(body: KnowledgeReindexRequest = None):
-    """重建索引：full=false 按哈希增量；full=true 清空向量整库重嵌"""
-    full = bool(body.full) if body else False
-    try:
-        result = await asyncio.to_thread(_kb_service().reindex, full)
-    except Exception as e:
-        logger.error(f"知识库重建失败: {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"重建失败: {e}").model_dump())
-    return {"success": True, "data": result}
-
-
-# @link:block FnApiMainKnowledgeStats_e291d6 = Structure
-@app.get("/knowledge/stats")
-async def knowledge_stats():
-    """知识库统计：文档数 / 片段数 / 索引大小 / 维度 / 白名单根"""
-    try:
-        stats = await asyncio.to_thread(_kb_service().stats)
-    except Exception as e:
-        logger.error(f"知识库统计失败: {e}")
-        return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"统计失败: {e}").model_dump())
-    return {"success": True, "data": stats}
-
-
-# @link:block FnApiMainUpdatePersona_1eb7ae = Structure
-@app.put("/config/persona/{role}")
-async def update_persona(role: str, body: PutConfigRequest):
-    """更新指定角色的人设提示词（value 为空则恢复默认；system_override 可选）"""
-    try:
-        result = settings.set_persona_and_override(
-            role, str(body.value or ""),
-            body.system_override if body.system_override is not None else None,
-        )
-    except Exception as e:
-        logger.error(f"人设保存失败: {role} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
-    logger.info(f"人设已更新: {role}")
-    return {
-        "success": True,
-        "data": {
-            "role": role,
-            "custom": result["persona"],
-            "system_override": result["system_override"],
-        },
-    }
-
-
-# @link:block FnApiMainGetRoleTools_4e3ab3 = Structure
-@app.get("/config/tools/{role}")
-async def get_role_tools(role: str):
-    """读取指定角色的工具权限覆盖 {whitelist, blacklist}"""
-    return {"success": True, "data": {"role": role, "tools": settings.get_role_tools(role)}}
-
-
-# @link:block FnApiMainUpdateRoleTools_bf0426 = Structure
-@app.put("/config/tools/{role}")
-async def update_role_tools(role: str, body: dict = None):
-    """写入指定角色的工具权限覆盖 {whitelist: [], blacklist: []}（空则清除）"""
-    body = body or {}
-    cfg = body.get("tools") or {}
-    if not isinstance(cfg, dict):
-        return JSONResponse(status_code=422, content={"success": False,
-                            "error": {"code": "VALIDATION_ERROR", "message": "tools 需为对象 {whitelist, blacklist}"}})
-    try:
-        settings.set_role_tools(role, cfg)
-    except Exception as e:
-        logger.error(f"工具权限保存失败: {role} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
-    logger.info(f"工具权限已更新: {role}")
-    return {"success": True, "data": {"role": role, "tools": settings.get_role_tools(role)}}
-
-
-# @link:block FnApiMainGetModelParams_daa7cf = Structure
-@app.get("/config/model-params/{role}")
-async def get_model_params(role: str):
-    """读取指定角色的模型参数覆盖 {temperature, max_tokens}"""
-    return {"success": True, "data": {"role": role, "params": settings.get_model_params(role)}}
-
-
-# @link:block FnApiMainUpdateModelParams_6b05f8 = Structure
-@app.put("/config/model-params/{role}")
-async def update_model_params(role: str, body: dict = None):
-    """写入指定角色的模型参数覆盖（空则清除）"""
-    body = body or {}
-    params = body.get("params") or {}
-    if not isinstance(params, dict):
-        return JSONResponse(status_code=422, content={"success": False,
-                            "error": {"code": "VALIDATION_ERROR", "message": "params 需为对象"}})
-    try:
-        settings.set_model_params(role, params)
-    except Exception as e:
-        logger.error(f"模型参数保存失败: {role} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
-    # 重建模型实例（新参数立即生效，无需重启）
-    try:
-        from modules.thinking.model_factory import get_model_factory
-        await get_model_factory().reload_from_config()
-        logger.info(f"模型参数已更新并重建实例: {role}")
-    except Exception as e:
-        logger.warning(f"模型参数已保存但实例重建失败: {e}")
-    return {"success": True, "data": {"role": role, "params": settings.get_model_params(role)}}
-
-
-# ── 自定义 Agent 管理 ──
-
-# @link:block FnApiMainCreateCustomAgent_dbf4af = Structure
-@app.post("/management/orchestration/agents")
-async def create_custom_agent(body: dict = None):
-    """新增自定义 agent（存入 personas.yaml）"""
-    body = body or {}
-    role = (body.get("role") or "").strip()
-    name = (body.get("name") or "").strip()
-    tier = (body.get("tier") or "").strip()
-    if not role or not name or not tier:
-        return JSONResponse(status_code=422, content={"success": False,
-                            "error": {"code": "VALIDATION_ERROR", "message": "role/name/tier 不能为空"}})
-    if tier not in ("large", "supervisor", "expert"):
-        return JSONResponse(status_code=422, content={"success": False,
-                            "error": {"code": "VALIDATION_ERROR", "message": "tier 必须是 large/supervisor/expert"}})
-    # 检查 role 是否与内置 agent 冲突
-    from config.prompts.loader import get_loader
-    builtin_roles = ((get_loader().load("roles") or {}).get("roles") or {}).keys()
-    if role in builtin_roles:
-        return JSONResponse(status_code=409, content={"success": False,
-                            "error": {"code": "CONFLICT", "message": f"角色 {role} 与内置 agent 冲突"}})
-    # 检查是否已存在
-    if settings.get_custom_agent(role):
-        return JSONResponse(status_code=409, content={"success": False,
-                            "error": {"code": "CONFLICT", "message": f"角色 {role} 已存在"}})
-    agent_data = {
-        "role": role,
-        "name": name,
-        "tier": tier,
-        "personality": body.get("personality", ""),
-        "speaking_style": body.get("speaking_style", ""),
-        "expertise": body.get("expertise", ""),
-        "model_id": body.get("model_id", ""),
-    }
-    try:
-        settings.set_custom_agent(role, agent_data)
-    except Exception as e:
-        logger.error(f"自定义 agent 保存失败: {role} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
-    logger.info(f"自定义 agent 已创建: {role}")
-    return {"success": True, "data": {"agent": agent_data}}
-
-
-# @link:block FnApiMainDeleteCustomAgent_c438c9 = Structure
-@app.delete("/management/orchestration/agents/{role}")
-async def delete_custom_agent(role: str):
-    """删除自定义 agent（persona/override/tools/params 由 delete_custom_agent 一并清理）"""
-    try:
-        if settings.delete_custom_agent(role):
-            logger.info(f"自定义 agent 已删除: {role}")
-            return {"success": True}
-    except Exception as e:
-        logger.error(f"自定义 agent 删除失败: {role} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "DELETE_FAILED", "message": f"删除失败: {e}"}})
-    return JSONResponse(status_code=404, content={"success": False,
-                        "error": {"code": "NOT_FOUND", "message": f"未找到自定义 agent: {role}"}})
-
-
-# @link:block FnApiMainToggleAgentActive_9b9e0e = Structure
-@app.put("/management/orchestration/agents/{role}/active")
-async def toggle_agent_active(role: str, body: dict = None):
-    """切换 agent 启用/禁用状态"""
-    body = body or {}
-    raw_active = body.get("active", True)
-    if not isinstance(raw_active, bool):
-        return JSONResponse(status_code=422, content={"success": False,
-                            "error": {"code": "VALIDATION_ERROR", "message": "active 必须为布尔值"}})
-    active = raw_active
-    # 检查 agent 是否存在（内置或自定义）
-    from config.prompts.loader import get_loader
-    builtin_roles = (get_loader().load("roles") or {}).get("roles") or {}
-    is_builtin = role in builtin_roles
-    is_custom = settings.get_custom_agent(role) is not None
-    if not is_builtin and not is_custom:
-        return JSONResponse(status_code=404, content={"success": False,
-                            "error": {"code": "NOT_FOUND", "message": f"未找到 agent: {role}"}})
-    # 获取该 agent 的 tier
-    agent_tier = None
-    if role in builtin_roles:
-        agent_tier = builtin_roles[role].get("tier", "")
-    elif is_custom:
-        agent_tier = (settings.get_custom_agent(role) or {}).get("tier", "")
-    # 总指挥层(large)只能有一个激活：激活时自动停用同层其他（原子操作）
-    try:
-        if active and agent_tier == "large":
-            settings.deactivate_and_set_active(role, agent_tier, builtin_roles, active)
-        else:
-            settings.set_agent_active(role, active)
-    except Exception as e:
-        logger.error(f"Agent 启用状态保存失败: {role} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
-    logger.info(f"Agent {role} active={active}")
-    return {"success": True, "data": {"role": role, "active": active}}
-
-
-# ── 人设预设管理 ──
-
-# @link:block FnApiMainListPersonaPresets_c42543 = Structure
-@app.get("/management/persona-presets")
-async def list_persona_presets():
-    """列出所有人设预设"""
-    return {"success": True, "data": {"presets": settings.get_persona_presets()}}
-
-
-# @link:block FnApiMainSavePersonaPreset_12edfc = Structure
-@app.post("/management/persona-presets")
-async def save_persona_preset(body: dict = None):
-    """保存人设预设（将当前所有人设存为预设）"""
-    body = body or {}
-    name = (body.get("name") or "").strip()
-    if not name:
-        return JSONResponse(status_code=422, content={"success": False,
-                            "error": {"code": "VALIDATION_ERROR", "message": "预设名不能为空"}})
-    import uuid
-    preset_id = body.get("id") or str(uuid.uuid4())[:8]
-    personas = body.get("personas") or {}
-    if not personas:
-        # 读取当前所有角色的人设
-        from config.prompts.loader import get_loader
-        roles = (get_loader().load("roles") or {}).get("roles") or {}
-        for key in list(roles.keys()) + [ca["role"] for ca in settings.get_custom_agents()]:
-            p = settings.get_persona(key)
-            if p:
-                personas[key] = p
-    try:
-        preset = settings.save_persona_preset(preset_id, name, personas)
-    except Exception as e:
-        logger.error(f"人设预设保存失败: {name} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
-    logger.info(f"人设预设已保存: {name} ({preset_id})")
-    return {"success": True, "data": {"preset": preset}}
-
-
-# @link:block FnApiMainDeletePersonaPreset_e55534 = Structure
-@app.delete("/management/persona-presets/{preset_id}")
-async def delete_persona_preset(preset_id: str):
-    """删除人设预设"""
-    try:
-        if settings.delete_persona_preset(preset_id):
-            logger.info(f"人设预设已删除: {preset_id}")
-            return {"success": True}
-    except Exception as e:
-        logger.error(f"人设预设删除失败: {preset_id} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "DELETE_FAILED", "message": f"删除失败: {e}"}})
-    return JSONResponse(status_code=404, content={"success": False,
-                        "error": {"code": "NOT_FOUND", "message": f"未找到预设: {preset_id}"}})
-
-
-# @link:block FnApiMainApplyPersonaPreset_9f10a6 = Structure
-@app.put("/management/persona-presets/{preset_id}/apply")
-async def apply_persona_preset(preset_id: str):
-    """应用人设预设（将预设人设写入当前生效值）"""
-    try:
-        if settings.apply_persona_preset(preset_id):
-            logger.info(f"人设预设已应用: {preset_id}")
-            return {"success": True}
-    except Exception as e:
-        logger.error(f"人设预设应用失败: {preset_id} - {e}")
-        return JSONResponse(status_code=500, content={"success": False,
-                            "error": {"code": "SAVE_FAILED", "message": f"应用失败: {e}"}})
-    return JSONResponse(status_code=404, content={"success": False,
-                        "error": {"code": "NOT_FOUND", "message": f"未找到预设: {preset_id}"}})
-
-
-# @link:block FnApiMainGetApiKey_989b5c = Structure
-@app.get("/config/api-key")
-async def get_api_key(request: Request):
-    """返回 API key 配置状态（供前端自动注入，免手动录入）。
-
-    - /config/ 前缀在白名单内，本端点无需鉴权即可访问
-    - 开发/测试环境：直接返回明文 key（本地免手动录入）
-    - 生产环境：仅本地回环客户端（localhost/127.0.0.1/::1）返回明文 key，
-      其余网络客户端只返回是否已配置——防止密钥泄露到局域网/公网。
-      前端 vite 代理在本机运行，请求来自回环地址，故自动检测仍可用。
-    """
-    # 复用 _get_client_ip：直接连接来自受信代理时解析 X-Forwarded-For 取真实 IP，
-    # 避免生产环境经同机反向代理时误判为回环而泄露明文 key
-    is_loopback = _get_client_ip(request) in ("127.0.0.1", "::1", "localhost")
-    if settings.APP_ENV == "production" and not is_loopback:
-        return {"success": True, "data": {"configured": bool(_SIMPLE_API_KEY), "api_key": ""}}
-    return {"success": True, "data": {"configured": bool(_SIMPLE_API_KEY), "api_key": _SIMPLE_API_KEY}}
-
-
-# @link:block FnApiMainUpdateConfig_946514 = Structure
-@app.put("/config/{key}")
-async def update_config(key: str, body: PutConfigRequest):
-    """更新运行时配置项（仅限允许列表内的非敏感 key；敏感 key 统一走 /setup/sensitive/apply）"""
-    key_upper = key.upper()
-    if key_upper in _SENSITIVE_CONFIG_KEYS:
-        msg = f"敏感配置项 '{key_upper}' 已收归统一敏感配置出口，请使用 /setup/sensitive/apply 提交"
-        return JSONResponse(
-            status_code=409,
-            content={
-                "success": False,
-                "code": "USE_SENSITIVE_SETUP",
-                "message": msg,
-                "endpoint": "/setup/sensitive/apply",
-                "error": {"code": "USE_SENSITIVE_SETUP", "message": msg},
-            },
-        )
-    if key_upper not in _MODIFIABLE_CONFIG_KEYS:
-        return JSONResponse(
-            status_code=403,
-            content=error_response(ErrorCode.FORBIDDEN, f"配置项 '{key}' 不允许通过 API 修改").model_dump()
-        )
-
-    # 检查字段是否存在（兼容大小写字段名：大写如 CORTEX_MODE，小写如 launch_at_startup / prevent_sleep）
-    fields = type(settings).model_fields
-    key_lower = key.lower()
-    actual = (
-        key_upper if key_upper in fields
-        else (key if key in fields else (key_lower if key_lower in fields else None))
-    )
-    field_info = fields.get(actual) if actual else None
-    if field_info is None or actual is None:
-        return JSONResponse(
-            status_code=404,
-            content=error_response(ErrorCode.NOT_FOUND, f"配置项 '{key_upper}' 不存在").model_dump()
-        )
-
-    # 通过 Pydantic 校验新值（含类型转换与字段级 @field_validator）
-    try:
-        import inspect
-        from pydantic import TypeAdapter
-        validated = TypeAdapter(field_info.annotation).validate_python(body.value)
-        settings_cls = type(settings)
-        for _dec in settings_cls.__pydantic_decorators__.field_validators.values():
-            if actual in _dec.info.fields or "*" in _dec.info.fields:
-                _fn = _dec.func
-                if isinstance(_fn, classmethod):
-                    validated = _fn.__func__(settings_cls, validated)
-                elif inspect.ismethod(_fn):
-                    validated = _fn(validated)
-                else:
-                    validated = _fn(settings_cls, validated)
-    except Exception as e:
-        return JSONResponse(
-            status_code=422,
-            content=error_response(ErrorCode.VALIDATION_ERROR, f"配置值校验失败: {e}").model_dump()
-        )
-
-    try:
-        old_value = getattr(settings, actual, None)
-        # 先落盘、再应用：写失败时内存/环境变量保持原值，避免出现
-        # “接口报 500 但配置已生效、重启又回滚”的不一致（§102）
-        settings.save_user_config([actual], values={actual: validated})
-        object.__setattr__(settings, actual, validated)
-        # CORTEX_MODE 需要同步写回环境变量，保证 chat_gateway._resolve_mode 生效
-        if key_upper == "CORTEX_MODE":
-            os.environ["CORTEX_MODE"] = str(validated)
-        # 主模型配置变更 → 重建模型实例（新 API Key/URL/模型名立即生效，无需重启）
-        if key_upper in _MODEL_CONFIG_KEYS:
-            try:
-                from modules.thinking.model_factory import get_model_factory
-                await get_model_factory().reload_from_config()
-                logger.info(f"模型配置已变更，重建模型实例: {key_upper}")
-            except Exception as _reload_err:
-                logger.warning(f"模型实例重建失败（可手动重启后端）: {_reload_err}")
-        # 模型上下文窗口变更 → 同步刷新在线 runner 与活跃会话的 contextPressure 投影
-        if key_upper in {
-            "LARGE_MODEL_CONTEXT_LENGTH",
-            "MEDIUM_MODEL_CONTEXT_LENGTH",
-            "SMALL_MODEL_CONTEXT_LENGTH",
-            "CONTEXT_WINDOW_SIZE",
-        }:
-            try:
-                from modules.thinking import projections as _proj
-                _proj.sync_active_context_window()
-                logger.info(f"上下文窗口配置已同步到活跃会话: {key_upper} = {validated}")
-            except Exception as _ctx_sync_err:
-                logger.warning(f"活跃会话上下文窗口同步失败: {_ctx_sync_err}")
-        # 记忆模型配置变更 → 重置记忆提取模型客户端缓存
-        if key_upper in _MEMORY_MODEL_CONFIG_KEYS:
-            try:
-                from modules.memory.event_reducer import reset_memory_model_client
-                reset_memory_model_client()
-                logger.info(f"记忆模型配置已变更，重置记忆模型客户端缓存: {key_upper}")
-            except Exception as _mem_reload_err:
-                logger.warning(f"记忆模型缓存重置失败: {_mem_reload_err}")
-        # 系统级配置：变更时立即生效（防休眠 caffeinate / 开机启动 LaunchAgent / 感知系统开关）
-        try:
-            if key_upper == "PREVENT_SLEEP":
-                _apply_prevent_sleep(bool(validated))
-            elif key_upper == "LAUNCH_AT_STARTUP":
-                from utils.autostart import apply as _apply_autostart
-                _apply_autostart(bool(validated))
-            elif key_upper == "PERCEPTION_ENABLED":
-                from modules.perception.setup import get_perception_system
-                from modules.perception.integrator import get_perception_integrator
-                ps = get_perception_system()
-                integrator = get_perception_integrator()
-                if validated:
-                    ps.setup()
-                    ps.start()
-                    integrator.start()
-                    logger.info("感知系统与集成器已启动（运行时开启）")
-                else:
-                    integrator.stop()
-                    ps.stop()
-                    logger.info("感知系统与集成器已停止（运行时关闭）")
-            elif key_upper == "DESKTOP_PET_ENABLED":
-                from modules.desktop_pet.pet_engine import PetEngine
-                from modules.perception.setup import get_perception_system
-                try:
-                    ps = get_perception_system()
-                    engine = PetEngine.get_instance(ps.event_bus)
-                    if getattr(engine, "_event_bus", None) is None and getattr(ps, "event_bus", None) is not None:
-                        engine._event_bus = ps.event_bus
-                    if validated:
-                        engine.start()
-                        logger.info("桌宠已启动（运行时开启）")
-                    else:
-                        engine.stop()
-                        logger.info("桌宠已停止（运行时关闭）")
-                except Exception as _pet_err:
-                    logger.warning(f"桌宠运行时切换失败: {_pet_err}")
-        except Exception as e:
-            logger.warning(f"系统级配置应用失败 {key}: {e}")
-        logger.info(f"配置已更新: {actual} = {validated} (旧值: {old_value})")
-        return {
-            "success": True,
-            "data": {"key": actual, "old_value": old_value, "new_value": validated},
-        }
-    except Exception as e:
-        logger.error(f"更新配置失败: {key} -> {e}")
-        return JSONResponse(
-            status_code=500,
-            content=error_response(ErrorCode.INTERNAL_ERROR, f"更新配置失败: {e}").model_dump()
-        )
-
-
+register_exception_handlers(app)

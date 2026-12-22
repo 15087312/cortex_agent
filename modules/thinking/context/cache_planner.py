@@ -13,17 +13,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
+from infra.tool_output import ARTIFACT_ROOT, is_artifact, stream_budgets, tool_result_budget, truncate_text
 from utils.logger import setup_logger
 
 logger = setup_logger("thinking.cache_planner")
 
-_DEFAULT_ARTIFACT_ROOT = Path(__file__).resolve().parents[3] / "data" / "tool_artifacts"
+_DEFAULT_ARTIFACT_ROOT = ARTIFACT_ROOT
 _SAFE_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9_\-.]+")
 
 
@@ -77,7 +79,7 @@ class ObservationMasker:
         self,
         *,
         artifact_root: Optional[Path] = None,
-        threshold_chars: int = 4096,
+        threshold_chars: Optional[int] = None,
         head_chars: int = 1200,
         tail_chars: int = 400,
     ) -> None:
@@ -87,27 +89,71 @@ class ObservationMasker:
             self.artifact_root = Path(tempfile.gettempdir()) / "cortex_test_tool_artifacts"
         else:
             self.artifact_root = _DEFAULT_ARTIFACT_ROOT
-        self.threshold_chars = max(512, int(threshold_chars))
+        self.threshold_chars = tool_result_budget() if threshold_chars is None else max(512, int(threshold_chars))
         self.head_chars = max(128, int(head_chars))
         self.tail_chars = max(64, int(tail_chars))
 
     # @link:block FnModulesThinkingContextCachePlannerObservationMaskerMaskIfLarge_21a104 = Structure
     def mask_if_large(
         self,
-        content: str,
+        content: object,
         *,
         tool_name: str = "tool",
         session_id: str = "default",
         enabled: bool = True,
+        truncated: bool = False,
     ) -> Tuple[str, Optional[str]]:
-        """若工具输出超过阈值，则落盘原文并返回头尾预览 + Artifact 路径指针。"""
-        if not enabled or not isinstance(content, str):
-            return content, None
-        total = len(content)
-        if total <= self.threshold_chars:
-            return content, None
+        """先处理正文，再序列化元数据。已分页的结果永远不产生新归档。"""
+        def serialize(value):
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
 
-        safe_session = _SAFE_SEGMENT_RE.sub("_", (session_id or "default"))[:48] or "default"
+        if isinstance(content, dict) and content.get("kind") == "image" and content.get("description") == content.get("content"):
+            content = {key: value for key, value in content.items() if key != "description"}
+        if truncated or (isinstance(content, dict) and content.get("truncated")):
+            return serialize(content), None
+
+        if isinstance(content, dict) and tool_name in {"read", "exec_command", "run_command", "run_script"}:
+            if not enabled:
+                return serialize(content), None
+            out = dict(content)
+            if tool_name == "read":
+                if not isinstance(out.get("content"), str) or is_artifact(out.get("path"), self.artifact_root):
+                    return serialize(out), None
+                fields = {"content": self.threshold_chars}
+            else:
+                fields = dict(zip(("stdout", "stderr"), stream_budgets(
+                    out.get("stdout") or "", out.get("stderr") or "", self.threshold_chars
+                )))
+            saved = None
+            returned = 0
+            for key, limit in fields.items():
+                body = out.get(key) or ""
+                if len(body) <= limit:
+                    returned += len(body)
+                    continue
+                name = tool_name if key != "stderr" else tool_name + "_stderr"
+                out[key], path, count = self._archive(body, name, session_id, limit)
+                saved = saved or path
+                returned += count
+                out["truncated"] = True
+                if key == "content":
+                    out.pop("start_line", None)
+                    out.pop("end_line", None)
+            if out.get("truncated"):
+                out["returned_chars"] = returned
+            return serialize(out), saved
+
+        text = serialize(content)
+        if not enabled:
+            return truncate_text(text, self.threshold_chars), None
+        if len(text) <= self.threshold_chars:
+            return text, None
+        preview, path, _ = self._archive(text, tool_name, session_id, self.threshold_chars)
+        return preview, path
+
+    def _archive(self, content: str, tool_name: str, session_id: str, budget: int):
+        total = len(content)
+        safe_session = _SAFE_SEGMENT_RE.sub("_", (session_id or "default"))[:48].strip(".") or "default"
         safe_tool = _SAFE_SEGMENT_RE.sub("_", (tool_name or "tool"))[:40] or "tool"
         digest = hashlib.sha256(content.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
@@ -115,20 +161,22 @@ class ObservationMasker:
         artifact_path = out_dir / f"{safe_tool}_{digest}.txt"
         saved_path: Optional[str] = None
         try:
+            if not artifact_path.resolve().is_relative_to(self.artifact_root.resolve()):
+                raise ValueError("归档路径超出目录")
             out_dir.mkdir(parents=True, exist_ok=True)
-            artifact_path.write_text(content, encoding="utf-8")
+            artifact_path.write_text(content, encoding="utf-8", newline="")
             saved_path = str(artifact_path)
         except Exception as e:
             logger.debug(f"[ObservationMasker] 写入 artifact 失败，降级为纯截断: {e}")
 
-        head = content[: self.head_chars].rstrip()
-        tail = content[-self.tail_chars :].lstrip() if self.tail_chars > 0 else ""
-        omitted = max(0, total - len(head) - len(tail))
-        pointer = (
-            f"[Observation Masked: 原始输出共 {total} 字符，省略中间 {omitted} 字符；"
-            f"完整原文已归档至 {saved_path}，如需查看细节可调用 read 工具读取]"
-            if saved_path
-            else f"[Observation Masked: 原始输出共 {total} 字符，省略中间 {omitted} 字符]"
-        )
-        masked = f"{head}\n\n... {pointer} ...\n\n{tail}" if tail else f"{head}\n\n{pointer}"
-        return masked, saved_path
+        head_len = min(self.head_chars, budget * 3 // 4)
+        tail_len = min(self.tail_chars, budget - head_len)
+        head = content[:head_len]
+        tail = content[-tail_len:] if tail_len else ""
+        count = head_len + tail_len
+        pointer = f"[Observation Masked: 原始输出共 {total} 字符，实际返回 {count} 字符，省略中间 {total - count} 字符"
+        if saved_path:
+            pointer += f"，完整原文已归档至 {saved_path}，可用 read 按行或从 char_offset=0 分页读取"
+        else:
+            pointer += "，归档失败"
+        return f"{head}\n\n... {pointer}] ...\n\n{tail}", saved_path, count

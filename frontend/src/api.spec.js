@@ -86,7 +86,7 @@ describe('api.js', () => {
 
     it('autoDetectApiKey 从后端拉取并缓存', async () => {
       const mod = await freshApi()
-      const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: { api_key: 'auto' } }) }))
+      const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: { session_token: 'auto' } }) }))
       vi.stubGlobal('fetch', fetchMock)
       const k = await mod.autoDetectApiKey()
       expect(k).toBe('auto')
@@ -121,7 +121,7 @@ describe('api.js', () => {
         call++
         // 前两次失败（后端启动中），第三次成功
         if (call < 3) throw new Error('not ready')
-        return { ok: true, status: 200, json: async () => ({ data: { api_key: 'late-key' } }) }
+        return { ok: true, status: 200, json: async () => ({ data: { session_token: 'late-key' } }) }
       }))
       vi.useFakeTimers()
       mod.watchApiKey(5)

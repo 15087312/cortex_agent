@@ -59,6 +59,15 @@ def _log(msg: str):
     sys.stderr.flush()
 
 
+def _guarded_capture():
+    """Discard an in-flight capture if credential entry began while waiting for the OS."""
+    from infra.local_session import entering_credentials
+    if entering_credentials():
+        return None
+    image = _screencapture_image()
+    return None if entering_credentials() else image
+
+
 # @link:block FnInfraScreenCaptureDaemonScreencaptureImage_eb383c = Structure
 def _screencapture_image():
     """截取全屏，返回 PIL RGB Image 或 None（独立实现，避免依赖项目模块）。
@@ -162,7 +171,7 @@ class ScreenCaptureDaemon:
         def _worker():
             img = None
             try:
-                img = _screencapture_image()
+                img = _guarded_capture()
             finally:
                 with self._cv:
                     if img is not None:
@@ -200,7 +209,7 @@ class ScreenCaptureDaemon:
                 if need_refresh:
                     self._trigger_bg_refresh()
                 return cached
-        img = self._get_fresh_frame()
+        img = self._get_fresh_frame(force=force_fresh)
         if img is not None:
             return img
         # 同步截屏偶发失败且非强求新帧时，若仍有较近缓存帧则兜底返回，避免客户端报错跳帧
@@ -211,23 +220,27 @@ class ScreenCaptureDaemon:
         return None
 
 # @link:block FnInfraScreenCaptureDaemonGetFreshFrame_28d2da = Structure
-    def _get_fresh_frame(self, wait_budget: float = STALE_WAIT_SECONDS):
+    def _get_fresh_frame(self, wait_budget: float = STALE_WAIT_SECONDS, *, force: bool = False):
         """返回帧；必要时截图。
 
         并发场景：若另一个连接正在截图，最多等待 wait_budget 秒，超时直接返回
         上一帧缓存（可能略旧），避免所有消费者排队到客户端超时后各自回退。
         """
         with self._cv:
-            if self._cached_img is not None and (time.time() - self._cached_ts) < CACHE_TTL_SECONDS:
+            if not force and self._cached_img is not None and (time.time() - self._cached_ts) < CACHE_TTL_SECONDS:
                 return self._cached_img
             if self._capturing:
-                self._cv.wait(timeout=wait_budget)
-                return self._cached_img
+                # 桌面操作必须在本次请求之后拍摄，不能沿用操作前已在途的帧。
+                idle = self._cv.wait_for(lambda: not self._capturing, timeout=wait_budget)
+                if not force:
+                    return self._cached_img
+                if not idle:
+                    return None
             self._capturing = True
 
         img = None
         try:
-            img = _screencapture_image()
+            img = _guarded_capture()
         finally:
             with self._cv:
                 if img is not None:
@@ -264,6 +277,9 @@ class ScreenCaptureDaemon:
             return {"id": req_id, "result": {"ok": True, "pid": os.getpid()}}
 
         if method == "frame":
+            from infra.local_session import entering_credentials
+            if entering_credentials():
+                return {"id": req_id, "error": {"code": -32001, "message": "正在录入敏感配置"}}
             params = req.get("params") or {}
             img = self._get_frame_for_request(force_fresh=bool(params.get("fresh")))
             if img is None:
@@ -362,8 +378,8 @@ class ScreenCaptureDaemon:
         except OSError:
             try:
                 server.close()
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[_bind_server] 忽略 OSError: %s", _exc)
             # 探测 socket：能连上说明已有 daemon 在服务（可能还在 bind/listen 途中，多探几次）
             for _ in range(3):
                 probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -377,8 +393,8 @@ class ScreenCaptureDaemon:
                 finally:
                     try:
                         probe.close()
-                    except OSError:
-                        pass
+                    except OSError as _exc:
+                        logger.debug("[_bind_server] 忽略 OSError: %s", _exc)
             # 仍连不上 → stale socket → 清理后重试一次
             server2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
@@ -395,8 +411,8 @@ class ScreenCaptureDaemon:
             except Exception as e:
                 try:
                     server2.close()
-                except OSError:
-                    pass
+                except OSError as _exc:
+                    logger.debug("[_bind_server] 忽略 OSError: %s", _exc)
                 _log(f"socket 绑定失败: {e}")
                 return None
 

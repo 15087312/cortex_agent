@@ -77,8 +77,8 @@ def _safe_emit_bg(ctx: NodeContext, event_type: EventType, payload: Dict[str, An
     try:
         loop = asyncio.get_running_loop()
         loop.create_task(ctx.emit(event_type, payload))
-    except RuntimeError:
-        pass
+    except RuntimeError as _exc:
+        logger.debug("[_safe_emit_bg] 忽略 RuntimeError: %s", _exc)
 
 
 class ReActInferenceNode(StreamingNode):

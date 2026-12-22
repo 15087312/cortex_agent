@@ -44,8 +44,8 @@ def _tool_annotations(t: Any) -> Dict[str, Any]:
             dumped = raw.model_dump(exclude_none=True)
             if isinstance(dumped, dict):
                 return dumped
-        except Exception:
-            pass
+        except (TypeError, ValueError, AttributeError) as _exc:
+            logger.debug("[_tool_annotations] model_dump 失败，回退字段提取: %s", _exc)
     out: Dict[str, Any] = {}
     for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint",
                 "read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint"):

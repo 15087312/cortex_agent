@@ -544,8 +544,8 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                     try:
                         from modules.thinking.api_stream import connection_manager
                         connection_manager.resolve_ack(str(ack_id))
-                    except Exception:
-                        pass
+                    except (ImportError, KeyError, RuntimeError) as _exc:
+                        logger.warning("[_chatonly_ws] resolve_ack 失败: %s", _exc)
                 continue
 
             if msg_type == "input":
@@ -959,7 +959,7 @@ async def batch_delete_sessions(body: dict = None):
         if not isinstance(sid, str) or not sid:
             continue
         try:
-            repo.delete_session(sid)
+            removed = repo.delete_session(sid)
         except Exception as e:
             # 落库失败却仍把 sid 计入 deleted，响应会谎报成功（§130-3 静默失败）
             logger.warning(f"[batch_delete_sessions] 删除会话失败 sid={sid}: {e}", exc_info=True)
@@ -967,7 +967,8 @@ async def batch_delete_sessions(body: dict = None):
             continue
         _clear_session_events(sid)
         _clear_session_projections(sid)
-        deleted.append(sid)
+        if removed is not False:
+            deleted.append(sid)
     data = {"deleted": deleted, "count": len(deleted)}
     if failed:
         data["failed"] = failed  # 让调用方看到部分失败，而不是全量成功

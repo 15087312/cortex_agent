@@ -778,3 +778,25 @@ def test_serve_connection_read_error_logs_and_closes():
     conn = _ThrowConn(b"")
     d._serve_connection(conn)
     assert conn.closed
+
+
+def test_force_fresh_bypasses_even_hot_cache(monkeypatch):
+    daemon = ScreenCaptureDaemon("/tmp/t.sock")
+    daemon._cached_img = _FakeFrame()
+    daemon._cached_ts = time.time()
+    new = _FakeFrame()
+    monkeypatch.setattr(sd_mod, "_screencapture_image", lambda: new)
+    assert daemon._get_frame_for_request(force_fresh=True) is new
+    daemon._capturing = True
+    assert daemon._get_fresh_frame(wait_budget=0, force=True) is None
+
+
+def test_drop_frame_if_entry_starts_while_os_is_capturing(monkeypatch):
+    from infra import local_session, screen_capture_daemon
+
+    def overlapping_capture():
+        local_session.protect_screen()
+        return object()
+
+    monkeypatch.setattr(screen_capture_daemon, "_screencapture_image", overlapping_capture)
+    assert screen_capture_daemon._guarded_capture() is None

@@ -60,16 +60,16 @@ def shutdown_all_children(timeout: float = 3.0) -> None:
                     proc.kill()
                     try:
                         proc.wait(timeout=1.0)
-                    except (subprocess.TimeoutExpired, OSError):
-                        pass
+                    except (subprocess.TimeoutExpired, OSError) as _exc:
+                        logger.debug("[shutdown_all_children] 忽略 (subprocess.TimeoutExpired, OSError): %s", _exc)
         except Exception as e:
             logger.warning(f"终止子进程 {name} 失败: {e}", exc_info=True)
             try:
                 proc.kill()
                 try:
                     proc.wait(timeout=1.0)
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
+                except (subprocess.TimeoutExpired, OSError) as _exc:
+                    logger.debug("[shutdown_all_children] 忽略 (subprocess.TimeoutExpired, OSError): %s", _exc)
             except Exception as e2:
                 # 连 SIGKILL 都失败 = 进程很可能残留，必须 error 级告警
                 logger.error(f"子进程 {name} 无法杀死，可能残留: {e2}", exc_info=True)

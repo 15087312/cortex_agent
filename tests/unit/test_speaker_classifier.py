@@ -80,11 +80,56 @@ async def test_initialize_loads_encoder_and_profiles(monkeypatch, tmp_path):
 
 async def test_initialize_without_resemblyzer_falls_back_to_acoustic(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "resemblyzer", None)
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
     c = SpeakerClassifier(data_dir=str(tmp_path))
     await c.initialize()
     assert c._initialized is True
     assert c.backend == "acoustic_mfcc"
     assert c.encoder is not None
+
+
+async def test_initialize_prefers_campplus_onnx_when_available(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "resemblyzer", None)
+    model_path = sc_mod.resolve_campplus_model_path()
+    if not __import__("os").path.isfile(model_path):
+        pytest.skip("CAM++ ONNX model not downloaded locally")
+
+    c = SpeakerClassifier(data_dir=str(tmp_path))
+    await c.initialize()
+    assert c._initialized is True
+    assert c.backend == "campplus_onnx"
+    assert isinstance(c.encoder, sc_mod._CampPlusOnnxEncoder)
+
+    # 有效 1s 谐波语音提取 192 维单位向量
+    t = np.linspace(0.0, 1.0, 16000, endpoint=False, dtype=np.float32)
+    wav = 0.4 * np.sin(2 * np.pi * 220.0 * t) + 0.2 * np.sin(2 * np.pi * 440.0 * t)
+    emb = c.encoder.embed_utterance(wav, sr=16000)
+    assert emb is not None and emb.shape == (192,)
+    assert np.linalg.norm(emb) == pytest.approx(1.0, abs=1e-4)
+
+    # 静音 / 极短音频返回 None（不触发 ONNX 空张量崩溃）
+    assert c.encoder.embed_utterance(np.zeros(16000, dtype=np.float32), sr=16000) is None
+    assert c.encoder.embed_utterance(np.ones(100, dtype=np.float32) * 0.2, sr=16000) is None
+
+
+async def test_verify_owner_fails_closed_on_backend_mismatch(tmp_path):
+    c = SpeakerClassifier(data_dir=str(tmp_path))
+    c._initialized = True
+    c.backend = "campplus_onnx"
+    c._speakers = {"主人": np.ones(192, dtype=np.float32) / np.sqrt(192)}
+    c._speaker_meta = {
+        "主人": {
+            "name": "主人",
+            "role": "owner",
+            "is_owner": True,
+            "backend": "acoustic_mfcc",
+            "embedding_dim": 192,
+        }
+    }
+    res = await c.verify_owner(b"RIFF", threshold=0.5)
+    assert res["matched"] is False
+    assert res["is_owner"] is False
+    assert res["reason"] == "backend_mismatch"
 
 
 # ── 档案持久化 ──

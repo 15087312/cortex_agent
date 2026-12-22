@@ -38,8 +38,8 @@ def _check_ffmpeg() -> Dict[str, Any]:
                 [ffmpeg, "-version"], capture_output=True, text=True, timeout=10
             )
             ver = (out.stdout.splitlines() or [""])[0][:80]
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError) as _exc:
+            logger.warning("[_check_ffmpeg] 检测 ffmpeg 版本失败: %s", _exc)
         return {"ok": True, "severity": "required", "detail": ver or ffmpeg}
     return {
         "ok": False,
@@ -82,13 +82,13 @@ def _check_flac() -> Dict[str, Any]:
 def _check_llm_keys() -> Dict[str, Any]:
     from config.settings import settings
 
-    if getattr(settings, "LARGE_MODEL_API_KEY", "") or getattr(settings, "OPENAI_API_KEY", ""):
+    if (getattr(settings, "LARGE_MODEL_API_KEY", "") or "").strip():
         return {"ok": True, "severity": "required", "detail": "LLM 主模型密钥已配置"}
     return {
         "ok": False,
         "severity": "required",
-        "detail": "未配置 LLM 密钥（对话不可用）",
-        "fix": "编辑 .env 填入 OPENAI_API_KEY 或 LARGE_MODEL_API_KEY（或设置页 API 密钥栏）",
+        "detail": "未配置主模型密钥 LARGE_MODEL_API_KEY（对话不可用）",
+        "fix": "编辑 .env 填入 LARGE_MODEL_API_KEY 或 OPENAI_API_KEY（或设置页 API 密钥栏）",
     }
 
 

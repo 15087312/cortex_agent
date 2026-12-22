@@ -11,6 +11,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 
 from infra.tool_manager.tool_registry import ToolRegistry
+from infra.tool_output import MAX_TOOL_RESULT_CHARS, is_artifact, read_budget
 from utils.logger import setup_logger
 
 logger = setup_logger("dev_tools")
@@ -518,7 +519,7 @@ def detect_code_smells(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except: return {"error": f"路径无法解析: {path}"}
+        except Exception: return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -541,7 +542,7 @@ def generate_documentation(path: str, function_name: Optional[str] = None) -> Di
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except: return {"error": f"路径无法解析: {path}"}
+        except Exception: return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -684,15 +685,21 @@ def list_directory(path: str, **kwargs) -> Dict[str, Any]:
 
 
 # @link:block FnInfraToolManagerToolsDevToolsReadTextFile_9390e0 = Structure
-def _read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
+def _read_text_file(path: str, max_length: int = 0, start_line: int = 0,
                    end_line: int = 0, with_line_numbers: bool = False,
-                   **kwargs) -> Dict[str, Any]:
+                   char_offset: int = 0, _defer_limit: bool = False, **kwargs) -> Dict[str, Any]:
     """读取文本文件内容（可按行切片、带行号）"""
     target = Path(path).expanduser()
     if not target.exists():
         return {"error": f"文件不存在: {target}"}
     if not target.is_file():
         return {"error": f"不是文件: {target}"}
+    from infra.local_session import ROOT
+    protected = [ROOT / ".ui-bridge"]
+    if os.getenv("CORTEX_UI_KEY"):
+        protected.append(Path(os.environ["CORTEX_UI_KEY"]).expanduser())
+    if any(target.resolve() == item.resolve() for item in protected):
+        return {"error": "不允许读取本机通信凭据"}
     if target.suffix.lower() in IMAGE_SUFFIXES:
         return {
             "error": "这是图片文件；请用 read 工具直接传该图片路径以启用视觉分析",
@@ -700,7 +707,8 @@ def _read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
             "hint": "read",
         }
     try:
-        content = target.read_text(encoding="utf-8", errors="replace")
+        with target.open("r", encoding="utf-8", errors="replace", newline="") as source:
+            content = source.read()
     except Exception as e:
         return {"error": f"读取失败: {e}"}
     # 二进制文件（非图片）用 UTF-8 解码会返回大量 \ufffd / NUL，直接报错比返回乱码有用
@@ -709,36 +717,56 @@ def _read_text_file(path: str, max_length: int = 50000, start_line: int = 0,
             "error": "这是二进制文件，不能按文本读取（图片请用 read 工具直接传路径）",
             "path": str(target),
         }
-    lines = content.splitlines()
+    lines = content.splitlines(keepends=True)
     total_lines = len(lines)
     try:
         start = max(1, int(start_line or 1))
         end = int(end_line or 0)
+        offset = int(char_offset or 0)
     except (TypeError, ValueError):
-        start, end = 1, 0
+        return {"error": "start_line、end_line 和 char_offset 必须是整数"}
+    if start > total_lines and (total_lines or start_line):
+        return {"success": False, "error": f"start_line({start}) 超出文件范围，总行数 {total_lines}",
+                "path": str(target), "total_lines": total_lines, "start_line": start}
     if end > 0 and end < start:
         return {"error": f"end_line({end}) 不能小于 start_line({start})"}
-    selected = lines[start - 1:end] if end > 0 else lines[start - 1:]
+    selected = lines[start - 1:end] if end > 0 else (lines[start - 1:] if start > 1 else lines)
     if with_line_numbers:
-        selected = [
-            f"{i:>6}  {line}"
-            for i, line in enumerate(selected, start=start)
-        ]
-    text = "\n".join(selected)
-    truncated = len(text) > max_length
-    if truncated:
-        text = text[:max_length] + "\n... [截断]"
+        selected = [f"{i:>6}  {line}" for i, line in enumerate(selected, start=start)]
+    text = "".join(selected) if start_line or end_line or with_line_numbers else content
+    if with_line_numbers:
+        text = text.rstrip("\r\n")
+    if offset < 0 or offset > len(text):
+        return {"success": False, "error": f"char_offset({offset}) 超出所选文本范围 0..{len(text)}"}
+    # 仅完整文件的首次模型读取允许在归档前保留原文。分页、行号和显式长度永远按页返回。
+    defer = (_defer_limit and not any((max_length, start_line, end_line, with_line_numbers, offset))
+             and not is_artifact(str(target)))
+    limit = len(text) if defer else read_budget(max_length)
+    page = text[offset:offset + limit]
+    truncated = offset + len(page) < len(text)
+    first, last = start, start - 1
+    # 用原始行边界计算页码，即使分页点恰好落在 CRLF 中间也能保留行号。
+    if page:
+        pos = 0
+        for number, line in enumerate(selected, start):
+            pos += len(line)
+            if pos <= offset:
+                first = number + 1
+            if pos >= offset + len(page):
+                last = number
+                break
     return {
-        "success": True, "path": str(target), "content": text,
-        "truncated": truncated, "size": len(content),
-        "total_lines": total_lines, "start_line": start,
-        "end_line": end or total_lines, "with_line_numbers": bool(with_line_numbers),
+        "success": True, "path": str(target), "content": page,
+        "truncated": truncated, "size": len(content), "returned_chars": len(page),
+        "total_lines": total_lines, "start_line": first, "end_line": last,
+        "with_line_numbers": bool(with_line_numbers),
+        **({"next_char_offset": offset + len(page)} if truncated else {}),
     }
 
 
 # @link:block FnInfraToolManagerToolsDevToolsReadImageFile_13c5e9 = Structure
 async def _read_image_file(path: str, prompt: str = "",
-                          max_length: int = 4000, **kwargs) -> Dict[str, Any]:
+                          max_length: int = 0, **kwargs) -> Dict[str, Any]:
     """读取图片 → 视觉模型 → 文字描述（异步，避免阻塞事件循环）"""
     target = Path(path).expanduser()
     if not target.exists():
@@ -779,10 +807,7 @@ async def _read_image_file(path: str, prompt: str = "",
     except Exception as e:
         return {"error": f"不是有效图片: {e}", "path": str(target)}
 
-    try:
-        max_length = max(100, min(int(max_length), 20000))
-    except (TypeError, ValueError):
-        max_length = 4000
+    max_length = read_budget(max_length)
     analysis_prompt = (
         prompt.strip()[:2000]
         if prompt and prompt.strip()
@@ -818,7 +843,7 @@ async def _read_image_file(path: str, prompt: str = "",
         }
 
     truncated = len(description) > max_length
-    content = description[:max_length] + ("\n... [截断]" if truncated else "")
+    content = description[:max_length]
     return {
         "success": True,
         "path": str(target),
@@ -829,13 +854,13 @@ async def _read_image_file(path: str, prompt: str = "",
         "size": size,
         "content": content,
         "description": content,
-        "truncated": truncated,
+        "truncated": truncated, "returned_chars": len(content), "description_chars": len(description),
         "method": str((result or {}).get("format") or (result or {}).get("method") or ""),
     }
 
 
 # @link:block FnInfraToolManagerToolsDevToolsReadMultipleFiles_28f02a = Structure
-def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[str, Any]:
+def _read_multiple_files(paths: Any, max_length: int = 0, **kwargs) -> Dict[str, Any]:
     """批量读取文本文件；逐文件调用 _read_text_file，错误按文件返回。"""
     if isinstance(paths, str):
         try:
@@ -854,10 +879,7 @@ def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[s
     items = [str(p) for p in items if str(p).strip()][:20]
     if not items:
         return {"error": "paths 为空"}
-    try:
-        max_length = max(100, min(int(max_length or 8000), 50000))
-    except (TypeError, ValueError):
-        max_length = 8000
+    max_length = min(read_budget(max_length), max(1, read_budget() // len(items)))
     results = []
     for p in items:
         r = _read_text_file(p, max_length=max_length)
@@ -865,6 +887,8 @@ def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[s
     return {
         "success": True, "count": len(results),
         "read": sum(1 for r in results if r.get("success")),
+        "returned_chars": sum(r.get("returned_chars", 0) for r in results),
+        "truncated": any(r.get("truncated") for r in results),
         "results": results,
     }
 
@@ -883,7 +907,8 @@ def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[s
         "path": "单个文件路径（文本或图片）；与 paths 二选一",
         "paths": "批量文本文件路径：逗号分隔字符串或 JSON 数组字符串；给出时忽略 path/prompt",
         "prompt": "可选，图片分析提示词（默认描述画面并转写图中文字）",
-        "max_length": "可选，最大字符数（文本默认 50000，图片默认 4000，批量每文件默认 8000）",
+        "max_length": f"每页正文字符数，默认上限 {MAX_TOOL_RESULT_CHARS}，批量读取共享额度；returned_chars 为实际返回字符数",
+        "char_offset": "可选，所选文本内从 0 开始的字符偏移。若 truncated 为真，保持原行范围不变，传 next_char_offset 续读",
         "start_line": "可选，文本起始行号（1-based，默认第 1 行）",
         "end_line": "可选，文本结束行号（含；0 或省略表示到末尾）",
         "with_line_numbers": "可选，文本结果是否每行带行号（默认 False）",
@@ -895,20 +920,22 @@ def _read_multiple_files(paths: Any, max_length: int = 8000, **kwargs) -> Dict[s
 )
 async def read(path: str = "", paths: Any = None, prompt: str = "",
                max_length: int = 0, start_line: int = 0, end_line: int = 0,
-               with_line_numbers: bool = False, **kwargs) -> Dict[str, Any]:
+               with_line_numbers: bool = False, char_offset: int = 0, **kwargs) -> Dict[str, Any]:
     """统一入口：path → 文本/图片自动识别；paths → 批量文本。"""
     if paths is not None:
-        return _read_multiple_files(paths, max_length=max_length or 8000)
+        return _read_multiple_files(paths, max_length=max_length)
     if not path or not str(path).strip():
         return {"error": "请提供 path（单个文件）或 paths（批量文件）"}
     target_path = str(path)
     if Path(target_path).expanduser().suffix.lower() in IMAGE_SUFFIXES:
         return await _read_image_file(
-            target_path, prompt=prompt, max_length=max_length or 4000
+            target_path, prompt=prompt, max_length=max_length
         )
     return _read_text_file(
         target_path,
-        max_length=max_length or 50000,
+        max_length=max_length,
+        char_offset=char_offset,
+        _defer_limit=kwargs.get("_defer_limit", False),
         start_line=start_line,
         end_line=end_line,
         with_line_numbers=with_line_numbers,
@@ -1100,8 +1127,8 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
         try:
             if tmp_path.exists():
                 tmp_path.unlink()
-        except Exception:
-            pass
+        except OSError as _exc:
+            logger.debug("[write_text_file] 清理临时文件失败: %s", _exc)
         return {"error": f"写入失败: {e}"}
     result: Dict[str, Any] = {
         "success": True,

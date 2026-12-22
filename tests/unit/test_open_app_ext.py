@@ -111,11 +111,20 @@ def test_win32_without_path(monkeypatch):
     monkeypatch.setattr(oa, "get_capability",
                         lambda n: (lambda: type("_D", (), {"_find_app_path": lambda _n: ""})) if n == "touchpoint_detector" else None)
     monkeypatch.setattr(sys, "platform", "win32")
-    with patch("subprocess.run") as m:
-        r = oa.open_app("AppX")
+    launched = []
+    monkeypatch.setattr(oa.os, "startfile", lambda p: launched.append(p), raising=False)
+    r = oa.open_app("AppX")
     assert r["success"] is True
-    m.assert_called_once()
-    assert m.call_args[0][0] == ["start", "AppX"]
+    assert launched == ["AppX"]
+
+
+def test_win32_rejects_shell_metacharacters(monkeypatch):
+    _install_touchpoint(monkeypatch)
+    monkeypatch.setattr(oa, "get_capability", lambda n: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    r = oa.open_app("calc & whoami")
+    assert r["success"] is False
+    assert "非法字符" in r["error"]
 
 
 def test_darwin_path_then_open_a_fallback(monkeypatch):
@@ -189,13 +198,18 @@ def test_cdp_configure_raises_is_silent(monkeypatch):
     assert "无法打开" in r["error"]
 
 
-def test_win32_subprocess_timeout(monkeypatch):
+def test_win32_startfile_not_found(monkeypatch):
     _install_touchpoint(monkeypatch)
+    monkeypatch.setattr(oa, "get_capability", lambda n: None)
     monkeypatch.setattr(sys, "platform", "win32")
-    import subprocess as sp
-    with patch("subprocess.run", side_effect=sp.TimeoutExpired("start", 15)):
-        r = oa.open_app("AppX")
-    assert "超时" in r["error"]
+    monkeypatch.setattr(
+        oa.os, "startfile",
+        lambda p: (_ for _ in ()).throw(FileNotFoundError("not found")),
+        raising=False,
+    )
+    r = oa.open_app("AppX")
+    assert r["success"] is False
+    assert "系统不支持打开命令" in r["error"]
 
 
 def test_linux_hint_fallback(monkeypatch):

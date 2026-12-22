@@ -1,4 +1,5 @@
 # @link:block
+import ssl
 import http.client
 import http.server
 import queue as _queue
@@ -69,12 +70,27 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
 
     def _proxy_request(self, method):
         path = self.path[4:]
+        # 代理监听所有网卡，保留真实远程来源，避免上游把远程请求当成本机。
+        peer = getattr(self, "client_address", None)
+        if peer and peer[0] not in ("127.0.0.1", "::1"):
+            if "X-Forwarded-For" in self.headers:
+                del self.headers["X-Forwarded-For"]
+            self.headers["X-Forwarded-For"] = peer[0]
         # 动态读后端端口：后端可能回退/重启到不同端口（见 utils/port_discovery），
         # 每次请求实时读取发现文件，避免启动时固定的 BACKEND_URL 与后端脱节
         # 用 127.0.0.1 而非 localhost：macOS 上 localhost 可能解析 ::1(IPv6)，
         # 而后端只绑 IPv4 → 代理 502
         from utils.port_discovery import read_backend_port
         port = read_backend_port()
+        if path.split("?")[0] == "/config/client-session" or path.startswith("/setup/sensitive/"):
+            from infra.local_session import local_origin
+            scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
+            origin = self.headers.get("Origin", "")
+            if (not peer or peer[0] not in ("127.0.0.1", "::1") or
+                    (method != "GET" and (not local_origin(origin) or origin != f"{scheme}://{self.headers.get('Host')}"
+                     or self.headers.get("Sec-Fetch-Site") != "same-origin"))):
+                self.send_error(403)
+                return
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length) if content_length else None
         # SSE 流式请求（桌宠对话等）必须逐 chunk 转发，不能 urlopen(timeout=3)+read() 缓冲
@@ -147,6 +163,8 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_response(resp.status)
                 self.send_header('Content-Type', resp.getheader('Content-Type') or 'application/json')
                 self.send_header('Content-Length', str(len(data)))
+                if resp.getheader('Cache-Control'):
+                    self.send_header('Cache-Control', resp.getheader('Cache-Control'))
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
                 headers_sent = True
@@ -195,8 +213,8 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                             self.wfile.write(
                                 b'event: error\ndata: {"error":"backend idle timeout (proxy)"}\n\n')
                             self.wfile.flush()
-                        except Exception:
-                            pass
+                        except OSError as _exc:
+                            import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入超时终止帧失败: %s", _exc)
                         break
                     continue
                 if chunk is None:
@@ -204,8 +222,8 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 idle_deadline = time.time() + SSE_IDLE_TIMEOUT
                 self.wfile.write(chunk)
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # 前端断开，正常结束
+        except (BrokenPipeError, ConnectionResetError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 忽略 (BrokenPipeError, ConnectionResetError): %s", _exc)  # 前端断开，正常结束
         except OSError:
             # 上游连接失败/重置（后端未启动或启动中）：给前端一个可解析的终止帧
             if not headers_sent:
@@ -216,14 +234,14 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(b'event: error\ndata: {"error":"backend unreachable (proxy)"}\n\n')
                     self.wfile.flush()
-                except Exception:
-                    pass
+                except OSError as _exc:
+                    import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入 502 终止帧失败: %s", _exc)
         except Exception as e:
             try:
                 self.wfile.write(f'event: error\ndata: {{"error":"proxy: {e}"}}\n\n'.encode())
                 self.wfile.flush()
-            except Exception:
-                pass
+            except OSError as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入代理异常帧失败: %s", _exc)
         finally:
             # 关闭上游 = 让后端 ASGI 感知断连并取消生成器（桌宠队列任务随之取消）。
             #
@@ -234,20 +252,43 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             if up_sock is not None:
                 try:
                     up_sock.shutdown(socket.SHUT_RDWR)
-                except Exception:
-                    pass  # 已关闭/非 socket 实现：关闭流程继续走 resp/conn
+                except OSError as _exc:
+                    import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] shutdown 上游 socket 跳过: %s", _exc)
             if resp is not None:
                 try:
                     resp.close()
-                except Exception:
-                    pass
+                except OSError as _exc:
+                    import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游响应失败: %s", _exc)
             if conn is not None:
                 try:
                     conn.close()
-                except Exception:
-                    pass
+                except OSError as _exc:
+                    import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游连接失败: %s", _exc)
 
     def _proxy_normal(self, method, port, path, body):
+        if path == "/config/client-session" or path.startswith("/setup/sensitive/"):
+            # Never send credentials through an environment proxy or follow a redirect.
+            from infra.local_session import proxy_secret
+            headers = {k: v for k, v in self.headers.items() if k.lower() in {
+                "content-type", "origin", "x-api-key", "x-cortex-ticket", "x-forwarded-for"
+            }}
+            headers["X-Cortex-Bridge"] = proxy_secret()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                response = conn.getresponse()
+                data = response.read()
+                self.send_response(response.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (OSError, http.client.HTTPException):
+                self.send_error(502)
+            finally:
+                conn.close()
+            return
         url = f"http://127.0.0.1:{port}{path}"
         req = urllib.request.Request(url, data=body, method=method)
         for key, value in self.headers.items():
@@ -375,16 +416,53 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
 socketserver.TCPServer.allow_reuse_address = True
 
 
+def _dist_is_stale() -> bool:
+    """判断 frontend/dist 是否缺失或落后于前端源码（src/index.html/package.json/vite.config.js）。"""
+    index_html = os.path.join(DIST_DIR, "index.html")
+    if not os.path.isfile(index_html):
+        return True
+    try:
+        dist_mtime = os.path.getmtime(index_html)
+    except OSError:
+        return True
+
+    check_files = [
+        os.path.join(FRONTEND_DIR, "index.html"),
+        os.path.join(FRONTEND_DIR, "package.json"),
+        os.path.join(FRONTEND_DIR, "vite.config.js"),
+    ]
+    for fp in check_files:
+        try:
+            if os.path.isfile(fp) and os.path.getmtime(fp) > dist_mtime:
+                return True
+        except OSError as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_dist_is_stale] 忽略 OSError: %s", _exc)
+
+    src_dir = os.path.join(FRONTEND_DIR, "src")
+    if os.path.isdir(src_dir):
+        for root, _dirs, files in os.walk(src_dir):
+            for name in files:
+                fp = os.path.join(root, name)
+                try:
+                    if os.path.getmtime(fp) > dist_mtime:
+                        return True
+                except OSError as _exc:
+                    import logging as _logging; _logging.getLogger(__name__).debug("[_dist_is_stale] 忽略 OSError: %s", _exc)
+    return False
+
+
 def _ensure_dist():
-    """dist/index.html 缺失时自动执行 npm run build（fresh clone 场景）。"""
-    if os.path.isfile(os.path.join(DIST_DIR, "index.html")):
-        return
-    # 打包版（PyInstaller）一定内置 dist；缺失说明打包异常，不应尝试 npm build（环境无 npm 脚本）
+    """dist/index.html 缺失或源码已更新时，自动执行 npm run build。"""
+    # 打包版（PyInstaller）一定内置 dist；缺失或只读不应尝试 npm build
     if getattr(sys, "frozen", False):
-        print("[ERR] 打包版缺失 frontend/dist/index.html，前端将无法渲染")
+        if not os.path.isfile(os.path.join(DIST_DIR, "index.html")):
+            print("[ERR] 打包版缺失 frontend/dist/index.html，前端将无法渲染")
+        return
+    if not _dist_is_stale():
         return
     import subprocess
-    print("[..] 前端未构建 (dist 缺失)，正在执行 npm run build ...")
+    reason = "dist 缺失" if not os.path.isfile(os.path.join(DIST_DIR, "index.html")) else "检测到前端源码已更新"
+    print(f"[..] {reason}，正在执行 npm run build ...")
     try:
         r = subprocess.run(
             ["npm", "run", "build"],
@@ -402,6 +480,19 @@ def _ensure_dist():
 
 
 # @link:block Server_Create = Emit
+def _listen(port):
+    cert, key = os.getenv("CORTEX_UI_CERT"), os.getenv("CORTEX_UI_KEY")
+    if not cert and not key:
+        return socketserver.ThreadingTCPServer(("", port), ProxyHandler)
+    if not cert or not key:
+        raise ValueError("请同时设置 CORTEX_UI_CERT 和 CORTEX_UI_KEY")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", port), ProxyHandler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    return server
+
+
 def create_server(port=8765):
     """创建并绑定前端代理服务；首选端口被占用时自动回退到空闲端口。
 
@@ -413,7 +504,7 @@ def create_server(port=8765):
     """
     _ensure_dist()
     try:
-        return socketserver.ThreadingTCPServer(("", port), ProxyHandler)
+        return _listen(port)
     except OSError:
         if not port:
             raise
@@ -422,7 +513,7 @@ def create_server(port=8765):
     for _attempt in range(3):
         fallback = pick_free_port(port)
         try:
-            srv = socketserver.ThreadingTCPServer(("", fallback), ProxyHandler)
+            srv = _listen(fallback)
         except OSError as e:
             last_exc = e
             continue
@@ -439,5 +530,6 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"[WARN] 后端锚定失败，前端代理可能无法随后端退出: {e}", file=_sys.stderr)
     srv = create_server()
-    print(f"http://localhost:{srv.server_address[1]}")
+    scheme = "https" if os.getenv("CORTEX_UI_CERT") else "http"
+    print(f"{scheme}://localhost:{srv.server_address[1]}")
     srv.serve_forever()

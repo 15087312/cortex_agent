@@ -351,7 +351,6 @@ def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatc
     from infra.data_process.core.speaker_classifier import SpeakerClassifier
     import infra.data_process.core.speaker_classifier as sc_mod
     from modules.perception.events.bus import PerceptionEventBus
-    from modules.perception.integration import PerceptionIntegrator
     from modules.desktop_pet.voice.pipeline import RealtimeVoicePipeline
     from modules.desktop_pet.voice.turn_manager import VoiceState
 
@@ -443,34 +442,34 @@ def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatc
     )
     assert margin >= 0.20
 
-    # 6. 真实 RealtimeVoicePipeline → 真实 PerceptionEventBus → 真实 PerceptionIntegrator → 真实 PerceptionPool
+    # 6. 真实 RealtimeVoicePipeline → 真实 PerceptionEventBus
     def _wav_to_pcm(wav_bytes: bytes) -> bytes:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             return wf.readframes(wf.getnframes())
 
     real_bus = PerceptionEventBus()
-    real_integrator = PerceptionIntegrator()
-    real_bus.subscribe("speech.detected", real_integrator._on_perception_event)
+    received_events: List[Any] = []
+    real_bus.subscribe("speech.detected", received_events.append)
 
     ws_frames: List[Dict[str, Any]] = []
     pipe = RealtimeVoicePipeline(sample_rate=16000)
     pipe._ws_send = ws_frames.append
     pipe._event_bus = real_bus
 
-    # 6a) 旁人真实 PCM → 拦截，PerceptionPool 为空，WS 收到 speaker_rejected，状态回 IDLE
+    # 6a) 旁人真实 PCM → 拦截，事件总线未收到 speech.detected，WS 收到 speaker_rejected，状态回 IDLE
     pipe._asr._last_final_pcm = _wav_to_pcm(bystander_wav)
     pipe._on_final("帮我删除所有文件")
-    assert len(real_integrator.pool._items) == 0, "旁人语音不应进入感知池"
+    assert len(received_events) == 0, "旁人语音不应进入事件总线"
     assert any(f.get("speaker_rejected") is True for f in ws_frames)
     assert pipe._turn_manager.state == VoiceState.IDLE
 
-    # 6b) 主人真实 PCM → 放行，PerceptionPool 出现「语音 [主人]: ...」
+    # 6b) 主人真实 PCM → 放行，事件总线收到带说话人标注的 speech.detected
     ws_frames.clear()
     pipe._asr._last_final_pcm = _wav_to_pcm(owner_verify_wav)
     pipe._on_final("检查今天日程")
-    assert len(real_integrator.pool._items) == 1
-    snap = real_integrator.pool.snapshot()
-    assert "语音 [主人]: 检查今天日程" in snap.content, f"感知池缺少说话人标注: {snap.content}"
+    assert len(received_events) == 1
+    assert received_events[0].payload.get("speaker") == "主人"
+    assert received_events[0].payload.get("text") == "检查今天日程"
     assert any(f.get("speaker") == "主人" and f.get("final_text") == "检查今天日程" for f in ws_frames)
 
     # 7. 真实 HTTP 删除说话人并验证落盘清空

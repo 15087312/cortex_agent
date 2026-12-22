@@ -256,8 +256,6 @@ def test_default_settings_and_lifespan_preload_gating(monkeypatch, tmp_path):
         s = Settings(_env_file=None)
         s.VISION_BACKEND = "local"
         s.EMBEDDING_PRELOAD_ON_STARTUP = False
-        s.PERCEPTION_ENABLED = False
-        s.DIFFERENCE_DETECTOR_ENABLED = False
         s.prevent_sleep = False
         monkeypatch.setattr(m, "settings", s)
         monkeypatch.setattr(pathlib.Path, "home", staticmethod(lambda: tmp_path))

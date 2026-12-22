@@ -158,8 +158,8 @@ class WSClient:
 
                 if event:
                     await self._incoming.put(event)
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as _exc:
+            logger.debug("[_receive_loop] 忽略 asyncio.CancelledError: %s", _exc)
         finally:
             logger.debug("Receive loop ended")
 
@@ -177,8 +177,8 @@ class WSClient:
             task.cancel()
             try:
                 await asyncio.wait_for(task, timeout=timeout)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
+            except (asyncio.CancelledError, asyncio.TimeoutError) as _exc:
+                logger.debug("[_stop_task] 忽略 (asyncio.CancelledError, asyncio.TimeoutError): %s", _exc)
 
     # ── Consumer 交接（不依赖取消协调）──
 
@@ -241,8 +241,8 @@ class WSClient:
             first_event = await _safe_wait_for(self._incoming.get(), timeout=5)
             if first_event:
                 await self._emit(first_event)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
-            pass
+        except (asyncio.TimeoutError, asyncio.CancelledError) as _exc:
+            logger.debug("[connect] 忽略 (asyncio.TimeoutError, asyncio.CancelledError): %s", _exc)
 
         return True
 
@@ -275,8 +275,8 @@ class WSClient:
                 except Exception as e:
                     logger.debug("Background receive error (will retry): %s", e)
                     await asyncio.sleep(5)
-        except asyncio.CancelledError:
-            pass
+        except asyncio.CancelledError as _exc:
+            logger.debug("[_background_receive_loop] 忽略 asyncio.CancelledError: %s", _exc)
 
 # @link:block FnCliTuiServicesWsClientSendInput_6a2184 = Structure
     async def send_input(self, content: str) -> bool:

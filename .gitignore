@@ -197,3 +197,6 @@ qa/
 cortex_agent_intro.mp4
 .codebuddy_plan.md
 1.py
+
+# 个人声纹档案（本地隐私数据，绝不提交）
+data/speaker_profiles/

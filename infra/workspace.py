@@ -68,8 +68,8 @@ def reset_current_workdir(token) -> None:
     """恢复上一个工作区上下文。"""
     try:
         _current_workdir.reset(token)
-    except Exception:
-        pass
+    except (ValueError, LookupError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[reset_current_workdir] ContextVar token 重置跳过: %s", _exc)
 
 
 # @link:block FnInfraWorkspaceGetCurrentWorkdir_cdaf52 = Structure
@@ -188,8 +188,8 @@ def apply_workspace_defaults(
                 if wd_key in sig.parameters and not out.get(wd_key):
                     out[wd_key] = base_str
                     break
-        except (TypeError, ValueError):
-            pass
+        except (TypeError, ValueError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[apply_workspace_defaults] 忽略 (TypeError, ValueError): %s", _exc)
 
     # 2. 相对路径锚定到工作区目录
     for key in list(out.keys()):

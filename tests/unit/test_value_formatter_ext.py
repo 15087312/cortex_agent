@@ -62,10 +62,11 @@ def test_build_compact_empty_section():
 # ── perception_source ──────────────────────────────────────────────────
 
 async def test_perception_source_collect(monkeypatch):
+    from infra import ports
     integrator = MagicMock()
     frag = MagicMock()
     integrator.pool.snapshot = MagicMock(return_value=frag)
-    monkeypatch.setattr("modules.perception.integration.get_perception_integrator", lambda: integrator)
+    monkeypatch.setitem(ports._PROVIDERS, "perception.integrator", integrator)
     ps = PerceptionSource()
     out = await ps.collect()
     assert out is frag

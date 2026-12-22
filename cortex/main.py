@@ -30,8 +30,8 @@ def _wait_for_server(url: str, timeout: int = 120) -> bool:
             with urllib.request.urlopen(req, timeout=2) as resp:
                 if resp.status == 200:
                     return True
-        except (urllib.error.URLError, OSError, ConnectionError):
-            pass
+        except (urllib.error.URLError, OSError, ConnectionError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_wait_for_server] 忽略 (urllib.error.URLError, OSError, ConnectionError): %s", _exc)
         time.sleep(0.5)
     return False
 
@@ -193,8 +193,8 @@ def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
             try:
                 if proc.poll() is None:
                     proc.terminate()
-            except Exception:
-                pass
+            except OSError as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[_stop_all_qt_children] 终止子进程失败: %s", _exc)
         if backend_proc is not None:
             try:
                 if backend_proc.poll() is None:
@@ -203,8 +203,8 @@ def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
                         backend_proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         backend_proc.kill()
-            except Exception:
-                pass
+            except OSError as _exc:
+                import logging as _logging; _logging.getLogger(__name__).debug("[_stop_all_qt_children] 终止后端进程失败: %s", _exc)
 
 # @link:block FnCortexMainQtCleanup_422e6a = Structure
     def qt_cleanup(signum=None, frame=None):
@@ -312,8 +312,8 @@ def main():
             for line in proc.stderr:
                 sys.stderr.write(line.decode(errors="replace"))
                 sys.stderr.flush()
-        except (ValueError, OSError):
-            pass
+        except (ValueError, OSError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_drain_stderr] 忽略 (ValueError, OSError): %s", _exc)
     threading.Thread(target=_drain_stderr, args=(backend_proc,), daemon=True).start()
 
     # 清理函数（静默停止，不打印多余提示）

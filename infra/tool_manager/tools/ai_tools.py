@@ -91,8 +91,8 @@ def _save_persisted(tools: Dict[str, Dict[str, Any]]) -> None:
             except Exception:
                 try:
                     os.unlink(tmp_path)
-                except OSError:
-                    pass
+                except OSError as _exc:
+                    logger.debug("[_save_persisted] 忽略 OSError: %s", _exc)
                 raise
     except Exception as e:
         logger.warning(f"[ai_tools] 持久化文件写入失败: {e}")

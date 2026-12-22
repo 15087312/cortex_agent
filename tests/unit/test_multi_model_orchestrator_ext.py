@@ -72,9 +72,6 @@ async def test_process_full_flow(monkeypatch):
         "response": "原始回复", "thinking_history": [], "thinking_turns": 1,
         "probe_signals": [], "blackboard": None,
     })
-    # 主动搭话重置
-    ps = MagicMock()
-    monkeypatch.setattr("modules.perception.setup.get_perception_system", lambda: ps)
     # 执行模式
     cfg = MagicMock()
     cfg.effective_execution_mode = "edit"

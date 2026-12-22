@@ -119,7 +119,7 @@ def test_legacy_profiles_default_to_member(tmp_path):
 
 
 def test_voice_policy_matrix():
-    from modules.desktop_pet.voice.voice_policy import evaluate_voice_policy
+    from infra.voice_policy import evaluate_voice_policy
 
     # 无 owner + 请求常开 → 强制降级 manual
     p1 = evaluate_voice_policy(requested_always_on=True, voiceprint_enabled=True, owner_configured=False)
@@ -148,7 +148,7 @@ def test_voice_policy_matrix():
 @pytest.mark.asyncio
 async def test_voiceprint_gate_fail_closed_and_manual_rules(monkeypatch):
     from config.settings import settings
-    from modules.perception.voiceprint_gate import evaluate_voiceprint_async
+    from infra.voiceprint_gate import evaluate_voiceprint_async
 
     monkeypatch.setattr(settings, "VOICEPRINT_ENABLED", True)
     monkeypatch.setattr(settings, "VOICEPRINT_THRESHOLD", 0.75)
@@ -178,7 +178,7 @@ def test_mic_listener_drops_non_owner_before_asr_and_no_tts_interrupt(monkeypatc
     utterances = []
 
     monkeypatch.setattr(
-        "modules.perception.voiceprint_gate.evaluate_voiceprint",
+        "infra.voiceprint_gate.evaluate_voiceprint",
         lambda *a, **kw: {
             "enabled": True, "allowed": False, "is_owner": False,
             "speaker": None, "role": None, "similarity": 0.21, "reason": "not_owner",
@@ -209,7 +209,6 @@ def test_mic_listener_drops_non_owner_before_asr_and_no_tts_interrupt(monkeypatc
 async def test_pet_engine_and_integration_reject_unverified_speech(monkeypatch):
     from modules.desktop_pet.pet_engine import PetEngine
     from modules.perception.events.types import PerceptionEvent, PerceptionEventType
-    from modules.perception.integration import PerceptionIntegrator
 
     engine = PetEngine()
     engine._running = True
@@ -225,13 +224,6 @@ async def test_pet_engine_and_integration_reject_unverified_speech(monkeypatch):
     await engine._on_speech(ev)
     engine.chat.assert_not_awaited()
 
-    # PerceptionIntegrator 也丢弃非主人事件
-    assert PerceptionIntegrator._format_description("speech.detected", ev.payload) == ""
-    assert "主人" in PerceptionIntegrator._format_description(
-        "speech.detected",
-        {"text": "打开日程", "owner_verified": True, "speaker_role": "owner", "speaker": "主人"},
-    )
-
 
 def test_pet_api_blocks_always_on_without_owner_and_guards_manual_transcribe(monkeypatch):
     from fastapi import FastAPI
@@ -245,7 +237,7 @@ def test_pet_api_blocks_always_on_without_owner_and_guards_manual_transcribe(mon
 
     # 无主人开启 realtime_voice → 409 OWNER_VOICEPRINT_REQUIRED
     monkeypatch.setattr(
-        "modules.desktop_pet.voice.voice_policy.evaluate_voice_policy",
+        "infra.voice_policy.evaluate_voice_policy",
         lambda **kw: {
             "owner_configured": False, "owner_name": "", "voiceprint_enabled": True,
             "requested_always_on": True, "always_on_allowed": False,
@@ -259,7 +251,7 @@ def test_pet_api_blocks_always_on_without_owner_and_guards_manual_transcribe(mon
     # 手动录音：非主人 → 403 NOT_OWNER 且不调用 ASR
     asr_called = []
     monkeypatch.setattr(
-        "modules.perception.voiceprint_gate.evaluate_voiceprint_async",
+        "infra.voiceprint_gate.evaluate_voiceprint_async",
         AsyncMock(return_value={"allowed": False, "is_owner": False, "similarity": 0.15, "reason": "not_owner"}),
     )
     monkeypatch.setattr(

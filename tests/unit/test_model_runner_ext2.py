@@ -3429,3 +3429,66 @@ async def test_notify_failure_no_parent_noop(monkeypatch):
     )
     await r._notify_failure_to_parent("err")
     fake_bus.send.assert_not_awaited()
+
+
+async def test_read_observation_round_trip(monkeypatch, tmp_path):
+    import json
+
+    from config.settings import settings
+    from infra.mcp.combined_provider import CombinedToolExecutor
+    from infra.tool_manager.tools import dev_tools  # noqa: F401  注册内置 read
+
+    monkeypatch.setattr(settings, "OBSERVATION_MASKING_ENABLED", True)
+    r, mcp = _tool_runner(monkeypatch)
+    r.workdir = str(tmp_path)
+    mcp.execute.side_effect = CombinedToolExecutor(MagicMock()).execute
+
+    async def read(path, **params):
+        messages = []
+        args = json.dumps({"path": str(path), **params})
+        await r._execute_react_turn_tools(
+            messages=messages, content="", turn=1, mcp=mcp, query_calls=[],
+            control_calls=[], delegate_calls=[], role_calls=[], normal_calls=[_tc("read", args)],
+            expert_errors=[],
+        )
+        return json.loads(messages[-1].content)
+
+    source = tmp_path / "original.txt"
+    lines = [f"第 {i} 行 " + "内容" * 6 + "\r\n" for i in range(1, 310)]
+    original = "".join(lines)
+    source.write_bytes(original.encode())
+    preview = await read(source.name)
+    assert preview["truncated"] and preview["returned_chars"] == 1600
+    assert preview["total_lines"] == 309
+    artifacts = tmp_path / "data" / "tool_artifacts"
+    artifact, = artifacts.rglob("*.txt")
+    assert str(artifact) in preview["content"]
+    assert artifact.read_bytes() == source.read_bytes()
+
+    part = await read(artifact, start_line=210, end_line=211)
+    assert part["content"] == "".join(lines[209:211])
+    assert part["end_line"] == 211
+    assert (await read(artifact, start_line=310))["success"] is False
+    page = await read(artifact)
+    assert page["truncated"] and page["returned_chars"] == 4096
+    rest = await read(artifact, char_offset=page["next_char_offset"])
+    assert page["content"] + rest["content"] == original
+    assert list(artifacts.rglob("*.txt")) == [artifact]
+
+    monkeypatch.setattr(settings, "OBSERVATION_MASKING_ENABLED", False)
+    page = await read(source)
+    assert page["content"] == original[:4096] and page["truncated"]
+    assert list(artifacts.rglob("*.txt")) == [artifact]
+
+
+def test_runner_prompt_includes_real_paths(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    r = _runner(tier="large", blackboard=None)
+    r._visible_tool_whitelist = lambda: []
+    _stub_composer(monkeypatch)
+    r.workdir = str(tmp_path)
+    r.identity.name = "REV"
+    prompt = r._build_system_prompt_for_mode()
+    assert str(Path.home()) in prompt
+    assert str(tmp_path) in prompt

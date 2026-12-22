@@ -39,7 +39,7 @@ class VoiceWebSocketHandler:
                 sample_rate=16000,
                 language=getattr(settings, "PERCEPTION_VOICE_LANGUAGE", "zh"),
                 vad_threshold=getattr(settings, "PERCEPTION_VOICE_VAD_THRESHOLD", 0.5),
-                silence_duration=getattr(settings, "PERCEPTION_VOICE_SILENCE_DURATION", 1.5),
+                silence_duration=getattr(settings, "PERCEPTION_VOICE_SILENCE_DURATION", 0.8),
             )
             self._pipeline = pipeline
 

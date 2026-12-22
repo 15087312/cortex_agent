@@ -117,9 +117,8 @@ function _str(v, fallback) { return v != null ? String(v) : fallback }
 /** 保存 Cortex 配置（非敏感配置直接保存；敏感配置统一交由敏感配置向导提交） */
 async function saveCfg(k, v) {
   if (SENSITIVE_CONFIG_KEYS.has(String(k || '').toUpperCase())) {
-    const step = String(k || '').toUpperCase().startsWith('VOICEPRINT_') ? 'owner' : 'credentials'
-    toast.show('敏感配置已收归统一向导，请在向导中一次性保存', 'info')
-    sensitiveSetup.openWizard(step)
+    toast.show('密钥类配置请在安全向导中保存', 'info')
+    sensitiveSetup.openWizard('credentials')
     return
   }
   configStore.$patch((state) => { state.config = { ...state.config, [k]: v } })
@@ -435,9 +434,6 @@ const perceptionScreen = boolCfg('PERCEPTION_SCREEN_ENABLED', true)
 const screenDiff = boolCfg('SCREEN_DIFF_ENABLED', true)
 const perceptionMcp = boolCfg('PERCEPTION_MCP_ENABLED', true)
 const perceptionInternal = boolCfg('PERCEPTION_INTERNAL_ENABLED', true)
-const triggerThink = boolCfg('PERCEPTION_TRIGGER_THINK', true)
-const triggerCooldown = numCfg('PERCEPTION_TRIGGER_COOLDOWN', 60)
-const triggerMinIntensity = numCfg('PERCEPTION_TRIGGER_MIN_INTENSITY', 50)
 const spatialEnhancement = boolCfg('SPATIAL_ENHANCEMENT_ENABLED', false)
 
 /* ── 视频识别（ffmpeg 分段采样 → 图片视觉模型）── */
@@ -451,18 +447,12 @@ const videoFrameWidth = numCfg('VIDEO_FRAME_WIDTH', 768)
 /* ── 技能系统 ── */
 const skillsEnabled = boolCfg('SKILLS_ENABLED', true)
 
-/* ── 语音识别（Whisper） ── */
+/* ── 语音识别（Skydive 实时全双工 / Whisper） ── */
 const voiceEnabled = boolCfg('PERCEPTION_VOICE_ENABLED', true)
 const voiceModel = segCfg('PERCEPTION_VOICE_MODEL', 'tiny')
-const voiceMode = segCfg('PERCEPTION_VOICE_MODE', 'hotkey')
-const voiceHotkey = txtCfg('PERCEPTION_VOICE_HOTKEY', 'f8')
 const voiceLanguage = txtCfg('PERCEPTION_VOICE_LANGUAGE', 'zh')
-const voiceWakePrefix = txtCfg('PERCEPTION_VOICE_WAKE_PREFIX', '科特')
-const voiceWakeSuffix = txtCfg('PERCEPTION_VOICE_WAKE_SUFFIX', '完毕')
 const voiceEnergy = numCfg('PERCEPTION_VOICE_ENERGY_THRESHOLD', 300)
-const voiceTimeout = numCfg('PERCEPTION_VOICE_TIMEOUT', 10)
 const voiceMaxDuration = numCfg('PERCEPTION_VOICE_MAX_DURATION', 60)
-const voiceEndStop = boolCfg('PERCEPTION_VOICE_END_STOP', true)
 const voiceBackend = segCfg('PERCEPTION_VOICE_BACKEND', 'local')
 const voiceApiKey = txtCfg('PERCEPTION_VOICE_API_KEY', '')
 const voiceApiUrl = txtCfg('PERCEPTION_VOICE_API_URL', '')
@@ -1056,7 +1046,7 @@ onMounted(async () => {
             <div class="model-tier-title">{{ $t(tier.labelKey) }}<span class="setting-group-title-hint"> —— {{ $t(tier.hintKey) }}</span></div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
-              <div class="setting-ctl"><input class="input w-280" type="password" v-model="modelForm[tier.key].API_KEY" placeholder="sk-..." autocomplete="off" /></div>
+              <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理模型密钥</button></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div></div>
@@ -1150,18 +1140,6 @@ onMounted(async () => {
             <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="perceptionInternal" @change="perceptionInternal = !perceptionInternal" /><span class="toggle-slider"></span></label></div>
           </div>
           <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.perception.triggerThink') }}</div><div class="d">{{ $t('settings.perception.triggerThinkDesc') }}</div></div>
-            <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="triggerThink" @change="triggerThink = !triggerThink" /><span class="toggle-slider"></span></label></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.perception.triggerCooldown') }}</div></div>
-            <div class="setting-ctl"><input class="input w-110" type="number" v-model.number="triggerCooldown" /></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.perception.minIntensity') }}</div></div>
-            <div class="setting-ctl"><input class="input w-110" type="number" v-model.number="triggerMinIntensity" /></div>
-          </div>
-          <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.perception.spatial') }}</div><div class="d">{{ $t('settings.perception.spatialDesc') }}</div></div>
             <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="spatialEnhancement" @change="spatialEnhancement = !spatialEnhancement" /><span class="toggle-slider"></span></label></div>
           </div>
@@ -1181,7 +1159,7 @@ onMounted(async () => {
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
-              <div class="setting-ctl"><input class="input w-280" type="password" v-model="mentalModelForm.API_KEY" placeholder="sk-..." autocomplete="off" /></div>
+              <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理心智/感知模型密钥</button></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div></div>
@@ -1241,27 +1219,6 @@ onMounted(async () => {
             </div>
           </div>
           <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.voice.triggerMode') }}</div></div>
-            <div class="setting-ctl">
-              <div class="seg">
-                <button :class="{ on: voiceMode === 'hotkey' }" @click="voiceMode = 'hotkey'">{{ $t('settings.voice.hotkey') }}</button>
-                <button :class="{ on: voiceMode === 'wake' }" @click="voiceMode = 'wake'">{{ $t('settings.voice.wake') }}</button>
-              </div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.voice.hotkey') }}</div></div>
-            <div class="setting-ctl"><input class="input w-120" v-model="voiceHotkey" /></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.voice.wakeWord') }}</div><div class="d">{{ $t('settings.voice.wakeWordDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-120" v-model="voiceWakePrefix" /></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.voice.endWord') }}</div><div class="d">{{ $t('settings.voice.endWordDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-120" v-model="voiceWakeSuffix" /></div>
-          </div>
-          <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voice.language') }}</div></div>
             <div class="setting-ctl"><input class="input w-120" v-model="voiceLanguage" /></div>
           </div>
@@ -1270,16 +1227,8 @@ onMounted(async () => {
             <div class="setting-ctl"><input class="input w-110" type="number" v-model.number="voiceEnergy" /></div>
           </div>
           <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.voice.timeout') }}</div></div>
-            <div class="setting-ctl"><input class="input w-110" type="number" v-model.number="voiceTimeout" /></div>
-          </div>
-          <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voice.maxDuration') }}</div></div>
             <div class="setting-ctl"><input class="input w-110" type="number" v-model.number="voiceMaxDuration" /></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.voice.endStop') }}</div></div>
-            <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="voiceEndStop" @change="voiceEndStop = !voiceEndStop" /><span class="toggle-slider"></span></label></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voice.backend') }}</div><div class="d">{{ $t('settings.voice.backendDesc') }}</div></div>
@@ -1293,7 +1242,7 @@ onMounted(async () => {
           <template v-if="voiceBackend === 'api'">
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
-              <div class="setting-ctl"><input class="input w-240" v-model="voiceApiKey" type="password" :placeholder="$t('settings.voice.apiKeyPlaceholder')" /></div>
+              <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理语音识别密钥</button></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div><div class="d">{{ $t('settings.voice.emptyOpenAI') }}</div></div>
@@ -1349,6 +1298,22 @@ onMounted(async () => {
               </button>
               <button type="button" class="btn btn-sm" data-test="settings-open-sensitive-wizard" @click="sensitiveSetup.openWizard('credentials')">
                 打开敏感配置与权限向导
+              </button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="lbl">
+              <div class="t">系统隐私权限（麦克风 / 系统通知 / 屏幕录制 / 辅助功能）</div>
+              <div class="d">
+                麦克风：{{ sensitiveSetup.status?.permissions?.microphone?.state === 'granted' ? '已授权' : '待检测/未授权' }} ·
+                系统通知：{{ sensitiveSetup.status?.permissions?.notifications?.state === 'granted' ? '已授权' : '待检测/未授权' }} ·
+                屏幕录制：{{ sensitiveSetup.status?.permissions?.screen_recording?.state === 'granted' ? '已授权' : '未授权' }} ·
+                辅助功能：{{ sensitiveSetup.status?.permissions?.accessibility?.state === 'granted' ? '已授权' : '未授权' }}
+              </div>
+            </div>
+            <div class="setting-ctl">
+              <button type="button" class="btn btn-sm" data-test="settings-open-permissions-wizard" @click="sensitiveSetup.openWizard('permissions')">
+                检测与引导系统权限
               </button>
             </div>
           </div>
@@ -1424,7 +1389,7 @@ onMounted(async () => {
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
-            <div class="setting-ctl"><input class="input w-280" v-model="visionApiKey" type="password" placeholder="sk-..." /></div>
+              <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理视觉模型密钥</button></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div><div class="d">{{ $t('settings.vision.apiModelDesc') }}</div></div>
@@ -1481,7 +1446,7 @@ onMounted(async () => {
               <button class="btn btn-sm" @click="openFolder('pet')">{{ $t('settings.pet.openFolder') }}</button>
             </div>
           </div>
-          <p class="settings-hint">{{ $t('settings.pet.hint', { hotkey: voiceHotkey, wake: voiceWakePrefix }) }}</p>
+          <p class="settings-hint">桌宠与 Skydive 共享全双工实时语音通道，可直接说话互动或发出控屏指令。</p>
         </div>
       </div>
 
@@ -1532,7 +1497,7 @@ onMounted(async () => {
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
-              <div class="setting-ctl"><input class="input w-280" type="password" v-model="memoryModelForm.API_KEY" placeholder="sk-..." autocomplete="off" /></div>
+              <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理记忆模型密钥</button></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div></div>
@@ -1734,7 +1699,7 @@ onMounted(async () => {
           <template v-if="ttsBackend === 'api'">
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
-              <div class="setting-ctl"><input class="input w-240" v-model="ttsApiKey" type="password" :placeholder="$t('settings.voice.apiKeyPlaceholder')" /></div>
+              <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理 TTS 密钥</button></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div><div class="d">{{ $t('settings.vision.emptyOpenAI') }}</div></div>

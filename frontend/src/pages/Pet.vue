@@ -1,6 +1,6 @@
 <script setup>
 defineOptions({ name: 'Pet' })
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useToastStore } from '@/stores/toast.js'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
 import { endpoints, request, getApiKey } from '@/api.js'
@@ -18,6 +18,9 @@ const confirm = useConfirm()
 
 // ── Tab ──
 const tab = ref('chat')
+watch(tab, () => {
+  if (recording.value) stopRecording()
+})
 
 // ── 对话 ──
 let _uid = 0                      // 工具气泡本地 id 计数
@@ -49,6 +52,10 @@ async function startRecording() {
   try {
     ensureMicAvailable()
     stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    if (unmounted) {
+      stream.getTracks().forEach(t => t.stop())
+      return
+    }
     petActiveStream = stream
     const mime = pickAudioMimeType()
     petMediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
@@ -59,7 +66,7 @@ async function startRecording() {
       if (petActiveStream === stream) petActiveStream = null
       const blob = new Blob(petAudioChunks, { type: petMediaRecorder?.mimeType || mime || 'audio/webm' })
       petAudioChunks = []
-      await transcribeAudio(blob)
+      await transcribeAudio(blob, input)
     }
     petMediaRecorder.start()
     recording.value = true
@@ -79,11 +86,11 @@ function stopRecording() {
   }
 }
 
-async function transcribeAudio(blob) {
+async function transcribeAudio(blob, target = input) {
   try {
     const r = await endpoints.petManualTranscribe(blob, 'zh')
     if (r?.success && r.data?.text) {
-      input.value += (input.value ? ' ' : '') + r.data.text
+      target.value += (target.value ? ' ' : '') + r.data.text
     } else {
       toast.show(t('pet.transcribeFailed'), 'error')
     }
@@ -123,10 +130,14 @@ function scrollDown({ force = false } = {}) {
   })
 }
 
+let lastSeenHistoryId = 0
 async function loadHistory() {
   try {
     const r = await endpoints.petHistory(100)
-    messages.value = (r?.data?.items || []).map((m) => ({ id: m.id, role: m.role, content: m.content, thinking: '' }))
+    const items = (r?.data?.items || []).map((m) => ({ id: m.id, role: m.role, content: m.content, source: m.source || 'chat', thinking: '' }))
+    messages.value = items
+    const maxId = items.reduce((mx, m) => Math.max(mx, Number(m.id || 0)), 0)
+    if (maxId > 0) lastSeenHistoryId = maxId
     scrollDown()
   } catch { /* 后端未就绪时静默 */ }
 }
@@ -194,8 +205,14 @@ async function startFullDuplexVoice() {
     client = new VoiceClient()
     client.onState = (state) => { voiceWsState.value = state }
     client.onPartial = (text) => { voicePartial.value = text }
-    client.onFinal = (text) => { voiceFinal.value = text; voicePartial.value = '' }
+    client.onFinal = (text) => {
+      voiceFinal.value = text
+      voicePartial.value = ''
+      // 后端异步完成语音回复后刷新对话列表，让语音消息与回复实时出现在聊天区
+      setTimeout(() => { if (!sending.value) loadHistory() }, 1200)
+    }
     client.onTtsUrl = (url) => {
+      if (!sending.value) loadHistory()
       // 播放结束后发 tts_done，否则后端状态机停在 SPEAKING，下一轮无法开始
       playPetAudio(url, () => client.sendCommand('tts_done'))
     }
@@ -567,7 +584,6 @@ function toggleTool(name, checked) {
   if (!checked && i >= 0) cur.splice(i, 1)
   cfg.value.tools_whitelist = cur
 }
-const apiKeyDraft = ref('')
 const savingCfg = ref(false)
 // 桌宠总开关（全局 DESKTOP_PET_ENABLED，运行时启停后端引擎）
 const masterEnabled = ref(true)
@@ -729,11 +745,9 @@ async function saveConfig() {
       auto_speak: !!cfg.value.auto_speak,
       tools_whitelist: Array.isArray(cfg.value.tools_whitelist) ? cfg.value.tools_whitelist : [],
     }
-    if (apiKeyDraft.value.trim()) patch.api_key = apiKeyDraft.value.trim()
     const r = await endpoints.updatePetConfig(patch)
     if (r?.success) {
       toast.show(t('pet.saved'), 'success')
-      apiKeyDraft.value = ''
       await loadConfig()
     } else {
       toast.show(t('pet.saveFailed'), 'error')
@@ -914,6 +928,9 @@ async function activateEditingPersona() {
 // ── 实时监听状态（后端麦克风）──
 const voiceStatus = ref({ running: false, state: 'idle', tts_backend: '', pending: 0, cooldown: 0, last_error: '' })
 let voicePollTimer = null
+let lastVoiceDispatchSeen = 0
+let lastVoiceRejectedSeen = 0
+const petPageLoadedAt = Date.now() / 1000
 
 const voiceStateLabel = computed(() => {
   // 未运行时不能显示「空闲」——那会让人以为在听、只是没说话
@@ -925,7 +942,38 @@ const voiceStateLabel = computed(() => {
 async function loadVoiceStatus() {
   try {
     const r = await request('GET', '/stream/pet/voice/status')
-    if (r?.data) voiceStatus.value = { ...voiceStatus.value, ...r.data }
+    if (r?.data) {
+      voiceStatus.value = { ...voiceStatus.value, ...r.data }
+      const remoteLastId = Number(r.data.last_history_id || 0)
+      if (remoteLastId > lastSeenHistoryId && !sending.value) {
+        lastSeenHistoryId = remoteLastId
+        loadHistory()
+      }
+      const disp = r.data.last_voice_dispatch
+      if (disp && disp.time && disp.time > lastVoiceDispatchSeen) {
+        const fresh = lastVoiceDispatchSeen > 0 || disp.time > petPageLoadedAt
+        lastVoiceDispatchSeen = disp.time
+        if (fresh && disp.status === 'replied' && !sending.value) {
+          loadHistory()
+        }
+      }
+      if (r.data.last_rejected_time && r.data.last_rejected_time > lastVoiceRejectedSeen && r.data.last_rejected_reason) {
+        const fresh = lastVoiceRejectedSeen > 0 || r.data.last_rejected_time > petPageLoadedAt
+        lastVoiceRejectedSeen = r.data.last_rejected_time
+        if (fresh) {
+          const reason = r.data.last_rejected_reason
+          const sim = Number(r.data.last_similarity || 0)
+          if (reason === 'embedding_dim_mismatch' || reason === 'backend_mismatch') {
+            toast.show('声纹模型已升级，请在设置中重新录入主人声纹', 'warning')
+          } else if (reason === 'extract_failed') {
+            toast.show('本次语音过短或不够清晰，未能提取声纹', 'warning')
+          } else {
+            const simHint = sim > 0 ? `（相似度 ${sim.toFixed(2)}）` : ''
+            toast.show(`实时语音未发送：声纹未匹配主人${simHint}`, 'warning')
+          }
+        }
+      }
+    }
   } catch { /* 静默 */ }
 }
 
@@ -1014,8 +1062,8 @@ onMounted(async () => {
   // 窗口进程状态轮询（10s）：崩溃/重启后页眉徽标同步
   clearPolls()
   windowPollTimer = setInterval(loadWindowStatus, 10000)
-  // 实时监听状态轮询（5s）：是否在听 / 待唤醒段数 / 发声后端
-  voicePollTimer = setInterval(loadVoiceStatus, 5000)
+  // 实时监听状态轮询（2s）：是否在听 / 自动发送同步 / 声纹拦截提示
+  voicePollTimer = setInterval(loadVoiceStatus, 2000)
   // 总开关开启 → 启动/接管单实例自动思考循环
   if (masterEnabled.value) startAutoLoop()
 })
@@ -1229,11 +1277,11 @@ onUnmounted(() => {
         <div class="settings-group-title">{{ $t('pet.apiTitle') }}</div>
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.apiUrl') }}</div><div class="d">{{ $t('pet.apiUrlDesc') }}</div></div>
-          <div class="setting-ctl"><input class="input w-240" v-model="cfg.api_url" placeholder="https://api.openai.com/v1" /></div>
+          <div class="setting-ctl"><input class="input w-240" v-model="cfg.api_url" :disabled="cfg.api_key_set" :title="cfg.api_key_set ? '已绑定桌宠密钥，请点下方「管理桌宠密钥」在向导中修改地址' : ''" placeholder="https://api.openai.com/v1" /></div>
         </div>
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.apiKey') }}</div><div class="d">{{ cfg.api_key_set ? $t('pet.apiKeySet') : $t('pet.apiKeyDesc') }}</div></div>
-          <div class="setting-ctl"><input class="input w-240" v-model="apiKeyDraft" type="password" :placeholder="cfg.api_key_set ? '••••••••' : 'sk-...'" /></div>
+          <div class="setting-ctl"><button type="button" class="btn" @click="sensitiveSetup.openWizard('credentials')">管理桌宠密钥</button></div>
         </div>
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.apiModel') }}</div><div class="d">{{ $t('pet.apiModelDesc') }}</div></div>
@@ -1404,6 +1452,7 @@ onUnmounted(() => {
   min-height: 0;
 }
 .pet-header {
+  flex-wrap: wrap; gap: 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1411,7 +1460,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border-light);
 }
 .pet-header-left { display: flex; align-items: center; gap: 8px; }
-.pet-header-right { display: flex; align-items: center; gap: 8px; }
+.pet-header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pet-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .pet-persona-select { width: 112px; padding: 3px 8px; font-size: 12px; }
 .pet-msg-text { white-space: pre-wrap; }

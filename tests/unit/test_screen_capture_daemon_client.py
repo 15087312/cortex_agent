@@ -306,3 +306,12 @@ def test_get_frame_base64_no_result(monkeypatch):
 def test_get_frame_base64_rpc_none(monkeypatch):
     _patch_rpc(monkeypatch, _FakeSock(line=b""))
     assert cc.get_frame_base64() is None
+
+
+def test_fresh_rejects_stale_frame_from_old_daemon(monkeypatch):
+    def rpc(method, params, timeout):
+        assert params["fresh"] is True
+        return {"result": {"ts": 1, "png": "aGVsbG8="}}
+
+    monkeypatch.setattr(cc, "_rpc", rpc)
+    assert cc.get_frame_bytes(fresh=True) is None

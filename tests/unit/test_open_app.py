@@ -32,7 +32,7 @@ def test_activate_only_not_running(monkeypatch):
     tp = types.ModuleType("touchpoint")
     tp.windows = lambda: []
     monkeypatch.setitem(sys.modules, "touchpoint", tp)
-    monkeypatch.setattr("modules.perception.detectors.touchpoint_detector.TouchpointDetector._find_app_path", lambda n: "")
+    monkeypatch.setattr(oa, "get_capability", lambda name: None)
     r = oa.open_app("NotRunning", activate_only=True)
     assert r["success"] is False
     assert "activate_only" in r["error"]
@@ -43,7 +43,11 @@ def test_darwin_open_path_success(monkeypatch):
     tp = types.ModuleType("touchpoint")
     tp.windows = lambda: []
     monkeypatch.setitem(sys.modules, "touchpoint", tp)
-    monkeypatch.setattr("modules.perception.detectors.touchpoint_detector.TouchpointDetector._find_app_path", lambda n: "/Applications/Safari.app")
+    monkeypatch.setattr(
+        oa,
+        "get_capability",
+        lambda name: (lambda: types.SimpleNamespace(_find_app_path=lambda n: "/Applications/Safari.app")) if name == "touchpoint_detector" else None,
+    )
     monkeypatch.setattr(sys, "platform", "darwin")
     with patch("subprocess.run") as m:
         m.return_value = __import__("types").SimpleNamespace(returncode=0, stderr="")
@@ -57,7 +61,7 @@ def test_darwin_open_a_fallback(monkeypatch):
     tp = types.ModuleType("touchpoint")
     tp.windows = lambda: []
     monkeypatch.setitem(sys.modules, "touchpoint", tp)
-    monkeypatch.setattr("modules.perception.detectors.touchpoint_detector.TouchpointDetector._find_app_path", lambda n: "")
+    monkeypatch.setattr(oa, "get_capability", lambda name: None)
     monkeypatch.setattr(sys, "platform", "darwin")
     with patch("subprocess.run") as m:
         # app_path 为空 → 只走一次 open -a
@@ -71,7 +75,7 @@ def test_darwin_fail_hint(monkeypatch):
     tp = types.ModuleType("touchpoint")
     tp.windows = lambda: []
     monkeypatch.setitem(sys.modules, "touchpoint", tp)
-    monkeypatch.setattr("modules.perception.detectors.touchpoint_detector.TouchpointDetector._find_app_path", lambda n: "")
+    monkeypatch.setattr(oa, "get_capability", lambda name: None)
     monkeypatch.setattr(sys, "platform", "darwin")
     with patch("subprocess.run") as m:
         m.return_value = types.SimpleNamespace(returncode=1, stderr="no")
@@ -85,7 +89,7 @@ def test_timeout(monkeypatch):
     tp = types.ModuleType("touchpoint")
     tp.windows = lambda: []
     monkeypatch.setitem(sys.modules, "touchpoint", tp)
-    monkeypatch.setattr("modules.perception.detectors.touchpoint_detector.TouchpointDetector._find_app_path", lambda n: "")
+    monkeypatch.setattr(oa, "get_capability", lambda name: None)
     monkeypatch.setattr(sys, "platform", "darwin")
     import subprocess as sp
     with patch("subprocess.run", side_effect=sp.TimeoutExpired("open", 15)):

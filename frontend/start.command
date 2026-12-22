@@ -42,13 +42,21 @@ if ! "$VENVPY" -c "from PyQt6.QtWidgets import QApplication" >/dev/null 2>&1; th
     "$VENVPY" -m pip install PyQt6 PyQt6-WebEngine -q
 fi
 
-# ── 3. 前端构建产物检查（dist 缺失时用 npm 构建）─────────
+# ── 3. 前端构建产物检查（dist 缺失或源码更新时用 npm 构建）─────────
+NEED_BUILD=0
 if [ ! -f "frontend/dist/index.html" ]; then
-    echo "[..] 前端未构建，尝试 npm build ..."
+    NEED_BUILD=1
+elif [ -n "$(find frontend/src -type f -newer frontend/dist/index.html -print -quit 2>/dev/null)" ]; then
+    NEED_BUILD=1
+elif [ frontend/index.html -nt frontend/dist/index.html ] || [ frontend/package.json -nt frontend/dist/index.html ] || [ frontend/vite.config.js -nt frontend/dist/index.html ]; then
+    NEED_BUILD=1
+fi
+if [ "$NEED_BUILD" = "1" ]; then
+    echo "[..] 前端未构建或源码已更新，尝试 npm run build ..."
     if command -v npm >/dev/null 2>&1; then
-        ( cd frontend && npm run build ) || echo "[WARN] npm build 失败"
+        ( cd frontend && npm run build ) || echo "[WARN] npm run build 失败"
     else
-        echo "[WARN] 未找到 npm，前端页面可能不可用。请安装 Node.js"
+        echo "[WARN] 未找到 npm，前端页面可能不是最新。请安装 Node.js"
     fi
 fi
 

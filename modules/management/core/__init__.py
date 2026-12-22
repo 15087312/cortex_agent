@@ -2,7 +2,7 @@
 """
 管理核心业务逻辑
 """
-from modules.management.core.error_reporter import (
+from utils.error_reporter import (
     ErrorReport,
     ErrorReporter,
     report_api_error,

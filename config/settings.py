@@ -7,6 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
 from typing import Callable, List, Optional, TypeVar
 
+from infra.tool_output import MAX_TOOL_RESULT_CHARS
+
 _T = TypeVar("_T")
 import os
 import sys
@@ -69,10 +71,7 @@ class Settings(BaseSettings):
         "CONTEXT_COMPRESS_RATIO", # 上下文裁剪口径=窗口比例时，占用达到窗口的该比例才裁剪
         "CONTEXT_LIMIT_MODE",     # 上下文裁剪口径: ratio(窗口比例) / messages(条数) / tokens(token 数)
 
-        # ── 感知系统模块开关 ──
-        "PERCEPTION_ENABLED", "PERCEPTION_SCREEN_ENABLED",
-        "PERCEPTION_MCP_ENABLED",
-        "PERCEPTION_INTERNAL_ENABLED", "SCREEN_DIFF_ENABLED",
+        # ── 思考/认知模块开关 ──
         "SPATIAL_ENHANCEMENT_ENABLED",
         "MENTAL_ACTIVITY_ENABLED",   # 心理活动开关（良知内心独白）
         "MENTAL_MODEL_API_KEY", "MENTAL_MODEL_API_URL", "MENTAL_MODEL_NAME",
@@ -101,12 +100,11 @@ class Settings(BaseSettings):
         "EMAIL_SMTP_USER", "EMAIL_SMTP_PASSWORD", "EMAIL_FROM_NAME",
         "EMAIL_OWNER_TO", "EMAIL_MIN_INTERVAL_SECONDS",
 
-        # ── 语音识别（Whisper）──
-        "PERCEPTION_VOICE_ENABLED",
-        "PERCEPTION_VOICE_MODEL", "PERCEPTION_VOICE_MODE", "PERCEPTION_VOICE_HOTKEY",
-        "PERCEPTION_VOICE_LANGUAGE", "PERCEPTION_VOICE_WAKE_PREFIX", "PERCEPTION_VOICE_WAKE_SUFFIX",
-        "PERCEPTION_VOICE_ENERGY_THRESHOLD", "PERCEPTION_VOICE_TIMEOUT",
-        "PERCEPTION_VOICE_MAX_DURATION", "PERCEPTION_VOICE_END_STOP",
+        # ── 语音识别（Whisper / Skydive 全双工）──
+        "PERCEPTION_VOICE_MODEL",
+        "PERCEPTION_VOICE_LANGUAGE",
+        "PERCEPTION_VOICE_ENERGY_THRESHOLD",
+        "PERCEPTION_VOICE_MAX_DURATION",
         "PERCEPTION_VOICE_BACKEND", "PERCEPTION_VOICE_API_KEY", "PERCEPTION_VOICE_API_URL",
         "PERCEPTION_VOICE_API_MODEL",
         "PERCEPTION_VOICE_REALTIME", "PERCEPTION_VOICE_VAD_THRESHOLD", "PERCEPTION_VOICE_SILENCE_DURATION",
@@ -239,7 +237,7 @@ class Settings(BaseSettings):
             from config.providers.catalog import get_spec
             spec = get_spec(provider_name)
             if spec is not None:
-                if not key and spec.env_key:
+                if not key and spec.env_key and (not url or url.rstrip("/") == spec.base_url.rstrip("/")):
                     key = getattr(self, spec.env_key, "") or os.getenv(spec.env_key, "")
                 return {
                     "provider": spec.name,
@@ -332,7 +330,7 @@ class Settings(BaseSettings):
     PROMPT_CACHE_PREFIX_STABLE: bool = True
     PROMPT_CACHE_ANTHROPIC_EPHEMERAL: bool = True
     OBSERVATION_MASKING_ENABLED: bool = True
-    OBSERVATION_MASKING_THRESHOLD_CHARS: int = 4096
+    OBSERVATION_MASKING_THRESHOLD_CHARS: int = MAX_TOOL_RESULT_CHARS
 
     # ── 安全护栏（默认兼容本机回环；非回环未配 Key 强制 fail-closed）──
     AUTH_FAIL_CLOSED: bool = False
@@ -884,7 +882,11 @@ class Settings(BaseSettings):
     @property
     def effective_vision_api_key(self) -> str:
         """视觉 API Key（VISION_API_KEY → OPENAI_API_KEY）"""
-        return self.VISION_API_KEY or self.OPENAI_API_KEY
+        if self.VISION_API_KEY:
+            return self.VISION_API_KEY
+        if self.effective_vision_api_url.rstrip("/") != self.OPENAI_API_BASE_URL.rstrip("/"):
+            return ""
+        return self.OPENAI_API_KEY
 
 # @link:block FnConfigSettingsEffectiveVisionApiModel_d63ca8 = Structure
     @property
@@ -1034,11 +1036,7 @@ class Settings(BaseSettings):
                 if not getattr(self, key, ""):
                     missing_model.append(key)
         if missing_model:
-            import sys
-            print(
-                f"[WARNING] 以下模型配置项未设置，请在 .env 中配置: {', '.join(missing_model)}",
-                file=sys.stderr,
-            )
+            logger.warning("以下模型配置项未设置，请在 .env 中配置: %s", ", ".join(missing_model))
 
     # 模型配置
     MODEL_TIMEOUT: int = 600  # 模型 HTTP 请求超时（秒），可被各模型配置覆盖
@@ -1094,41 +1092,20 @@ class Settings(BaseSettings):
             seen = ["ddg_html", "ddg_lite", "ddg_api", "sogou", "bing_cn", "baidu"]
         return seen
 
-    # 感知系统总开关
-    PERCEPTION_ENABLED: bool = True
-
-    # ── 被动感知（环境数据采集） ──────────────────────────
-    # 负责从环境中采集原始数据：窗口切换、对话监控、语音
-    PERCEPTION_SCREEN_ENABLED: bool = True             # 屏幕窗口感知（1Hz 活动窗口检测）
-    PERCEPTION_MCP_ENABLED: bool = True                # MCP 资源感知（通过 MCP 协议获取外部数据）
-    PERCEPTION_VOICE_ENABLED: bool = False             # 语音感知（麦克风+Whisper STT）
-    PERCEPTION_VOICE_MODE: str = "hotkey"              # 语音触发模式: hotkey=热键开关 / wakeword=唤醒词监听
-    PERCEPTION_VOICE_HOTKEY: str = "f8"                # 热键模式全局热键（pynput 格式: f8 / <ctrl>+<space>）
-    PERCEPTION_VOICE_DEVICE: Optional[int] = None      # 麦克风设备索引（None=系统默认）
+    # ── 语音识别（STT / Skydive 全双工语音） ──────────────────────────
     PERCEPTION_VOICE_MODEL: str = "tiny"               # Whisper 模型大小 (tiny/base/small/medium/large)
     PERCEPTION_VOICE_LANGUAGE: str = "zh"              # 语音识别语言
     PERCEPTION_VOICE_ENERGY_THRESHOLD: int = 300       # 静音能量阈值（越低越灵敏）
-    PERCEPTION_VOICE_TIMEOUT: float = 10.0             # 单次录音超时（秒）
-    PERCEPTION_VOICE_WAKE_PREFIX: str = "科特"           # 语音触发大模型时的唤醒前缀
-    PERCEPTION_VOICE_WAKE_SUFFIX: str = "完毕"           # 语音触发大模型时的结束后缀（同时作为停止词）
-    PERCEPTION_VOICE_END_STOP: bool = True             # 结束词（完毕）作为停止词: 说完即止
     PERCEPTION_VOICE_MAX_DURATION: float = 60.0        # 单次录音最大时长（秒）
-    PERCEPTION_VOICE_END_CHECK_INTERVAL: float = 3.0   # 录音中检测结束词的间隔（秒）
-
-    # ── 语音识别（STT）本地/云端 ──────────────────────────
     PERCEPTION_VOICE_BACKEND: str = "local"            # local=本地 Whisper / api=云端 API（OpenAI 兼容）
     PERCEPTION_VOICE_API_KEY: str = ""                 # 云端 STT API Key
     PERCEPTION_VOICE_API_URL: str = ""                 # 云端 STT 地址（留空用 https://api.openai.com/v1/audio/transcriptions）
     PERCEPTION_VOICE_API_MODEL: str = ""               # 云端 STT 模型名（留空用 whisper-1）
 
-    # ── 文件变化感知 ────────────────────────────────
-    PERCEPTION_FILE_WATCH_DIRS: str = ""               # 逗号分隔；空 = 监听项目根目录
-    PERCEPTION_FILE_WATCH_INTERVAL: float = 2.0        # 轮询间隔（秒）
-
-    # ── 实时语音（全双工） ──────────────────────────
-    PERCEPTION_VOICE_REALTIME: bool = False             # 实时语音总开关（true=全双工管线替代半双工 VoiceDetector）
+    # ── 实时语音（Skydive 全双工默认开启） ──────────────────────────
+    PERCEPTION_VOICE_REALTIME: bool = True              # 实时语音总开关（true=全双工管线替代半双工 VoiceDetector）
     PERCEPTION_VOICE_VAD_THRESHOLD: float = 0.5         # Silero VAD 语音概率阈值 (0-1)
-    PERCEPTION_VOICE_SILENCE_DURATION: float = 1.5      # 静音多少秒后结束语句、触发最终转写
+    PERCEPTION_VOICE_SILENCE_DURATION: float = 0.8      # 静音多少秒后结束语句、触发最终转写（兼顾中文换气停顿与低延迟）
 
     # ── 声纹识别（Speaker Identification） ──────────────────────
     VOICEPRINT_ENABLED: bool = False                    # 声纹识别总开关
@@ -1183,16 +1160,8 @@ class Settings(BaseSettings):
     # 也接受直接写 voice id（如 zf_xiaoni）；环境变量 PET_TTS_KOKORO_VOICE 优先。
     PET_TTS_VOICE: str = "female"
 
-    # ── 主动感知（差异检测 → 触发响应） ────────────────────
-    # 负责分析被动感知数据，检测变化并触发思考/搭话等响应
-    DIFFERENCE_DETECTOR_ENABLED: bool = True           # 差异检测器（1Hz 心跳扫描）
-    PERCEPTION_INTERNAL_ENABLED: bool = True           # 内部状态源（未完成任务、失败任务等）
+    # ── 空间增强 ──
     SPATIAL_ENHANCEMENT_ENABLED: bool = False          # 空间增强：心理活动输出当前空间位置/动作序列
-
-    # MCP 屏幕差异检测（像素级帧差）
-    SCREEN_DIFF_ENABLED: bool = True                   # 屏幕帧差检测
-    SCREEN_DIFF_INTERVAL: float = 1.0                  # 检测间隔（秒）
-    SCREEN_DIFF_CHANGE_THRESHOLD: float = 0.01         # 最小变化面积比例 (1%)
 
     # ── 因果系统配置 ──
     CAUSAL_MIN_COOCCUR: int = 2             # 共现统计最小阈值
@@ -1253,14 +1222,14 @@ class Settings(BaseSettings):
         cortex_dir = self._USER_CONFIG_PATH.parent
         if not cortex_dir.exists():
             cortex_dir.mkdir(parents=True, exist_ok=True)
-            print(f"[INFO] 已创建用户配置目录: {cortex_dir}", file=sys.stderr)
+            logger.info("已创建用户配置目录: %s", cortex_dir)
         if not self._USER_CONFIG_PATH.exists():
             self._USER_CONFIG_PATH.write_text(
                 json.dumps(self._USER_CONFIG_TEMPLATE, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
-            print(f"[INFO] 已创建用户配置模板: {self._USER_CONFIG_PATH}", file=sys.stderr)
-            print("[INFO] 可编辑此文件覆盖 .env 中的模型配置", file=sys.stderr)
+            logger.info("已创建用户配置模板: %s", self._USER_CONFIG_PATH)
+            logger.info("可编辑此文件覆盖 .env 中的模型配置")
 
 # @link:block FnConfigSettingsModelPostInit_6b44ba = Structure
     def model_post_init(self, __context) -> None:
@@ -1313,25 +1282,23 @@ class Settings(BaseSettings):
             import json
             user_config = json.loads(self._USER_CONFIG_PATH.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as e:
-            import sys
-            print(f"[WARNING] 用户配置文件解析失败 ({self._USER_CONFIG_PATH}): {e}", file=sys.stderr)
+            logger.warning("用户配置文件解析失败 (%s): %s", self._USER_CONFIG_PATH, e)
             return
         if not isinstance(user_config, dict):
-            import sys
-            print(f"[WARNING] 用户配置文件不是 JSON 对象，已忽略 ({self._USER_CONFIG_PATH})", file=sys.stderr)
+            logger.warning("用户配置文件不是 JSON 对象，已忽略 (%s)", self._USER_CONFIG_PATH)
             return
 
+        from infra.secret_store import resolve
         overridden = []
         for key, value in user_config.items():
             if key.startswith("_"):
                 continue
             if hasattr(type(self), 'model_fields') and key in type(self).model_fields:
-                setattr(self, key, value)
+                setattr(self, key, resolve(key, value))
                 overridden.append(key)
 
         if overridden:
-            import sys
-            print(f"[INFO] 已应用用户配置 ({self._USER_CONFIG_PATH}): {', '.join(overridden)}", file=sys.stderr)
+            logger.info("已应用用户配置 (%s): %s", self._USER_CONFIG_PATH, ", ".join(overridden))
 
     # @link:block Settings_SaveUserConfig = Guard
     def save_user_config(self, keys: Optional[list] = None, values: Optional[dict] = None) -> None:
@@ -1378,33 +1345,33 @@ class Settings(BaseSettings):
                             raise RuntimeError(
                                 f"settings.json 内容不是 JSON 对象，已中止保存以免覆盖其它配置: {path}"
                             )
-                    for key in keys:
-                        if hasattr(type(self), "model_fields") and key in type(self).model_fields:
-                            if values is not None and key in values:
-                                data[key] = values[key]
-                            else:
-                                data[key] = getattr(self, key)
-                    # 原子写：先写 0o600 临时文件再替换，防读端读到半写或明文密钥权限过宽，失败清理 .tmp
-                    import os as _os
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = path.with_suffix(".tmp")
-                    try:
-                        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                    from infra.secret_store import stage
+                    updates = {
+                        key: values[key] if values is not None and key in values else getattr(self, key)
+                        for key in keys if key in type(self).model_fields
+                    }
+                    with stage(updates, data) as persisted:
+                        data.update(persisted)
+                        # 原子写：先写 0o600 临时文件再替换，防读端读到半写或明文密钥权限过宽，失败清理 .tmp
+                        import os as _os
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = path.with_suffix(".tmp")
                         try:
-                            _os.chmod(tmp, 0o600)
-                        except OSError:
-                            pass
-                        _os.replace(tmp, path)
-                    except Exception:
-                        try:
-                            if tmp.exists():
-                                tmp.unlink()
-                        except OSError:
-                            pass
-                        raise
+                            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                            try:
+                                _os.chmod(tmp, 0o600)
+                            except OSError as _exc:
+                                logger.debug("[save_user_config] 忽略 OSError: %s", _exc)
+                            _os.replace(tmp, path)
+                        except Exception:
+                            try:
+                                if tmp.exists():
+                                    tmp.unlink()
+                            except OSError as _exc:
+                                logger.debug("[save_user_config] 忽略 OSError: %s", _exc)
+                            raise
         except Exception as e:
-            import sys
-            print(f"[ERROR] 用户配置保存失败: {e}", file=sys.stderr)
+            logger.error("用户配置保存失败: %s", e)
             raise
 
     # ------------------------------------------------------------------
@@ -1635,7 +1602,6 @@ try:
 except Exception as e:  # pragma: no cover — 兜底路径：仅在 Settings() 构造失败时触发；
     # 而任何导致首次构造失败的环境（非法 env/缺失 .cortex）下，Settings(_env_file=None)
     # 同样会失败，故该分支在真实环境不可达（构造成功场景不可构造）。
-    import sys
-    print(f"[WARNING] Failed to load settings from .env: {e}", file=sys.stderr)
-    print("[WARNING] Using default settings. Create a .env file for production.", file=sys.stderr)
+    logger.warning("Failed to load settings from .env: %s", e)
+    logger.warning("Using default settings. Create a .env file for production.")
     settings = Settings(_env_file=None)

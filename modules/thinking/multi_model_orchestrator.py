@@ -512,6 +512,266 @@ class MultiModelOrchestrator:
         }
 
 # @link:block FnModulesThinkingMultiModelOrchestratorExecuteMultiModelThinking_e0185f = Structure
+    def _init_thinking_session(
+        self, user_input: str, session_id: str, context: Optional[List[Dict]]
+    ) -> tuple:
+        """初始化 TurnContext + CognitiveBlackboard，并注册到全局会话表与安全门控。"""
+        turn_context = None
+        blackboard = None
+        try:
+            from modules.thinking.context.pool import TurnContext
+            from modules.thinking.cognition.blackboard import CognitiveBlackboard
+            turn_context = TurnContext(session_id=session_id or "", user_input=user_input)
+            blackboard = CognitiveBlackboard(
+                session_id=session_id or "",
+                turn_id=turn_context.turn_id,
+            )
+            blackboard.set_goal(user_input)
+            with _session_registry_lock:
+                _session_registry[session_id or ""] = {
+                    "session_id": session_id or "",
+                    "state": turn_context.state.value,
+                    "is_active": turn_context.is_active,
+                    "turn_id": turn_context.turn_id,
+                    "blackboard": blackboard,
+                    "turn_context": turn_context,
+                    "started_at": time.time(),
+                }
+        except Exception as e:
+            logger.debug(f"[编排器] 初始化失败 (非致命): {e}")
+            blackboard = None
+            turn_context = None
+
+        if context:
+            prev_user_time = 0.0
+            for msg in reversed(context[:-1]):
+                if msg.get("role") == "user" and msg.get("timestamp"):
+                    prev_user_time = msg["timestamp"]
+                    break
+            if prev_user_time > 0:
+                if turn_context:
+                    turn_context.last_user_message_time = prev_user_time
+                if blackboard:
+                    blackboard.runtime_state["last_user_message_time"] = prev_user_time
+
+        if blackboard:
+            try:
+                from infra.security_gate import get_tool_security_gate
+                get_tool_security_gate().set_active_blackboard(blackboard)
+            except Exception as e:
+                logger.warning("注入 Blackboard 到 SecurityGate 失败，安全判定可能缺少上下文: %s", e, exc_info=True)
+        return turn_context, blackboard
+
+    async def _start_runner_manager(
+        self,
+        session_id: str,
+        blackboard: Any,
+        turn_context: Any,
+        timings: dict,
+        start: float,
+    ) -> Any:
+        """获取并启动会话级 ModelRunnerManager。"""
+        runner_manager = None
+        try:
+            from modules.thinking.core.model_runner import get_runner_manager
+            t_before = time.time()
+            runner_manager = get_runner_manager(
+                session_id or "",
+                blackboard=blackboard,
+                turn_context=turn_context,
+            )
+            await runner_manager.start_listening()
+            with _session_registry_lock:
+                if (session_id or "") in _session_registry:
+                    _session_registry[session_id or ""]["runner_manager"] = runner_manager
+            t3 = time.time() - start
+            timings["ModelRunnerManager"] = (t3 - timings.get("SessionLifecycle", (0,))[0], "模型运行管理器启动")
+            logger.info(
+                f"[ModelRunnerManager] 已启动: "
+                f"session={str(session_id)[:8] if session_id else '?'} (+{time.time() - t_before:.3f}s)"
+            )
+        except Exception as e:
+            logger.warning(f"[ModelRunnerManager] 启动失败 (非致命): {e}")
+        return runner_manager
+
+    async def _inject_blackboard_context(
+        self,
+        session_id: str,
+        blackboard: Any,
+        context: Optional[List[Dict]],
+        expert_guidance: dict,
+        model_id: str,
+    ) -> None:
+        """向黑板注入会话历史与良知内心独白，并同步推送前端心理活动。"""
+        if blackboard and context:
+            history_lines = []
+            for msg in context[-12:]:
+                role = msg.get("role", "unknown")
+                content = msg.get("content", "")
+                if content and isinstance(content, str):
+                    history_lines.append(f"[{role}]: {content[:500]}")
+            if history_lines:
+                history_text = "【对话历史】\n" + "\n".join(history_lines)
+                blackboard.add_observation(
+                    tier="system",
+                    content=history_text,
+                    metadata={"context_type": "conversation_history"},
+                )
+                try:
+                    global _session_dialog_history, _session_dialog_history_lock
+                    with _session_dialog_history_lock:
+                        _session_dialog_history[session_id or ""] = history_text
+                except Exception as _swallowed_err:
+                    logger.debug(f"[_inject_blackboard_context] ignored Exception: {_swallowed_err}")
+                logger.info(f"[编排器] 注入对话历史到黑板: {len(history_lines)} 条, {len(history_text)} 字符")
+        else:
+            logger.info(f"[编排器] 无对话历史 (blackboard={bool(blackboard)}, context={len(context) if context else 0})")
+
+        inner_thoughts = expert_guidance.get("inner_thoughts", "") if expert_guidance else ""
+        if inner_thoughts:
+            if blackboard:
+                blackboard.add_observation(
+                    tier="system",
+                    content=inner_thoughts,
+                    metadata={"context_type": "conscience_guidance"},
+                )
+            try:
+                from modules.thinking.probes.probe_tools import set_session_guidance
+                set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
+            except Exception as e:
+                logger.debug(f"[编排器] 会话引导注入失败 (非致命): {e}")
+            await _push_mental_activity(session_id or "", inner_thoughts)
+
+    async def _wait_for_large_model(
+        self,
+        session_id: str,
+        blackboard: Any,
+        bus: Any,
+        orch_channel: str,
+        timings: dict,
+    ) -> tuple:
+        """订阅 orch_channel 并轮询等待大模型完成（含 pending 委托宽限期）。"""
+        t_wait_start = time.time()
+        final_response = ""
+        POLL_INTERVAL = 15
+        done_event = asyncio.Event()
+        logger.info(f"[编排器] 等待 thinking_complete: channel={orch_channel} session={session_id}")
+
+        async def _on_orchestrator_msg(_msg):
+            try:
+                msgs = await bus.receive(orch_channel, limit=100)
+                for m in msgs:
+                    content = m.content if hasattr(m, "content") else {}
+                    if (
+                        isinstance(content, dict)
+                        and content.get("action") == "thinking_complete"
+                        and content.get("tier") == "large"
+                        and content.get("session_id") == session_id
+                    ):
+                        done_event.set()
+                        return
+            except Exception as e:
+                logger.warning(f"[编排器] 消息回调异常: {e}")
+
+        def _has_pending_delegations() -> bool:
+            try:
+                with _session_registry_lock:
+                    info = _session_registry.get(session_id or "")
+                if info:
+                    mgr = info.get("runner_manager")
+                    if mgr:
+                        for r in mgr.get_active_runners().values():
+                            if r.tier == "large" and r._thinker:
+                                pending = getattr(r._thinker, "_pending_delegations", None) or {}
+                                if any(isinstance(v, dict) and v.get("status") == "pending" for v in pending.values()):
+                                    return True
+            except Exception as e:
+                logger.debug("检查 pending_delegations 失败: %s", e)
+            return False
+
+        completed = False
+        MAX_WALL_TIME = 86400
+        PENDING_PLACEHOLDER_GRACE = 120.0
+        pending_placeholder_since: Optional[float] = None
+
+        try:
+            await bus.subscribe(orch_channel, _on_orchestrator_msg)
+            stale = await bus.receive(orch_channel)
+            while stale:
+                for stale_msg in stale:
+                    content = stale_msg.content if hasattr(stale_msg, "content") else {}
+                    if (
+                        isinstance(content, dict)
+                        and content.get("action") == "thinking_complete"
+                        and content.get("tier") == "large"
+                        and content.get("session_id") == session_id
+                    ):
+                        done_event.set()
+                        break
+                if done_event.is_set():
+                    break
+                stale = await bus.receive(orch_channel)
+
+            while not completed and (time.time() - t_wait_start) < MAX_WALL_TIME:
+                try:
+                    await asyncio.wait_for(done_event.wait(), timeout=POLL_INTERVAL)
+                    completed = True
+                    break
+                except asyncio.TimeoutError as _swallowed_err:
+                    logger.debug(f"[_wait_for_large_model] ignored asyncio.TimeoutError: {_swallowed_err}")
+
+                elapsed = time.time() - t_wait_start
+                if blackboard and blackboard.final_response:
+                    if _has_pending_delegations():
+                        if pending_placeholder_since is None:
+                            pending_placeholder_since = time.time()
+                        _grace_elapsed = time.time() - pending_placeholder_since
+                        if _grace_elapsed < PENDING_PLACEHOLDER_GRACE:
+                            logger.info(
+                                f"[编排器] 黑板有 final_response 但仍有 pending 委托，"
+                                f"视为占位信号，继续等待子任务 "
+                                f"(+{elapsed:.0f}s, 宽限 {_grace_elapsed:.0f}/{PENDING_PLACEHOLDER_GRACE:.0f}s)"
+                            )
+                        else:
+                            final_response = blackboard.final_response
+                            completed = True
+                            logger.warning(
+                                f"[编排器] 等待 pending 委托超过宽限期 "
+                                f"({_grace_elapsed:.0f}s)，采纳黑板 final_response 完成本轮 "
+                                f"(+{elapsed:.0f}s)；若非预期请检查委托回传链路"
+                            )
+                            break
+                    else:
+                        final_response = blackboard.final_response
+                        completed = True
+                        logger.info(f"[编排器] 从黑板获取到 final_response (+{elapsed:.0f}s)")
+                        break
+                elif _has_pending_delegations():
+                    pending_placeholder_since = None
+                    logger.info(f"[编排器] 大模型等待委托中，延长等待 (+{elapsed:.0f}s)")
+
+            t_wait_elapsed = time.time() - t_wait_start
+            timings["WaitLargeModel"] = (t_wait_elapsed, "等待大模型完成" + (" (完成)" if completed else " (超时或中止)"))
+            logger.info(f"[等待大模型] {('完成信号已收到' if completed else '等待超时')} (+{t_wait_elapsed:.2f}s)")
+
+            if not final_response and blackboard and blackboard.final_response:
+                final_response = blackboard.final_response
+        finally:
+            try:
+                await bus.unsubscribe(orch_channel, _on_orchestrator_msg)
+            except Exception as e:
+                logger.warning(f"[编排器] 取消订阅失败，回调可能残留到下一轮 session={session_id}: {e}", exc_info=True)
+
+        return final_response, completed, time.time() - t_wait_start
+
+    @staticmethod
+    def _log_thinking_timings(session_id: str, timings: dict, t_total: float) -> None:
+        logger.info(f"\n【性能统计】会话 {session_id[:12]}:")
+        for _key, (elapsed, desc) in sorted(timings.items(), key=lambda x: x[1][0]):
+            pct = (elapsed / t_total * 100) if t_total > 0 else 0
+            logger.info(f"  • {desc:20s} {elapsed:7.3f}s ({pct:5.1f}%)")
+        logger.info(f"  最慢步骤: {max(timings.items(), key=lambda x: x[1][0])[0]}")
+
     async def _execute_multi_model_thinking(
         self,
         user_input: str,
@@ -522,159 +782,29 @@ class MultiModelOrchestrator:
         context: List[Dict] = None,
         model_id: str = "large_primary",
     ) -> Dict:
-        """执行多模型思考 — 统一探针驱动流程
-
-        所有模型（large/supervisor/expert/tool）通过同一流程激活：
-        CognitiveBlackboard 写入 → probe_start → ModelRunnerManager
-
-        大模型由编排器在用户输入后直接发送 probe_start 激活。
-        """
-        import time
-        timings: dict = {}
+        """执行多模型思考 — 统一探针驱动流程"""
         start = time.time()
-        timings['开始'] = (0, '多模型思考启动')
+        timings: dict = {"开始": (0, "多模型思考启动")}
+        turn_context = None
+        blackboard = None
 
         try:
-            # ---- SessionLifecycle: 会话生命周期 + CognitiveBlackboard ----
-            runner_manager = None
-            turn_context = None
-            blackboard = None
-
-            timings = {}
-            start = time.time()
-            timings['开始'] = (0, '多模型思考启动')
-
-            try:
-                from modules.thinking.context.pool import TurnContext, TurnState
-                from modules.thinking.cognition.blackboard import CognitiveBlackboard
-                turn_context = TurnContext(session_id=session_id or "", user_input=user_input)
-                blackboard = CognitiveBlackboard(
-                    session_id=session_id or "",
-                    turn_id=turn_context.turn_id,
-                )
-                blackboard.set_goal(user_input)
-                # 注册到全局会话表（供管理 API）
-                with _session_registry_lock:
-                    _session_registry[session_id or ""] = {
-                        "session_id": session_id or "",
-                        "state": turn_context.state.value,
-                        "is_active": turn_context.is_active,
-                        "turn_id": turn_context.turn_id,
-                        "blackboard": blackboard,
-                        "turn_context": turn_context,
-                        "started_at": time.time(),
-                    }
+            turn_context, blackboard = self._init_thinking_session(user_input, session_id, context)
+            if turn_context is not None:
                 t1 = time.time() - start
-                timings['SessionLifecycle'] = (t1, '会话初始化完成')
+                timings["SessionLifecycle"] = (t1, "会话初始化完成")
                 logger.debug(
                     f"[编排器] 会话就绪: session={session_id[:12]}, turn={turn_context.turn_id[:8]} (+{t1:.2f}s)"
                 )
-            except Exception as e:
-                logger.debug(f"[编排器] 初始化失败 (非致命): {e}")
-                # 原第二个 except Exception 不可达（上方已捕获全部异常），但其清理动作
-                # 是必要的：初始化失败时不能让半成品 blackboard/turn_context 继续往下走。
-                blackboard = None
-                turn_context = None
 
-            # 记录上一次用户说话时间（不是当前时间）
-            # 从 context 中找倒数第二条 user 消息的时间戳
-            if context:
-                prev_user_time = 0.0
-                for msg in reversed(context[:-1]):  # 排除当前消息
-                    if msg.get("role") == "user" and msg.get("timestamp"):
-                        prev_user_time = msg["timestamp"]
-                        break
-                if prev_user_time > 0:
-                    if turn_context:
-                        turn_context.last_user_message_time = prev_user_time
-                    if blackboard:
-                        blackboard.runtime_state["last_user_message_time"] = prev_user_time
+            runner_manager = await self._start_runner_manager(session_id, blackboard, turn_context, timings, start)
+            await self._inject_blackboard_context(session_id, blackboard, context, expert_guidance, model_id)
 
-            # 注入 Blackboard 到 ToolSecurityGate（用于安全拦截检查）
-            if blackboard:
-                try:
-                    from infra.security_gate import get_tool_security_gate
-                    get_tool_security_gate().set_active_blackboard(blackboard)
-                except Exception as e:
-                    logger.warning("注入 Blackboard 到 SecurityGate 失败，安全判定可能缺少上下文: %s", e, exc_info=True)
-
-            # ---- ModelRunnerManager: 监听 probe_start/probe_stop 命令 ----
-            try:
-                from modules.thinking.core.model_runner import get_runner_manager
-                t_before = time.time()
-                runner_manager = get_runner_manager(
-                    session_id or "",
-                    blackboard=blackboard,
-                    turn_context=turn_context,
-                )
-                await runner_manager.start_listening()
-                # 注册到全局会话表（供轮询检查委托状态）
-                with _session_registry_lock:
-                    if (session_id or "") in _session_registry:
-                        _session_registry[session_id or ""]["runner_manager"] = runner_manager
-                t3 = time.time() - start
-                timings['ModelRunnerManager'] = (t3 - timings.get('SessionLifecycle', (0,))[0], '模型运行管理器启动')
-                logger.info(
-                    f"[ModelRunnerManager] 已启动: "
-                    f"session={str(session_id)[:8] if session_id else '?'} (+{time.time() - t_before:.3f}s)"
-                )
-            except Exception as e:
-                logger.warning(f"[ModelRunnerManager] 启动失败 (非致命): {e}")
-
-            # ---- 写入上下文到 CognitiveBlackboard ----
-
-            # 1b. 当前会话对话历史（短期记忆）
-            if blackboard and context:
-                history_lines = []
-                for msg in context[-12:]:
-                    role = msg.get("role", "unknown")
-                    content = msg.get("content", "")
-                    if content and isinstance(content, str):
-                        history_lines.append(f"[{role}]: {content[:500]}")
-                if history_lines:
-                    history_text = "【对话历史】\n" + "\n".join(history_lines)
-                    blackboard.add_observation(
-                        tier="system",
-                        content=history_text,
-                        metadata={"context_type": "conversation_history"},
-                    )
-                    # 缓存实际注入的对话记录，供 api_stream 附带给前端（保证展示一致）
-                    try:
-                        global _session_dialog_history, _session_dialog_history_lock
-                        with _session_dialog_history_lock:
-                            _session_dialog_history[session_id or ""] = history_text
-                    except Exception as _swallowed_err:
-                        logger.debug(f"[_execute_multi_model_thinking] ignored Exception: {_swallowed_err}")
-                    logger.info(f"[编排器] 注入对话历史到黑板: {len(history_lines)} 条, {len(history_text)} 字符")
-            else:
-                logger.info(f"[编排器] 无对话历史 (blackboard={bool(blackboard)}, context={len(context) if context else 0})")
-
-            # 2. 良知引导（注入内心独白）
-            inner_thoughts = expert_guidance.get("inner_thoughts", "") if expert_guidance else ""
-            if inner_thoughts:
-                if blackboard:
-                    blackboard.add_observation(
-                        tier="system",
-                        content=inner_thoughts,
-                        metadata={"context_type": "conscience_guidance"},
-                    )
-                try:
-                    from modules.thinking.probes.probe_tools import set_session_guidance
-                    set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
-                except Exception as e:
-                    logger.debug(f"[编排器] 会话引导注入失败 (非致命): {e}")
-                await _push_mental_activity(session_id or "", inner_thoughts)
-
-            # ---- 直接激活大模型（替代 SessionMonitor）----
-            # 用户输入后立即发送 probe_start，通知 ModelRunnerManager 启动大模型
-            # 必须无条件导入：下方等待 thinking_complete 也会用 get_message_bus，
-            # 之前它只在 `runner_manager and blackboard` 为真时才导入 → 另一分支
-            # 走到轮询处抛 UnboundLocalError，整轮思考失败（见 §133 静默失败教训）。
             from modules.thinking.communication.message_bus import Message, MessageType, get_message_bus
-            from modules.thinking.communication.addressing import runner_manager_channel
+            from modules.thinking.communication.addressing import orch_channel as _orch_channel, runner_manager_channel
+            bus = get_message_bus()
             try:
                 if runner_manager and blackboard:
-                    bus = get_message_bus()
                     probe_start_msg = Message(
                         msg_type=MessageType.SYSTEM,
                         sender="orchestrator",
@@ -688,178 +818,21 @@ class MultiModelOrchestrator:
             except Exception as e:
                 logger.warning(f"[编排器] 直接激活大模型失败 (非致命): {e}")
 
-            # 状态机 idle → planning：大模型已激活，本轮进入规划阶段
             _advance_turn_state(turn_context, TurnState.PLANNING, session_id or "")
-
-            # 4. 用户输入（触发 probe_start → 大模型激活）
-            turn_start_ts = time.time()
             if blackboard:
-                user_entry = blackboard.write_user_input(user_input)
-                turn_start_ts = getattr(user_entry, "timestamp", turn_start_ts)
-            else:
-                turn_start_ts = time.time()
-
-            # 状态机 planning → executing：模型开始执行，编排器转入等待
+                blackboard.write_user_input(user_input)
             _advance_turn_state(turn_context, TurnState.EXECUTING, session_id or "")
 
-            # ---- 等待大模型完成 (轮询 + 活动感知超时) ----
-            t_wait_start = time.time()
-            final_response = ""
-            POLL_INTERVAL = 15  # 每 15s 检查一次
-            bus = get_message_bus()
-            done_event = asyncio.Event()
-            from modules.thinking.communication.addressing import orch_channel as _orch_channel
             orch_channel = _orch_channel(session_id or "")
-            logger.info(f"[编排器] 等待 thinking_complete: channel={orch_channel} session={session_id}")
-
-# @link:block FnModulesThinkingMultiModelOrchestratorOnOrchestratorMsg_49f7a5 = Structure
-            async def _on_orchestrator_msg(_msg):
-                try:
-                    msgs = await bus.receive(orch_channel, limit=100)
-                    for m in msgs:
-                        content = m.content if hasattr(m, 'content') else {}
-                        if (
-                            isinstance(content, dict)
-                            and content.get("action") == "thinking_complete"
-                            and content.get("tier") == "large"
-                            and content.get("session_id") == session_id
-                        ):
-                            done_event.set()
-                            return
-                except Exception as e:
-                    logger.warning(f"[编排器] 消息回调异常: {e}")
-
-# @link:block FnModulesThinkingMultiModelOrchestratorHasPendingDelegations_26f710 = Structure
-            def _has_pending_delegations() -> bool:
-                """检查大模型是否有【仍在 pending 状态】的委托（说明仍在工作中）
-
-                修复：原实现用 bool(_pending_delegations)，只要字典非空就返回 True，
-                导致委托失败/完成后残留记录让编排器无限等待。改为只统计 status=pending。
-                """
-                try:
-                    with _session_registry_lock:
-                        info = _session_registry.get(session_id or "")
-                    if info:  # pragma: no cover  # 防御分支：能走到此循环时会话必然已注册（438-447 无条件写入），info 恒真
-                        mgr = info.get("runner_manager")
-                        if mgr:
-                            runners = mgr.get_active_runners()
-                            for r in runners.values():
-                                if r.tier == "large" and r._thinker:
-                                    pending = getattr(r._thinker, '_pending_delegations', None) or {}
-                                    if any(
-                                        isinstance(v, dict) and v.get("status") == "pending"
-                                        for v in pending.values()
-                                    ):
-                                        return True
-                except Exception as e:
-                    logger.debug("检查 pending_delegations 失败: %s", e)
-                return False
-
-            completed = False
-            # 24 小时硬上限（用户要求改回）
-            MAX_WALL_TIME = 86400
-            # 有 pending 委托时，黑板 final_response 可能是占位信号。但也不能无限等待：
-            # 若子结果丢失（消息串台/ID 失配），父级会一直挂 pending，编排器就永久卡死。
-            # 给一个宽限期，超时后即使仍有 pending 也采纳黑板结果并告警。
-            PENDING_PLACEHOLDER_GRACE = 120.0
-            pending_placeholder_since: Optional[float] = None
-
-            try:
-                await bus.subscribe(orch_channel, _on_orchestrator_msg)
-                # ModelMessageBus.receive() 返回 List[Message]，必须逐条检查。
-                # 此前当成单条 Message 读 .content，永远匹配不到 → 订阅前就到达的
-                # thinking_complete 被丢掉，编排器白等到轮询超时（假 bus 掩盖了它）。
-                stale = await bus.receive(orch_channel)
-                while stale:
-                    for stale_msg in stale:
-                        content = stale_msg.content if hasattr(stale_msg, "content") else {}
-                        if (
-                            isinstance(content, dict)
-                            and content.get("action") == "thinking_complete"
-                            and content.get("tier") == "large"
-                            and content.get("session_id") == session_id
-                        ):
-                            done_event.set()
-                            break
-                    if done_event.is_set():
-                        break
-                    stale = await bus.receive(orch_channel)
-
-                while not completed and (time.time() - t_wait_start) < MAX_WALL_TIME:
-                    try:
-                        # 直接 wait_for：超时取消不产生残留 shield task（避免挂机后 "Task was destroyed"）
-                        await asyncio.wait_for(done_event.wait(), timeout=POLL_INTERVAL)
-                        completed = True
-                        break
-                    except asyncio.TimeoutError as _swallowed_err:
-                        logger.debug(f"[_has_pending_delegations] ignored asyncio.TimeoutError: {_swallowed_err}")
-
-                    elapsed = time.time() - t_wait_start
-                    if blackboard and blackboard.final_response:
-                        # 有 pending 委托时，黑板 final_response 可能是 DELEGATE_ONLY 后
-                        # 回退写入的占位思考（非真实结果）。先按占位信号继续等待子任务，
-                        # 避免 finally 把还在干活的专家腰斩；但超过宽限期仍未等到则采纳，
-                        # 防止子结果丢失时永久卡死（子任务失败也会在父级被标记 failed）。
-                        if _has_pending_delegations():
-                            if pending_placeholder_since is None:
-                                pending_placeholder_since = time.time()
-                            _grace_elapsed = time.time() - pending_placeholder_since
-                            if _grace_elapsed < PENDING_PLACEHOLDER_GRACE:
-                                logger.info(
-                                    f"[编排器] 黑板有 final_response 但仍有 pending 委托，"
-                                    f"视为占位信号，继续等待子任务 "
-                                    f"(+{elapsed:.0f}s, 宽限 {_grace_elapsed:.0f}/{PENDING_PLACEHOLDER_GRACE:.0f}s)"
-                                )
-                            else:
-                                final_response = blackboard.final_response
-                                completed = True
-                                logger.warning(
-                                    f"[编排器] 等待 pending 委托超过宽限期 "
-                                    f"({_grace_elapsed:.0f}s)，采纳黑板 final_response 完成本轮 "
-                                    f"(+{elapsed:.0f}s)；若非预期请检查委托回传链路"
-                                )
-                                break
-                        else:
-                            final_response = blackboard.final_response
-                            completed = True
-                            logger.info(f"[编排器] 从黑板获取到 final_response (+{elapsed:.0f}s)")
-                            break
-                    elif _has_pending_delegations():
-                        pending_placeholder_since = None  # 无 final_response，重置宽限计时
-                        logger.info(f"[编排器] 大模型等待委托中，延长等待 (+{elapsed:.0f}s)")
-                    # else:
-                    #     consecutive_idle += 1
-                    #     logger.debug(f"[编排器] 无进展 ({consecutive_idle}/{MAX_IDLE_CHECKS}) +{elapsed:.0f}s")
-                    #
-                    # if consecutive_idle >= MAX_IDLE_CHECKS:
-                    #     logger.warning(f"[编排器] 连续 {consecutive_idle} 次无进展，判定超时 (+{elapsed:.0f}s)")
-                    #     break
-
-                t_wait_elapsed = time.time() - t_wait_start
-                timings['WaitLargeModel'] = (t_wait_elapsed, '等待大模型完成' + (' (完成)' if completed else ' (超时或中止)'))
-                logger.info(f"[等待大模型] {('完成信号已收到' if completed else '等待超时')} (+{t_wait_elapsed:.2f}s)")
-
-                if not final_response and blackboard and blackboard.final_response:
-                    final_response = blackboard.final_response
-            finally:
-                try:
-                    await bus.unsubscribe(orch_channel, _on_orchestrator_msg)
-                except Exception as e:
-                    logger.warning(f"[编排器] 取消订阅失败，回调可能残留到下一轮 session={session_id}: {e}", exc_info=True)
+            final_response, completed, t_wait_elapsed = await self._wait_for_large_model(
+                session_id, blackboard, bus, orch_channel, timings
+            )
 
             if not final_response:
                 if completed:
                     logger.warning("[编排器] 大模型已发送完成信号但无 final_response")
-                else:
-                    logger.warning("[编排器] 大模型超时，尝试恢复最后可用的内容")
-                if blackboard and blackboard.final_response:  # pragma: no cover  # 与 726-727 同条件且其间无人修改 final_response，死分支
-                    final_response = blackboard.final_response
-
-            if not final_response:
-                if completed:
                     final_response = "[系统通知] 思考已完成，但没有生成可见回复。请补充更具体的需求后重试。"
                 else:
-                    # 即使超时，也记录一条信息而不是直接拒绝
                     logger.warning(
                         f"[编排器] 警告：无法获取到任何回复 "
                         f"(completed={completed}, 已等待{t_wait_elapsed:.0f}s)"
@@ -867,16 +840,8 @@ class MultiModelOrchestrator:
                     final_response = "[系统通知] 思考超时，请重试。"
 
             t_total = time.time() - start
-            timings['总耗时'] = (t_total, '完整流程耗时')
-
-            # 打印性能统计
-            logger.info(f"\n【性能统计】会话 {session_id[:12]}:")
-            for key, (elapsed, desc) in sorted(timings.items(), key=lambda x: x[1][0]):
-                pct = (elapsed / t_total * 100) if t_total > 0 else 0
-                logger.info(f"  • {desc:20s} {elapsed:7.3f}s ({pct:5.1f}%)")
-            logger.info(f"  最慢步骤: {max(timings.items(), key=lambda x: x[1][0])[0]}")
-
-            # 状态机 executing → integrating：回复已拿到，进入输出整合/审查
+            timings["总耗时"] = (t_total, "完整流程耗时")
+            self._log_thinking_timings(session_id, timings, t_total)
             _advance_turn_state(turn_context, TurnState.INTEGRATING, session_id or "")
 
             return {
@@ -887,10 +852,8 @@ class MultiModelOrchestrator:
                 "blackboard": blackboard,
                 "turn_context": turn_context,
             }
-
         except Exception as e:
             logger.error(f"多模型思考失败: {e}")
-            # 状态机 → error：本轮失败，会话表不再显示"规划中"
             _advance_turn_state(turn_context, TurnState.ERROR, session_id or "")
             return {
                 "response": f"[思考失败] {e}",
@@ -902,8 +865,6 @@ class MultiModelOrchestrator:
             }
         finally:
             try:
-                # 同步清理：确保 manager 完全关闭后再返回，
-                # 避免下一次对话（可能紧接到达）复用上一轮的旧黑板。
                 from modules.thinking.core.model_runner import remove_runner_manager
                 await remove_runner_manager(session_id or "")
             except Exception as e:

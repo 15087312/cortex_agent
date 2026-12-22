@@ -155,8 +155,8 @@ class WorkflowCheckpointManager:
         except Exception:
             try:
                 conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            except sqlite3.Error as _exc:
+                logger.warning("[_persist_row] 事务 ROLLBACK 失败: %s", _exc)
             raise
         finally:
             conn.close()

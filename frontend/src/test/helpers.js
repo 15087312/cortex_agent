@@ -25,8 +25,9 @@ export const silenceVueWarnings = () => {
 
 // URL 路由式 fetch mock：按 URL 子串匹配返回对应 JSON
 // routes: [{ match: '/health', data: {...} }]  —— match 可以是字符串子串或函数(url, init)=>bool；
-// data 可以是对象或函数(url, init)；未命中返回 { ok: true, json: () => ({}) }
-export function routeFetch(routes) {
+// data 可以是对象或函数(url, init)；未命中默认返回 { ok: true, json: () => ({}) }。
+// strict: true 时未命中直接抛错，避免把 404/漏配路由伪装成空数据（见 docs/bugfixes/08-testing-ci.md §110）。
+export function routeFetch(routes, { strict = false } = {}) {
   const fn = async (url, init) => {
     const u = String(url)
     for (const r of routes) {
@@ -40,6 +41,10 @@ export function routeFetch(routes) {
           text: async () => (typeof data === 'string' ? data : JSON.stringify(data)),
         }
       }
+    }
+    if (strict) {
+      const method = init?.method || 'GET'
+      throw new Error(`routeFetch: unmatched ${method} ${u}`)
     }
     return { ok: true, status: 200, json: async () => ({}), text: async () => '' }
   }

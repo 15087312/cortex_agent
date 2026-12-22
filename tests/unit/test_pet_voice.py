@@ -293,7 +293,7 @@ def test_mic_listener_detects_utterance(monkeypatch):
     got, starts = [], []
 
     monkeypatch.setattr(
-        "modules.perception.voiceprint_gate.evaluate_voiceprint",
+        "infra.voiceprint_gate.evaluate_voiceprint",
         lambda *a, **kw: {
             "enabled": True, "allowed": True, "identified": True, "is_owner": True,
             "speaker": "主人", "role": "owner", "similarity": 0.91, "reason": "owner_matched",
@@ -402,7 +402,7 @@ def test_pet_window_does_not_grab_microphone():
         encoding="utf-8"
     )
     assert "getUserMedia" not in html
-    assert "new WebSocket" not in html
+    assert "/stream/pet/voice/ws" not in html
     assert "/stream/pet/voice/status" in html
 
 
@@ -413,3 +413,140 @@ def test_mic_listener_reports_error_without_pyaudio(monkeypatch):
     listener = ml_mod.BackendMicListener(on_utterance=lambda t: None)
     assert listener.start() is False
     assert "pyaudio" in listener.last_error
+
+
+@pytest.mark.asyncio
+async def test_voice_send_delay_is_capped_even_when_min_think_interval_is_30s(monkeypatch, _pet_db):
+    """回归：自主思考 min_think_interval=30s 时，语音自动发送防抖不得傻等 30 秒。"""
+    import modules.desktop_pet.store as store_mod
+
+    store_mod.PetStore.get_instance().update_config({"min_think_interval": 30.0})
+    e = PetEngine()
+    e._running = True
+    e._loop_async = asyncio.get_running_loop()
+    assert e._cooldown_seconds() == 30.0
+    assert e._voice_send_delay() <= 0.8
+
+    monkeypatch.setattr(e, "_VOICE_SEND_MAX_DELAY_S", 0.05)
+    sent = []
+
+    async def fake_chat(text):
+        sent.append(text)
+        return "收到啦"
+
+    async def fake_after(reply, user_turn=True):
+        pass
+
+    monkeypatch.setattr(e, "chat", fake_chat)
+    monkeypatch.setattr(e, "_after_reply", fake_after)
+
+    e.submit_utterance("你好桌宠")
+    await asyncio.sleep(0.18)
+    assert sent == ["你好桌宠"]
+    st = e.voice_status()
+    assert st["last_voice_dispatch"]["target"] == "pet_chat"
+    assert st["last_voice_dispatch"]["status"] == "replied"
+
+
+@pytest.mark.asyncio
+async def test_voice_chat_preempts_sleeping_auto_think(_pet_db):
+    """回归：用户说话入队 chat 时必须立刻抢占正在 sleep 的 auto_think 任务，不能干等 60~300s。"""
+    from modules.desktop_pet.task_queue import PetTaskQueue
+
+    q = PetTaskQueue()
+    auto_started = asyncio.Event()
+    auto_cancelled = False
+
+    async def slow_auto_think():
+        nonlocal auto_cancelled
+        auto_started.set()
+        try:
+            await asyncio.sleep(60.0)
+        except asyncio.CancelledError:
+            auto_cancelled = True
+            raise
+
+    async def user_voice_chat():
+        return "立刻回复"
+
+    auto_fut = await q.submit("auto_think", slow_auto_think)
+    await asyncio.wait_for(auto_started.wait(), timeout=1.0)
+
+    chat_fut = await q.submit("chat", user_voice_chat)
+    result = await asyncio.wait_for(chat_fut, timeout=1.0)
+    assert result == "立刻回复"
+    assert auto_cancelled is True
+    assert auto_fut.cancelled()
+    q.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_voice_bind_event_loop_flushes_buffered_utterance(monkeypatch, _pet_db):
+    """回归：引擎在无事件循环时启动并收到语音缓冲后，bind_event_loop 必须补发，不再静默丢失。"""
+    import modules.desktop_pet.store as store_mod
+
+    store_mod.PetStore.get_instance().update_config({"min_think_interval": 0.0})
+    e = PetEngine()
+    e._running = True
+    e._loop_async = None
+    # 模拟后台线程在 _loop_async 为 None 时直接入队
+    e._pending_voice.append("帮我看看")
+
+    sent = []
+
+    async def fake_chat(text):
+        sent.append(text)
+        return "好"
+
+    async def fake_after(reply, user_turn=True):
+        pass
+
+    monkeypatch.setattr(e, "chat", fake_chat)
+    monkeypatch.setattr(e, "_after_reply", fake_after)
+
+    e.bind_event_loop(asyncio.get_running_loop())
+    await asyncio.sleep(0.08)
+    assert sent == ["帮我看看"]
+
+
+@pytest.mark.asyncio
+async def test_voice_routes_to_skydive_when_dock_channel_is_drive(monkeypatch, _pet_db):
+    """回归：悬浮框切到 drive 通道时，常开麦克风识别到主人语音应自动启动/路由到 Skydive。"""
+    import modules.desktop_pet.store as store_mod
+    from modules.desktop_pet.skydive_runtime.session import get_session_manager
+    from config.settings import settings
+
+    store_mod.PetStore.get_instance().update_config({"min_think_interval": 0.0})
+    e = PetEngine()
+    e._running = True
+    e._loop_async = asyncio.get_running_loop()
+    e.set_voice_route("drive", True)
+
+    started_calls = []
+
+    class _FakeOrch:
+        def __init__(self, sess, auto_execute_default=False):
+            self.session = sess
+            self.auto_execute_default = auto_execute_default
+
+        def start(self, *, auto_run_goal=True, auto_execute=False):
+            started_calls.append((self.session.mode.value, self.session.goal, auto_run_goal, auto_execute))
+
+        def stop(self, reason=""):
+            self.session.stop(reason)
+
+    monkeypatch.setattr("modules.desktop_pet.skydive_runtime.access.check_access", lambda eng: None)
+    monkeypatch.setattr(type(settings), "effective_vision_api_key", property(lambda self: "fake-v-key"))
+    monkeypatch.setattr("modules.desktop_pet.skydive_runtime.orchestrator.SkydiveOrchestrator", _FakeOrch)
+
+    chat_called = []
+    monkeypatch.setattr(e, "chat", lambda text: chat_called.append(text))
+
+    try:
+        e.submit_utterance("打开浏览器查天气")
+        await asyncio.sleep(0.08)
+        assert chat_called == []
+        assert started_calls == [("drive", "打开浏览器查天气", True, True)]
+        assert e.voice_status()["last_voice_dispatch"]["target"] == "skydive"
+    finally:
+        get_session_manager().stop_current("test_cleanup")

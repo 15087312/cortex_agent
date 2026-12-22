@@ -12,17 +12,6 @@ class PerceptionSource:
         # 经端口取用感知整合器，避免 thinking → perception 模块边
         from infra.ports import resolve
         integrator = resolve("perception.integrator")
-        # 感知系统总开关关闭时不再采集，直接返回空 fragment，
-        # 使上层（agent/纯对话）都不会注入「环境感知」块。
-        from config.settings import settings as _cfg
-        if not getattr(_cfg, "PERCEPTION_ENABLED", True):
-            return ContextFragment(
-                source="perception",
-                content="",
-                target_roles=(),
-                section_title="环境感知",
-                priority=5,
-            )
         if integrator is None:
             # 感知模块未加载：返回空片段而非报错，与「总开关关闭」同语义，
             # 使 agent/纯对话路径不会因感知缺席而中断。

@@ -107,6 +107,14 @@ docker compose up -d          # 4GB 内存, 2 CPU
 docker compose logs -f app
 ```
 
+#### 手动配置 API Key
+
+- 桌面端运行 `cortex --qt`，从设置页或桌宠页进入敏感配置向导。核对服务地址，点击“安全输入并保存”，在 Qt 密码框内输入密钥。该操作立即保存当前服务的地址和密钥，其他配置需要单独应用。
+- 浏览器方式需要先构建前端，给 `frontend/server.py` 设置 `CORTEX_UI_CERT` 和 `CORTEX_UI_KEY`，分别指向本机信任的证书和私钥。私钥放在静态目录之外。访问证书覆盖的本机 HTTPS 地址，在向导中点击“开启 55 秒安全录入”，超时前提交。普通 HTTP 和 Vite 开发代理不提供网页密钥录入。
+- 开始录入会停止当前 Skydive，暂停共用截屏入口和新的 MCP 工具调用 65 秒。结束后需要手动重启 Skydive 会话。网页录入时页面脚本能接触输入值，优先使用桌面端。
+- 新密钥存入 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service。系统凭据库不可用时保存失败。已有明文配置可通过重新录入逐项替换，旧的 `.env`、备份和历史文件需另行处理。不同服务地址要分别配置密钥。
+- 内置本机代理用 15 分钟短期会话访问已启用鉴权的后端，每次配置提交需要 30 秒有效的一次性票据。代理信任本机用户环境，不能隔离同一账户下的恶意进程。
+
 ### 2. 一键运行评测与质量门禁
 
 ```bash
@@ -149,7 +157,8 @@ cd frontend && npm test
 | `EXECUTION_MODE` | `edit` | 工具审批策略：`plan`（只读）/ `edit`（写需确认）/ `control`（MEDIUM+ 确认）/ `yolo` |
 | `OBSERVABILITY_TRACE_ENABLED` | `true` | 开启 OTel GenAI Span 记录（配 `OTEL_EXPORTER_OTLP_ENDPOINT` 可直出 Langfuse/Phoenix） |
 | `PROMPT_CACHE_PREFIX_STABLE` | `true` | 原生 chat 模式下将易变时间/感知后置到 user 尾注，保护 KV-Cache 前缀 |
-| `OBSERVATION_MASKING_ENABLED` | `true` | 超过 `OBSERVATION_MASKING_THRESHOLD_CHARS`（4096）的工具输出自动落盘并注入路径指针 |
+| `OBSERVATION_MASKING_ENABLED` | `true` | 整文件读取或命令输出超出预算时归档原文并返回头尾预览。已截断的结果和归档回读不再归档。 |
+| `OBSERVATION_MASKING_THRESHOLD_CHARS` | `4096` | MCP、归档和 `read.max_length` 共用的正文字符上限（最低 512）。`returned_chars` 统计实际返回的正文字符。回读可指定 `start_line` 和 `end_line`，或保持行范围不变，把 `next_char_offset` 作为下次的 `char_offset`。 |
 | `EXEC_SANDBOX_MODE` | `host` | 设为 `docker` 时，`exec_command` 在无网只读限额容器中运行（Docker 不可用时 fail-closed） |
 | `AUTH_FAIL_CLOSED` | `false` | 非回环远程请求未配 API Key 时**始终 fail-closed 401**；置 `true` 后本机回环亦强制鉴权 |
 | `PLUGIN_AUTHORING_HTTP_ENABLED` | `false` | 默认关闭运行期 HTTP Python 源码提交入口 `/plugins/authored` |
@@ -198,7 +207,7 @@ ai_backend/
 | **Web UI（Vue 3 + Vite 6）** | `cd frontend && npm run dev` 或 `python frontend/server.py` | 15 个管理与对话页面（Chat / Orchestration / Dashboard / Memory / Security / Settings 等） |
 | **TUI（Textual）** | `cortex` | 终端流式对话与多模态附件支持 |
 | **Qt 桌面客户端（macOS）** | `python frontend/main.py` | PyQt6 + QtWebEngine 内嵌前端壳，支持 PyInstaller 单包发布 |
-| **Live2D 桌宠** | 在设置页开启 `DESKTOP_PET_ENABLED` | 独立 ReAct 引擎 + 透明置顶窗 + 语音/多模态交互 |
+| **Live2D 桌宠** | 在设置页开启 `DESKTOP_PET_ENABLED` | 独立 ReAct 引擎 + 透明置顶窗 + 语音/多模态交互。支持[虚拟指针桌面指引（Skydive）](docs/PET_SKYDIVE.md) |
 
 </details>
 

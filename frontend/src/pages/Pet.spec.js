@@ -42,7 +42,7 @@ describe('Pet 页面', () => {
     if (wrapper) { wrapper.unmount(); wrapper = null }
   })
 
-  it('渲染三个 Tab，默认聊天页，并加载历史/配置/记忆', async () => {
+  it('渲染三个 Tab（已移除桌面操作页），默认聊天页，并加载历史/配置/记忆', async () => {
     routeFetch([
       { match: '/stream/pet/history', data: { data: { items: [{ role: 'user', content: '嗨' }] } } },
       { match: '/stream/pet/config', data: { data: { persona: '猫娘', api_key_set: true, loop_type: 'custom', memory_enabled: true, self_exploration_enabled: true } } },
@@ -52,9 +52,10 @@ describe('Pet 页面', () => {
     await tick()
     await w.vm.$nextTick()
 
-    expect(w.text()).toContain('聊天')
-    expect(w.text()).toContain('设置')
-    expect(w.text()).toContain('记忆')
+    const tabs = w.findAll('.seg button').map(b => b.text())
+    expect(tabs).toEqual(['聊天', '设置', '记忆'])
+    expect(w.find('[data-test="dive-tab"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('桌面操作')
     expect(w.vm.tab).toBe('chat')
     expect(w.vm.messages.length).toBe(1)
     expect(w.vm.messages[0].content).toBe('嗨')
@@ -68,6 +69,48 @@ describe('Pet 页面', () => {
     w.vm.tab = 'memory'
     await w.vm.$nextTick()
     expect(w.text()).toContain('喜欢牛奶')
+  })
+
+  it('聊天语音转写只追加到输入框，不会自动发送', async () => {
+    const stop = vi.fn()
+    const transcribe = vi.fn()
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop }] }) } })
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true }
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable({ data: new Blob(['audio']) })
+        this.onstop()
+      }
+    })
+    try {
+      routeFetch(BASE_ROUTES([
+        {
+          match: '/stream/pet/voice/transcribe',
+          data: (u, init) => {
+            transcribe(init?.method)
+            return { success: true, data: { text: '继续聊聊' } }
+          },
+        },
+      ]))
+      const w = mountPage()
+      await tick()
+      await w.find('.pet-input').setValue('你好')
+      const mic = w.find('.btn-icon')
+      expect(mic.exists()).toBe(true)
+      await mic.trigger('click')
+      await tick()
+      await mic.trigger('click')
+      await tick()
+      await tick()
+      expect(stop).toHaveBeenCalled()
+      expect(transcribe).toHaveBeenCalledWith('POST')
+      expect(w.vm.input).toBe('你好 继续聊聊')
+      expect(w.vm.sending).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('切换 Tab 渲染设置页与记忆页', async () => {
@@ -409,13 +452,13 @@ describe('Pet 页面', () => {
     await tick()
     w.vm.cfg.persona = '新的人设'
     w.vm.cfg.self_exploration_enabled = true
-    w.vm.apiKeyDraft = 'sk-new-key'
+    expect(w.vm.apiKeyDraft).toBeUndefined()
     await w.vm.saveConfig()
 
     expect(putCalled).toBe(true)
     expect(putBody.self_exploration_enabled).toBe(true)
     expect(w.vm.cfg.persona).toBe('新的人设')
-    expect(w.vm.apiKeyDraft).toBe('')
+    expect(w.vm.apiKeyDraft).toBeUndefined()
     expect(w.vm.savingCfg).toBe(false)
   })
 

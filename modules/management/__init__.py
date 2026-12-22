@@ -4,7 +4,7 @@
 """
 from .core.collector import ModuleRegistry, StatusCollector
 from infra.error_bus import get_error_bus, ErrorContext
-from .core.error_reporter import (
+from utils.error_reporter import (
     ErrorReport,
     ErrorReporter,
     report_api_error,

@@ -28,8 +28,11 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 CARD_TERMINAL = "terminal"
 CARD_DIFF = "diff"
@@ -116,8 +119,8 @@ def _parse_payload(result: Any) -> Optional[Any]:
         return None
     try:
         return json.loads(text)
-    except Exception:
-        pass
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        logger.debug("[_parse_payload] JSON 解析失败，回退 literal_eval: %s", exc)
     try:
         value = ast.literal_eval(text)
     except Exception:

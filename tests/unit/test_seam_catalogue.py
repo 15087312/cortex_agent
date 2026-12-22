@@ -1392,24 +1392,8 @@ MIGRATED = {
         ("event_retrieval", "modules.memory.event_retrieval:_default_event_retrieval"),
     "modules.output_system.tts:get_tts_output_dir":
         ("tts_output_dir", "modules.output_system.tts:_default_tts_output_dir"),
-    "modules.perception.difference.detector:get_detector":
-        ("difference_detector", "modules.perception.difference.detector:_default_detector"),
-    "modules.perception.difference.heartbeat:get_heartbeat":
-        ("heartbeat", "modules.perception.difference.heartbeat:_default_heartbeat"),
-    "modules.perception.difference.sources.mcp_screen_source:get_screen_diff_source":
-        ("screen_diff_source",
-         "modules.perception.difference.sources.mcp_screen_source:_default_screen_diff_source"),
     "modules.perception.events.bus:get_event_bus":
         ("event_bus", "modules.perception.events.bus:_default_event_bus"),
-    "modules.perception.integration:get_perception_integrator":
-        ("perception_integrator",
-         "modules.perception.integration:_default_perception_integrator"),
-    "modules.perception.setup:get_perception_system":
-        ("perception_system", "modules.perception.setup:_default_perception_system"),
-    # 包根那个同名转发访问器：它以前只是 ``from .setup import ...``，接管 perception.system
-    # 换不到它，而 integration.py 恰恰 import 的是它。两条注册表之间的缝就是这么漏的。
-    "modules.perception:get_perception_system":
-        ("perception.system", "modules.perception:_builtin_perception_system"),
     "modules.security_system.api:get_security_api":
         ("security_api", "modules.security_system.api:_default_security_api"),
     "modules.security_system.interface:get_security_port":
@@ -1479,22 +1463,21 @@ def test_real_tree_migrated_seams_stay_migrated():
 # 判定过、**故意**留下的硬 import 读者：符号 -> 哪些文件、为什么。
 JUDGED_BYPASS = {
     "modules.memory.event_store:EventStore": {
-        "files": {"config/settings.py", "modules/desktop_pet/memory_bank.py"},
-        "why": "切记忆库要把内置那份单例清掉、桌宠按人设各自 new 实例——这两处要的"
+        "files": {"config/settings.py"},
+        "why": "切记忆库要把内置那份单例清掉——这里要的"
                "就是「这个类本身」，改成经端口取反而会把重置目标换成插件的对象",
     },
     "modules.memory.causal_graph:CausalGraph": {
-        "files": {"config/settings.py", "modules/desktop_pet/memory_bank.py"},
+        "files": {"config/settings.py"},
         "why": "同上：因果图跟记忆库走，切库时按类名清单例",
     },
     "modules.memory.event_reducer:get_memory_model_client": {
         "files": {
-            "modules/desktop_pet/memory_bank.py",
             "modules/memory/threshold_extract.py",
             "modules/thinking/chat_light/continuous_thinker.py",
         },
         "why": "记忆提炼使用独立的 OpenRouter 客户端，与主聊天模型解耦；"
-               "这三处都要拿「记忆专用」单例，不能走主模型端口",
+               "这两处都要拿「记忆专用」单例，不能走主模型端口",
     },
     "modules.thinking.conscience:get_mental_model_client": {
         "files": {
@@ -1519,7 +1502,7 @@ JUDGED_BYPASS = {
         },
         "why": "OpenTelemetry 进程级追踪器基础设施单例，直接取全局 tracer 避免在热路径走端口查找",
     },
-    "modules.perception.voiceprint_gate:get_dropped_segments_count": {
+    "infra.voiceprint_gate:get_dropped_segments_count": {
         "files": {
             "modules/desktop_pet/api.py",
             "modules/desktop_pet/pet_engine.py",

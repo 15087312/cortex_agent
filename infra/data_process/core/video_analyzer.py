@@ -212,8 +212,8 @@ def probe_video(path: str) -> Dict[str, Any]:
                 num, den = rate.split("/")
                 if float(den) > 0:
                     fps = float(num) / float(den)
-            except Exception:
-                pass
+            except (ValueError, ZeroDivisionError, AttributeError) as _exc:
+                logger.debug("[probe_video] 解析帧率分数失败: %s", _exc)
             break
     if duration <= 0:
         raise RuntimeError("无法解析视频时长（文件可能损坏或不是有效视频）")

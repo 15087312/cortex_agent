@@ -1,5 +1,6 @@
 """
-声纹识别与说话人分类 - 优先 Resemblyzer (d-vector)，未安装时自动回退内置纯 numpy 声学声纹编码器。
+声纹识别与说话人分类 - 优先 Resemblyzer (d-vector)，其次内置 CAM++ ONNX (3D-Speaker 200k 中英文本无关 192 维)，
+均不可用时自动回退内置纯 numpy 声学声纹编码器。
 支持：全格式音频解码（WAV/FLAC/OGG + ffmpeg 转码 WebM/M4A/MP3）、声纹特征提取、说话人注册/识别/管理。
 """
 import asyncio
@@ -9,6 +10,7 @@ import json
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -17,12 +19,31 @@ from utils.logger import setup_logger
 logger = setup_logger("speaker_classifier")
 
 DEFAULT_EMBEDDING_DIM = 256
+DEFAULT_CAMPPLUS_EMBEDDING_DIM = 192
 DEFAULT_SIMILARITY_THRESHOLD = 0.75
 DEFAULT_OWNER_MIN_SAMPLES = 3
 DEFAULT_OWNER_MIN_DURATION = 1.0
 DEFAULT_OWNER_MIN_SPEECH_RATIO = 0.15
 DEFAULT_OWNER_MAX_CLIPPING_RATIO = 0.05
 DEFAULT_OWNER_MIN_PAIRWISE_SIMILARITY = 0.65
+DEFAULT_CAMPPLUS_MODEL_REL_PATH = os.path.join(
+    "data", "models", "speaker", "campplus_cn_en_common_200k.onnx"
+)
+_KNOWN_REAL_BACKENDS = frozenset({"resemblyzer", "campplus_onnx", "acoustic_mfcc"})
+
+
+def resolve_campplus_model_path() -> str:
+    """定位本地 CAM++ ONNX 声纹模型路径（优先项目根目录，其次当前工作目录）。"""
+    env_override = os.environ.get("CORTEX_VOICEPRINT_MODEL_PATH", "").strip()
+    if env_override and os.path.isfile(env_override):
+        return env_override
+    repo_candidate = Path(__file__).resolve().parents[3] / DEFAULT_CAMPPLUS_MODEL_REL_PATH
+    if repo_candidate.is_file():
+        return str(repo_candidate)
+    cwd_candidate = Path(DEFAULT_CAMPPLUS_MODEL_REL_PATH)
+    if cwd_candidate.is_file():
+        return str(cwd_candidate.resolve())
+    return str(repo_candidate)
 
 
 def _atomic_write_json(path: str, data: dict) -> None:
@@ -40,8 +61,8 @@ def _atomic_write_json(path: str, data: dict) -> None:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[_atomic_write_json] 忽略 OSError: %s", _exc)
         raise
 
 
@@ -67,8 +88,8 @@ def _atomic_write_npz(path: str, arrays: Dict[str, np.ndarray]) -> None:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as _exc:
+                logger.debug("[_atomic_write_npz] 忽略 OSError: %s", _exc)
         raise
 
 
@@ -220,6 +241,101 @@ class _AcousticSpeakerEncoder:
         return (feat / norm).astype(np.float32)
 
 
+def _kaldi_fbank_80(wav: np.ndarray, sr: int = 16000) -> np.ndarray:
+    """纯 numpy 实现的 Kaldi 兼容 80 维 log-Mel Fbank（供 3D-Speaker CAM++ ONNX 使用）。
+
+    与 torchaudio.compliance.kaldi.fbank / kaldi-native-fbank 默认参数对齐：
+    - 16kHz 单声道，25ms 窗长 / 10ms 帧移，n_fft=512
+    - 去直流分量 + preemphasis=0.97 + Povey 窗
+    - 20Hz..Nyquist 80 频带 Kaldi 三角滤波器 + log 能量 + 句内均值归一化 (CMVN)
+    """
+    x = np.asarray(wav, dtype=np.float32)
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    if len(x) == 0:
+        return np.zeros((0, 80), dtype=np.float32)
+    mx = float(np.max(np.abs(x)))
+    if mx <= 1e-6:
+        return np.zeros((0, 80), dtype=np.float32)
+    # 3D-Speaker / Kaldi 约定输入幅值位于 int16 量纲
+    if mx <= 1.5:
+        x = x * 32768.0
+
+    frame_len = int(round(sr * 0.025))
+    frame_shift = int(round(sr * 0.010))
+    n_fft = 1
+    while n_fft < frame_len:
+        n_fft *= 2
+    if len(x) < frame_len:
+        return np.zeros((0, 80), dtype=np.float32)
+
+    n_frames = 1 + (len(x) - frame_len) // frame_shift
+    idx = np.arange(frame_len)[None, :] + (np.arange(n_frames) * frame_shift)[:, None]
+    frames = x[idx].copy()
+    frames -= frames.mean(axis=1, keepdims=True)
+    frames[:, 1:] -= 0.97 * frames[:, :-1]
+    frames[:, 0] *= 0.03
+
+    n = np.arange(frame_len, dtype=np.float32)
+    povey = (0.5 - 0.5 * np.cos(2.0 * np.pi * n / (frame_len - 1))) ** 0.85
+    frames *= povey[None, :]
+
+    spec = np.abs(np.fft.rfft(frames, n=n_fft, axis=1)) ** 2
+
+    def _hz2mel(f: np.ndarray) -> np.ndarray:
+        return 1127.0 * np.log(1.0 + f / 700.0)
+
+    num_bins = 80
+    low_mel = float(_hz2mel(np.array(20.0, dtype=np.float64)))
+    high_mel = float(_hz2mel(np.array(sr * 0.5, dtype=np.float64)))
+    mel_delta = (high_mel - low_mel) / (num_bins + 1)
+    fft_freqs = np.arange(n_fft // 2 + 1, dtype=np.float64) * (sr / n_fft)
+    fft_mels = _hz2mel(fft_freqs)
+
+    fb = np.zeros((num_bins, n_fft // 2 + 1), dtype=np.float32)
+    for b in range(num_bins):
+        left = low_mel + b * mel_delta
+        center = left + mel_delta
+        right = center + mel_delta
+        up = (fft_mels - left) / (center - left)
+        down = (right - fft_mels) / (right - center)
+        fb[b] = np.maximum(0.0, np.minimum(up, down)).astype(np.float32)
+
+    energies = np.maximum(spec @ fb.T, np.finfo(np.float32).eps)
+    feats = np.log(energies).astype(np.float32)
+    feats -= feats.mean(axis=0, keepdims=True)
+    return feats
+
+
+class _CampPlusOnnxEncoder:
+    """3D-Speaker CAM++ 200k (中英文本无关 192 维, Apache-2.0) ONNX 推理封装。"""
+
+    def __init__(self, model_path: str):
+        import onnxruntime as ort
+
+        self.model_path = model_path
+        self._session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        self._input_name = self._session.get_inputs()[0].name
+
+    def embed_utterance(self, wav: np.ndarray, sr: int = 16000) -> Optional[np.ndarray]:
+        arr = np.asarray(wav, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        if len(arr) < int(sr * 0.3):
+            return None
+        feats = _kaldi_fbank_80(arr, sr=sr)
+        if feats.shape[0] < 10:
+            return None
+        out = self._session.run(None, {self._input_name: feats[None, :, :]})[0]
+        emb = np.asarray(out, dtype=np.float32).reshape(-1)
+        if emb.size == 0 or not np.all(np.isfinite(emb)):
+            return None
+        norm = float(np.linalg.norm(emb))
+        if norm <= 1e-8:
+            return None
+        return (emb / norm).astype(np.float32)
+
+
 def _decode_with_ffmpeg(audio_bytes: bytes, target_sr: int = 16000) -> Optional[tuple]:
     """用 ffmpeg 将任意浏览器/上传音频（webm/opus/m4a/mp3/mp4）转码为 16kHz 单声道 WAV。"""
     import soundfile as sf
@@ -274,13 +390,27 @@ class SpeakerClassifier:
             self.encoder = VoiceEncoder()
             self.backend = "resemblyzer"
             logger.info("Resemblyzer VoiceEncoder 加载成功")
-        except ImportError:
-            self.encoder = _AcousticSpeakerEncoder()
-            self.backend = "acoustic_mfcc"
-            logger.info(
-                "Resemblyzer 未安装，已启用内置声学声纹回退编码器 (acoustic_mfcc)；"
-                "如需神经网络 d-vector 请运行 'pip install resemblyzer'"
-            )
+            return
+        except ImportError as _exc:
+            logger.debug("[_load_encoder] 忽略 ImportError: %s", _exc)
+
+        model_path = resolve_campplus_model_path()
+        if os.path.isfile(model_path):
+            try:
+                import onnxruntime  # noqa: F401
+                self.encoder = await asyncio.to_thread(_CampPlusOnnxEncoder, model_path)
+                self.backend = "campplus_onnx"
+                logger.info(f"CAM++ ONNX 声纹编码器加载成功 ({model_path}, 192 维, 中英文本无关)")
+                return
+            except Exception as e:
+                logger.warning(f"CAM++ ONNX 声纹编码器加载失败，尝试回退: {e}")
+
+        self.encoder = _AcousticSpeakerEncoder()
+        self.backend = "acoustic_mfcc"
+        logger.warning(
+            "Resemblyzer 与 CAM++ ONNX 均不可用，已回退到内置声学编码器 (acoustic_mfcc)；"
+            "该回退对说话内容与音高敏感，不推荐用于常开麦克风主人门控"
+        )
 
 # @link:block FnInfraDataProcessCoreSpeakerClassifierProfilesPath_93c88d = Structure
     def _profiles_path(self) -> str:
@@ -376,7 +506,7 @@ class SpeakerClassifier:
                 os.unlink(tmp_path)
 
     def _embed_wav(self, wav: np.ndarray, sample_rate: int = 16000) -> Optional[np.ndarray]:
-        if isinstance(self.encoder, _AcousticSpeakerEncoder):
+        if isinstance(self.encoder, (_AcousticSpeakerEncoder, _CampPlusOnnxEncoder)):
             if len(wav) < sample_rate * 0.3:
                 logger.warning("音频太短（<0.3s），无法提取有效声纹")
                 return None
@@ -667,6 +797,7 @@ class SpeakerClassifier:
         async with self._lock:
             owner_name = self._find_owner_name_unlocked()
             owner_emb = self._speakers.get(owner_name) if owner_name else None
+            owner_backend = str((self._speaker_meta.get(owner_name) or {}).get("backend") or "") if owner_name else ""
 
         if not owner_name or owner_emb is None:
             return {
@@ -677,6 +808,25 @@ class SpeakerClassifier:
                 "similarity": 0.0,
                 "threshold": threshold,
                 "reason": "owner_not_configured",
+                "backend": self.backend,
+                "owner_backend": owner_backend,
+            }
+
+        if (
+            owner_backend in _KNOWN_REAL_BACKENDS
+            and self.backend in _KNOWN_REAL_BACKENDS
+            and owner_backend != self.backend
+        ):
+            return {
+                "matched": False,
+                "is_owner": False,
+                "speaker": None,
+                "role": None,
+                "similarity": 0.0,
+                "threshold": threshold,
+                "reason": "backend_mismatch",
+                "backend": self.backend,
+                "owner_backend": owner_backend,
             }
 
         embedding = await self.extract_embedding(audio_bytes)
@@ -689,6 +839,8 @@ class SpeakerClassifier:
                 "similarity": 0.0,
                 "threshold": threshold,
                 "reason": "extract_failed",
+                "backend": self.backend,
+                "owner_backend": owner_backend,
             }
 
         if len(owner_emb) != len(embedding):
@@ -700,6 +852,8 @@ class SpeakerClassifier:
                 "similarity": 0.0,
                 "threshold": threshold,
                 "reason": "embedding_dim_mismatch",
+                "backend": self.backend,
+                "owner_backend": owner_backend,
             }
 
         sim = float(np.dot(embedding, owner_emb) / (
@@ -715,6 +869,8 @@ class SpeakerClassifier:
             "similarity": sim_rounded,
             "threshold": threshold,
             "reason": "owner_matched" if matched else "not_owner",
+            "backend": self.backend,
+            "owner_backend": owner_backend,
         }
 
     async def delete_owner(self) -> Dict[str, Any]:
@@ -757,6 +913,13 @@ class SpeakerClassifier:
             best_sim = -1.0
             for name, stored_emb in self._speakers.items():
                 if len(stored_emb) != len(embedding):
+                    continue
+                stored_backend = str((self._speaker_meta.get(name) or {}).get("backend") or "")
+                if (
+                    stored_backend in _KNOWN_REAL_BACKENDS
+                    and self.backend in _KNOWN_REAL_BACKENDS
+                    and stored_backend != self.backend
+                ):
                     continue
                 sim = float(np.dot(embedding, stored_emb) / (
                     np.linalg.norm(embedding) * np.linalg.norm(stored_emb) + 1e-8

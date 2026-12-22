@@ -70,7 +70,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(sup_mod, "_pid_is_pet", lambda pid: True)
     # 总开关视为开启（本机 ~/.cortex/settings.json 可能已关桌宠，避免测试依赖环境）
     _patch_switch(monkeypatch, True)
-    import cortex.process_registry as pr
+    import infra.process_registry as pr
     monkeypatch.setattr(pr, "register", lambda name, proc: None)
     monkeypatch.setattr(pr, "unregister", lambda name: None)
     yield tmp_path
@@ -97,6 +97,25 @@ def test_start_spawns_and_status_running(monkeypatch, tmp_path):
     # PID 文件落盘
     data = json.loads(_pid_file(tmp_path).read_text(encoding="utf-8"))
     assert data["pid"] == r["pid"]
+
+
+def test_resolve_qt_python_prefers_env_and_fallback_when_pyqt6_missing(monkeypatch, tmp_path):
+    """后端解释器缺少 PyQt6 时自动回退到可用 PyQt6 的 Python，并优先尊重 CORTEX_PET_PYTHON。"""
+    fake_bin = tmp_path / "env" / "bin"
+    fake_bin.mkdir(parents=True)
+    fake_py = fake_bin / "python3"
+    fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "env" / "lib" / "python3.13" / "site-packages" / "PyQt6").mkdir(parents=True)
+
+    monkeypatch.setattr(sup_mod, "_CACHED_QT_PYTHON", None)
+    monkeypatch.setenv("CORTEX_PET_PYTHON", str(fake_py))
+    assert sup_mod._resolve_qt_python() == str(fake_py)
+
+    monkeypatch.delenv("CORTEX_PET_PYTHON", raising=False)
+    monkeypatch.setattr(sup_mod, "_CACHED_QT_PYTHON", None)
+    monkeypatch.setattr(sup_mod.importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(sup_mod.shutil, "which", lambda name: str(fake_py) if name == "python3" else None)
+    assert sup_mod._resolve_qt_python() == str(fake_py)
 
 
 def test_start_already_running_no_duplicate(monkeypatch):

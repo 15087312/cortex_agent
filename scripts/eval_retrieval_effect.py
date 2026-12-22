@@ -105,8 +105,8 @@ def _select_embedder() -> tuple:
         v = real.embed("预热：项目延期")
         if v:
             return real, f"真实模型 {settings.EMBEDDING_MODEL} (dim={real.dim})"
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as _exc:
+        import logging as _logging; _logging.getLogger(__name__).warning("[_select_embedder] 真实嵌入模型预热失败，回退本地模拟: %s", _exc)
     fb = _FallbackEmbedder()
     EmbeddingEngine.get_instance = classmethod(lambda cls: fb)  # 兜底：全链路指向确定性嵌入器
     return fb, "确定性降级嵌入器 (FallbackEmbedder)"
@@ -607,8 +607,8 @@ def main():
     try:
         shutil.rmtree(_TMP, ignore_errors=True)
         print(f"\n[cleanup] 已清理临时目录 {_TMP}")
-    except Exception:
-        pass
+    except OSError as _exc:
+        import logging as _logging; _logging.getLogger(__name__).debug("[main] 清理临时评估目录失败: %s", _exc)
 
 
 if __name__ == "__main__":

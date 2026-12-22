@@ -18,7 +18,6 @@
   - /management/memory     → data.event_system: str, data.event_count: int
   - /management/causal-graph → data.nodes: list, data.edges: list, data.stats: dict
   - /management/thinking   → data.models: dict {big/medium/small: bool}
-  - /management/perception → data.status: str, data.platform: str, data.voice_available: bool
   - /management/database   → data.tables: list, data.cache: dict
   - /management/modules    → data.modules: list, data.with_api: int, data.with_core: int
   - /config                → data: dict {key: value}
@@ -257,20 +256,6 @@ async def test_thinking_status_models_is_dict(_c):
     for k in ("big", "medium", "small"):
         assert k in data["models"], f"models 缺少 {k}"
 
-
-# ---------------------------------------------------------------------------
-# /management/perception  — 前端 perception.js
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_perception_status_structure(_c):
-    """data.status/platform/voice_available 存在（perception.js 用）"""
-    resp = await _c.get("/management/perception")
-    assert resp.status_code == 200
-    data = resp.json()["data"]
-    assert "status" in data
-    assert "platform" in data
-    assert "voice_available" in data
 
 
 # ---------------------------------------------------------------------------

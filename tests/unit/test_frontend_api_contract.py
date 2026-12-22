@@ -258,38 +258,39 @@ def _collect():
     return calls, unexplained
 
 
-def _iter_routes(routes):
-    """递归展开 fastapi>=0.141 的惰性 include_router 包装
-
-    fastapi 0.141+ 的 `app.include_router(router)` 不再立刻把 APIRoute 摊进
-    `app.routes`，而是塞一个 `_IncludedRouter`（自身没有 .path，真实路由在
-    `original_router.routes` 里）。只遍历 `app.routes` 会把整个模块的路由
-    （桌宠 /stream/pet/*、工具、记忆…）误判成「后端没有这个路由」。
-
-    与 `tests/unit/test_api_main.py::_collect_route_paths` 同一套兼容逻辑：
-    旧版 fastapi 直接就是 APIRoute，递归会原样返回。
-    """
+def _iter_routes(routes, parent_prefix: str = ""):
+    """递归展开 fastapi>=0.141 的惰性 include_router 包装，准确还原多层嵌套 prefix。"""
     for r in routes or []:
         inner = getattr(r, "original_router", None)
         if inner is not None:
-            yield from _iter_routes(getattr(inner, "routes", None) or [])
+            inner_prefix = getattr(inner, "prefix", "") or ""
+            nested_parent = (parent_prefix.rstrip("/") + "/" + inner_prefix.lstrip("/")).rstrip("/") if inner_prefix else parent_prefix
+            for child in getattr(inner, "routes", None) or []:
+                if getattr(child, "original_router", None) is not None:
+                    yield from _iter_routes([child], nested_parent)
+                else:
+                    yield parent_prefix, child
         else:
-            yield r
+            yield parent_prefix, r
 
 
 def _app_routes():
     from api.main import app
 
     out = set()
-    for r in _iter_routes(app.routes):
+    for prefix, r in _iter_routes(app.routes):
         path = getattr(r, "path", None)
         if not path:
             continue
+        if prefix and not path.startswith(prefix):
+            full_path = prefix.rstrip("/") + "/" + path.lstrip("/")
+        else:
+            full_path = path
         methods = set(getattr(r, "methods", None) or []) or {"WS"}
         for m in methods:
             if m in ("HEAD", "OPTIONS"):
                 continue
-            out.add((m, re.sub(r"\{[^}]+\}", "*", path).rstrip("/")))
+            out.add((m, re.sub(r"\{[^}]+\}", "*", full_path).rstrip("/")))
     return out
 
 
@@ -412,3 +413,16 @@ def test_contract_checker_treats_query_vars_as_query():
 def test_pet_endpoints_used_by_persona_and_voice_ui_exist(path, method):
     """人设页/语音状态用到的端点必须在路由表里（显式列名，失败信息更好读）"""
     assert unknown_routes({(method, path)}) == []
+
+
+def test_skydive_ws_and_overlay_sse_paths_match_backend():
+    """Skydive 前端/覆盖层使用的 WS 与 SSE 路径必须有真实后端路由，且 WS 带 api_key 查询参数。"""
+    assert unknown_routes({("WS", "/stream/pet/skydive/ws")}) == []
+    assert unknown_routes({("GET", "/stream/pet/skydive/overlay/stream")}) == []
+
+    dock_text = (FRONTEND / "pet/index.html").read_text(encoding="utf-8")
+    assert "/stream/pet/skydive/ws" in dock_text
+    assert "api_key=" in dock_text, "pet/index.html 连接 WS 时必须携带 api_key 查询参数"
+
+    overlay_text = (FRONTEND / "skydive_overlay.py").read_text(encoding="utf-8")
+    assert "/stream/pet/skydive/overlay/stream" in overlay_text

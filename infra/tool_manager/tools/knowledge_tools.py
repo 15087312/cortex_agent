@@ -17,13 +17,13 @@ from utils.logger import setup_logger
 
 logger = setup_logger("knowledge_tools")
 
-# MCP 层对 str 类型工具结果按 4000 字符硬截断（combined_provider.MAX_TOOL_RESULT_CHARS），
+# MCP 层对 str 类型工具结果按共享正文预算截断（combined_provider.MAX_TOOL_RESULT_CHARS），
 # 超长 JSON 会被截成非法字符串，模型只能拿到半截对象。知识库结果天然可能超长
-# （多命中 / 多文档 / 多错误），因此统一在工具内按预算收缩，留 400 字符余量。
+# （多命中 / 多文档 / 多错误），因此统一在工具内按预算收缩，为默认预算留出余量。
 _MAX_JSON_CHARS = 3600
 
 # 命中条目的元数据字段；正文由 rendered 统一承载，避免同一段文本在 JSON 里出现两次
-# （重复会把默认 top_k=5 的结果直接顶到 4000 字符上限）。
+# （重复会把默认 top_k=5 的结果直接顶到字符上限）。
 _HIT_META_KEYS = (
     "chunk_id", "doc_id", "title", "heading_path", "source_path",
     "score", "char_start", "char_end",

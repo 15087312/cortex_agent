@@ -160,7 +160,7 @@ class TTSEngine:
             url = getattr(settings, "OUTPUT_TTS_API_URL", "") \
                 or "https://api.openai.com/v1/audio/speech"
             key = getattr(settings, "OUTPUT_TTS_API_KEY", "") \
-                or getattr(settings, "OPENAI_API_KEY", "")
+                or (getattr(settings, "OPENAI_API_KEY", "") if url == "https://api.openai.com/v1/audio/speech" else "")
             model = getattr(settings, "OUTPUT_TTS_API_MODEL", "") or "tts-1"
             voice = getattr(settings, "OUTPUT_TTS_API_VOICE", "") or "alloy"
             if not key:
