@@ -377,7 +377,8 @@ The client bundles the Vue build output `frontend/dist` (run `cd frontend && npm
 | [docs/THINKING_ARCHITECTURE.en.md](docs/THINKING_ARCHITECTURE.en.md) | Thinking module internals (dual-layer ReAct loop) |
 | [docs/MEMORY_INJECTION.en.md](docs/MEMORY_INJECTION.en.md) | Memory system and injection pipeline |
 | [docs/DEAD_CODE_AND_ARCHITECTURE_AUDIT.en.md](docs/DEAD_CODE_AND_ARCHITECTURE_AUDIT.en.md) | Full-repo dead-code, unused-config, and functional architecture audit |
-| [docs/bugfixes/README.en.md](docs/bugfixes/README.en.md) | Error log and fix records index (split by module, §1-§148, incl. fake-test/security/coverage lessons) |
+| [docs/CONVENTIONS.en.md](docs/CONVENTIONS.en.md) | Project engineering conventions (commit granularity, fail-closed guards, anti-fake-green tests & concurrency) |
+| [docs/bugfixes/README.en.md](docs/bugfixes/README.en.md) | Error log and fix records index (split by module, §1–§151, incl. fake-test/security/coverage lessons) |
 | [frontend/ARCHITECTURE.en.md](frontend/ARCHITECTURE.en.md) | Frontend architecture |
 | [frontend/README.en.md](frontend/README.en.md) | Frontend usage/development |
 

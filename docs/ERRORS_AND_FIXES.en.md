@@ -19,13 +19,14 @@
 | §3–§5、§8、§17、§26、§69、§71–§74、§85、§91、§94、§101 | Frontend · Chat / Bubbles / Replay / Multi-session | [04-frontend-chat.en.md](./bugfixes/04-frontend-chat.en.md) |
 | §6–§7、§14、§22–§23、§75 | Frontend · Pages / Styling / Build / Buttons | [05-frontend-ui.en.md](./bugfixes/05-frontend-ui.en.md) |
 | §12、§24、§68、§82、§98–§100、§104 | Realtime · WS / SSE / Push / Proxy / TUI | [06-realtime-streaming.en.md](./bugfixes/06-realtime-streaming.en.md) |
-| §103、§109 | Desktop Pet | [07-desktop-pet.en.md](./bugfixes/07-desktop-pet.en.md) |
+| §103、§109、§118、§120、§150 | Desktop Pet / Skydive | [07-desktop-pet.en.md](./bugfixes/07-desktop-pet.en.md) |
 | §20、§27、§30–§37、§44–§45、§52–§55、§58、§66、§81、§110、§111–§113 | Testing / CI / Environment / Dependencies | [08-testing-ci.en.md](./bugfixes/08-testing-ci.en.md) |
-| §15、§38、§116、§125、§130、§133、§142–§149 | Process · Audit Methodology / Doc Governance | [09-process-docs.en.md](./bugfixes/09-process-docs.en.md) |
+| §15、§38、§116、§125、§130、§133、§142–§149、§151 | Process · Audit Methodology / Doc Governance | [09-process-docs.en.md](./bugfixes/09-process-docs.en.md) |
 
 ## Other bug documents
 
 | Document | Description |
 |----------|-------------|
 | [docs/bugfixes/pending.en.md](./bugfixes/pending.en.md) | High-risk behavior changes awaiting confirmation |
+| [docs/CONVENTIONS.en.md](./CONVENTIONS.en.md) | Project engineering conventions (commit granularity, fail-closed guards, anti-fake-green tests & concurrency) |
 | [docs/MEMORY_LEAK_TESTING.en.md](./MEMORY_LEAK_TESTING.en.md) | Memory-leak detection and test framework |

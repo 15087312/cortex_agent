@@ -1,0 +1,70 @@
+# 项目工程规范（CortexAgent / ai_backend）
+
+**Language / 语言**: [简体中文](./CONVENTIONS.md) | [English](./CONVENTIONS.en.md)
+
+> 本规范基于仓库历史排障与审计复盘（详见 [`docs/bugfixes/README.md`](./bugfixes/README.md)，尤其是 §110、§130、§133、§143、§145、§149、§150、§151）沉淀而成，作为日常开发、代码审查与 AI 协作的强制约束。
+
+---
+
+## 1. Git 提交与变更粒度
+
+1. **单一意图、单一子系统**：每个 commit 只解决一个明确问题或一个独立功能闭环；禁止把 Skydive、Thinking、Frontend、DB、Tools 混进同一个 50+ 文件的大合包。
+2. **控制提交规模与可回滚性**：避免 200+ 文件的巨型提交（参考 §151：12-12 至 12-23 的 3 个巨型提交占了 97.2% 的 churn，严重阻碍 `git bisect` 与单点 `git revert`）。重构与行为修复必须分 commit。
+3. **禁止泛化提交信息**：采用 `<type>(<scope>): <具体意图>`（如 `fix(skydive): ...`）；禁止出现「更新后端、前端和文档」这类无法追溯边界的提交标题。
+4. **先闭环、后扩展**：涉及真实桌面/硬件/多模态的新能力，必须先在一条主路径上完成最小端到端真机闭环，再扩展多执行器或性能优化，防止大段代码刚提交即整块删除（参考 §151：`executors/accessibility.py` 1,325 行与 `executors/browser.py` 300 行在 24 小时内增删返工）。
+5. **不随意入库构建产物与缓存**：避免将编译二进制（如跨架构本地 helper）或临时产物混入常规代码提交；删除模块后同步清理 `__pycache__/*.pyc` 并全仓扫描确认零源码残留引用。
+
+## 2. 安全边界与单入口守卫（Fail-Closed）
+
+1. **所有入口收敛到单一授权网关**：HTTP、WebSocket、`fast_path`、流式多步、审批后执行、`pause`/`stop` 等路径不得绕过统一权限、隐私与风险校验；`fast_path` 只能跳过大模型推理，不得跳过安全检查（参考 §150）。
+2. **未知状态一律 Fail-Closed**：
+   - 启用隐私守卫时，`live_window is None` 或窗口身份无法核实必须拒绝物理执行，禁止因 `if live_window is not None:` 静默跳过校验。
+   - 坐标校验（缺配对、`bool`、非有限数、非数值）必须前置执行，不能因为 `allowed_region` 未设置而早退。
+   - HTTP 中间件不覆盖 WebSocket；WS 端点必须独立校验本机回环/来源/会话 API Key，且耗时的规划/工具调用不得阻塞同连接上的 `pause`/`stop` 接收循环。
+3. **停止与暂停必须统一语义**：任何暂停/停止入口（HTTP、WS、语音指令、接管监听、窗口退出、切换会话）必须调用总控统一停机/暂停方法，确保同步停止采集、释放按键/鼠标、挂起 `takeover` 监听并推进打断世代。
+4. **错误返回与日志脱敏**：面向前端/事件流的异常字段禁止透传原始 SDK 异常、API Key、Token 或屏幕敏感正文；日志不得记录密码或完整敏感内容。
+
+## 3. 跨线程、异步与世代取消
+
+1. **跨线程投递必须显式桥接事件循环**：音频采集、EventTap 等工作线程回调中禁止直接调用 `asyncio.get_running_loop()` 并静默吞掉 `RuntimeError`；必须持有主事件循环引用并通过 `run_coroutine_threadsafe` 投递（且为 `Future` 挂异常日志回调）。
+2. **锁与回调防重入死锁**：持 `threading.Lock` 期间不得同步触发可能反向加锁的外部回调（如 `feed_audio()` → `StreamingASR.feed()` → `_on_partial()`）；必要时先释放锁并快照数据，或明确使用 `RLock` 并注释锁序。
+3. **异步边界必复核世代号**：所有涉及 `await`（`wait_for_change`、`sleep`、重采新帧 `proposal_af`）或执行前切换的步骤，返回后必须再次校验 `is_generation_current(gen)`；`set_goal()` 等开启新目标时不得误取消当前任务，同时须清空上一目标遗留的校验/状态缓存。
+4. **后台任务强引用与异常回收**：禁止 fire-and-forget 的 `asyncio.create_task(...)`；任务对象必须保存在实例字段中，挂载 `done_callback` 检索并记录异常，并在停机清理时显式取消。
+5. **高频输入事件必须有界排队与节流**：macOS EventTap / 轮询回调禁止逐事件新建线程；必须使用单消费线程 + 有界队列，并对 `pause_mode` 下的高频 `mouseMoved` 做节流（首帧 0ms 直通）。
+6. **禁止静默吞异常**：严禁无日志的宽泛 `except Exception: pass` 或 `return`；若确实属于刻意忽略的边界分支（如关闭阶段的 `_queue.Full` 或无法读取 `user_data` 防误触发），必须写明注释原因或使用 `logger.debug` 记录。
+
+## 4. 测试反假绿与契约一致性
+
+1. **禁止 Mock 掩盖真实跨模块契约**：数据结构契约（如 `WindowDetector` 返回 `(title, app)` 而非 `(app, title)`、SSE/WS 事件 payload 字段名）必须至少有一条走真实生产实现与真实字段名的集成回归测试（参考 §110、§133、§150）。
+2. **关键链路必测真实并发/入口边界**：针对桌面控制与语音链路，至少保持以下非绕过回归：
+   - 真实 `WindowDetector` 返回元组格式串通隐私守卫、坐标映射与执行器；
+   - 真实 `feed_audio()` 线程路径投递至 `SkydiveOrchestrator` 且不自锁；
+   - 真实 FastAPI `WS + SIMPLE_API_KEY` 鉴权与规划期间并发 `pause`/`stop`；
+   - 无 `allowed_region` 的非法坐标拒绝、部分超时标记 `timed_out=True` 与 `stream_timeout` 审计。
+3. **先负向复现、后验证修复**：修复前应先用最坏/脏状态复现失败（参考 §149 陈旧死 PID），严禁通过弱化断言或改小生产阈值（如将防截断静音时长 `0.8s` 改成 `0.3s`）来迁就过期测试。
+4. **测试隔离**：禁止触碰生产数据库/真实 `~/.cortex/backend_pid.json`；使用临时目录、`monkeypatch` 与 `try/finally` 回收全局注册表/后台线程/管道（防止跨测试泄漏）。
+
+## 5. 代码体量与超长函数治理
+
+1. **警惕超长文件与超长函数**：新增或修改函数尽量控制在 100 行以内；触及 **≥150 行** 的函数时，优先评估按阶段抽离（参考 [`GOD_FILE_REFACTORING_DESIGN.md`](./GOD_FILE_REFACTORING_DESIGN.md)）。
+2. **当前待优先拆解的热点**（截至提交 `b2dca79d`）：
+   - `modules/desktop_pet/skydive_runtime/fast_executor.py`：`_run_streaming_fast_step`（703 行，内嵌 `_executor_worker` 393 行）
+   - `modules/desktop_pet/skydive_runtime/orchestrator.py`：文件 2,016 行（`run_step` 363 行、`run_goal_loop` 333 行）
+   - `modules/desktop_pet/skydive_runtime/planner.py`：`parse_v2_decision`（217 行）
+   - 外围大文件：`Settings.vue`（2,034 行）、`model_runner.py`（1,810 行）、`Pet.vue`（1,749 行）、`frontend/pet/index.html`（1,353 行内联 JS）
+3. **兼容拆改原则**：拆解高扇入模块时通过 Facade + re-export 保持既有 `import` 路径与单测 `monkeypatch` 兼容。
+
+## 6. 运行环境与静态卫生
+
+1. **统一验证环境**：团队与自动化会话应明确唯一主 Python 环境，避免 `.venv311`（Python 3.11）与 conda `ai_backend`（Python 3.13）混跑导致二进制扩展/行为差异与 `.pyc` 缓存混杂。
+2. **变更验证门禁**：
+   - 修改 Python 源文件后执行 `py_compile` 与关联 `pytest` 套件；涉及 `except` 卫生时可用 AST 扫描确认零新增静默吞异常。
+   - 修改前端源文件后运行关联 `vitest` 与必要时的生产构建 `npm run build`。
+   - 如实汇报实际执行且通过的测试命令与数量；未执行的验证必须显式标注。
+3. **删除模块收尾**：删文件后须同时执行 `grep` 残留引用检查与对应 `__pycache__/*.pyc` 清理。
+
+## 7. 文档与 Bug 记录同步
+
+1. **Bug 记录按模块归档**：按 [`docs/bugfixes/README.md`](./bugfixes/README.md) 流程，在对应模块文件末尾追加 `## <下一个编号>. <标题>`（结构：**现象 → 根因 → 修复 → 验证 → 教训**），并同步更新总索引（`README.md` / `README.en.md`）、跳转页（`ERRORS_AND_FIXES.md` / `ERRORS_AND_FIXES.en.md`）与对应 `.en.md` 英文镜像。
+2. **高危行为变更登记**：若修复触及默认安全策略、权限模型或生产契约且需人工确认，同步登记到 [`docs/bugfixes/pending.md`](./bugfixes/pending.md)。
+3. **禁止报告与代码脱节**：阶段性研发/审查报告中的测试数字、完成度与「已就绪」结论必须对应真实调用链与复测输出，不得以单元测试数替代端到端可用性。

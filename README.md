@@ -192,7 +192,7 @@ ai_backend/
 ├── frontend/               # 可选客户端：Vue 3 Web UI / PyQt6 桌面壳 / Live2D 桌宠
 ├── cli_tui/                # 可选终端界面（Textual TUI）
 ├── tests/                  # 6700+ 单元/集成/泄漏测试
-└── docs/                   # 架构、记忆、死代码审计与 §1–§149 故障修复知识库
+└── docs/                   # 架构、记忆、工程规范与 §1–§151 故障修复知识库
 ```
 
 ---
@@ -221,7 +221,8 @@ ai_backend/
 | [docs/THINKING_ARCHITECTURE.md](docs/THINKING_ARCHITECTURE.md) | 思考引擎、认知黑板与双层 ReAct 循环 |
 | [docs/MEMORY_INJECTION.md](docs/MEMORY_INJECTION.md) | 记忆提炼、检索与注入链路 |
 | [docs/MEMORY_LEAK_TESTING.md](docs/MEMORY_LEAK_TESTING.md) | 内存泄漏检测、验证与看门狗体系 |
-| [docs/bugfixes/README.md](docs/bugfixes/README.md) | 工程排障与系统性修复知识库（§1–§149） |
+| [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | 项目工程规范（提交粒度、单入口 fail-closed 守卫、反假绿测试与并发规范） |
+| [docs/bugfixes/README.md](docs/bugfixes/README.md) | 工程排障与系统性修复知识库（§1–§151） |
 | [evals/reports/latest.md](evals/reports/latest.md) | 最新 Evals-as-Code 离线消融实测报告 |
 
 > 所有核心文档均提供对应英文版（`.en.md`）。

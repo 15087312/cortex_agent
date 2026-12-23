@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§135、§142–§144（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
+> 后续新增 §108–§135、§142–§151（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -17,9 +17,9 @@
 | [前端 · 聊天 / 气泡 / 重放 / 多会话](./04-frontend-chat.md) | 15 |
 | [前端 · 页面 / 样式 / 构建 / 按钮](./05-frontend-ui.md) | 7 |
 | [实时链路 · WS / SSE / 推送 / 代理 / TUI](./06-realtime-streaming.md) | 8 |
-| [桌宠](./07-desktop-pet.md) | 2 |
+| [桌宠](./07-desktop-pet.md) | 5 |
 | [测试 / CI / 环境 / 依赖](./08-testing-ci.md) | 23 |
-| [流程 · 审计方法论 / 文档治理](./09-process-docs.md) | 2 |
+| [流程 · 审计方法论 / 文档治理](./09-process-docs.md) | 15 |
 
 > 测试基建/内存安全测试框架另见 [`../MEMORY_LEAK_TESTING.md`](../MEMORY_LEAK_TESTING.md)。
 
@@ -186,3 +186,5 @@
 | §147 | 流程/方法论 | 接线防编造规则+强制收口兜底：真机抓到清洗正则吞内容、反向验证防假绿（方法论） | [09-process-docs](./09-process-docs.md) |
 | §148 | 流程/方法论 | todo 清单删除路径与会话清理；上下文预览栏滚动修复 | [09-process-docs](./09-process-docs.md) |
 | §149 | 进程/启动 | 启动异常退出：watchdog 误绑陈旧死 PID 2s 自杀 + 双后端抢 8080 竞态 + 单实例锁滞后修复经验 | [09-process-docs](./09-process-docs.md) |
+| §150 | 桌宠 | Skydive 2.x 真实桌面链路多轮缺陷、并发死锁与安全旁路修复（含删除 AX/CDP 执行器） | [07-desktop-pet](./07-desktop-pet.md) |
+| §151 | 流程/复盘 | 近 11 天修复历史复盘：巨型提交、短命模块返工与假绿测试治理 | [09-process-docs](./09-process-docs.md) |

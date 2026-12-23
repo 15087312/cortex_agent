@@ -702,3 +702,37 @@ User reported that launching the app exited abnormally. Running `uvicorn api.mai
 3. **Single-instance locks must run before any side effect; never register destructive `atexit` hooks at import time**. Spawning backends, starting servers, or registering cleanup hooks before acquiring the lock lets a second invocation sabotage the already-running instance.
 4. **Run graceful shutdown on normal exit paths too (`finally`), not just `KeyboardInterrupt`**. Otherwise normal GUI exits leave child processes to hard-exit via `os._exit(0)`, skipping cleanup and leaving stale anchor files behind.
 5. **Reproduce with real dirty state across every launch entrypoint**. A direct `uvicorn` run or a lucky warm `cortex --qt` run can narrowly dodge a 0.2s race window; always plant the worst-case state from logs (stale dead PID + parallel launch across `cortex --qt`, `autostart_launcher.py`, and `frontend/main.py`) to reproduce 100% before and after the fix.
+
+---
+
+## 151. 11-day fix history retrospective: mega-commits, short-lived churn & fake-green remediation (2026-12-12 → 2026-12-23, Process / Retrospective)
+
+### 1. Git quantitative snapshot (`3a41eb44..b2dca79d`, 8 commits)
+
+| Commit | Date | Files | Insertions / Deletions | Nature |
+|---|---|---:|---:|---|
+| `3a41eb44` | 12-12 | 473 | +28,846 / -18,001 | Dead-code cleanup + L0–L4 audit mega-bundle |
+| `871cb594` | 12-12 | 25 | +460 / -294 | L6–L7 audit fixes |
+| `5dffe2d9` | 12-12 | 10 | +190 / -91 | Thinking-model token / ReAct closing fixes |
+| `65aa7c6b` | 12-13 | 4 | +327 / -2 | Added `send_owner_email` |
+| `fc6b4521` | 12-15 | 5 | +98 / -15 | Port-occupancy probe fix |
+| `eba58680` | 12-20 | 97 | +1,329 / -1,007 | Vague catch-all ("update backend, frontend, docs") |
+| `4ce7f438` | 12-22 | 308 | +36,901 / -26,391 | Legacy perception removal + Skydive 2.0 + hygiene bundle |
+| `b2dca79d` | 12-23 | 217 | +17,532 / -5,785 | Removed AX/CDP + Skydive hardening + core edits |
+
+- **Total churn**: **~137,269 lines** (+85,683 / -51,586); 3 mega-commits (`3a41eb44`, `4ce7f438`, `b2dca79d`) accounted for **97.2%**.
+- **9 files added then deleted within the same window**: `executors/accessibility.py` (1,325L, 2,650L churn), `executors/browser.py` (300L), `scripts/audit_skydive.py` (638L), `voice/voice_policy.py`, `file_source.py`, `bench_http_qps.py`, `bench_sqlite_concurrency.py`, `test_file_change_source.py`, `test_perception_snapshot_fixes.py`.
+- **Top touch hotspots**: `react_loop.py` (6), `pet_engine.py` (5), `config/settings.py` (5), plus 27 files touched 4 times (`model_runner.py`, `Pet.vue`, `Settings.vue`, `image_analyzer.py`, `speaker_classifier.py`, etc.).
+- **Current size hotspots (as of `b2dca79d`)**: `skydive_runtime/` has **31 `.py` files / 14,407 lines** and **19 functions ≥100L** (`fast_executor.py::_run_streaming_fast_step` 703L with nested `_executor_worker` 393L, `orchestrator.py::run_step` 363L / `run_goal_loop` 333L, `planner.py::parse_v2_decision` 217L); adjacent large files include `Settings.vue` (2,034L), `model_runner.py` (1,810L), `Pet.vue` (1,749L), and `frontend/pet/index.html` (1,353L).
+
+### 2. Five systemic root causes
+
+1. **Mega-commits break bisectability and rollback**: mixing refactors and fixes across subsystems obscures regressions; vague titles like `eba58680` destroy auditability.
+2. **Mock-driven fake greens & contract drift**: even with 3,771L churn on `test_skydive_v2_runtime.py`, real tuple order, worker-thread lock deadlocks, and event payload mismatches slipped through.
+3. **Fragmented security guards**: HTTP/WS/`fast_path`/4 `pause` paths/`live_window is None`/unset `allowed_region` repeatedly produced fail-open bypasses (see §150).
+4. **Premature multi-executor expansion**: AX + CDP + physical executors were built and debugged in parallel before one end-to-end path stabilized, then AX/CDP were deleted 24 hours later.
+5. **Dual-env & artifact hygiene debt**: compiled `skydive_sck_helper` (175KB) is committed in git; `.venv311` (Py3.11) and conda `ai_backend` (Py3.13) coexist, creating verification drift and stale `.pyc` leftovers.
+
+### 3. Codified guardrails
+
+Actionable engineering rules are now codified in [`docs/CONVENTIONS.en.md`](../CONVENTIONS.en.md) (Chinese mirror [`CONVENTIONS.md`](../CONVENTIONS.md)): single-intent/subsystem commits, single fail-closed action gateway, real-boundary anti-fake-green tests, cross-thread loop bridging / generation re-checks / task tracking / no silent `except`, long-function extraction backlog, and end-to-end-first delivery.

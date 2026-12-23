@@ -194,3 +194,39 @@
 **验证：** 后端 pet 相关 181 例 + 前端 673 例全过；新增 config roundtrip、_allowed_tools、SSE tool 帧、tool_view 映射测试；真实 SQLite 验证旧库迁移 + 默认白名单 17 项。
 
 **教训：** ① 前端有 handler 不代表后端有事件源——本次发现 Pet.vue 早有 `evt.tool` 处理却是死代码（且引用未定义变量），补齐后端 SSE 后才真正生效；② 事件沿现有队列用哨兵透传，可避免改动多层函数签名（兼容测试桩）；③ 配置化白名单要保留"空=默认"语义，兼顾旧库与向后兼容。
+
+---
+
+## 150. Skydive 2.x 真实桌面链路多轮缺陷、并发死锁与安全旁路修复（2026-12-12 → 2026-12-23，桌宠 / Skydive）
+
+**现象：** Skydive 2.0/2.1 在单元测试大量通过的情况下，真机联调与严格代码审查先后暴露出：语音指令被吞或首次中间转写卡死、白名单/无障碍/浏览器识别集体失效、`auto_execute=False` 仍执行按键、WS 绕过 HTTP 鉴权与 `pause` 队头阻塞、无授权区域时非法坐标打崩执行与验证层、部分流式超时被误当作正常收尾、暂停后高频 `mouseMoved` 缺节流、多处静默吞异常以及隐藏的 `NameError`。
+
+**根因：**
+1. **跨模块契约漂移（Mock 掩盖）**：`WindowDetector` 返回 `(title, app)`，而 `skydive_runtime` 多处按 `(app, title)` 解包，单测全部 mock 成 `("Google Chrome", "Docs")`，导致隐私白名单反向失效、macOS AX PID 全拒、CDP 浏览器识别漏判。
+2. **跨线程与锁重入缺陷**：语音 `ws_handler` 在 `asyncio.to_thread` 工作线程回调 `_on_partial`/`_on_final`，直接调 `asyncio.get_running_loop()` 并吞掉 `RuntimeError` 导致指令静默丢失；2.1.1 在非重入 `threading.Lock` 持锁的 `feed_audio()` 中同步触发 `_on_partial()` 再次加锁导致确定性死锁；`set_goal()` 调用 `bump_generation()` 误杀当前语音任务。
+3. **多入口安全守卫不统一（Fail-Open 旁路）**：`fast_path` 提前返回绕过审批/风险/白名单；HTTP 中间件不拦截 WebSocket 且 WS `instruction`/`approve` 漏调权限校验并阻塞接收循环；`pause` 分散在 HTTP / WS / 语音 / 接管 4 个入口各自漏停 `takeover`；`_dispatch_action` 在 `live_window is None` 时跳过二次隐私校验；`privacy.py` 在未配置 `allowed_region` 时提前返回导致非法坐标直穿 `int(...)`。
+4. **异步边界、资源回收与阈值问题**：流式快路径在 `wait`/重采 `proposal_af` 后漏检 `is_generation_current(gen)`；半途 `TimeoutError` 未标记 `timed_out` 与审计；`command_stream` 仅裁剪终态且部分路径残留 `payload`/`delta_buffer`；后台 `create_task` 缺少异常回收回调；`verifier.py` 默认阈值过松，角落闪烁或 1.0–1.4 抗锯齿抖动易伪造 `verified=True`。
+5. **代码卫生与隐藏 `NameError`**：`primitives.py` 缺失顶层 `import time`（`Type` 聚焦后 `time.sleep(0.08)` 必崩）；`native_capture.py::capture_fresh_once()` 异常分支残留 `if self._proc is proc:`；`primitives.py`/`takeover.py`/`native_capture.py` 存在多处无日志宽泛 `except Exception: pass/return`。
+6. **过度设计返工**：`executors/accessibility.py`（1,325 行）与 `executors/browser.py`（300 行）反复暴露 PID fail-open、Windows COM 线程初始化、视口坐标偏移与标签页歧义后，按产品收敛决策整块移除，统一回到真实键鼠 + 虚拟光标。
+
+**修复（提交 `4ce7f438` → `b2dca79d`）：**
+- **清理已弃用执行器与脚本**：删除 `executors/accessibility.py`、`executors/browser.py` 与 `scripts/audit_skydive.py`，全仓扫描源码零残留引用。
+- **单入口与 Fail-Closed 加固**：
+  - `action_executor.py`：物理动作强制读取 `live_window`，启用隐私守卫且窗口未知时返回 `cancelled`（`[LIVE_WINDOW_UNVERIFIED]`）。
+  - `privacy.py` / `fast_executor.py` / `verifier.py`：将坐标合法性校验（缺配对、`bool`、非有限数、非数值 → `INVALID_COORDS`）前移到 `allowed_region` 判断之前，并防护 `int(...)` 强转；收紧 `title_only_change` 至 `global_diff < 1.5 and local_diff < 1.5`，指定坐标点击要求 `local_diff >= 4.0 or global_diff >= 2.5`。
+- **并发世代、超时、内存与节流**：
+  - `fast_executor.py`：补齐 `call_tool` / `needs_confirm` 重采 `proposal_af` 后的 `is_generation_current(gen)` 复核；部分执行超时记录 `stream_timeout` 审计、推送 `command_cancelled` 并在返回值附带 `timed_out=True` / `timeout_reason`。
+  - `command_stream.py`：新增 `_clear_terminal_payload_locked()` 在全部终态清空 `payload` 与 `delta_buffer`；`_prune_commands_locked()` 淘汰终态后继续按最旧非执行中记录裁至 256（硬上限 512）。
+  - `orchestrator.py`：后台 `dual_llm.aclose` 与 `_probe_server_context_limit` 挂强引用及 `_log_bg_task_error` done-callback 回收异常。
+  - `takeover.py`：EventTap 已由早期单消费线程 + 有界 `Queue(64)` 承接，本次补充 `pause_mode=True` 下 `kCGEventMouseMoved` 的 `0.10s` 节流（首帧 0ms 直通）。
+- **日志卫生与 `NameError` 修复**：修复 `primitives.py` 顶层 `import time`（及 `typing.List`）与 `native_capture.py::capture_fresh_once()` 残留 `self._proc is proc`；为 `primitives.py` / `takeover.py` / `native_capture.py` 的无日志宽泛 `except` 补上 `logger.debug(...)`（AST 复检：`primitives.py`/`native_capture.py` 0 处静默，`takeover.py` 仅余 5 处刻意设计的边界分支）。
+- **配套过期测试同步**：`test_pet_mic_listener.py` 断言与防截断默认 `0.8s` 对齐；`petDockHtml.spec.js` 显式设置 `localStorage.pet_display_mode = 'both'`。
+
+**验证：**
+- `py_compile`：9 个改动后的 `skydive_runtime` 模块全部通过。
+- 前端 Vitest：`petDockHtml.spec.js` **1 passed**。
+- 后端 Pytest（`HOME=/tmp/cortex_test_home /opt/anaconda3/envs/ai_backend/bin/pytest`）：
+  - `takeover.py` 补日志后重跑：`test_skydive_brutal_regressions.py`（24，含新增 7 条回归）+ `test_command_stream.py`（3）+ `test_skydive_v2_runtime.py`（72）→ **99 passed**；
+  - 同批首轮（`takeover.py` 补日志前）通过：`test_pet_mic_listener.py`（25）、`test_skydive_miniskydive_ports.py`（22）、`test_input_controller.py`（24）、`test_skydive_spec_replication.py`（5）→ **76 passed**。
+
+**教训：** ① 所有动作（含 `fast_path` 与审批后路径）必须收口到单一安全网关，缺信息一律 fail-closed；② 至少保留真实 `WindowDetector` 格式、真实 `feed_audio()` 线程与真实 `WS + API Key` 三类非 Mock 边界集成测试；③ 每次 `await` 与帧重采后都要复核世代号，后台任务与静默 `except` 必须有可观测回收。详见 [`docs/CONVENTIONS.md`](../CONVENTIONS.md)。

@@ -744,3 +744,37 @@ workflows / runtime cancel（链接见调研交付记录）。
 3. **单实例锁必须排在一切副作用之前，禁止模块导入期注册破坏性 `atexit`**。`atexit`、起子进程、启本地服务都只能放在单实例锁获取成功之后，否则第二次误触启动会直接破坏运行中实例的状态（如误杀桌宠）。
 4. **优雅关停必须覆盖所有退出路径**。只在 `except KeyboardInterrupt` 里做清理、漏掉正常退出的 `finally`，会让子进程依赖看门狗 `os._exit(0)` 硬退，进而跳过清理钩子留下陈旧锚点文件。
 5. **排障必须做“脏状态”真实复现，别被偶发赢了竞态的暖启动骗过**。单跑 `uvicorn` 正常、甚至暖启动 `cortex --qt` 偶尔也能卡着 0.2s 窗口躲过竞态；必须用真实日志里的最坏条件（残留死 PID + 并行抢跑 + 逐条查 `cortex --qt` / `autostart_launcher.py` / `frontend/main.py` 全部入口）复现出失败，再验证修复后稳定通过。
+
+---
+
+## 151. 近 11 天修复历史复盘：巨型提交、短命模块返工与假绿测试治理（2026-12-12 → 2026-12-23，流程 / 复盘）
+
+### 一、Git 量化快照（`3a41eb44..b2dca79d`，共 8 个提交）
+
+| 提交 | 日期 | 文件数 | 增 / 删行数 | 性质 |
+|---|---|---:|---:|---|
+| `3a41eb44` | 12-12 | 473 | +28,846 / -18,001 | 死代码清理 + L0–L4 审计合包 |
+| `871cb594` | 12-12 | 25 | +460 / -294 | L6–L7 审计修复 |
+| `5dffe2d9` | 12-12 | 10 | +190 / -91 | 思考模型 token / ReAct 收尾 |
+| `65aa7c6b` | 12-13 | 4 | +327 / -2 | 新增 `send_owner_email` |
+| `fc6b4521` | 12-15 | 5 | +98 / -15 | 端口占用探测修复 |
+| `eba58680` | 12-20 | 97 | +1,329 / -1,007 | 泛化提交（"更新后端、前端和文档"） |
+| `4ce7f438` | 12-22 | 308 | +36,901 / -26,391 | 清旧感知层 + Skydive 2.0 + 安全卫生合包 |
+| `b2dca79d` | 12-23 | 217 | +17,532 / -5,785 | 删 AX/CDP + Skydive 加固 + 核心模块更新 |
+
+- **总 churn**：约 **137,269 行**（+85,683 / -51,586），其中 3 个巨型提交（`3a41eb44`、`4ce7f438`、`b2dca79d`）占比 **97.2%**。
+- **同一窗口“先新增后删除”文件（9 个）**：`executors/accessibility.py`（1,325 行，churn 2,650 行）、`executors/browser.py`（300 行）、`scripts/audit_skydive.py`（638 行）、`voice/voice_policy.py`、`file_source.py`、`bench_http_qps.py`、`bench_sqlite_concurrency.py`、`test_file_change_source.py`、`test_perception_snapshot_fixes.py`。
+- **高频修改热点（按提交次数）**：`react_loop.py`（6）、`pet_engine.py`（5）、`config/settings.py`（5），以及 `model_runner.py` / `Pet.vue` / `Settings.vue` / `image_analyzer.py` / `speaker_classifier.py` 等 27 个文件（各 4）。
+- **代码膨胀现状（截至 `b2dca79d`）**：`skydive_runtime/` 达 **31 个 `.py` / 14,407 行**、**19 个 ≥100 行函数**，Top 热点为 `fast_executor.py::_run_streaming_fast_step`（703 行，内嵌 `_executor_worker` 393 行）、`orchestrator.py::run_step`（363 行）与 `run_goal_loop`（333 行）、`planner.py::parse_v2_decision`（217 行）；外围 `Settings.vue` 2,034 行、`model_runner.py` 1,810 行、`Pet.vue` 1,749 行、`frontend/pet/index.html` 1,353 行。
+
+### 二、五类系统性根因
+
+1. **巨型提交破坏可追溯与回滚性**：多子系统与重构/修 bug 混装导致 `git bisect` / `git revert` 失效，`eba58680` 等泛化标题难以追溯意图。
+2. **Mock 假绿与契约漂移反复复发**：`test_skydive_v2_runtime.py` 单文件 churn 3,771 行仍漏掉真实元组顺序、真实线程锁死锁与真实事件字段名差异。
+3. **安全守卫散落各入口，反复漏网**：HTTP/WS/`fast_path`/4 处 `pause`/`live_window is None`/无 `allowed_region` 坐标校验均出现过同构旁路（详见 §150）。
+4. **过早铺开多执行器造成整块返工**：在单路径尚未稳定闭环前同时实现 AX + CDP + 真实键鼠，24 小时内修复多轮后全部删除 AX/CDP。
+5. **双环境与二进制入库卫生隐患**：`skydive_sck_helper` 编译产物（175KB）直接入库；`.venv311`（Python 3.11）与 conda `ai_backend`（Python 3.13）并存造成验证偏差及旧 `.pyc` 残留。
+
+### 三、固化措施
+
+已将可执行的约束沉淀至项目规范文档 [`docs/CONVENTIONS.md`](../CONVENTIONS.md)（英文版 [`CONVENTIONS.en.md`](../CONVENTIONS.en.md)），重点锁定：① 单一子系统/意图提交粒度；② 单入口 fail-closed 网关；③ 真实边界反假绿集成测试；④ 跨线程桥接/世代复核/后台任务回收/禁静默 `except`；⑤ 超长函数优先拆分清单与先闭环后扩展原则。

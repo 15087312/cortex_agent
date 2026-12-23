@@ -3,7 +3,7 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§144 were added later
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§151 were added later
 > (§78/§127/§129/§132/§134 were merged into their duplicate-topic sections).
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
@@ -19,9 +19,9 @@
 | [Frontend · Chat / Bubbles / Replay / Multi-session](./04-frontend-chat.en.md) | 15 |
 | [Frontend · Pages / Styling / Build / Buttons](./05-frontend-ui.en.md) | 7 |
 | [Realtime · WS / SSE / Push / Proxy / TUI](./06-realtime-streaming.en.md) | 8 |
-| [Desktop Pet](./07-desktop-pet.en.md) | 2 |
+| [Desktop Pet](./07-desktop-pet.en.md) | 5 |
 | [Testing / CI / Environment / Dependencies](./08-testing-ci.en.md) | 23 |
-| [Process · Audit Methodology / Doc Governance](./09-process-docs.en.md) | 2 |
+| [Process · Audit Methodology / Doc Governance](./09-process-docs.en.md) | 15 |
 
 > The memory-safety testing framework lives in [`../MEMORY_LEAK_TESTING.en.md`](../MEMORY_LEAK_TESTING.en.md).
 
@@ -191,3 +191,5 @@ in code comments and other docs therefore remain valid.
 | §147 | Process/Methodology | Wiring anti-fabrication rule + forced-closure fallback: live tests caught greedy regex, reverse verification against fake-green (methodology) | [09-process-docs](./09-process-docs.en.md) |
 | §148 | Process/Methodology | Todo clear path and session cleanup; context-preview scrolling fix | [09-process-docs](./09-process-docs.en.md) |
 | §149 | Process/Startup | Abnormal startup exit: stale dead PID watchdog insta-kill + dual-backend port-8080 race + late single-instance lock | [09-process-docs](./09-process-docs.en.md) |
+| §150 | Pet | Skydive 2.x real-desktop regressions, concurrency deadlocks & safety-bypass fixes (incl. AX/CDP removal) | [07-desktop-pet](./07-desktop-pet.en.md) |
+| §151 | Process/Retro | 11-day fix history retrospective: mega-commits, short-lived churn & fake-green remediation | [09-process-docs](./09-process-docs.en.md) |
