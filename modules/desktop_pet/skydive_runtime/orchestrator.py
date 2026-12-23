@@ -1947,69 +1947,16 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                 self.session.emit_event(step.action, {"tier": step.tier, "reason": step.reason, "model_meta": step.model_meta})
             return {"status": step.action, "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}
 
-        # 区域范围检查使用完整图像坐标系（已补齐 region_offset）
-        full_params = mapper.map_action_params_to_full_image(step.params)
-        verdict = self.privacy.check_all(
-            window=af.window,
-            action=step.action,
-            params=full_params,
-            reason=step.reason,
-            image_size=af.full_image_size,
-        )
-        if not verdict.allowed:
-            self.session.record_audit(
-                action=step.action,
-                executor="privacy_guard",
-                status="rejected",
-                reason=verdict.message,
-                window=str(af.window[0] or ""),
-            )
-            return {"status": "blocked", "code": verdict.code, "reason": verdict.message}
-
-        # Guide / Dry-run 模式不触碰真实键鼠；但若命中高风险或非引导模式下 auto_execute=False，必须等待二次确认
-        needs_confirm = (verdict.requires_confirmation and not self.auto_approve_risk) or (
-            not auto_execute and self.session.mode in (ControlMode.BACKGROUND, ControlMode.DRIVE)
-        )
-        if needs_confirm:
-            token = self.session.set_pending_approval(
-                {"action": step.action, "params": step.params, "reason": step.reason},
-                risk_reason=verdict.message or "等待用户确认",
-                proposal_frame=af,
-            )
-            if "x" in step.params and "y" in step.params:
-                sx, sy = mapper.model_to_screen(step.params["x"], step.params["y"])
-                self.session.emit_overlay(
-                    OverlayCommand(
-                        kind="circle",
-                        payload={
-                            "x": sx,
-                            "y": sy,
-                            "radius": 28,
-                            "label": f"待确认：{step.reason}",
-                            "coord_space": "screen",
-                        },
-                        ttl_ms=8000,
-                        generation=gen,
-                    )
-                )
-            self.command_stream.finish_execution(_non_stream_cmd_id, ok=False, status="cancelled", error="waiting_approval")
-            return {
-                "status": "waiting_approval",
-                "approval": token,
-                "tier": step.tier,
-                "action": step.action,
-                "params": step.params,
-                "reason": step.reason,
-                "risk_reason": verdict.message,
-                "model_meta": step.model_meta,
-            }
-
-        _res = await self._execute_and_verify(step, af, gen)
-        _ok = bool(_res.get("ok"))
-        self.command_stream.finish_execution(
-            _non_stream_cmd_id,
-            ok=_ok,
-            status=str(_res.get("status") or ""),
-            error=str(_res.get("reason") or ""),
+        _res = await self.authorize_and_dispatch(
+            step,
+            af,
+            gen,
+            auto_execute=auto_execute,
+            emit_approval_overlay=True,
+            command_id=_non_stream_cmd_id,
+            batch_seq=self._cmd_batch_seq,
+            frame_seq=_anc.frame_seq if _anc else None,
+            display_generation=_anc.display_generation if _anc else None,
+            source_tag="run_step",
         )
         return _res

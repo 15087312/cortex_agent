@@ -59,7 +59,7 @@ class SkydiveFastExecutorMixin:
         vision: Any
         voice: Any
         async def _capture_post_action_frame(self, *args: Any, **kwargs: Any) -> Any: ...
-        async def _execute_and_verify(self, step: PlanStep, af: ActionFrame, gen: int) -> Dict[str, Any]: ...
+        async def authorize_and_dispatch(self, step: PlanStep, af: ActionFrame, gen: int, **kwargs: Any) -> Dict[str, Any]: ...
         async def _gate_and_execute_tool_step(self, step: PlanStep, af: ActionFrame, gen: int, **kwargs: Any) -> Dict[str, Any]: ...
         def _make_coord_mapper(self, af: ActionFrame) -> Any: ...
         def _record_action_signature(self, action: str, params: Dict[str, Any]) -> None: ...
@@ -134,44 +134,6 @@ class SkydiveFastExecutorMixin:
                 params.setdefault("x", af.image.width // 2)
                 params.setdefault("y", af.image.height // 2)
 
-            mapper = self._make_coord_mapper(af)
-            full_params = mapper.map_action_params_to_full_image(params)
-            verdict = self.privacy.check_all(
-                window=af.window,
-                action=fast.kind,
-                params=full_params,
-                reason=fast.reason,
-                image_size=af.full_image_size,
-            )
-            if not verdict.allowed:
-                self.session.record_audit(
-                    action=fast.kind,
-                    executor="privacy_guard",
-                    status="rejected",
-                    reason=verdict.message,
-                    window=str(af.window[0] or ""),
-                )
-                return {"status": "blocked", "code": verdict.code, "reason": verdict.message, "fast_path": True}
-
-            # 回车键在可能提交表单/发消息的场景下，若关闭自动执行或命中高风险则必须等待确认
-            if (verdict.requires_confirmation and not getattr(self, "auto_approve_risk", False)) or not auto_execute:
-                token = self.session.set_pending_approval(
-                    {"action": fast.kind, "params": params, "reason": fast.reason},
-                    risk_reason=verdict.message or "自动执行已关闭，等待用户确认",
-                    proposal_frame=af,
-                )
-                return {
-                    "status": "waiting_approval",
-                    "approval": token,
-                    "tier": "local_fast",
-                    "action": fast.kind,
-                    "params": params,
-                    "reason": fast.reason,
-                    "risk_reason": verdict.message or "等待用户确认",
-                    "fast_path": True,
-                    "latency_ms": fast.latency_ms,
-                }
-
             step = PlanStep(
                 tier="local_fast",
                 action=fast.kind,
@@ -180,7 +142,13 @@ class SkydiveFastExecutorMixin:
                 expected_effect=f"快速执行 {fast.kind}",
                 fast_command=fast,
             )
-            res = await self._execute_and_verify(step, af, gen)
+            res = await self.authorize_and_dispatch(
+                step,
+                af,
+                gen,
+                auto_execute=auto_execute,
+                source_tag="fast_path",
+            )
             res["fast_path"] = True
             res["latency_ms"] = fast.latency_ms
             return res
@@ -340,129 +308,75 @@ class SkydiveFastExecutorMixin:
                     _request_stop()
                     continue
 
-                if self.session.step_count >= self.session.max_steps:
-                    self.session.stop("max_steps_reached")
-                    terminal_result = {"status": "finished", "reason": "已达到最大任务步数上限"}
-                    stop_dispatch.set()
-                    continue
-
-                full_params = mapper.map_action_params_to_full_image(step.params)
-                verdict = self.privacy.check_all(
-                    window=af.window,
-                    action=step.action,
-                    params=full_params,
-                    reason=step.reason,
-                    image_size=af.full_image_size,
-                )
-                if not verdict.allowed:
-                    self.session.record_audit(
-                        action=step.action,
-                        executor="privacy_guard",
-                        status="rejected",
-                        reason=verdict.message,
-                        window=str(af.window[0] or ""),
-                    )
-                    terminal_result = {"status": "blocked", "code": verdict.code, "reason": verdict.message}
-                    stop_dispatch.set()
-                    continue
-
-                needs_confirm = (verdict.requires_confirmation and not getattr(self, "auto_approve_risk", False)) or (
-                    not auto_execute and self.session.mode in (ControlMode.BACKGROUND, ControlMode.DRIVE)
-                )
-                if needs_confirm:
-                    # 若同一流式回复里前面已执行了若干动作（如先 click + type 再 press enter），
-                    # 必须重新抓取执行后的最新画面作为审批基准帧，否则用户点击批准时会误判 FRAME_CHANGED
-                    proposal_af = af
-                    if executed_steps:
-                        refreshed_af, _ = await self._capture_post_action_frame(af, gen=gen)
-                        if not self.session.is_generation_current(gen):
-                            terminal_result = {"status": "cancelled", "reason": "interrupted_before_approval"}
-                            _request_stop()
-                            continue
-                        if refreshed_af is not None:
-                            proposal_af = refreshed_af
-                    token = self.session.set_pending_approval(
-                        {"action": step.action, "params": step.params, "reason": step.reason},
-                        risk_reason=verdict.message or "等待用户确认",
-                        proposal_frame=proposal_af,
-                    )
-                    terminal_result = {
-                        "status": "waiting_approval",
-                        "approval": token,
-                        "tier": step.tier,
-                        "action": step.action,
-                        "params": step.params,
-                        "reason": step.reason,
-                        "risk_reason": verdict.message,
-                        "model_meta": step.model_meta,
-                    }
-                    stop_dispatch.set()
-                    continue
-
-                # 接入 CommandStreamStateMachine：begin -> (delta) -> ready / cancelled
+                # 接入 CommandStreamStateMachine + authorize_and_dispatch 单一网关
                 cs = getattr(self, "command_stream", None)
                 fence = getattr(self, "frame_fence", None)
                 anc = fence.last_anchor if fence is not None else None
                 self._cmd_batch_seq = getattr(self, "_cmd_batch_seq", 0) + 1
-                cmd_id = f"stream_{self._cmd_batch_seq}"
+                cmd_batch_seq = self._cmd_batch_seq
+                cmd_id = f"stream_{cmd_batch_seq}"
                 cmd_timing = CommandStageTiming(
                     capture_ts_ms=(af.timestamp * 1000.0 if af.timestamp else None),
                     first_token_ts_ms=now_ms(),
                 )
-                if cs is not None:
-                    cs.apply(
-                        CommandUpdate(
-                            batch_seq=self._cmd_batch_seq,
-                            command_id=cmd_id,
-                            op="begin",
-                            command={"action": step.action, "reason": step.reason, **dict(step.params or {})},
-                            frame_seq=anc.frame_seq if anc else None,
-                            display_generation=anc.display_generation if anc else None,
-                            timing=cmd_timing,
-                        )
-                    )
-                    if step.action == "type" and isinstance(step.params.get("text"), str) and step.params["text"]:
+
+                async def _refresh_stream_proposal() -> Optional[ActionFrame]:
+                    if not executed_steps:
+                        return af
+                    refreshed_af, _ = await self._capture_post_action_frame(af, gen=gen)
+                    return refreshed_af if refreshed_af is not None else af
+
+                async def _pre_stream_dispatch() -> Optional[Dict[str, Any]]:
+                    if cs is not None:
                         cs.apply(
                             CommandUpdate(
-                                batch_seq=self._cmd_batch_seq,
+                                batch_seq=cmd_batch_seq,
                                 command_id=cmd_id,
-                                op="delta",
-                                delta_text=step.params["text"],
+                                op="begin",
+                                command={"action": step.action, "reason": step.reason, **dict(step.params or {})},
                                 frame_seq=anc.frame_seq if anc else None,
                                 display_generation=anc.display_generation if anc else None,
+                                timing=cmd_timing,
                             )
                         )
-
-                # 连续动作间动态帧复查：第 2 个及后续流式动作前重采画面，窗口变化/无法确认或像素突变即作废剩余计划
-                if executed_steps:
-                    mid_af = await self.vision.capture_action_frame()
-                    if mid_af is None:
-                        bv = getattr(self.vision, "last_blocked_verdict", None)
-                        cancel_reason = (
-                            bv.message if bv is not None else "连续动作间无法确认当前窗口或画面被拦截，取消剩余动作"
-                        )
-                        if cs is not None:
-                            cs.finish_execution(cmd_id, ok=False, status="cancelled", error=cancel_reason)
-                        self.session.record_audit(
-                            action=step.action,
-                            executor="privacy_guard" if bv is not None else "inter_action_guard",
-                            status="rejected" if bv is not None else "cancelled",
-                            reason=cancel_reason,
-                            window=str(af.window[0] or ""),
-                        )
-                        self.session.emit_event(
-                            "command_cancelled",
-                            {"command_id": cmd_id, "action": step.action, "reason": cancel_reason},
-                        )
-                        terminal_result = {
-                            "status": "blocked" if bv is not None else "cancelled",
-                            "ok": False,
-                            "executor": "privacy_guard" if bv is not None else "inter_action_guard",
-                            "reason": cancel_reason,
-                        }
-                        stop_dispatch.set()
-                        continue
-                    if mid_af is not None:
+                        if step.action == "type" and isinstance(step.params.get("text"), str) and step.params["text"]:
+                            cs.apply(
+                                CommandUpdate(
+                                    batch_seq=cmd_batch_seq,
+                                    command_id=cmd_id,
+                                    op="delta",
+                                    delta_text=step.params["text"],
+                                    frame_seq=anc.frame_seq if anc else None,
+                                    display_generation=anc.display_generation if anc else None,
+                                )
+                            )
+                    # 连续动作间动态帧复查：第 2 个及后续流式动作前重采画面，窗口变化/无法确认或像素突变即作废剩余计划
+                    if executed_steps:
+                        mid_af = await self.vision.capture_action_frame()
+                        if mid_af is None:
+                            bv = getattr(self.vision, "last_blocked_verdict", None)
+                            cancel_reason = (
+                                bv.message if bv is not None else "连续动作间无法确认当前窗口或画面被拦截，取消剩余动作"
+                            )
+                            if cs is not None:
+                                cs.finish_execution(cmd_id, ok=False, status="cancelled", error=cancel_reason)
+                            self.session.record_audit(
+                                action=step.action,
+                                executor="privacy_guard" if bv is not None else "inter_action_guard",
+                                status="rejected" if bv is not None else "cancelled",
+                                reason=cancel_reason,
+                                window=str(af.window[0] or ""),
+                            )
+                            self.session.emit_event(
+                                "command_cancelled",
+                                {"command_id": cmd_id, "action": step.action, "reason": cancel_reason},
+                            )
+                            return {
+                                "status": "blocked" if bv is not None else "cancelled",
+                                "ok": False,
+                                "executor": "privacy_guard" if bv is not None else "inter_action_guard",
+                                "reason": cancel_reason,
+                            }
                         win_changed = mid_af.window != af.window
                         diff_mean = 255.0
                         local_diff = 0.0
@@ -492,14 +406,13 @@ class SkydiveFastExecutorMixin:
                                         reason=cancel_reason,
                                         window=str(mid_af.window[0] or ""),
                                     )
-                                    terminal_result = {
+                                    return {
                                         "status": "cancelled",
                                         "ok": False,
                                         "executor": "inter_action_guard",
                                         "reason": cancel_reason,
+                                        "_hard_stop": True,
                                     }
-                                    _request_stop()
-                                    continue
                                 _x1, _y1 = max(0, _px - 64), max(0, _py - 64)
                                 _x2, _y2 = min(_d.width, _px + 64), min(_d.height, _py + 64)
                                 if _x2 > _x1 and _y2 > _y1:
@@ -510,8 +423,6 @@ class SkydiveFastExecutorMixin:
                         _prev_act = executed_steps[-1][0].action if executed_steps else ""
                         _step_key = str(step.params.get("key") or "").strip().lower()
                         _step_keys = {str(k).strip().lower() for k in (step.params.get("keys") or [])}
-                        # 同窗口下聚焦输入框常弹出搜索建议/下拉列表（global_diff≈12~25）；
-                        # 对无坐标的输入/全选以及紧随 type 后的回车放宽至 28.0，仍严格拦截切窗口、整屏弹窗(>=28)和无前置输入的盲回车
                         _allow_dropdown_shift = (
                             not win_changed
                             and (
@@ -533,7 +444,7 @@ class SkydiveFastExecutorMixin:
                             if cs is not None:
                                 cs.apply(
                                     CommandUpdate(
-                                        batch_seq=self._cmd_batch_seq,
+                                        batch_seq=cmd_batch_seq,
                                         command_id=cmd_id,
                                         op="cancelled",
                                         command={"reason": cancel_reason},
@@ -555,68 +466,37 @@ class SkydiveFastExecutorMixin:
                                 frame=None,
                                 tag=f"cancel_{step.action}",
                             )
-                            terminal_result = {
+                            return {
                                 "status": "cancelled",
                                 "ok": False,
                                 "executor": "inter_action_guard",
                                 "reason": cancel_reason,
                             }
-                            stop_dispatch.set()
-                            continue
+                    return None
 
-                sm = getattr(self, "state_manager", None)
-                metadata: Dict[str, Any] = {
-                    "target_window": af.window,
-                    "region_offset": af.region_offset,
-                    "full_image_size": af.full_image_size,
-                    "model_meta": dict(step.model_meta),
-                    "focus_generation": sm.focus_generation if sm is not None else None,
-                    "command_id": cmd_id,
-                    "action_frame": af,
-                }
-                if "x" in step.params and "y" in step.params:
-                    sx, sy = mapper.model_to_screen(step.params["x"], step.params["y"])
-                    metadata["screen_x"] = sx
-                    metadata["screen_y"] = sy
-                if "end_x" in step.params and "end_y" in step.params:
-                    esx, esy = mapper.model_to_screen(step.params["end_x"], step.params["end_y"])
-                    metadata["screen_end_x"] = esx
-                    metadata["screen_end_y"] = esy
-                item = ScheduledAction(
-                    action=step.action,
-                    params=step.params,
-                    generation=gen,
-                    reason=step.reason,
-                    requires_physical=(self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)),
-                    window=str(af.window[0] or ""),
-                    metadata=metadata,
+                dispatch_res = await self.authorize_and_dispatch(
+                    step,
+                    af,
+                    gen,
+                    auto_execute=auto_execute,
+                    defer_post_verify=True,
+                    refresh_proposal_frame=_refresh_stream_proposal,
+                    pre_dispatch_check=_pre_stream_dispatch,
+                    command_id=cmd_id,
+                    batch_seq=cmd_batch_seq,
+                    frame_seq=anc.frame_seq if anc else None,
+                    display_generation=anc.display_generation if anc else None,
+                    source_tag="streaming_fast",
                 )
-                if cs is not None:
-                    fence_res = cs.begin_execution(
-                        cmd_id,
-                        batch_seq=self._cmd_batch_seq,
-                        command={"action": step.action, "reason": step.reason, **dict(step.params or {})},
-                        frame_seq=anc.frame_seq if anc else None,
-                        display_generation=anc.display_generation if anc else None,
-                    )
-                    if fence_res is not None:
-                        self.session.emit_event("command_cancelled", fence_res.to_payload())
-                        terminal_result = {
-                            "status": "cancelled",
-                            "ok": False,
-                            "executor": "display_fence",
-                            "reason": fence_res.error,
-                        }
+                exec_res = dispatch_res.pop("_exec_result", None)
+                if exec_res is None:
+                    hard_stop = bool(dispatch_res.pop("_hard_stop", False))
+                    terminal_result = dispatch_res
+                    if hard_stop or dispatch_res.get("reason") == "interrupted_before_approval":
+                        _request_stop()
+                    else:
                         stop_dispatch.set()
-                        continue
-                exec_res = await self.scheduler.execute_one(item)
-                if cs is not None:
-                    cs.finish_execution(
-                        cmd_id,
-                        ok=exec_res.ok,
-                        status="executed" if exec_res.ok else exec_res.status,
-                        error="" if exec_res.ok else exec_res.message,
-                    )
+                    continue
                 executed_steps.append((step, exec_res))
                 if not exec_res.ok:
                     terminal_result = {

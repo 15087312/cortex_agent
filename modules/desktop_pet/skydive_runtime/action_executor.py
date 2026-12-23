@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from modules.desktop_pet.skydive_runtime.frame_buffer import ActionSnapshot
 from modules.desktop_pet.skydive_runtime.kv_memory import (
@@ -48,8 +48,221 @@ class SkydiveActionExecutorMixin:
         def _make_coord_mapper(self, af: ActionFrame) -> Any: ...
         def _record_action_signature(self, action: str, params: Dict[str, Any]) -> None: ...
 
+    def _build_scheduled_action(
+        self,
+        step: PlanStep,
+        af: ActionFrame,
+        gen: int,
+        *,
+        command_id: Optional[str] = None,
+    ) -> Tuple[ScheduledAction, Dict[str, Any]]:
+        """构造统一坐标映射后的 ScheduledAction 及屏幕坐标元数据。"""
+        mapper = self._make_coord_mapper(af)
+        sm = getattr(self, "state_manager", None)
+        metadata: Dict[str, Any] = {
+            "target_window": af.window,
+            "region_offset": af.region_offset,
+            "full_image_size": af.full_image_size,
+            "model_meta": dict(step.model_meta),
+            "focus_generation": sm.focus_generation if sm is not None else None,
+            "action_frame": af,
+        }
+        if command_id:
+            metadata["command_id"] = command_id
+        if "x" in step.params and "y" in step.params:
+            sx, sy = mapper.model_to_screen(step.params["x"], step.params["y"])
+            metadata["screen_x"] = sx
+            metadata["screen_y"] = sy
+        if "end_x" in step.params and "end_y" in step.params:
+            esx, esy = mapper.model_to_screen(step.params["end_x"], step.params["end_y"])
+            metadata["screen_end_x"] = esx
+            metadata["screen_end_y"] = esy
+        item = ScheduledAction(
+            action=step.action,
+            params=step.params,
+            generation=gen,
+            reason=step.reason,
+            requires_physical=(self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)),
+            window=str(af.window[0] or ""),
+            metadata=metadata,
+        )
+        return item, metadata
+
+    async def authorize_and_dispatch(
+        self,
+        step: PlanStep,
+        af: ActionFrame,
+        gen: int,
+        *,
+        auto_execute: bool = True,
+        approved: bool = False,
+        defer_post_verify: bool = False,
+        emit_approval_overlay: bool = False,
+        refresh_proposal_frame: Optional[Callable[[], Awaitable[Optional[ActionFrame]]]] = None,
+        pre_dispatch_check: Optional[Callable[[], Awaitable[Optional[Dict[str, Any]]]]] = None,
+        command_id: Optional[str] = None,
+        batch_seq: Optional[int] = None,
+        frame_seq: Optional[int] = None,
+        display_generation: Optional[int] = None,
+        config: Optional[Dict[str, Any]] = None,
+        source_tag: str = "",
+    ) -> Dict[str, Any]:
+        """Skydive 单一动作授权与派发网关：统一覆盖 generation、max_steps、隐私/坐标校验、审批与执行。"""
+        cs = getattr(self, "command_stream", None)
+
+        def _finish_cmd(ok: bool, status: str, error: str = "") -> None:
+            if cs is not None and command_id:
+                cs.finish_execution(command_id, ok=ok, status=status, error=error)
+
+        if not self.session.is_generation_current(gen):
+            _finish_cmd(False, "cancelled", "stale_generation")
+            return {"status": "cancelled", "ok": False, "executor": "auth_gateway", "reason": "stale_generation"}
+
+        if self.session.step_count >= self.session.max_steps:
+            self.session.stop("max_steps_reached")
+            _finish_cmd(False, "cancelled", "max_steps_reached")
+            return {"status": "finished", "reason": "已达到最大任务步数上限"}
+
+        mapper = self._make_coord_mapper(af)
+        full_params = mapper.map_action_params_to_full_image(step.params)
+        verdict = self.privacy.check_all(
+            window=af.window,
+            action=step.action,
+            params=full_params,
+            reason=step.reason,
+            image_size=af.full_image_size,
+        )
+        if not verdict.allowed:
+            self.session.record_audit(
+                action=step.action,
+                executor="privacy_guard",
+                status="rejected",
+                reason=verdict.message,
+                window=str(af.window[0] or ""),
+            )
+            _finish_cmd(False, "cancelled", verdict.message)
+            return {"status": "blocked", "code": verdict.code, "reason": verdict.message}
+
+        is_tool = step.action in ("tool", "call_tool")
+        tool_name = str(step.params.get("tool") or step.params.get("name") or "").strip() if is_tool else ""
+
+        if not approved:
+            auto_approve_risk = bool(getattr(self, "auto_approve_risk", False))
+            if is_tool:
+                needs_confirm = (
+                    (verdict.requires_confirmation and not auto_approve_risk)
+                    or (not auto_execute and self.session.mode in (ControlMode.BACKGROUND, ControlMode.DRIVE))
+                    or (self.session.mode in (ControlMode.GUIDE, ControlMode.DRY_RUN) and tool_name != "sleep")
+                )
+            elif source_tag == "fast_path":
+                needs_confirm = (verdict.requires_confirmation and not auto_approve_risk) or (not auto_execute)
+            else:
+                needs_confirm = (verdict.requires_confirmation and not auto_approve_risk) or (
+                    not auto_execute and self.session.mode in (ControlMode.BACKGROUND, ControlMode.DRIVE)
+                )
+
+            if needs_confirm:
+                proposal_af = af
+                if refresh_proposal_frame is not None:
+                    refreshed_af = await refresh_proposal_frame()
+                    if not self.session.is_generation_current(gen):
+                        _finish_cmd(False, "cancelled", "interrupted_before_approval")
+                        return {"status": "cancelled", "reason": "interrupted_before_approval"}
+                    if refreshed_af is not None:
+                        proposal_af = refreshed_af
+                default_risk = (
+                    f"调用工具 {tool_name or step.action} 等待用户确认"
+                    if is_tool
+                    else ("自动执行已关闭，等待用户确认" if source_tag == "fast_path" else "等待用户确认")
+                )
+                token = self.session.set_pending_approval(
+                    {"action": step.action, "params": step.params, "reason": step.reason},
+                    risk_reason=verdict.message or default_risk,
+                    proposal_frame=proposal_af,
+                )
+                if emit_approval_overlay and "x" in step.params and "y" in step.params:
+                    sx, sy = mapper.model_to_screen(step.params["x"], step.params["y"])
+                    self.session.emit_overlay(
+                        OverlayCommand(
+                            kind="circle",
+                            payload={
+                                "x": sx,
+                                "y": sy,
+                                "radius": 28,
+                                "label": f"待确认：{step.reason}",
+                                "coord_space": "screen",
+                            },
+                            ttl_ms=8000,
+                            generation=gen,
+                        )
+                    )
+                _finish_cmd(False, "cancelled", "waiting_approval")
+                waiting: Dict[str, Any] = {
+                    "status": "waiting_approval",
+                    "approval": token,
+                    "tier": step.tier,
+                    "action": step.action,
+                    "params": step.params,
+                    "reason": step.reason,
+                    "risk_reason": verdict.message or ("等待用户确认" if (is_tool or source_tag == "fast_path") else ""),
+                    "model_meta": step.model_meta,
+                }
+                if is_tool:
+                    waiting["tool"] = tool_name
+                return waiting
+
+        if pre_dispatch_check is not None:
+            short_circuit = await pre_dispatch_check()
+            if short_circuit is not None:
+                return short_circuit
+
+        if not self.session.is_generation_current(gen):
+            _finish_cmd(False, "cancelled", "stale_generation_before_dispatch")
+            return {"status": "cancelled", "ok": False, "executor": "auth_gateway", "reason": "stale_generation_before_dispatch"}
+
+        if is_tool:
+            res = await self._execute_tool_step(step, gen, config=config)
+            _finish_cmd(bool(res.get("ok")), str(res.get("status") or ""), str(res.get("reason") or ""))
+            return res
+
+        if defer_post_verify:
+            item, _metadata = self._build_scheduled_action(step, af, gen, command_id=command_id)
+            if cs is not None and command_id:
+                fence_res = cs.begin_execution(
+                    command_id,
+                    batch_seq=int(batch_seq or 0),
+                    command={"action": step.action, "reason": step.reason, **dict(step.params or {})},
+                    frame_seq=frame_seq,
+                    display_generation=display_generation,
+                )
+                if fence_res is not None:
+                    self.session.emit_event("command_cancelled", fence_res.to_payload())
+                    return {
+                        "status": "cancelled",
+                        "ok": False,
+                        "executor": "display_fence",
+                        "reason": fence_res.error,
+                    }
+            exec_res = await self.scheduler.execute_one(item)
+            _finish_cmd(
+                exec_res.ok,
+                "executed" if exec_res.ok else exec_res.status,
+                "" if exec_res.ok else exec_res.message,
+            )
+            return {
+                "status": "executed" if exec_res.ok else exec_res.status,
+                "ok": exec_res.ok,
+                "executor": exec_res.executor,
+                "reason": exec_res.message,
+                "_exec_result": exec_res,
+            }
+
+        res = await self._execute_and_verify(step, af, gen)
+        _finish_cmd(bool(res.get("ok")), str(res.get("status") or ""), str(res.get("reason") or ""))
+        return res
+
     async def approve_pending(self, token: str, *, continue_loop: bool = False) -> Dict[str, Any]:
-        """用户二次确认提案后执行：强制重新采集最新帧、复核隐私边界与窗口/画面一致性（恢复 V1 安全校验）。"""
+        """用户二次确认提案后执行：强制重新采集最新帧并交由 authorize_and_dispatch 复核隐私与执行。"""
         pending = self.session.consume_approval(token)
         if pending is None:
             return {"status": "rejected", "reason": "确认令牌无效或已因打断失效"}
@@ -83,84 +296,42 @@ class SkydiveActionExecutorMixin:
                 return {"status": "blocked", "code": blocked.code, "reason": blocked.message}
             return {"status": "failed", "reason": "无法获取最新画面，已取消执行"}
 
-        mapper = self._make_coord_mapper(fresh_af)
-        full_params = mapper.map_action_params_to_full_image(step.params)
-        verdict = self.privacy.check_all(
-            window=fresh_af.window,
-            action=step.action,
-            params=full_params,
-            reason=step.reason,
-            image_size=fresh_af.full_image_size,
+        async def _verify_approval_frame() -> Optional[Dict[str, Any]]:
+            if proposal_af is not None:
+                from modules.desktop_pet.skydive_runtime import orchestrator as _orch_mod
+
+                matched, reason = _orch_mod._frames_match_for_approval(proposal_af, fresh_af, step.action, step.params)
+                if not matched:
+                    self.session.record_audit(
+                        action=step.action,
+                        executor="approval_guard",
+                        status="rejected",
+                        reason=reason,
+                        window=str(fresh_af.window[0] or ""),
+                    )
+                    return {
+                        "status": "rejected",
+                        "code": "FRAME_CHANGED",
+                        "reason": f"窗口或画面已变化，未执行操作：{reason}",
+                    }
+            self._last_action_frame = fresh_af
+            return None
+
+        res = await self.authorize_and_dispatch(
+            step,
+            fresh_af,
+            pending["generation"],
+            auto_execute=True,
+            approved=True,
+            pre_dispatch_check=_verify_approval_frame,
+            source_tag="approval",
         )
-        if not verdict.allowed:
-            self.session.record_audit(
-                action=step.action,
-                executor="privacy_guard",
-                status="rejected",
-                reason=verdict.message,
-                window=str(fresh_af.window[0] or ""),
-            )
-            return {"status": "blocked", "code": verdict.code, "reason": verdict.message}
-
-        if proposal_af is not None:
-            from modules.desktop_pet.skydive_runtime import orchestrator as _orch_mod
-
-            matched, reason = _orch_mod._frames_match_for_approval(proposal_af, fresh_af, step.action, step.params)
-            if not matched:
-                self.session.record_audit(
-                    action=step.action,
-                    executor="approval_guard",
-                    status="rejected",
-                    reason=reason,
-                    window=str(fresh_af.window[0] or ""),
-                )
-                return {
-                    "status": "rejected",
-                    "code": "FRAME_CHANGED",
-                    "reason": f"窗口或画面已变化，未执行操作：{reason}",
-                }
-
-        self._last_action_frame = fresh_af
-        if self.session.step_count >= self.session.max_steps:
-            self.session.stop("max_steps_reached")
-            return {"status": "finished", "reason": "已达到最大任务步数上限"}
-        if step.action in ("tool", "call_tool"):
-            res = await self._execute_tool_step(step, pending["generation"])
-        else:
-            res = await self._execute_and_verify(step, fresh_af, pending["generation"])
         if continue_loop and res.get("ok") and self.session.is_generation_current(pending["generation"]):
             self._launch_goal_loop(pending["generation"], auto_execute=self.auto_execute_default)
         return res
 
     async def _execute_and_verify(self, step: PlanStep, af: ActionFrame, gen: int) -> Dict[str, Any]:
-        mapper = self._make_coord_mapper(af)
-        sm = getattr(self, "state_manager", None)
-        metadata: Dict[str, Any] = {
-            "target_window": af.window,
-            "region_offset": af.region_offset,
-            "full_image_size": af.full_image_size,
-            "model_meta": dict(step.model_meta),
-            "focus_generation": sm.focus_generation if sm is not None else None,
-            "action_frame": af,
-        }
-        if "x" in step.params and "y" in step.params:
-            sx, sy = mapper.model_to_screen(step.params["x"], step.params["y"])
-            metadata["screen_x"] = sx
-            metadata["screen_y"] = sy
-        if "end_x" in step.params and "end_y" in step.params:
-            esx, esy = mapper.model_to_screen(step.params["end_x"], step.params["end_y"])
-            metadata["screen_end_x"] = esx
-            metadata["screen_end_y"] = esy
-
-        item = ScheduledAction(
-            action=step.action,
-            params=step.params,
-            generation=gen,
-            reason=step.reason,
-            requires_physical=(self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)),
-            window=str(af.window[0] or ""),
-            metadata=metadata,
-        )
+        item, metadata = self._build_scheduled_action(step, af, gen)
         exec_started_at = time.monotonic()
         res = await self.scheduler.execute_one(item)
         if not res.ok:

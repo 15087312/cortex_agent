@@ -34,6 +34,7 @@ class SkydiveAutothinkMixin:
         vision: Any
         def _make_coord_mapper(self, af: ActionFrame) -> Any: ...
         def _record_chat_summary(self, *args: Any, **kwargs: Any) -> None: ...
+        async def authorize_and_dispatch(self, step: PlanStep, af: ActionFrame, gen: int, **kwargs: Any) -> Dict[str, Any]: ...
 
     # ── 方案 B：Skydive 原生通用 ReAct 工具执行 + 自主调用思考循环 ──
 
@@ -60,55 +61,15 @@ class SkydiveAutothinkMixin:
         auto_execute: bool = True,
         config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """call_tool 统一安全门控：max_steps、隐私边界与 auto_execute/GUIDE 二次确认。"""
-        if self.session.step_count >= self.session.max_steps:
-            self.session.stop("max_steps_reached")
-            return {"status": "finished", "reason": "已达到最大任务步数上限"}
-
-        tool_name = str(step.params.get("tool") or step.params.get("name") or "").strip()
-        mapper = self._make_coord_mapper(af)
-        full_params = mapper.map_action_params_to_full_image(step.params)
-        verdict = self.privacy.check_all(
-            window=af.window,
-            action=step.action,
-            params=full_params,
-            reason=step.reason,
-            image_size=af.full_image_size,
+        """call_tool 统一收口至 authorize_and_dispatch 单一网关。"""
+        return await self.authorize_and_dispatch(
+            step,
+            af,
+            gen,
+            auto_execute=auto_execute,
+            config=config,
+            source_tag="tool",
         )
-        if not verdict.allowed:
-            self.session.record_audit(
-                action=step.action,
-                executor="privacy_guard",
-                status="rejected",
-                reason=verdict.message,
-                window=str(af.window[0] or ""),
-            )
-            return {"status": "blocked", "code": verdict.code, "reason": verdict.message}
-
-        needs_confirm = (
-            (verdict.requires_confirmation and not getattr(self, "auto_approve_risk", False))
-            or (not auto_execute and self.session.mode in (ControlMode.BACKGROUND, ControlMode.DRIVE))
-            or (self.session.mode in (ControlMode.GUIDE, ControlMode.DRY_RUN) and tool_name != "sleep")
-        )
-        if needs_confirm:
-            token = self.session.set_pending_approval(
-                {"action": step.action, "params": step.params, "reason": step.reason},
-                risk_reason=verdict.message or f"调用工具 {tool_name or step.action} 等待用户确认",
-                proposal_frame=af,
-            )
-            return {
-                "status": "waiting_approval",
-                "approval": token,
-                "tier": step.tier,
-                "action": step.action,
-                "tool": tool_name,
-                "params": step.params,
-                "reason": step.reason,
-                "risk_reason": verdict.message or "等待用户确认",
-                "model_meta": step.model_meta,
-            }
-
-        return await self._execute_tool_step(step, gen, config=config)
 
     async def _execute_tool_step(
         self,
