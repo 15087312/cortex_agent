@@ -1073,6 +1073,115 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             logger.warning("[_run_slow_reflection] 记录 reflection 到 history_store 失败: %s", _exc)
         return decision
 
+    def _emit_goal_notice(
+        self,
+        event_name: str,
+        reason: str,
+        *,
+        source: str = "skydive",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """统一终态通知：切回观察态、记录聊天摘要、语音播报并推送事件。"""
+        self.session.set_state(SessionState.OBSERVING)
+        self._record_chat_summary("assistant", reason, source=source, update_last_reply=True)
+        self.voice.speak_feedback(reason)
+        self.session.emit_event(event_name, dict(payload or {"reason": reason}))
+
+    async def _run_goal_reflection(
+        self,
+        *,
+        trigger: str,
+        loop_note: str,
+        generation: int,
+        res: Dict[str, Any],
+        default_continue_hint: str,
+        default_ask_msg: str,
+        extra_ask_payload: Optional[Dict[str, Any]] = None,
+        reset_verifier: bool = False,
+        reset_cycle_history: bool = False,
+        only_break_on_done: bool = False,
+    ) -> str:
+        """调用 Slow 反思器并统一处理 continue / done / ask 分支（返回 continue / break / unhandled）。"""
+        try:
+            ref_dec = await self._run_slow_reflection(trigger=trigger, loop_note=loop_note, generation=generation)
+        except Exception as exc:
+            logger.debug("[SkydiveOrchestrator] PostActionReflector 异常 (%s)，保持原结果: %s", trigger, exc)
+            if trigger == "done_verify":
+                done_msg = str(res.get("reason") or "任务已完成")
+                self._emit_goal_notice(
+                    "done",
+                    done_msg,
+                    payload={"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta")},
+                )
+            return "unhandled"
+
+        if ref_dec is None:
+            return "unhandled"
+        res["reflection"] = ref_dec.to_dict()
+        if not ref_dec.task_completed and ref_dec.should_continue:
+            if reset_verifier:
+                self.verifier.reset()
+            if reset_cycle_history:
+                self._action_cycle_history.clear()
+            self._last_verification = None
+            self._next_reflection_hint = ref_dec.next_action_plan or default_continue_hint
+            self.rolling_context.record_event("reflect", self._next_reflection_hint)
+            self.session.emit_event("reflection_continue", ref_dec.to_dict())
+            return "continue"
+
+        if ref_dec.task_completed:
+            res["status"] = "done"
+            done_msg = str(res.get("reason") or "任务已完成") if trigger in ("escalate", "done_verify") else (ref_dec.next_action_plan or "任务已完成")
+            payload: Dict[str, Any] = {"reason": done_msg, "reflection": ref_dec.to_dict()}
+            if trigger in ("escalate", "done_verify"):
+                payload["tier"] = res.get("tier")
+                payload["model_meta"] = res.get("model_meta")
+            self._emit_goal_notice("done", done_msg, payload=payload)
+            return "break"
+
+        if only_break_on_done and trigger != "done_verify":
+            return "unhandled"
+        ask_msg = ref_dec.next_action_plan or default_ask_msg
+        if trigger == "done_verify":
+            res["status"] = "ask"
+        ask_payload: Dict[str, Any] = {"reason": ask_msg, "reflection": ref_dec.to_dict()}
+        if extra_ask_payload:
+            ask_payload.update(extra_ask_payload)
+        self._emit_goal_notice("ask_user", ask_msg, payload=ask_payload)
+        return "break"
+
+    async def _handle_goal_loop_exception(
+        self,
+        exc: Exception,
+        consecutive_retries: int,
+    ) -> Tuple[bool, int, Optional[Dict[str, Any]]]:
+        """分类处理目标循环单步异常：可重试错误退避续跑，否则记录并广播失败终态。"""
+        logger.warning(f"[SkydiveOrchestrator] 目标循环异常: {exc}")
+        err_code, err_reason = _classify_runtime_error(exc)
+        if (
+            err_code in ("VISION_CONNECTION_ERROR", "VISION_RATE_LIMIT", "TimeoutError")
+            and consecutive_retries < self.max_plan_retries
+        ):
+            consecutive_retries += 1
+            self.session.record_audit(
+                action="step_retry",
+                executor="planner",
+                status="pending",
+                reason=f"{err_reason}（重试 {consecutive_retries}/{self.max_plan_retries}）",
+            )
+            self.session.emit_event(
+                "step_retry",
+                {"attempt": consecutive_retries, "max_retries": self.max_plan_retries, "code": err_code, "reason": err_reason},
+            )
+            if self.retry_backoff_s > 0:
+                await asyncio.sleep(self.retry_backoff_s)
+            return True, consecutive_retries, None
+
+        err_res = {"status": "failed", "code": err_code, "reason": err_reason}
+        self.session.record_audit(action="error", executor="orchestrator", status="failed", reason=err_reason)
+        self._emit_goal_notice("step_failed", err_reason, source="skydive_event", payload=err_res)
+        return False, consecutive_retries, err_res
+
     async def run_goal_loop(
         self,
         *,
@@ -1085,13 +1194,10 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         eff_auto = self.auto_execute_default if auto_execute is None else bool(auto_execute)
         limit = max_loop_steps if max_loop_steps is not None else self.session.max_steps
         results: List[Dict[str, Any]] = []
-        cycle_escalations = 0
-        max_cycle_escalations = 2
+        cycle_escalations, max_cycle_escalations = 0, 2
         consecutive_retries = 0
-        consecutive_stale_cancels = 0
-        max_stale_cancels = 3
-        escalate_replans = 0
-        max_escalate_replans = 2
+        consecutive_stale_cancels, max_stale_cancels = 0, 3
+        escalate_replans, max_escalate_replans = 0, 2
 
         for _ in range(max(1, limit)):
             if not self.session.is_generation_current(gen):
@@ -1103,42 +1209,11 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning(f"[SkydiveOrchestrator] 目标循环异常: {exc}")
-                err_code, err_reason = _classify_runtime_error(exc)
-                if (
-                    err_code in ("VISION_CONNECTION_ERROR", "VISION_RATE_LIMIT", "TimeoutError")
-                    and consecutive_retries < self.max_plan_retries
-                ):
-                    consecutive_retries += 1
-                    self.session.record_audit(
-                        action="step_retry",
-                        executor="planner",
-                        status="pending",
-                        reason=f"{err_reason}（重试 {consecutive_retries}/{self.max_plan_retries}）",
-                    )
-                    self.session.emit_event(
-                        "step_retry",
-                        {"attempt": consecutive_retries, "max_retries": self.max_plan_retries, "code": err_code, "reason": err_reason},
-                    )
-                    if self.retry_backoff_s > 0:
-                        await asyncio.sleep(self.retry_backoff_s)
+                should_retry, consecutive_retries, err_res = await self._handle_goal_loop_exception(exc, consecutive_retries)
+                if should_retry:
                     continue
-                err_res = {
-                    "status": "failed",
-                    "code": err_code,
-                    "reason": err_reason,
-                }
-                self.session.set_state(SessionState.OBSERVING)
-                self.session.record_audit(
-                    action="error",
-                    executor="orchestrator",
-                    status="failed",
-                    reason=err_reason,
-                )
-                self.session.emit_event("step_failed", err_res)
-                self._record_chat_summary("assistant", err_reason, source="skydive_event", update_last_reply=True)
-                self.voice.speak_feedback(err_reason)
-                results.append(err_res)
+                if err_res is not None:
+                    results.append(err_res)
                 break
             finally:
                 self._defer_done_notify = prev_defer
@@ -1148,258 +1223,132 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             if status != "failed":
                 consecutive_retries = 0
             if status == "waiting":
-                # 默认不因连续等待莫名其妙暂停；仅在显式开启 pause_on_max_waits 时停止
                 if self.pause_on_max_waits and self._consecutive_waits >= self.max_consecutive_waits:
-                    ask_msg = "持续观察期间画面未出现进一步进展，我先停下来等你指示。"
                     self.session.set_state(SessionState.OBSERVING)
-                    self.session.emit_event("ask_user", {"reason": ask_msg})
+                    self.session.emit_event("ask_user", {"reason": "持续观察期间画面未出现进一步进展，我先停下来等你指示。"})
                     break
                 continue
             self._consecutive_waits = 0
-            # 移植自 MiniSkydive：Fast 返回 escalate 或 done 时，触发 Slow 低思考反思（支持 recall_history 回溯）
-            if status in ("done", "escalated") and self.reflector is not None and self._last_action_frame is not None:
-                try:
-                    ref_dec = await self._run_slow_reflection(
+
+            if status in ("done", "escalated") and self.reflector is not None:
+                if self._last_action_frame is not None:
+                    outcome = await self._run_goal_reflection(
                         trigger="escalate" if status == "escalated" else "done_verify",
                         loop_note=str(res.get("reason") or "") if status == "escalated" else "",
                         generation=gen,
+                        res=res,
+                        default_continue_hint="反思器判断目标尚未完整完成，请检查画面继续执行。",
+                        default_ask_msg=str(res.get("reason") or "任务尚未确认完成，请你确认。"),
+                        only_break_on_done=True,
                     )
-                    if ref_dec is not None:
-                        res["reflection"] = ref_dec.to_dict()
-                        if not ref_dec.task_completed and ref_dec.should_continue:
-                            self._next_reflection_hint = ref_dec.next_action_plan or "反思器判断目标尚未完整完成，请检查画面继续执行。"
-                            self.rolling_context.record_event("reflect", self._next_reflection_hint)
-                            self.session.emit_event("reflection_continue", ref_dec.to_dict())
-                            continue
-                        if ref_dec.task_completed:
-                            res["status"] = "done"
-                            done_msg = str(res.get("reason") or "任务已完成")
-                            self.session.set_state(SessionState.OBSERVING)
-                            self._record_chat_summary("assistant", done_msg, source="skydive", update_last_reply=True)
-                            self.voice.speak_feedback(done_msg)
-                            self.session.emit_event("done", {"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta"), "reflection": ref_dec.to_dict()})
-                            break
-                        elif status == "done":
-                            ask_msg = ref_dec.next_action_plan or str(res.get("reason") or "任务尚未确认完成，请你确认。")
-                            res["status"] = "ask"
-                            self.session.set_state(SessionState.OBSERVING)
-                            self._record_chat_summary("assistant", ask_msg, source="skydive", update_last_reply=True)
-                            self.voice.speak_feedback(ask_msg)
-                            self.session.emit_event("ask_user", {"reason": ask_msg, "reflection": ref_dec.to_dict()})
-                            break
-                except Exception as exc:
-                    logger.debug(f"[SkydiveOrchestrator] PostActionReflector 异常，保持原结果: {exc}")
-                    if status == "done":
-                        done_msg = str(res.get("reason") or "任务已完成")
-                        self.session.set_state(SessionState.OBSERVING)
-                        self._record_chat_summary("assistant", done_msg, source="skydive", update_last_reply=True)
-                        self.voice.speak_feedback(done_msg)
-                        self.session.emit_event("done", {"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta")})
-            elif status == "done" and self.reflector is not None and self._last_action_frame is None:
-                done_msg = str(res.get("reason") or "任务已完成")
-                self.session.set_state(SessionState.OBSERVING)
-                self._record_chat_summary("assistant", done_msg, source="skydive", update_last_reply=True)
-                self.voice.speak_feedback(done_msg)
-                self.session.emit_event("done", {"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta")})
+                    if outcome == "continue":
+                        continue
+                    if outcome == "break":
+                        break
+                elif status == "done":
+                    done_msg = str(res.get("reason") or "任务已完成")
+                    self._emit_goal_notice("done", done_msg, payload={"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta")})
+
             if status == "replan_todo":
                 if self._plan_revisions < self.max_plan_revisions and self.session.is_generation_current(gen):
                     rev_reason = str(res.get("reason") or "界面偏离预期，重新修订待办")
                     inline_steps = res.get("steps") if isinstance(res.get("steps"), list) else None
                     if self._last_action_frame is not None:
-                        await self._ensure_or_revise_checklist(
-                            self._last_action_frame,
-                            reason=rev_reason,
-                            inline_steps=inline_steps,
-                            is_revision=True,
-                        )
+                        await self._ensure_or_revise_checklist(self._last_action_frame, reason=rev_reason, inline_steps=inline_steps, is_revision=True)
                     self._last_verification = None
                     self._next_reflection_hint = f"已根据当前界面修订待办（{rev_reason}），请按新待办继续执行。"
                     continue
                 break
+
             if status == "cancelled":
                 executor_name = str(res.get("executor") or "")
-                if (
-                    executor_name in ("focus_guard", "inter_action_guard")
-                    and self.session.is_generation_current(gen)
-                    and consecutive_stale_cancels < max_stale_cancels
-                ):
+                if executor_name in ("focus_guard", "inter_action_guard") and self.session.is_generation_current(gen) and consecutive_stale_cancels < max_stale_cancels:
                     consecutive_stale_cancels += 1
                     cancel_note = str(res.get("reason") or "窗口或画面已变化，旧动作已取消")
                     self._last_verification = None
-                    self._next_reflection_hint = (
-                        f"上一步过期动作已被安全拦截（{cancel_note}）。请根据最新截图重新确认当前窗口与目标，绝不重复旧坐标。"
-                    )
+                    self._next_reflection_hint = f"上一步过期动作已被安全拦截（{cancel_note}）。请根据最新截图重新确认当前窗口与目标，绝不重复旧坐标。"
                     if self.enable_initial_plan and self._last_action_frame is not None and self._plan_revisions < self.max_plan_revisions:
                         await self._ensure_or_revise_checklist(self._last_action_frame, reason=cancel_note, is_revision=True)
-                    self.session.record_audit(
-                        action="focus_replan",
-                        executor=executor_name,
-                        status="pending",
-                        reason=cancel_note,
-                    )
-                    self.session.emit_event(
-                        "focus_replan",
-                        {"executor": executor_name, "attempt": consecutive_stale_cancels, "reason": cancel_note},
-                    )
+                    self.session.record_audit(action="focus_replan", executor=executor_name, status="pending", reason=cancel_note)
+                    self.session.emit_event("focus_replan", {"executor": executor_name, "attempt": consecutive_stale_cancels, "reason": cancel_note})
                     await asyncio.sleep(0.15)
                     continue
                 break
             consecutive_stale_cancels = 0
+
             if status == "escalated" and self.reflector is None:
                 if escalate_replans < max_escalate_replans and self.session.is_generation_current(gen):
                     escalate_replans += 1
                     esc_reason = str(res.get("reason") or "当前路径受阻，请换一种操作策略继续")
                     self._last_verification = None
-                    self._next_reflection_hint = (
-                        f"上一步尝试受阻（{esc_reason}）。不要重复原步骤，请根据最新画面切换其他可用方式（如改用 Dock 图标或先关闭弹窗/引导页）继续完成目标。"
-                    )
+                    self._next_reflection_hint = f"上一步尝试受阻（{esc_reason}）。不要重复原步骤，请根据最新画面切换其他可用方式（如改用 Dock 图标或先关闭弹窗/引导页）继续完成目标。"
                     if self.enable_initial_plan and self._last_action_frame is not None and self._plan_revisions < self.max_plan_revisions:
                         await self._ensure_or_revise_checklist(self._last_action_frame, reason=esc_reason, is_revision=True)
-                    self.session.record_audit(
-                        action="escalate_replan",
-                        executor="orchestrator",
-                        status="pending",
-                        reason=esc_reason,
-                    )
-                    self.session.emit_event(
-                        "escalate_replan",
-                        {"attempt": escalate_replans, "max_attempts": max_escalate_replans, "reason": esc_reason},
-                    )
+                    self.session.record_audit(action="escalate_replan", executor="orchestrator", status="pending", reason=esc_reason)
+                    self.session.emit_event("escalate_replan", {"attempt": escalate_replans, "max_attempts": max_escalate_replans, "reason": esc_reason})
                     continue
-                ask_msg = str(res.get("reason") or "多次尝试不同路径仍未成功，我先停下来请你接手或给出提示。")
-                self.session.state = SessionState.OBSERVING
-                self.session.emit_event("ask_user", {"reason": ask_msg})
-                self._record_chat_summary("assistant", ask_msg, source="skydive", update_last_reply=True)
-                self.voice.speak_feedback(ask_msg)
+                self._emit_goal_notice("ask_user", str(res.get("reason") or "多次尝试不同路径仍未成功，我先停下来请你接手或给出提示。"))
                 break
+
             if status in ("done", "ask", "escalated", "waiting_approval", "blocked", "finished", "failed", "rejected"):
                 break
-            # Guide / Dry-Run 单步完成指引即可等待用户下一次口令，不反复画同一圈
             if self.session.mode in (ControlMode.DRY_RUN, ControlMode.GUIDE):
                 break
 
-            # 移植自 MiniSkydive：显式多步动作签名周期检测（1~3 步死循环立即升级 Slow 反思器换策略）
             if self.enable_cycle_detection and status == "executed":
                 cycle = detect_action_cycle(self._action_cycle_history)
                 if cycle is not None:
                     self._action_cycle_history.clear()
                     res["cycle_detected"] = cycle
                     self.session.emit_event("action_cycle_detected", cycle)
-                    if (
-                        self.reflector is not None
-                        and self._last_action_frame is not None
-                        and cycle_escalations < max_cycle_escalations
-                    ):
+                    if self.reflector is not None and self._last_action_frame is not None and cycle_escalations < max_cycle_escalations:
                         cycle_escalations += 1
-                        try:
-                            ref_dec = await self._run_slow_reflection(
-                                trigger="cycle_detected",
-                                loop_note=cycle["description"],
-                                generation=gen,
-                            )
-                            if ref_dec is not None:
-                                res["reflection"] = ref_dec.to_dict()
-                                if not ref_dec.task_completed and ref_dec.should_continue:
-                                    self.verifier.reset()
-                                    self._last_verification = None
-                                    self._next_reflection_hint = (
-                                        ref_dec.next_action_plan
-                                        or f"检测到动作死循环（{cycle['description']}），请换一种策略操作。"
-                                    )
-                                    self.rolling_context.record_event("reflect", self._next_reflection_hint)
-                                    self.session.emit_event("reflection_continue", ref_dec.to_dict())
-                                    continue
-                                if ref_dec.task_completed:
-                                    res["status"] = "done"
-                                    done_msg = ref_dec.next_action_plan or "任务已完成"
-                                    self.session.set_state(SessionState.OBSERVING)
-                                    self._record_chat_summary("assistant", done_msg, source="skydive", update_last_reply=True)
-                                    self.voice.speak_feedback(done_msg)
-                                    self.session.emit_event("done", {"reason": done_msg, "reflection": ref_dec.to_dict()})
-                                else:
-                                    ask_msg = ref_dec.next_action_plan or f"{cycle['description']}，我先停下来请你确认或接手。"
-                                    self.session.set_state(SessionState.OBSERVING)
-                                    self.session.emit_event("ask_user", {"reason": ask_msg, "cycle": cycle, "reflection": ref_dec.to_dict()})
-                                    self._record_chat_summary("assistant", ask_msg, source="skydive", update_last_reply=True)
-                                    self.voice.speak_feedback(ask_msg)
-                                break
-                        except Exception as exc:
-                            logger.debug(f"[SkydiveOrchestrator] 死循环升级 Slow 反思器异常: {exc}")
-                    ask_msg = f"{cycle['description']}，我先停下来请你确认或接手。"
-                    self.session.state = SessionState.OBSERVING
-                    self.session.emit_event("ask_user", {"reason": ask_msg, "cycle": cycle})
-                    self._record_chat_summary("assistant", ask_msg, source="skydive", update_last_reply=True)
-                    self.voice.speak_feedback(ask_msg)
+                        outcome = await self._run_goal_reflection(
+                            trigger="cycle_detected",
+                            loop_note=cycle["description"],
+                            generation=gen,
+                            res=res,
+                            default_continue_hint=f"检测到动作死循环（{cycle['description']}），请换一种策略操作。",
+                            default_ask_msg=f"{cycle['description']}，我先停下来请你确认或接手。",
+                            extra_ask_payload={"cycle": cycle},
+                            reset_verifier=True,
+                        )
+                        if outcome == "continue":
+                            continue
+                        if outcome == "break":
+                            break
+                    self._emit_goal_notice("ask_user", f"{cycle['description']}，我先停下来请你确认或接手。", payload={"reason": f"{cycle['description']}，我先停下来请你确认或接手。", "cycle": cycle})
                     break
 
-            # P1-08：基于执行后视觉验证结果决定自动纠错策略
             ver = res.get("verification")
-            if isinstance(ver, dict) and not ver.get("verified", True):
-                strategy = ver.get("retry_strategy", "replan_deep")
-                if strategy == "ask_user" or ver.get("loop_detected"):
-                    # 挂载了 Slow 反思器且开启周期检测时：允许第 3 步凑齐周期签名或连续 3 次无变化再升级 Slow 换策略，不提前在第 2 步直接放弃
-                    if (
-                        self.reflector is not None
-                        and self.enable_cycle_detection
-                        and self._last_action_frame is not None
-                        and cycle_escalations < max_cycle_escalations
-                    ):
-                        if self.verifier.no_effect_streak < 3:
-                            continue
-                        cycle_escalations += 1
-                        try:
-                            ref_dec = await self._run_slow_reflection(
-                                trigger="no_effect_streak",
-                                loop_note=str(ver.get("reason") or "连续多次操作未产生预期画面变化"),
-                                generation=gen,
-                            )
-                            if ref_dec is not None:
-                                res["reflection"] = ref_dec.to_dict()
-                                if not ref_dec.task_completed and ref_dec.should_continue:
-                                    self.verifier.reset()
-                                    self._action_cycle_history.clear()
-                                    self._last_verification = None
-                                    self._next_reflection_hint = (
-                                        ref_dec.next_action_plan
-                                        or "连续操作画面未变化，请换一种操作策略。"
-                                    )
-                                    self.rolling_context.record_event("reflect", self._next_reflection_hint)
-                                    self.session.emit_event("reflection_continue", ref_dec.to_dict())
-                                    continue
-                                if ref_dec.task_completed:
-                                    res["status"] = "done"
-                                    done_msg = ref_dec.next_action_plan or "任务已完成"
-                                    self.session.set_state(SessionState.OBSERVING)
-                                    self._record_chat_summary("assistant", done_msg, source="skydive", update_last_reply=True)
-                                    self.voice.speak_feedback(done_msg)
-                                    self.session.emit_event("done", {"reason": done_msg, "reflection": ref_dec.to_dict()})
-                                else:
-                                    ask_msg = ref_dec.next_action_plan or "多次尝试未产生预期画面变化，我先停下来请你确认或接手。"
-                                    self.session.set_state(SessionState.OBSERVING)
-                                    self.session.emit_event("ask_user", {"reason": ask_msg, "verification": ver, "reflection": ref_dec.to_dict()})
-                                    self._record_chat_summary("assistant", ask_msg, source="skydive", update_last_reply=True)
-                                    self.voice.speak_feedback(ask_msg)
-                                break
-                        except Exception as exc:
-                            logger.debug(f"[SkydiveOrchestrator] 无变化升级 Slow 反思器异常: {exc}")
-                    if not self.pause_on_no_effect:
-                        self.verifier.reset()
-                        self._last_verification = None
-                        self.session.record_audit(
-                            action="retry",
-                            executor="verifier",
-                            status="pending",
-                            reason="操作未产生预期画面变化，继续重试",
-                        )
-                        self.session.emit_event("no_effect_retry", {"reason": "操作未产生预期画面变化，继续尝试", "verification": ver})
+            if isinstance(ver, dict) and not ver.get("verified", True) and (ver.get("retry_strategy", "replan_deep") == "ask_user" or ver.get("loop_detected")):
+                if self.reflector is not None and self.enable_cycle_detection and self._last_action_frame is not None and cycle_escalations < max_cycle_escalations:
+                    if self.verifier.no_effect_streak < 3:
                         continue
-                    ask_msg = "多次尝试未产生预期画面变化，我先停下来请你确认或接手。"
-                    self.session.state = SessionState.OBSERVING
-                    self.session.emit_event("ask_user", {"reason": ask_msg, "verification": ver})
-                    self._record_chat_summary("assistant", ask_msg, source="skydive", update_last_reply=True)
-                    self.voice.speak_feedback(ask_msg)
-                    break
-                # replan_deep 会带着 self._last_verification 进入下一轮循环自动升级深度规划
+                    cycle_escalations += 1
+                    outcome = await self._run_goal_reflection(
+                        trigger="no_effect_streak",
+                        loop_note=str(ver.get("reason") or "连续多次操作未产生预期画面变化"),
+                        generation=gen,
+                        res=res,
+                        default_continue_hint="连续操作画面未变化，请换一种操作策略。",
+                        default_ask_msg="多次尝试未产生预期画面变化，我先停下来请你确认或接手。",
+                        extra_ask_payload={"verification": ver},
+                        reset_verifier=True,
+                        reset_cycle_history=True,
+                    )
+                    if outcome == "continue":
+                        continue
+                    if outcome == "break":
+                        break
+                if not self.pause_on_no_effect:
+                    self.verifier.reset()
+                    self._last_verification = None
+                    self.session.record_audit(action="retry", executor="verifier", status="pending", reason="操作未产生预期画面变化，继续重试")
+                    self.session.emit_event("no_effect_retry", {"reason": "操作未产生预期画面变化，继续尝试", "verification": ver})
+                    continue
+                self._emit_goal_notice("ask_user", "多次尝试未产生预期画面变化，我先停下来请你确认或接手。", payload={"reason": "多次尝试未产生预期画面变化，我先停下来请你确认或接手。", "verification": ver})
+                break
 
         if self.session.state == SessionState.PLANNING:
             self.session.state = SessionState.OBSERVING
