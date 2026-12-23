@@ -33,13 +33,62 @@
 5. **Bounded queues and throttling for high-frequency events**: never spawn a thread per EventTap/polling event. Use one consumer thread + a bounded queue, and throttle high-frequency `mouseMoved` events in `pause_mode` (0ms pass-through on the first event).
 6. **No silent exception swallowing**: ban bare or unlogged `except Exception: pass`/`return`. Intentionally ignored boundaries (e.g., `_queue.Full` sentinel drops on shutdown, unreadable `user_data` to prevent false takeover) must carry a brief explanatory comment or `logger.debug`.
 
-## 4. Anti-Fake-Green Testing & Contract Integrity
+## 4. Anti-Fake-Green, Falsification-First Testing & Contract Integrity
+
+> **Core principle: tests should be challengers of the implementation, not its defenders.**
+
+### 4.1 Falsification-First Testing
+
+Do not test to "prove the system is right." Following Popperian falsification, **actively hunt for counterexamples (black swans) that prove the system violates a real business contract**.
+
+- **Formal view**: let the contract proposition be
+
+  $$\forall x \in D,\quad P(S(x)) = \text{True}$$
+
+  where $D$ is the space of valid inputs, states, and concurrent executions, $S$ is the real system, and $P$ is the implementation-independent business contract. Testing searches for
+
+  $$\exists x \in D,\quad P(S(x)) = \text{False}$$
+
+  A single counterexample refutes correctness. Passing ten thousand tests without a counterexample only shows no violation was observed in those verified scenarios—it never proves correctness for all scenarios.
+- **Contract-first, not implementation-first**:
+  - *Verification mindset (risks inheriting implementation bugs as expectations)*: knowing Redis handles idempotency, mocking `redis.exists.return_value = True`, and asserting `payment.charge` was not called.
+  - *Falsification mindset*: starting from the independent contract "the same payment request may charge at most once no matter how many times it is submitted," actively testing concurrent arrivals, charge success followed by DB commit failure, charge success followed by client timeout retry, expired idempotency keys, crashes between charging and recording state, and multiple concurrent instances against components as real as possible.
+
+### 4.2 Guard Against Mocks That Shrink the Counterexample Space
+
+Mocks are useful for deliberate fault injection and rare scenarios, provided **their behavior is grounded in real contracts** rather than silently removing failure modes:
+
+| What can happen in the real system | What a distorted mock assumes |
+|---|---|
+| Database transaction conflicts | Saves always succeed |
+| Cache and database drift apart | Returns pre-canned data |
+| Network times out after the write actually succeeded | Raises a neat exception |
+| Multiple components mutate state concurrently | Runs in a fixed sequential order |
+| Upstream/downstream contract mismatch | Assumes contracts match identically |
+
+### 4.3 Six-Question Review & Mutation Self-Check
+
+Review every test—especially AI-generated tests—against these six questions:
+
+| Review question | Purpose |
+|---|---|
+| What proposition is this test trying to falsify? | Clarify the target |
+| Where does the proposition's validity come from? | Avoid invented contracts |
+| What real defect would make this test fail? | Assess defect-detection power |
+| Did mocking rule out potential failures? | Check counterexample coverage |
+| Would a valid refactor break this test? | Avoid coupling to implementation details |
+| What does a passing run actually prove? | Prevent over-claiming |
+
+- **Mutation self-check**: describe a concrete buggy implementation that breaks the contract first, then verify the test actually catches it.
+- **Mindset shift**: stop asking "the code works like this—how should I test it?" Ask **"even if this code looks completely right, under what conditions could it break the real business contract?"**
+
+### 4.4 Repo-Specific Constraints
 
 1. **Do not hide contract drift behind mocks**: data-shape contracts (e.g., `WindowDetector` returning `(title, app)` rather than `(app, title)`, SSE/WS event payload field names) require at least one integration test exercising the real producer and real field names (see §110, §133, §150).
-2. **Test real concurrency and entrypoint boundaries**: keep non-bypass regression coverage for:
+2. **Test real concurrency and entrypoint boundaries**: keep non-bypass regression coverage (see `tests/integration/test_skydive_boundary_contracts.py`) for:
    - Real `WindowDetector` tuple shape flowing through privacy, coordinate mapping, and execution;
    - Real `feed_audio()` worker-thread path into `SkydiveOrchestrator` without deadlocking;
-   - Real FastAPI `WS + SIMPLE_API_KEY` auth plus concurrent `pause`/`stop` while planning is in flight;
+   - Real FastAPI `WS + SIMPLE_API_KEY` auth plus concurrent `pause`/`stop` cancellation while planning is in flight;
    - Invalid coordinates rejected without `allowed_region`, and partial stream timeouts setting `timed_out=True` with a `stream_timeout` audit entry.
 3. **Reproduce dirty state first**: recreate the real failing condition before patching (see §149 stale dead PID). Never weaken assertions or shrink production safety thresholds (e.g., changing anti-truncation silence duration from `0.8s` to `0.3s`) to appease stale tests.
 4. **Strict isolation**: never touch production databases or live `~/.cortex/backend_pid.json`. Use temp directories, `monkeypatch`, and `try/finally` teardown for global registries, background threads, and pipes.
