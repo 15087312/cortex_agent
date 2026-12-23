@@ -22,6 +22,7 @@ PROJECT_ROOT = FilePath(__file__).resolve().parents[2]
 import time
 
 from infra.errors import AppError, ErrorCode
+from infra.sql_utils import quote_sqlite_ident
 from modules.management.core.collector import ModuleRegistry, StatusCollector
 from utils.logger import setup_logger
 
@@ -113,10 +114,18 @@ async def get_api_requests_stats(since_hours: float = 0):
 
 # @link:block FnModulesManagementApiGetAllModules_510413 = Structure
 @router.get("/modules")
-async def get_all_modules():
-    """获取所有模块列表"""
+async def get_all_modules(count_only: bool = False):
+    """默认返回实时模块状态。状态栏只需数量，跳过硬件探测和数据库统计。"""
+    if count_only:
+        return {"success": True, "data": {"total": len(_registry.get_all_modules())}}
+
+    collected = _collector.collect_all()
     modules = []
     for info in _registry.get_all_modules():
+        st = collected.get(info.name) or {}
+        if st.get("status"):
+            info.status = str(st["status"])
+        info.last_check = time.time()
         modules.append({
             "name": info.name,
             "has_api": info.has_api,
@@ -808,11 +817,17 @@ async def refresh_module(
     if not module:
         raise AppError(ErrorCode.NOT_FOUND, f"模块 {module_name} 不存在")
     
+    st = _collector.collect_all().get(module_name) or {}
+    if st.get("status"):
+        module.status = str(st["status"])
     module.last_check = time.time()
     
     return {
         "success": True,
-        "data": {"message": f"模块 {module_name} 已刷新"}
+        "data": {
+            "message": f"模块 {module_name} 已刷新",
+            "status": module.status,
+        }
     }
 
 
@@ -1288,7 +1303,7 @@ async def get_database_info():
             for table in tables:
                 try:
                     # 安全标识符引用：table 来自 sqlite_master 而非用户输入，但双引号转义是最佳实践
-                    safe_table = f'"{table.replace(chr(34), chr(34)+chr(34))}"'
+                    safe_table = quote_sqlite_ident(table, allow_any=True)
                     cursor.execute(f"SELECT COUNT(*) FROM {safe_table}")
                     count = cursor.fetchone()[0]
                     cursor.execute(f"PRAGMA table_info({safe_table})")

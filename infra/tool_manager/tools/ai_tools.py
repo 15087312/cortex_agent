@@ -12,7 +12,11 @@ AI 自创工具系统 — 大模型可以创建、管理自己的工具
   重启后工具仍在，除非使用 delete_tool 主动删除。
 """
 import ast
+import inspect
 import json
+import os
+import subprocess
+import sys
 import time
 import threading
 from pathlib import Path
@@ -22,6 +26,10 @@ from infra.tool_manager.tool_registry import ToolRegistry
 from utils.logger import setup_logger
 
 logger = setup_logger("ai_tools")
+
+# 自创工具子进程隔离执行限制
+_TOOL_EXEC_TIMEOUT_SECONDS = 10.0
+_TOOL_EXEC_MEMORY_BYTES = 256 * 1024 * 1024  # 256 MiB (POSIX RLIMIT_AS, best-effort)
 
 # 持久化存储路径
 _DATA_DIR = Path(__file__).parent.parent.parent.parent / "data"
@@ -33,22 +41,6 @@ _DATA_DIR.mkdir(parents=True, exist_ok=True)
 # 内存锁（可重入锁：保护持久化完整读-改-写）
 _ai_tools_lock = threading.RLock()
 
-# 限制 exec 的可用内置函数（白名单模式，只允许安全函数）
-_SAFE_BUILTINS: Dict[str, Any] = {
-    "abs": abs, "all": all, "any": any, "bool": bool,
-    "dict": dict, "enumerate": enumerate, "filter": filter,
-    "float": float, "format": format, "frozenset": frozenset,
-    "int": int, "isinstance": isinstance, "issubclass": issubclass,
-    "len": len, "list": list, "map": map, "max": max, "min": min,
-    "next": next, "pow": pow, "range": range, "reversed": reversed,
-    "round": round, "set": set, "slice": slice, "sorted": sorted,
-    "str": str, "sum": sum, "tuple": tuple, "type": type, "zip": zip,
-    "True": True, "False": False, "None": None,
-    "print": print,  # 允许打印（输出会被捕获）
-    "Exception": Exception, "ValueError": ValueError,
-    "TypeError": TypeError, "KeyError": KeyError,
-    "IndexError": IndexError, "AttributeError": AttributeError,
-}
 
 
 # ── 持久化 ──────────────────────────────────────────────────────────
@@ -188,17 +180,200 @@ def _validate_tool_code(code: str, expected_func_name: str) -> Optional[str]:
                         if node.func.value.id in ("os", "subprocess"):
                             return f"禁止使用 {node.func.value.id}.{func_name}()"
 
-    # 检查顶层语句：只允许函数定义、文档字符串或简单常量赋值，禁止注册时执行任意顶层代码
+    def _is_safe_constant_expr(node: ast.AST) -> bool:
+        """递归校验 AST 表达式是否为纯字面量常量（禁止幂运算、函数调用、推导式等）。"""
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Not)):
+            return _is_safe_constant_expr(node.operand)
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return all(_is_safe_constant_expr(el) for el in node.elts)
+        if isinstance(node, ast.Dict):
+            return all(
+                (k is None or _is_safe_constant_expr(k)) and _is_safe_constant_expr(v)
+                for k, v in zip(node.keys, node.values)
+            )
+        return False
+
+    # 检查顶层语句：只允许函数定义、文档字符串或纯常量赋值，禁止注册时执行任意顶层代码
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef):
             continue
         if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
             continue
         if isinstance(stmt, ast.Assign):
+            if not all(isinstance(t, ast.Name) for t in stmt.targets):
+                return "顶层赋值目标仅允许简单变量名"
+            if not _is_safe_constant_expr(stmt.value):
+                return "顶层赋值仅允许纯字面量常量，禁止表达式或函数调用"
             continue
         return f"顶层仅允许函数定义与常量赋值，禁止顶层执行语句: {type(stmt).__name__}"
 
     return None  # 验证通过
+
+
+# ── 子进程隔离执行 ────────────────────────────────────────────────────
+
+_SANDBOX_RUNNER = r"""
+import io, json, sys
+real_stdout = sys.stdout
+try:
+    import resource
+    cpu_limit = max(1, int(float(sys.argv[1])))
+    try:
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"[ai_tools] RLIMIT_CPU not enforced: {exc}\n")
+    mem_limit = int(sys.argv[2])
+    if mem_limit > 0 and sys.platform != "darwin":
+        try:
+            soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+            target_hard = mem_limit if hard == resource.RLIM_INFINITY else min(mem_limit, hard)
+            target_soft = min(mem_limit, target_hard)
+            resource.setrlimit(resource.RLIMIT_AS, (target_soft, target_hard))
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"[ai_tools] RLIMIT_AS not enforced on this platform: {exc}\n")
+except Exception as exc:
+    sys.stderr.write(f"[ai_tools] resource limits unavailable: {exc}\n")
+
+payload = json.loads(sys.stdin.read())
+captured_out = io.StringIO()
+def _captured_print(*args, **kwargs):
+    kwargs.setdefault("file", captured_out)
+    print(*args, **kwargs)
+
+safe_builtins = {
+    "abs": abs, "all": all, "any": any, "bool": bool,
+    "dict": dict, "enumerate": enumerate, "filter": filter,
+    "float": float, "format": format, "frozenset": frozenset,
+    "int": int, "isinstance": isinstance, "issubclass": issubclass,
+    "len": len, "list": list, "map": map, "max": max, "min": min,
+    "next": next, "pow": pow, "range": range, "reversed": reversed,
+    "round": round, "set": set, "slice": slice, "sorted": sorted,
+    "str": str, "sum": sum, "tuple": tuple, "type": type, "zip": zip,
+    "True": True, "False": False, "None": None,
+    "print": _captured_print,
+    "Exception": Exception, "ValueError": ValueError,
+    "TypeError": TypeError, "KeyError": KeyError,
+    "IndexError": IndexError, "AttributeError": AttributeError,
+}
+ns = {"__builtins__": safe_builtins}
+sys.stdout = captured_out
+try:
+    compiled = compile(payload["code"], f"<ai_tool_{payload['name']}>", "exec")
+    exec(compiled, ns)
+    fn = ns.get(payload["name"])
+    if not callable(fn):
+        raise RuntimeError(f"not callable: {payload['name']}")
+    result = fn(*payload.get("args", []), **payload.get("kwargs", {}))
+finally:
+    sys.stdout = real_stdout
+try:
+    real_stdout.write(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
+except TypeError:
+    real_stdout.write(json.dumps({"ok": True, "result": str(result)}, ensure_ascii=False))
+real_stdout.flush()
+"""
+
+
+def _eval_default_node(node: ast.AST) -> Any:
+    """安全还原 AST 默认参数值，避免丢失真实默认值。"""
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError):
+        return None
+
+
+def _build_signature_from_ast(code: str, tool_name: str) -> Optional[inspect.Signature]:
+    """从 AST 安全提取函数签名（不在主进程 exec 任何代码）。"""
+    tree = ast.parse(code)
+    func_node = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == tool_name),
+        None,
+    )
+    if func_node is None:
+        return None
+    params = []
+    args = func_node.args
+    pos_args = list(args.posonlyargs) + list(args.args)
+    defaults: list[Optional[ast.AST]] = [None] * (len(pos_args) - len(args.defaults)) + list(args.defaults)
+    for i, a in enumerate(pos_args):
+        kind = (
+            inspect.Parameter.POSITIONAL_ONLY
+            if i < len(args.posonlyargs)
+            else inspect.Parameter.POSITIONAL_OR_KEYWORD
+        )
+        default_node = defaults[i]
+        default = inspect.Parameter.empty if default_node is None else _eval_default_node(default_node)
+        params.append(inspect.Parameter(a.arg, kind=kind, default=default))
+    if args.vararg:
+        params.append(inspect.Parameter(args.vararg.arg, kind=inspect.Parameter.VAR_POSITIONAL))
+    for i, a in enumerate(args.kwonlyargs):
+        kw_default_node = args.kw_defaults[i]
+        default = inspect.Parameter.empty if kw_default_node is None else _eval_default_node(kw_default_node)
+        params.append(inspect.Parameter(a.arg, kind=inspect.Parameter.KEYWORD_ONLY, default=default))
+    if args.kwarg:
+        params.append(inspect.Parameter(args.kwarg.arg, kind=inspect.Parameter.VAR_KEYWORD))
+    return inspect.Signature(parameters=params)
+
+
+def _sandbox_env() -> Dict[str, str]:
+    """构造最小化子进程环境变量，避免主进程 .env 密钥透传到自创工具子进程。"""
+    env: Dict[str, str] = {"PYTHONIOENCODING": "utf-8"}
+    for key in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC"):
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    return env
+
+
+def _make_sandboxed_tool_func(tool_name: str, code: str, sig: inspect.Signature):
+    """生成在独立子进程中运行的包装函数（超时 + 最小环境变量 + 零主进程 exec）。
+
+    注意：sys.executable -I 仅隔离 Python 导入路径，不提供 OS 级目录/网络沙箱；
+    RLIMIT_AS 仅在非 macOS 的 POSIX 平台生效（macOS 内核不支持 RLIMIT_AS 降限）。
+    """
+    def _sandboxed_tool(*args, **kwargs):
+        payload = json.dumps(
+            {"name": tool_name, "code": code, "args": list(args), "kwargs": kwargs},
+            ensure_ascii=False,
+        )
+        try:
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    _SANDBOX_RUNNER,
+                    str(int(_TOOL_EXEC_TIMEOUT_SECONDS)),
+                    str(int(_TOOL_EXEC_MEMORY_BYTES)),
+                ],
+                input=payload,
+                capture_output=True,
+                text=True,
+                env=_sandbox_env(),
+                timeout=_TOOL_EXEC_TIMEOUT_SECONDS + 1.0,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(
+                f"自创工具「{tool_name}」执行超时（>{_TOOL_EXEC_TIMEOUT_SECONDS:.0f}s），已终止隔离子进程"
+            ) from exc
+        if proc.stderr and proc.stderr.strip():
+            logger.warning(f"[ai_tools] 子进程告警 ({tool_name}): {proc.stderr.strip()}")
+        if proc.returncode != 0:
+            if proc.returncode == -24:  # SIGXCPU from RLIMIT_CPU
+                raise TimeoutError(
+                    f"自创工具「{tool_name}」CPU 执行超时（>{_TOOL_EXEC_TIMEOUT_SECONDS:.0f}s），已终止隔离子进程"
+                )
+            err = (proc.stderr or proc.stdout or f"exit_code={proc.returncode}").strip()
+            raise RuntimeError(f"自创工具「{tool_name}」执行失败: {err}")
+        data = json.loads(proc.stdout)
+        return data.get("result")
+
+    _sandboxed_tool.__name__ = tool_name
+    _sandboxed_tool.__qualname__ = tool_name
+    _sandboxed_tool.__signature__ = sig  # type: ignore[attr-defined]
+    return _sandboxed_tool
 
 
 # ── 工具注册/恢复 ──────────────────────────────────────────────────────
@@ -210,36 +385,20 @@ def _create_and_register(
     code: str,
     params: Dict[str, str] = None,
 ) -> Dict[str, Any]:
-    """编译 Python 代码，创建函数，注册到 ToolRegistry
-
-    Args:
-        tool_name: 工具名
-        description: 工具描述
-        code: Python 函数代码
-        params: 参数字典 {name: description}
-
-    Returns:
-        {"success": True/False, "error": 错误信息(可选)}
-    """
+    """校验并提取函数签名，以子进程隔离包装器注册到 ToolRegistry（零主进程 exec）。"""
     params = params or {}
 
-    # 构建命名空间
-    namespace = {"__builtins__": _SAFE_BUILTINS}
-
     try:
-        # 编译代码
-        compiled = compile(code, f"<ai_tool_{tool_name}>", "exec")
-        exec(compiled, namespace)
+        # 仅做语法编译与 AST 签名提取，绝不在主进程 exec
+        compile(code, f"<ai_tool_{tool_name}>", "exec")
+        sig = _build_signature_from_ast(code, tool_name)
     except Exception as e:
-        return {"success": False, "error": f"代码执行失败: {e}"}
+        return {"success": False, "error": f"代码编译失败: {e}"}
 
-    # 从命名空间中提取函数
-    func = namespace.get(tool_name)
-    if func is None:
+    if sig is None:
         return {"success": False, "error": f"未找到函数定义: {tool_name}"}
 
-    if not callable(func):
-        return {"success": False, "error": f"「{tool_name}」不是可调用的函数"}
+    func = _make_sandboxed_tool_func(tool_name, code, sig)
 
     # 注册到 ToolRegistry
     try:

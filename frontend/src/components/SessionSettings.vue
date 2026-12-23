@@ -33,13 +33,27 @@ function taskType(task) {
   if (task.time) return 'daily'
   return 'daily'
 }
+function hydrateTaskFields(task) {
+  task.type = taskType(task)
+  const s = task.schedule
+  if (task.type === 'daily' && !task.time && typeof s === 'string' && s.includes(':')) {
+    task.time = s
+  } else if (task.type === 'interval' && task.every_minutes == null && s && typeof s === 'object' && s.every_minutes != null) {
+    task.every_minutes = Number(s.every_minutes)
+  } else if (task.type === 'once' && !task.at && s && typeof s === 'object' && s.at) {
+    task.at = s.at
+  } else if (task.type === 'cron' && !task.expr && s && typeof s === 'object' && s.expr) {
+    task.expr = s.expr
+  }
+}
 function scheduleOf(task) {
   const t = taskType(task)
-  if (t === 'daily') return task.time || '09:00'
-  if (t === 'interval') return { kind: 'interval', every_minutes: Number(task.every_minutes || 30) }
-  if (t === 'once') return { kind: 'once', at: task.at || '09:00' }
-  if (t === 'cron') return { kind: 'cron', expr: task.expr || '* * * * *' }
-  return task.time || '09:00'
+  const s = task.schedule
+  if (t === 'daily') return task.time || (typeof s === 'string' && s.includes(':') ? s : '') || '09:00'
+  if (t === 'interval') return { kind: 'interval', every_minutes: Number(task.every_minutes ?? (s && typeof s === 'object' ? s.every_minutes : null) ?? 30) }
+  if (t === 'once') return { kind: 'once', at: task.at || (s && typeof s === 'object' ? s.at : '') || '09:00' }
+  if (t === 'cron') return { kind: 'cron', expr: task.expr || (s && typeof s === 'object' ? s.expr : '') || '* * * * *' }
+  return task.time || (typeof s === 'string' && s.includes(':') ? s : '') || '09:00'
 }
 function addTask() {
   tasks.value.push({ id: 't' + Date.now(), type: 'daily', time: '09:00', schedule: '09:00', every_minutes: 30, at: '09:00', expr: '* * * * *', enabled: true, action: 'chat', agent_type: '', prompt: '' })
@@ -86,7 +100,7 @@ async function loadAll() {
       fetch('/api/management/orchestration', { headers: { Accept: 'application/json' } }).then(r => r.json()).catch(() => null),
     ])
     tasks.value = (t?.data?.tasks?.tasks) || []
-    tasks.value.forEach((x) => { x.type = taskType(x) })
+    tasks.value.forEach(hydrateTaskFields)
     agents.value = a?.data?.agents || []
   } catch {} finally { loading.value = false }
 }

@@ -11,8 +11,8 @@
 import asyncio
 from fastapi import Depends,  APIRouter, Body, Query
 from infra.auth import require_api_key
-from typing import List, Optional
-from pydantic import BaseModel
+from typing import List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
 
 from infra.errors import AppError, ErrorCode
 from modules.output_system import OutputSystem
@@ -27,53 +27,61 @@ router = APIRouter(prefix="/output", tags=["输出"],
 # ========== 请求模型 ==========
 
 class MouseMoveRequest(BaseModel):
-    x: int
-    y: int
-    duration: float = 0.3
+    x: int = Field(..., ge=-16384, le=32768)
+    y: int = Field(..., ge=-16384, le=32768)
+    duration: float = Field(0.3, ge=0.0, le=10.0)
 
 
 class MouseClickRequest(BaseModel):
-    x: Optional[int] = None
-    y: Optional[int] = None
-    button: str = "left"
-    clicks: int = 1
+    x: Optional[int] = Field(None, ge=-16384, le=32768)
+    y: Optional[int] = Field(None, ge=-16384, le=32768)
+    button: Literal["left", "right", "middle"] = "left"
+    clicks: int = Field(1, ge=1, le=5)
 
 
 class MouseDragRequest(BaseModel):
-    start_x: int
-    start_y: int
-    end_x: int
-    end_y: int
-    duration: float = 0.5
+    start_x: int = Field(..., ge=-16384, le=32768)
+    start_y: int = Field(..., ge=-16384, le=32768)
+    end_x: int = Field(..., ge=-16384, le=32768)
+    end_y: int = Field(..., ge=-16384, le=32768)
+    duration: float = Field(0.5, ge=0.0, le=10.0)
 
 
 class KeyboardPressRequest(BaseModel):
-    key: str
+    key: str = Field(..., min_length=1, max_length=32)
 
 
 class KeyboardTypeRequest(BaseModel):
-    text: str
-    interval: float = 0.05
+    text: str = Field(..., min_length=1, max_length=2000)
+    interval: float = Field(0.05, ge=0.0, le=1.0)
 
 
 class HotkeyRequest(BaseModel):
-    keys: List[str]
+    keys: List[str] = Field(..., min_length=1, max_length=6)
+
+    @field_validator("keys")
+    @classmethod
+    def _validate_keys(cls, v: List[str]) -> List[str]:
+        for k in v:
+            if not k or len(k) > 32:
+                raise ValueError("按键名称长度必须在 1~32 之间")
+        return v
 
 
 class UIClickRequest(BaseModel):
-    x: Optional[int] = None
-    y: Optional[int] = None
-    element_type: Optional[str] = None
-    element_text: Optional[str] = None
+    x: Optional[int] = Field(None, ge=-16384, le=32768)
+    y: Optional[int] = Field(None, ge=-16384, le=32768)
+    element_type: Optional[str] = Field(None, max_length=64)
+    element_text: Optional[str] = Field(None, max_length=200)
     random_offset: bool = True
-    offset_range: int = 5
+    offset_range: int = Field(5, ge=0, le=50)
 
 
 # ========== 文字/语音输出 ==========
 
 # @link:block FnModulesOutputSystemApiTextOutput_6d2587 = Structure
 @router.post("/text")
-async def text_output(text: str = Body(..., embed=True)):
+async def text_output(text: str = Body(..., embed=True, min_length=1, max_length=10000)):
     """文字输出接口"""
     try:
         output_system = OutputSystem()
@@ -85,20 +93,28 @@ async def text_output(text: str = Body(..., embed=True)):
 
 # @link:block FnModulesOutputSystemApiSpeechOutput_7c1f8a = Structure
 @router.post("/speech")
-async def speech_output(text: str = Body(..., embed=True)):
+async def speech_output(text: str = Body(..., embed=True, min_length=1, max_length=5000)):
     """语音输出接口 — 文本转语音（TTS）"""
     try:
         output_system = OutputSystem()
         output_system.output_text(text)
 
         from modules.output_system.tts import TTSEngine
+        from config.settings import settings
         engine = TTSEngine()
         audio_path = await engine.synthesize(text)
+        if not audio_path and engine.enabled and getattr(settings, "OUTPUT_TTS_BACKEND", "local") == "local":
+            # edge-tts 受限/403 时回退本地神经或系统语音（Kokoro → Piper → say）
+            from modules.desktop_pet.voice import tts as _local_tts
+            for _fn in (_local_tts._synth_kokoro, _local_tts._synth_piper, _local_tts._synth_say):
+                audio_path = await asyncio.to_thread(_fn, text)
+                if audio_path:
+                    break
         if audio_path:
             from pathlib import Path as _Path
             audio_url = f"/audio/{_Path(audio_path).name}"
             return {"success": True, "data": {"audio_url": audio_url, "text": text, "message": "TTS 合成成功"}}
-        return {"success": True, "data": {"audio_url": None, "text": text, "message": "TTS 未启用或依赖不可用（OUTPUT_TTS_ENABLED=false 或未安装 gTTS）"}}
+        return {"success": True, "data": {"audio_url": None, "text": text, "message": "TTS 未启用或合成失败（请检查 OUTPUT_TTS_ENABLED、本地语音模型或云端 TTS 配置）"}}
     except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
@@ -137,7 +153,10 @@ async def mouse_click(request: MouseClickRequest):
 
 # @link:block FnModulesOutputSystemApiMouseDoubleClick_f1724b = Structure
 @router.post("/mouse/double-click")
-async def mouse_double_click(x: int = Query(None), y: int = Query(None)):
+async def mouse_double_click(
+    x: Optional[int] = Query(None, ge=-16384, le=32768),
+    y: Optional[int] = Query(None, ge=-16384, le=32768),
+):
     """双击"""
     try:
         success = input_controller.double_click(x, y)
@@ -148,7 +167,10 @@ async def mouse_double_click(x: int = Query(None), y: int = Query(None)):
 
 # @link:block FnModulesOutputSystemApiMouseRightClick_0e397d = Structure
 @router.post("/mouse/right-click")
-async def mouse_right_click(x: int = Query(None), y: int = Query(None)):
+async def mouse_right_click(
+    x: Optional[int] = Query(None, ge=-16384, le=32768),
+    y: Optional[int] = Query(None, ge=-16384, le=32768),
+):
     """右键点击"""
     try:
         success = input_controller.right_click(x, y)
@@ -160,9 +182,9 @@ async def mouse_right_click(x: int = Query(None), y: int = Query(None)):
 # @link:block FnModulesOutputSystemApiMouseScroll_0b2a96 = Structure
 @router.post("/mouse/scroll")
 async def mouse_scroll(
-    clicks: int = Body(...),
-    x: int = Query(None),
-    y: int = Query(None)
+    clicks: int = Body(..., ge=-100, le=100),
+    x: Optional[int] = Query(None, ge=-16384, le=32768),
+    y: Optional[int] = Query(None, ge=-16384, le=32768),
 ):
     """滚动鼠标"""
     try:
@@ -231,7 +253,7 @@ async def keyboard_hotkey(request: HotkeyRequest):
 
 # @link:block FnModulesOutputSystemApiKeyboardKeyDown_99f8fd = Structure
 @router.post("/keyboard/key-down")
-async def keyboard_key_down(key: str = Body(..., embed=True)):
+async def keyboard_key_down(key: str = Body(..., embed=True, min_length=1, max_length=32)):
     """按住按键"""
     try:
         success = input_controller.key_down(key)
@@ -242,7 +264,7 @@ async def keyboard_key_down(key: str = Body(..., embed=True)):
 
 # @link:block FnModulesOutputSystemApiKeyboardKeyUp_99de92 = Structure
 @router.post("/keyboard/key-up")
-async def keyboard_key_up(key: str = Body(..., embed=True)):
+async def keyboard_key_up(key: str = Body(..., embed=True, min_length=1, max_length=32)):
     """释放按键"""
     try:
         success = input_controller.key_up(key)
@@ -256,10 +278,10 @@ async def keyboard_key_up(key: str = Body(..., embed=True)):
 # @link:block FnModulesOutputSystemApiUiScreenshot_222fb8 = Structure
 @router.post("/ui/screenshot")
 async def ui_screenshot(
-    x: int = Query(None),
-    y: int = Query(None),
-    width: int = Query(None),
-    height: int = Query(None)
+    x: Optional[int] = Query(None, ge=-16384, le=32768),
+    y: Optional[int] = Query(None, ge=-16384, le=32768),
+    width: Optional[int] = Query(None, ge=1, le=16384),
+    height: Optional[int] = Query(None, ge=1, le=16384),
 ):
     """截图"""
     try:
@@ -328,7 +350,10 @@ async def ui_click(request: UIClickRequest):
 
 # @link:block FnModulesOutputSystemApiUiHover_30dfaa = Structure
 @router.post("/ui/hover")
-async def ui_hover(x: int = Body(...), y: int = Body(...)):
+async def ui_hover(
+    x: int = Body(..., ge=-16384, le=32768),
+    y: int = Body(..., ge=-16384, le=32768),
+):
     """悬停到指定位置"""
     try:
         success = input_controller.move_to(x, y, duration=0.3)
@@ -340,9 +365,9 @@ async def ui_hover(x: int = Body(...), y: int = Body(...)):
 # @link:block FnModulesOutputSystemApiUiType_91b4d3 = Structure
 @router.post("/ui/type")
 async def ui_type(
-    text: str = Body(...),
-    x: int = Query(None),
-    y: int = Query(None)
+    text: str = Body(..., min_length=1, max_length=2000),
+    x: Optional[int] = Query(None, ge=-16384, le=32768),
+    y: Optional[int] = Query(None, ge=-16384, le=32768),
 ):
     """在指定位置输入文本"""
     try:
@@ -381,12 +406,13 @@ async def resume_controller():
 async def get_status():
     """获取输出模块状态"""
     controller_status = input_controller.get_status()
+    is_paused = bool(isinstance(controller_status, dict) and controller_status.get("paused"))
     
     return {
         "success": True,
         "data": {
             "module": "output",
-            "status": "healthy",
+            "status": "degraded" if is_paused else "healthy",
             "capabilities": ["text", "speech", "mouse_control", "keyboard_control", "ui_interaction", "screen_capture"],
             "controller": controller_status
         }

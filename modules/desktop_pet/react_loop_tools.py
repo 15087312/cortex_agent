@@ -6,15 +6,28 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from utils.logger import setup_logger
 
 logger = setup_logger("pet_react_loop")
 
+if TYPE_CHECKING:
+    from modules.desktop_pet.pet_engine import PetEngine
+
 
 class CustomLoopToolsMixin:
     """工具参数校验、执行路由、记忆镜像、内置工具与 OpenAI schema 组装能力。"""
+
+    if TYPE_CHECKING:
+        EXPLORATION_TOOLS: set
+        MAX_EXTRA_SLEEP_SECONDS: float
+        PET_BUILTIN_TOOLS: Dict[str, Dict[str, Any]]
+        PET_TOOL_WHITELIST: set
+        _TOOL_BRACKET_RE: Any
+        _TOOL_JSON_RE: Any
+        @staticmethod
+        def _exploration_enabled(config: Optional[Dict]) -> bool: ...
 
     @staticmethod
     def _required_params(tool_name: str, spec: Dict[str, Any]) -> list:
@@ -245,7 +258,8 @@ class CustomLoopToolsMixin:
 # @link:block FnModulesDesktopPetReactLoopToolListing_86970b = Structure
     @classmethod
     def _tool_listing(cls) -> str:
-        allowed = getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
+        from modules.desktop_pet.skydive_runtime.tool_bridge import _RUN_ALLOWED_TOOLS_CTX
+        allowed = _RUN_ALLOWED_TOOLS_CTX.get() or getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
@@ -281,7 +295,8 @@ class CustomLoopToolsMixin:
         工具库不可用或白名单内无任何已注册工具时返回 []（调用方降级文本协议）。
         params 已是 dict（ParamSchema/字符串混合）→ 直接作为 properties（值归一为 {type, description}）。
         """
-        allowed = getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
+        from modules.desktop_pet.skydive_runtime.tool_bridge import _RUN_ALLOWED_TOOLS_CTX
+        allowed = _RUN_ALLOWED_TOOLS_CTX.get() or getattr(cls, "_run_allowed_tools", None) or set(cls.PET_TOOL_WHITELIST)
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()

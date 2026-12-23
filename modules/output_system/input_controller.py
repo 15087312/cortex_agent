@@ -120,12 +120,16 @@ class InputController:
         return self._controller.press_key(key)
     
     # @link:block InputType = Guard · Tool
-    def typewrite(self, text: str, interval: float = 0.05) -> bool:
+    def typewrite(self, text: str, interval: float = 0.0) -> bool:
         """输入文本"""
         if self._paused:
             logger.warning("输入控制已暂停，操作被忽略")
             return False
         return self._controller.type_text(text, interval)
+
+    def type_text(self, text: str, interval: float = 0.0) -> bool:
+        """输入文本（typewrite 别名，兼容 Skydive primitives 调用）"""
+        return self.typewrite(text, interval)
     
 # @link:block FnModulesOutputSystemInputControllerKeyDown_a17a93 = Structure
     def key_down(self, key: str) -> bool:
@@ -173,6 +177,24 @@ class InputController:
         self._paused = False
         logger.info("输入控制已恢复")
     
+    def get_screen_size(self) -> Tuple[int, int]:
+        """获取主屏逻辑分辨率 (width, height)，与 PyAutoGUI/Quartz 坐标空间一致。"""
+        try:
+            from modules.desktop_pet.skydive_runtime.coords import detect_primary_desktop_rect
+            rect = detect_primary_desktop_rect()
+            if rect.width > 0 and rect.height > 0:
+                return (int(rect.width), int(rect.height))
+        except Exception:
+            pass
+        try:
+            import pyautogui
+            sw, sh = pyautogui.size()
+            if sw > 0 and sh > 0:
+                return (int(sw), int(sh))
+        except Exception:
+            pass
+        return (1920, 1080)
+
 # @link:block FnModulesOutputSystemInputControllerGetStatus_b4f315 = Structure
     def get_status(self) -> Dict[str, Any]:
         """获取状态"""

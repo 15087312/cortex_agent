@@ -66,11 +66,31 @@ _DANGEROUS_PATTERNS = [
 
 # 极端危险模式 — 硬阻断，绝不执行
 import re as _re
+_PIPE_TO_SHELL_PAT = (
+    r'\|\s*(?:(?:/\S+/)?sudo(?:\s+-\S+)*\s+)?'
+    r'(?:(?:/\S+/)?env\s+(?:\S+=\S+\s+)*)?'
+    r'(?:/\S+/)?(?:ba|z|k|da|a)?sh\b'
+)
+
 _EXTREME_DANGER_PATTERNS_RAW = [
-    r'rm\s+-[rRf]*[rR][rRf]*f\s+/\s*$',       # rm -rf / (exactly root)
-    r'rm\s+-[rRf]*[rR][rRf]*f\s+/\*',          # rm -rf /*
-    r'rm\s+-[rRf]*[rR][rRf]*f\s+~',            # rm -rf ~
-    r'rm\s+-[rRf]*[rR][rRf]*f\s+\.\s*$',       # rm -rf .
+    # rm with recursive + force flags in any order (e.g. -rf, -fr, -r -f, --recursive --force)
+    # targeting /, /*, //, /., ~, ~/*, ~/..., or . even if preceded by other paths (e.g. rm -rf /tmp /)
+    (
+        r'\brm\b(?=[^;|&]*\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)'
+        r'(?=[^;|&]*\s(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b)'
+        r'[^;|&]*\s(?:["\']?/+[\*\.]?["\']?|["\']?~(?:/[^\s;|&]*)?["\']?|["\']?\.["\']?)(?:\s|$|;|&|\|)'
+    ),
+    # chmod with optional flags and 777 / 0777 / a+rwx / a=rwx targeting /, /*, //, /.
+    (
+        r'\bchmod\b(?:\s+-\S+)*\s+'
+        r'(?:0*777|[ugo]*a[+=][rwxXst]*r[rwxXst]*w[rwxXst]*x[rwxXst]*)'
+        r'[^;|&]*\s["\']?/+[\*\.]?["\']?(?:\s|$|;|&|\|)'
+    ),
+    # download and pipe to shell (including sudo sh, /bin/sh, env sh, dash)
+    r'\bcurl\s+\S+.*' + _PIPE_TO_SHELL_PAT,
+    r'\bwget\s+\S+.*' + _PIPE_TO_SHELL_PAT,
+    # process substitution download-and-exec: bash <(curl ...) / /bin/bash <(curl ...) / sh <(wget ...)
+    r'(?:^|[\s;|&])(?:/\S+/)?(?:ba|z|k|da|a)?sh\b[^;|&]*<\(\s*(?:curl|wget)\b',
     r':\(\)\s*\{.*\|.*\&\s*\}\s*;?\s*:',        # fork bomb（兼容空格变体 :(){ :|:& };:）
     r'\bmkfs\.',                                 # mkfs
     r'\bdd\s+if=',                               # dd
@@ -83,8 +103,8 @@ _EXTREME_DANGER_RE = [_re.compile(p, _re.IGNORECASE) for p in _EXTREME_DANGER_PA
 # pipe-to-shell（下载并执行）是经典攻击向量；_DANGEROUS_PATTERNS 里的 "curl.*|.*sh"
 # 是正则写法但被当子串匹配，无法命中真实命令（如 `curl http://x | sh`），此处用正则补漏
 _DANGEROUS_REGEX = [
-    _re.compile(r'curl\s+\S+.*\|\s*(?:ba|z|k)?sh\b', _re.IGNORECASE),
-    _re.compile(r'wget\s+\S+.*\|\s*(?:ba|z|k)?sh\b', _re.IGNORECASE),
+    _re.compile(r'\bcurl\s+\S+.*' + _PIPE_TO_SHELL_PAT, _re.IGNORECASE),
+    _re.compile(r'\bwget\s+\S+.*' + _PIPE_TO_SHELL_PAT, _re.IGNORECASE),
 ]
 
 

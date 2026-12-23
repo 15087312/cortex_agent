@@ -65,7 +65,7 @@ class OutputDistributor:
         try:
             # @link:block Distrib_Guard = Guard
             if channel == "console":
-                logger.info(f"输出内容: {content[:100]}")
+                logger.info(f"输出内容 (len={len(content or '')})")
                 for cb in self.callbacks:
                     cb(content)
             elif channel == "file" and target:
@@ -80,9 +80,9 @@ class OutputDistributor:
                 logger.info(f"已写入文件: {target}")
             # @link:block Distrib_Emit = Emit
             elif channel == "api":
-                logger.info(f"API分发: {content[:50]}...")
+                logger.info(f"API分发 (len={len(content or '')})")
             elif channel == "voice":
-                logger.info(f"语音分发: {content[:50]}...")
+                logger.info(f"语音分发 (len={len(content or '')})")
             return True
         except Exception as e:
             logger.error(f"分发失败: {e}")

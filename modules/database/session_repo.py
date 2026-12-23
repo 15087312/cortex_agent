@@ -279,10 +279,11 @@ class SessionRepository:
             )
             s.add(msg)
             s.flush()  # 立即生成 msg.id
-            # 更新会话消息计数和标题
+            # 更新会话消息计数和标题（思考/过程轨迹不计入消息数）
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
-                session_row.message_count += 1
+                if (role or "").lower() not in ("thought", "process", "mental"):
+                    session_row.message_count += 1
                 session_row.last_active = _utcnow()
                 if role == "user" and not session_row.title:
                     session_row.title = content[:200]
@@ -352,14 +353,14 @@ class SessionRepository:
                     synchronize_session=False
                 )
             s.delete(msg)
-            # 对话内容被删除 → 滚动摘要失效（thought/process/mental 不影响模型上下文）
-            if (msg.role or "").lower() not in ("thought", "process", "mental"):
+            # 对话内容被删除 → 滚动摘要失效（thought/process/mental 不影响模型上下文与消息计数）
+            is_dialog = (msg.role or "").lower() not in ("thought", "process", "mental")
+            if is_dialog:
                 self._clear_context_summary_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
-                session_row.message_count = max(
-                    0, session_row.message_count - 1 - removed_extra
-                )
+                if is_dialog:
+                    session_row.message_count = max(0, session_row.message_count - 1)
                 session_row.last_active = _utcnow()
             return True
 
@@ -397,12 +398,17 @@ class SessionRepository:
 
 # @link:block FnModulesDatabaseSessionRepoGetMessages_72aaf5 = Structure
     def get_messages(self, session_id: str, limit: int = 100,
-                     before_id: str = None) -> List[Dict[str, Any]]:
+                     before_id: str = None,
+                     exclude_roles: Optional[tuple] = None,
+                     include_delegation: bool = False) -> List[Dict[str, Any]]:
         """获取会话消息（按时间正序返回）
 
         无 before_id：返回【最近】limit 条（首屏，必须倒序取再反转，
         否则拿到最旧的 N 条，长会话会看不到最新对话）。
         带 before_id：返回严格早于该条消息的一页（前端上滑分页加载更早历史）。
+        exclude_roles：可选排除角色（如 ("thought",)），在 SQL LIMIT 前过滤，避免轨迹挤占消息分页窗口。
+        include_delegation：配合 exclude_roles 使用，保留任务分配/委托对话与上下级最终回复
+        （entry_type="response" 或含【委托】/【创建主管】/【主管异常】），使会话内可可视化还原协作过程。
 
         排序用 (created_at, id) 二级键，保证同一微秒内写入的多行也有确定顺序，
         分页边界不会因排序不稳定而重复/漏条。
@@ -414,6 +420,19 @@ class SessionRepository:
             limit = 100
         with self._session() as s:
             q = s.query(ChatMessage).filter_by(session_id=session_id)
+            if exclude_roles:
+                base_cond = ChatMessage.role.notin_(tuple(exclude_roles))
+                if include_delegation:
+                    q = q.filter(or_(
+                        base_cond,
+                        ChatMessage.metadata_json.like('%"entry_type": "response"%'),
+                        ChatMessage.metadata_json.like('%"entry_type":"response"%'),
+                        ChatMessage.content.like('%【委托】%'),
+                        ChatMessage.content.like('%【创建主管】%'),
+                        ChatMessage.content.like('%【主管异常】%'),
+                    ))
+                else:
+                    q = q.filter(base_cond)
             if before_id:
                 anchor = s.query(ChatMessage).filter_by(
                     session_id=session_id, id=before_id
@@ -573,6 +592,82 @@ class SessionRepository:
         except Exception as e:
             # 摘要没删掉会随下次 prompt 注入旧内容；删除/更新消息却仍报成功
             logger.warning(f"[SessionRepo] 清除上下文摘要失败 session={session_id}，旧摘要可能残留: {e}", exc_info=True)
+
+    # ── 上下文真实请求快照（重启后可恢复） ──
+
+    def _ensure_context_snapshot_table(self, s) -> None:
+        from sqlalchemy import text as _text
+        s.execute(_text(
+            "CREATE TABLE IF NOT EXISTS context_snapshots ("
+            "session_id TEXT PRIMARY KEY, "
+            "payload_json TEXT NOT NULL, "
+            "updated_at REAL NOT NULL"
+            ")"
+        ))
+
+    def save_context_snapshot(self, session_id: str, snapshot: Dict[str, Any]) -> bool:
+        """持久化最近一次真实 API 请求上下文快照（重启后不丢失）。"""
+        if not session_id or not isinstance(snapshot, dict):
+            return False
+        import json as _json
+        import time as _time
+        from sqlalchemy import text as _text
+        try:
+            payload = _json.dumps(snapshot, ensure_ascii=False, default=str)
+            with self._session() as s:
+                self._ensure_context_snapshot_table(s)
+                s.execute(
+                    _text(
+                        "INSERT INTO context_snapshots (session_id, payload_json, updated_at) "
+                        "VALUES (:sid, :payload, :ts) "
+                        "ON CONFLICT(session_id) DO UPDATE SET "
+                        "payload_json = excluded.payload_json, "
+                        "updated_at = excluded.updated_at"
+                    ),
+                    {"sid": session_id, "payload": payload, "ts": _time.time()},
+                )
+            return True
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 保存上下文快照失败 (非致命): {e}")
+            return False
+
+    def get_context_snapshot(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """读取持久化的上下文快照；不存在或异常返回 None。"""
+        if not session_id:
+            return None
+        import json as _json
+        from sqlalchemy import text as _text
+        try:
+            with self._session() as s:
+                self._ensure_context_snapshot_table(s)
+                row = s.execute(
+                    _text("SELECT payload_json FROM context_snapshots WHERE session_id = :sid"),
+                    {"sid": session_id},
+                ).fetchone()
+                if not row or not row[0]:
+                    return None
+                data = _json.loads(row[0])
+                return data if isinstance(data, dict) else None
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 读取上下文快照失败 (非致命): {e}")
+            return None
+
+    def delete_context_snapshot(self, session_id: str) -> bool:
+        """删除会话的持久化上下文快照。"""
+        if not session_id:
+            return False
+        from sqlalchemy import text as _text
+        try:
+            with self._session() as s:
+                self._ensure_context_snapshot_table(s)
+                s.execute(
+                    _text("DELETE FROM context_snapshots WHERE session_id = :sid"),
+                    {"sid": session_id},
+                )
+            return True
+        except Exception as e:
+            logger.debug(f"[SessionRepo] 删除上下文快照失败 (非致命): {e}")
+            return False
 
 # @link:block FnModulesDatabaseSessionRepoGetRecentMessages_1f9e48 = Structure
     def get_recent_messages(self, session_id: str, limit: int = 20) -> List[Dict[str, Any]]:

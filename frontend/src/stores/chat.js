@@ -72,6 +72,8 @@ export const useChatStore = defineStore('chat', () => {
   const _processingSids = ref(new Set())
   // 当前 WS 连接的会话 id 集合（多会话并行连接）
   const _connectedSids = ref(new Set())
+  // 正在切换会话/拉取历史中（防止看门狗在历史加载与 WS 握手窗口内误判“连接断开”）
+  const switching = ref(false)
   // 当前会话是否处理中（由集合派生，切换会话互不干扰）
   const processing = computed(() => _processingSids.value.has(session.sessionId))
   // 当前会话的处理中 id（null 表示当前会话空闲）
@@ -140,9 +142,7 @@ export const useChatStore = defineStore('chat', () => {
     })
   }
 
-  async function init() {
-    // 新建会话：断开旧 WS、清空会话 id 与消息（懒创建，首条消息发送时才建新会话）
-    try { ws.wsClient.disconnectAll() } catch {}
+  function _resetViewState() {
     session.sessionId = null
     session.currentTitle = t('chat.newSession')
     messages.value = []
@@ -151,8 +151,6 @@ export const useChatStore = defineStore('chat', () => {
     streamingIdx.value = -1
     _stopped.value = false
     _lastInput.value = null
-    _processingSids.value = new Set()
-    _connectedSids.value = new Set()
     runners.value = []
     traces.value = []
     streamTail.value = null
@@ -170,69 +168,89 @@ export const useChatStore = defineStore('chat', () => {
     ws.reset()
   }
 
+  async function init() {
+    // 页面初次挂载初始化：断开旧 WS、重置全部会话状态
+    try { ws.wsClient.disconnectAll() } catch {}
+    _processingSids.value = new Set()
+    _connectedSids.value = new Set()
+    _resetViewState()
+  }
+
+  async function startNewSession() {
+    // 新建并行会话：只清空当前视图，保留后台运行中会话的 WS 连接与 _processingSids，
+    // 这样多个会话可同时运行，切回运行中会话时停止按钮与流式推送都保持正常。
+    _resetViewState()
+  }
+
   async function switchToSession(sid) {
-    session.switchSession(sid)
-    messages.value = []
-    _thinkingSeen.clear()
-    // 清空模型状态：避免显示旧会话的思考循环（新会话的 thinking_progress 会重新填充）
-    runners.value = []
-    resetProjections()
-    resetPending()
-    // 处理状态按会话隔离（_processingSids 集合），切换会话不重置其他会话的处理状态
-    _stopped.value = false
-    // 上一会话的分页请求即使还在路上，回来后也会因 sid 不匹配被丢弃
-    historyLoading.value = false
-    historyExhausted.value = true
-    _historyRows = []
-    _historyCursor = ''
-    // 双源加载：优先 /stream 消息，空则回退 /management dialog
-    let msgs = []
-    let usedFallback = false
+    switching.value = true
     try {
-      const r = await endpoints.sessionMessages(sid, HISTORY_PAGE_SIZE)
-      msgs = (r.data && Array.isArray(r.data)) ? r.data : (r.data?.messages || [])
-    } catch {}
-    if (msgs.length === 0) {
+      session.switchSession(sid)
+      messages.value = []
+      _thinkingSeen.clear()
+      // 清空模型状态：避免显示旧会话的思考循环（新会话的 thinking_progress 会重新填充）
+      runners.value = []
+      resetProjections()
+      resetPending()
+      // 处理状态按会话隔离（_processingSids 集合），切换会话不重置其他会话的处理状态
+      _stopped.value = false
+      hint.value = _processingSids.value.has(sid) ? t('chat.thinking') : ''
+      // 上一会话的分页请求即使还在路上，回来后也会因 sid 不匹配被丢弃
+      historyLoading.value = false
+      historyExhausted.value = true
+      _historyRows = []
+      _historyCursor = ''
+      // 双源加载：优先 /stream 消息，空则回退 /management dialog
+      let msgs = []
+      let usedFallback = false
       try {
-        const r2 = await endpoints.sessionDialog(sid, 100)
-        const dialog = (r2.data?.dialog || []).map(d => ({
-          role: d.role || d.sender || 'assistant',
-          content: d.content || d.text || '',
-          created_at: d.timestamp || d.time,
-        }))
-        if (dialog.length) {
-          msgs = dialog
-          usedFallback = true
-        }
+        const r = await endpoints.sessionMessages(sid, HISTORY_PAGE_SIZE)
+        msgs = (r.data && Array.isArray(r.data)) ? r.data : (r.data?.messages || [])
       } catch {}
+      if (msgs.length === 0) {
+        try {
+          const r2 = await endpoints.sessionDialog(sid, 100)
+          const dialog = (r2.data?.dialog || []).map(d => ({
+            role: d.role || d.sender || 'assistant',
+            content: d.content || d.text || '',
+            created_at: d.timestamp || d.time,
+          }))
+          if (dialog.length) {
+            msgs = dialog
+            usedFallback = true
+          }
+        } catch {}
+      }
+      // ── 统一重放：持久化消息用同一 classifyThinking 分类（保证与运行时规则唯一） ──
+      traces.value = []
+      streamTail.value = null
+      processSnapshot.value = null
+      trajectory.value = []
+      // 历史分页状态：_historyRows 是「已加载的原始行」，_historyCursor 指向其中最早的一条。
+      _historyRows = msgs
+      _historyCursor = msgs[0]?.id || ''
+      // 恰好一页时不确定后面还有没有：保留入口，下一次请求返回空再判定到头
+      historyExhausted.value = usedFallback || msgs.length < HISTORY_PAGE_SIZE
+      const userAnchors = _applyHistoryRows(msgs)
+      // 末尾仍未挂出的思考 → 丢弃（与运行时 consumeThinking 未消费一致）
+      const found = session.sessions.find(x => x.session_id === sid)
+      session.currentTitle = found?.title || found?.name || (sid.slice(0, 12) + '...')
+      // 工具轨迹从事件日志回放（与运行时同一套 addToolCall/addToolResult）
+      await replayToolEvents(sid, 500, userAnchors)
+      if (session.sessionId !== sid) return
+      // 派生状态从投影读回（todos/上下文占用/token 用量）；实时帧到达后按 seq 覆盖
+      await loadProjections(sid)
+      if (session.sessionId !== sid) return
+      ws.reset()
+      streamingIdx.value = -1
+      // 多会话并行：始终连接目标会话（处理中的其他会话连接保留，互不干扰）
+      _connectedSids.value.add(sid)
+      try {
+        await Promise.race([ws.wsClient.connect(sid), new Promise(r => setTimeout(r, 8000))])
+      } catch {}
+    } finally {
+      if (session.sessionId === sid) switching.value = false
     }
-    // ── 统一重放：持久化消息用同一 classifyThinking 分类（保证与运行时规则唯一） ──
-    traces.value = []
-    streamTail.value = null
-    processSnapshot.value = null
-    trajectory.value = []
-    // 历史分页状态：_historyRows 是「已加载的原始行」，_historyCursor 指向其中最早的一条。
-    _historyRows = msgs
-    _historyCursor = msgs[0]?.id || ''
-    // 恰好一页时不确定后面还有没有：保留入口，下一次请求返回空再判定到头
-    historyExhausted.value = usedFallback || msgs.length < HISTORY_PAGE_SIZE
-    const userAnchors = _applyHistoryRows(msgs)
-    // 末尾仍未挂出的思考 → 丢弃（与运行时 consumeThinking 未消费一致）
-    const found = session.sessions.find(x => x.session_id === sid)
-    session.currentTitle = found?.title || found?.name || (sid.slice(0, 12) + '...')
-    // 工具轨迹从事件日志回放（与运行时同一套 addToolCall/addToolResult）
-    await replayToolEvents(sid, 500, userAnchors)
-    if (session.sessionId !== sid) return
-    // 派生状态从投影读回（todos/上下文占用/token 用量）；实时帧到达后按 seq 覆盖
-    await loadProjections(sid)
-    if (session.sessionId !== sid) return
-    ws.reset()
-    streamingIdx.value = -1
-    // 多会话并行：始终连接目标会话（处理中的其他会话连接保留，互不干扰）
-    _connectedSids.value.add(sid)
-    try {
-      await Promise.race([ws.wsClient.connect(sid), new Promise(r => setTimeout(r, 8000))])
-    } catch {}
   }
 
   // 把「持久化消息行」重建为界面消息（首屏与上滑分页共用同一套分类规则）。
@@ -303,6 +321,20 @@ export const useChatStore = defineStore('chat', () => {
         }
         const c = classifyThinking(evt)
         if (c.kind === 'skip' || c.kind === 'approval' || c.kind === 'intent') continue
+        if (c.kind === 'delegation') {
+          messages.value.push({
+            _id: uid(),
+            role: c.tier || 'large',
+            kind: 'delegation',
+            name: ident || roleName(c.tier),
+            tag: c.tag || '委托',
+            target: c.target || '',
+            avatarCls: _avatarCls(c.tier),
+            content: c.text,
+            id: d.id || '',
+          })
+          continue
+        }
         if (c.kind === 'tool_trace') {
           // 过程流聚合已包含工具/委托步骤 → 不再重复；否则与运行时 dispatchThinking 同款进过程流
           if (!hasProcessAgg) addProcessStep(c.text)
@@ -1094,6 +1126,19 @@ export const useChatStore = defineStore('chat', () => {
       if (action.indexOf('user_intent_request') >= 0) return { kind: 'intent', tier, d }
     }
     const text = _stripReplyText(_cleanThinking(d.content || ''))
+    // 任务分配/委托对话（【委托】/【创建主管】/【主管异常】）→ 会话内可视化卡片
+    const delMatch = text.match(/【(委托|创建主管|主管异常)】\s*([\s\S]*)/)
+    if (delMatch) {
+      const body = delMatch[2].trim()
+      const tm = body.match(/委托给\s+([A-Za-z0-9_.\-\u4e00-\u9fa5]+)/)
+      return {
+        kind: 'delegation',
+        tier,
+        tag: delMatch[1],
+        target: tm ? tm[1] : '',
+        text: body,
+      }
+    }
     // 工具/委托等中间步骤 → 运行轨迹
     if (_isToolTrace(text)) return { kind: 'tool_trace', tier, text: text.slice(0, 200) }
     // supervisor/expert：entry_type='response' → 最终回复气泡；其余 → 过程流
@@ -1108,12 +1153,27 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   // ── 统一思考事件分派（运行时 WS 事件用） ──
-  // 返回事件类型：'approval' | 'intent' | 'thinking' | 'expert' | 'tool_trace' | ''（未处理/跳过）
+  // 返回事件类型：'approval' | 'intent' | 'delegation' | 'thinking' | 'expert' | 'tool_trace' | ''（未处理/跳过）
   function dispatchThinking(d) {
     const c = classifyThinking(d)
     switch (c.kind) {
       case 'approval': addApproval(d); return 'approval'
       case 'intent': addIntent(d); return 'intent'
+      case 'delegation': {
+        const ident = d.data?.identity_name || ''
+        messages.value.push({
+          _id: uid(),
+          role: c.tier || 'large',
+          kind: 'delegation',
+          name: ident || roleName(c.tier),
+          tag: c.tag || '委托',
+          target: c.target || '',
+          avatarCls: _avatarCls(c.tier),
+          content: c.text,
+          id: '',
+        })
+        return 'delegation'
+      }
       case 'tool_trace':
         // 旧文本摘要只进过程流；结构化轨迹由 tool 事件（addToolCall/Result）负责
         addProcessStep(c.text)
@@ -1136,7 +1196,7 @@ export const useChatStore = defineStore('chat', () => {
     projections, todos, tokenUsage, contextTokens, contextWindowSize,
     applyProjection, applyRunnerSnapshot, loadProjections, resetProjections, clearTodos,
     pendingRequests, hasPendingRequest, applyPendingRequests, resetPending,
-    init, switchToSession, loadOlderHistory, hasMoreHistory, historyLoading, historyExhausted,
+    init, startNewSession, switching, switchToSession, loadOlderHistory, hasMoreHistory, historyLoading, historyExhausted,
     addMessage, addThinkingStep, addProcessStep,
     addExpertMessage, addToolCall, addToolResult, replayToolEvents, consumeThinking, dispatchThinking, classifyThinking,
     addSkillStep, addMentalStep, markTurnDone,

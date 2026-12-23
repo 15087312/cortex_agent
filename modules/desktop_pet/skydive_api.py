@@ -6,37 +6,41 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
-from typing import Any, List, Optional, Tuple
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from modules.desktop_pet.pet_engine import PetEngine
 from modules.desktop_pet.skydive_runtime.access import DiveError, check_access
-from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
 from modules.desktop_pet.skydive_runtime.session import (
     ControlMode,
     OverlayCommand,
     get_session_manager,
 )
 
-_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+if TYPE_CHECKING:
+    from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
+
 _LOOPBACK_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
 def _local_page(request: Request, response: Response):
-    origin = request.headers.get("origin")
-    if (
-        origin and urlparse(origin).hostname not in _LOCAL_HOSTS
-    ) or (request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+    from infra.local_session import local_origin
+
+    origin = (request.headers.get("origin") or "").strip()
+    fetch_site = (request.headers.get("sec-fetch-site") or "same-origin").strip().lower()
+    if (origin and not local_origin(origin)) or fetch_site != "same-origin":
         raise HTTPException(403, "请通过本机桌宠页面操作")
     response.headers["Cache-Control"] = "no-store"
 
 
 def _ws_local_origin_ok(websocket: WebSocket) -> bool:
-    """B4：同时校验客户端回环地址（含 X-Forwarded-For 链路）与 Origin，防止远程客户端绕过 HTTP 中间件直连 WS。"""
+    """B4：同时校验客户端回环地址（含 X-Forwarded-For 链路）、Sec-Fetch-Site 与 Origin，防止远程/跨站直连 WS。"""
+    from infra.local_session import local_origin
+
     xff = (websocket.headers.get("x-forwarded-for") or "").strip()
     if xff:
         hops = [h.strip() for h in xff.split(",") if h.strip()]
@@ -46,8 +50,10 @@ def _ws_local_origin_ok(websocket: WebSocket) -> bool:
     host = (getattr(client, "host", "") or "").strip()
     if host not in _LOOPBACK_CLIENT_HOSTS:
         return False
-    origin = websocket.headers.get("origin")
-    if origin and urlparse(origin).hostname not in _LOCAL_HOSTS:
+    if (websocket.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+        return False
+    origin = (websocket.headers.get("origin") or "").strip()
+    if origin and not local_origin(origin):
         return False
     return True
 
@@ -126,14 +132,14 @@ def _estimate_capture_size(orch: Optional[SkydiveOrchestrator]) -> List[int]:
 class V2StartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     goal: str = Field(default="", max_length=2000)
-    mode: str = Field(default="background" if sys.platform == "darwin" else "drive")  # macOS 默认无障碍 + 模拟虚拟光标模式
+    mode: str = Field(default="drive")  # 统一真实鼠标模式（支持 drive / guide / dry_run）
     max_steps: int = Field(default=36, ge=1, le=100)
     allowed_apps: List[str] = Field(default_factory=list)
     # P1-02：JSON 数组反序列化为 list，不再因 strict Tuple 报 HTTP 422
     allowed_region: Optional[List[int]] = None
     # P1：支持按比例授权区域 [rx1, ry1, rx2, ry2]，按真实画面分辨率动态裁剪
     allowed_region_ratio: Optional[List[float | int]] = None
-    auto_execute: bool = Field(default=False)
+    auto_execute: bool = Field(default=True)
     auto_run_goal: bool = Field(default=True)
 
     @field_validator("allowed_region")
@@ -180,7 +186,7 @@ class V2InstructionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str = Field(min_length=1, max_length=2000)
     is_partial: bool = False
-    auto_execute: bool = False
+    auto_execute: bool = True
     continuous: bool = False
 
 
@@ -229,11 +235,14 @@ async def v2_status(request: Request):
     orch = _get_orchestrator(request)
     capture_size = _estimate_capture_size(orch)
     if orch is None:
-        return {"success": True, "data": {"active": False, "session": None, "capture_size": capture_size}}
+        return {"success": True, "data": {"active": False, "loop_running": False, "session": None, "capture_size": capture_size}}
+    loop_task = getattr(orch, "_goal_loop_task", None)
+    loop_running = bool(loop_task is not None and not loop_task.done())
     return {
         "success": True,
         "data": {
             "active": True,
+            "loop_running": loop_running,
             "session": orch.session.snapshot(),
             "capture_size": capture_size,
             "vision": orch.vision.selector.stats,
@@ -241,6 +250,7 @@ async def v2_status(request: Request):
             "kv_memory": orch.kv_memory.stats(),
             "persistent_memory": orch.history_store.stats(),
             "timing_stats": orch.get_timing_summary(),
+            "task_plan": orch.task_checklist.to_dict() if getattr(orch, "task_checklist", None) else None,
             "last_reflection": orch._last_reflection.to_dict() if orch._last_reflection else None,
             "audit": orch.session.audit_entries(limit=30),
         },
@@ -258,7 +268,8 @@ async def v2_memory_recall(
     from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore, parse_recall_directive
 
     orch = _get_orchestrator(request)
-    store = orch.history_store if orch is not None else SkydiveHistoryStore(session_id="desktop_main", include_legacy_sessions=True)
+    _check_v2_access(require_vision_key=False)
+    store = orch.history_store if orch is not None else SkydiveHistoryStore(session_id="desktop_main", include_legacy_sessions=True, read_only=True)
     directive = parse_recall_directive(q if q.lower().startswith(("recall_history", "search_history")) else f"recall_history {q}")
     if directive and last_seconds is None:
         res = store.recall_window(
@@ -300,6 +311,9 @@ async def v2_start(body: V2StartRequest, request: Request):
     # 统一权限检查（桌宠开关 / tools_enabled / understand_screen / 视觉 API Key）
     _check_v2_access(require_vision_key=True)
 
+    # 仅在获准开启会话时加载视觉和执行依赖，且在替换旧会话前完成导入。
+    from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
+
     prev = _get_orchestrator(request)
     if prev is not None:
         prev.stop("replaced_by_new_session")
@@ -315,10 +329,51 @@ async def v2_start(body: V2StartRequest, request: Request):
         allowed_region=region_tuple,
         allowed_region_ratio=ratio_tuple,
     )
-    orch = SkydiveOrchestrator(sess, auto_execute_default=body.auto_execute)
-    orch.start(auto_run_goal=body.auto_run_goal, auto_execute=body.auto_execute)
-    request.app.state.skydive_v2 = orch
-    return {"success": True, "data": sess.snapshot()}
+    from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
+    from modules.desktop_pet.skydive_runtime.kv_memory import PostActionReflector
+
+    permission_warning = None
+    try:
+        dual_llm = DualModeVisionLLM(session_id=sess.id)
+        reflector = PostActionReflector(dual_llm=dual_llm)
+        orch = SkydiveOrchestrator(
+            sess,
+            dual_llm=dual_llm,
+            reflector=reflector,
+            auto_execute_default=body.auto_execute,
+            enable_initial_plan=True,
+            enable_cycle_detection=True,
+            cursor_click_anim_s=0.18,
+        )
+        if (
+            mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)
+            and sys.platform == "darwin"
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            try:
+                from Quartz import CGPreflightPostEventAccess
+                if not CGPreflightPostEventAccess():
+                    from modules.management.system_permissions import guide_accessibility_permission
+
+                    permission_warning = await asyncio.to_thread(
+                        guide_accessibility_permission,
+                        open_settings=True,
+                        prompt_system=True,
+                    )
+                    sess.emit_event("permission_required", {"permission": "accessibility", **permission_warning})
+            except Exception as _perm_exc:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("[v2_start] 辅助功能权限检查/引导失败: %s", _perm_exc)
+        orch.start(auto_run_goal=body.auto_run_goal, auto_execute=body.auto_execute)
+        request.app.state.skydive_v2 = orch
+    except Exception:
+        sess.stop("init_failed")
+        request.app.state.skydive_v2 = None
+        raise
+    snap = sess.snapshot()
+    if permission_warning and not permission_warning.get("granted"):
+        snap["permission_warning"] = permission_warning
+    return {"success": True, "data": snap}
 
 
 @router.post("/v2/session/scope", dependencies=_LOCAL_HTTP_DEPS)
@@ -365,8 +420,9 @@ async def v2_mode(body: V2ModeRequest, request: Request):
         mode = ControlMode(body.mode)
     except ValueError:
         raise HTTPException(422, f"不支持的模式: {body.mode}") from None
+    _check_v2_access(require_vision_key=(mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)))
     gen = orch.session.set_mode(mode)
-    if mode == ControlMode.DRIVE and (not orch.session.is_paused) and (not getattr(orch, "mac_ax_only", False)):
+    if mode in (ControlMode.DRIVE, ControlMode.BACKGROUND) and (not orch.session.is_paused):
         orch.takeover.start()
     else:
         orch.takeover.stop()
@@ -387,6 +443,7 @@ async def v2_resume(request: Request):
     orch = _get_orchestrator(request)
     if orch is None:
         raise HTTPException(409, "当前没有活跃的 Skydive 2.0 会话")
+    _check_v2_access(require_vision_key=False)
     gen = orch.resume_session()
     return {"success": True, "data": {"paused": False, "generation": gen}}
 
@@ -412,14 +469,77 @@ async def v2_stop(body: V2ReasonRequest, request: Request):
     return {"success": True}
 
 
+@router.post("/v2/session/reset-context", dependencies=_LOCAL_HTTP_DEPS)
+async def v2_reset_context(request: Request):
+    """重置 Skydive 桌面操作模型上下文（清空内存 kv_memory/frame_buffer 与桌面会话目录，不删 persona_* 桌宠记忆）。"""
+    import shutil
+    from modules.desktop_pet.skydive_runtime.history_store import default_skydive_memory_dir
+
+    _check_v2_access(require_vision_key=False)
+    orch = _get_orchestrator(request)
+    cleared_memory = False
+    cleared_dirs = []
+    if orch is not None:
+        try:
+            if not orch.session.is_stopped:
+                orch.stop("reset_context")
+                request.app.state.skydive_v2 = None
+            orch.kv_memory.clear()
+            orch.frame_buffer.clear()
+            orch.rolling_context.clear()
+            orch._pending_thinking_frames.clear()
+            orch._action_cycle_history.clear()
+            orch.task_checklist = None
+            orch._checklist_goal = ""
+            orch._plan_revisions = 0
+            orch._last_verification = None
+            orch._last_action_frame = None
+            orch.verifier.reset()
+            cleared_memory = True
+        except Exception as _exc:
+            import logging as _logging
+            _logging.getLogger(__name__).warning("[v2_reset_context] 清空内存上下文失败: %s", _exc)
+
+    root = default_skydive_memory_dir()
+    if root.is_dir():
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or child.name.startswith("persona_"):
+                continue
+            try:
+                shutil.rmtree(child)
+                cleared_dirs.append(child.name)
+            except OSError as _exc:
+                import logging as _logging
+                _logging.getLogger(__name__).warning("[v2_reset_context] 删除目录 %s 失败: %s", child, _exc)
+
+    return {
+        "success": True,
+        "data": {
+            "cleared_memory": cleared_memory,
+            "cleared_dirs": cleared_dirs,
+        },
+    }
+
+
+_ALLOWED_EXCLUDE_SOURCES = frozenset({"pet_widget", "skydive_overlay"})
+_MAX_EXCLUDE_REGIONS = 8
+_MAX_EXCLUDE_ABS_COORD = 32768
+
+
 @router.post("/v2/exclude-regions", dependencies=_LOCAL_HTTP_DEPS)
 async def v2_exclude_regions(body: V2ExcludeRegionsRequest):
     """P1-03：桌宠窗口 / 覆盖层上报自身屏幕矩形（支持多屏负坐标），自动排除出实时视觉变化检测。"""
+    if body.source not in _ALLOWED_EXCLUDE_SOURCES:
+        raise HTTPException(422, f"不支持的排除区来源: {body.source}")
+    if len(body.regions) > _MAX_EXCLUDE_REGIONS:
+        raise HTTPException(422, f"单来源排除矩形数量超过上限 ({_MAX_EXCLUDE_REGIONS})")
     parsed: List[Tuple[int, int, int, int]] = []
     try:
         for r in body.regions:
             box = _validate_region_box(r, allow_negative=True)
             if box is not None:
+                if any(abs(v) > _MAX_EXCLUDE_ABS_COORD for v in box):
+                    raise ValueError(f"排除区坐标超出合理范围 (±{_MAX_EXCLUDE_ABS_COORD})")
                 parsed.append(box)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
@@ -430,6 +550,7 @@ async def v2_exclude_regions(body: V2ExcludeRegionsRequest):
 @router.post("/v2/overlay", dependencies=_LOCAL_HTTP_DEPS)
 async def v2_overlay_push(body: V2OverlayRequest, request: Request):
     """直接向全屏桌面覆盖层下发虚拟鼠标/标注指令（便于引导与调试）。"""
+    _check_v2_access(require_vision_key=False)
     cmd = OverlayCommand(kind=body.kind, payload=body.payload, ttl_ms=body.ttl_ms)
     orch = _get_orchestrator(request)
     if orch is not None:
@@ -508,7 +629,14 @@ async def skydive_events_ws(websocket: WebSocket):
 
     try:
         while True:
-            msg = await websocket.receive_json()
+            try:
+                msg = await websocket.receive_json()
+            except ValueError:
+                await _safe_send({"event": "error", "code": 400, "detail": "无效的 JSON 消息"})
+                continue
+            if not isinstance(msg, dict):
+                await _safe_send({"event": "error", "code": 400, "detail": "消息必须为 JSON 对象"})
+                continue
             cmd = str(msg.get("cmd") or "").strip().lower()
             orch = mgr.active_orchestrator
             cur = mgr.current
@@ -519,6 +647,10 @@ async def skydive_events_ws(websocket: WebSocket):
                     orch.stop("ws_stop")
                 elif cur is not None:
                     cur.stop("ws_stop")
+                try:
+                    websocket.app.state.skydive_v2 = None
+                except AttributeError:
+                    pass
                 await _safe_send({"event": "stopped", "ok": True})
             elif cmd == "pause" and cur is not None:
                 if orch is not None:
@@ -527,6 +659,11 @@ async def skydive_events_ws(websocket: WebSocket):
                     cur.pause("ws_pause")
                 await _safe_send({"event": "paused", "ok": True})
             elif cmd == "resume" and cur is not None:
+                try:
+                    _check_v2_access(require_vision_key=False)
+                except HTTPException as exc:
+                    await _safe_send({"event": "error", "code": exc.status_code, "detail": exc.detail})
+                    continue
                 if orch is not None:
                     orch.resume_session()
                 else:
@@ -540,7 +677,7 @@ async def skydive_events_ws(websocket: WebSocket):
                     await _safe_send({"event": "error", "code": exc.status_code, "detail": exc.detail})
                     continue
                 text = str(msg.get("text") or "").strip()
-                auto_exec = bool(msg.get("auto_execute", False))
+                auto_exec = bool(msg.get("auto_execute", True))
                 if text:
                     async def _run_instr(target_orch=orch, txt=text, auto=auto_exec):
                         try:
@@ -548,6 +685,7 @@ async def skydive_events_ws(websocket: WebSocket):
                             await _safe_send({"event": "instruction_result", "data": res})
                         except Exception as _exc:
                             import logging as _logging; _logging.getLogger(__name__).warning("[_run_instr] 执行 Skydive 指令失败: %s", _exc, exc_info=True)
+                            await _safe_send({"event": "error", "code": 500, "detail": "执行指令失败"})
 
                     _spawn_ws_task(_run_instr())
             elif cmd == "approve" and orch is not None:
@@ -565,6 +703,7 @@ async def skydive_events_ws(websocket: WebSocket):
                             await _safe_send({"event": "approve_result", "data": res})
                         except Exception as _exc:
                             import logging as _logging; _logging.getLogger(__name__).warning("[_run_approve] 执行 Skydive 审批失败: %s", _exc, exc_info=True)
+                            await _safe_send({"event": "error", "code": 500, "detail": "执行审批失败"})
 
                     _spawn_ws_task(_run_approve())
             elif cmd == "scope" and orch is not None:
@@ -597,9 +736,12 @@ async def skydive_events_ws(websocket: WebSocket):
     except WebSocketDisconnect as _exc:
         import logging as _logging; _logging.getLogger(__name__).debug("[skydive_events_ws] 忽略 WebSocketDisconnect: %s", _exc)
     finally:
+        mgr.unsubscribe_global_events(q)
         pending = [sender_task, *list(ws_tasks)]
         for t in pending:
             t.cancel()
         if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        mgr.unsubscribe_global_events(q)
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=0.5)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass

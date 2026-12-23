@@ -5,14 +5,25 @@
 通过 ToolRegistry 注册为可调用的工具
 具体实现委托给 infra.hardware_input 模块
 """
+import threading
+
 from infra.tool_manager.tool_registry import ToolRegistry
 from infra.hardware_input import PyAutoGUIController
 from utils.logger import setup_logger
 
 logger = setup_logger("mouse_keyboard")
 
-# 全局控制器实例
-_controller = PyAutoGUIController()
+# 注册工具时无需连接桌面。首次实际操作才加载 PyAutoGUI 及其图像依赖。
+_controller = None
+_controller_lock = threading.Lock()
+
+
+def _get_controller() -> PyAutoGUIController:
+    global _controller
+    with _controller_lock:
+        if _controller is None:
+            _controller = PyAutoGUIController()
+        return _controller
 
 
 # @link:block FnInfraToolManagerToolsMouseKeyboardMouseMove_931420 = Structure
@@ -24,7 +35,7 @@ _controller = PyAutoGUIController()
 )
 def mouse_move(x: int, y: int, duration: float = 0.3) -> str:
     """移动鼠标"""
-    success = _controller.move_to(x, y, duration)
+    success = _get_controller().move_to(x, y, duration)
     if success:
         return f"鼠标移动到 ({x}, {y})"
     return "鼠标移动失败，请检查硬件控制器状态"
@@ -44,7 +55,7 @@ def mouse_move(x: int, y: int, duration: float = 0.3) -> str:
 )
 def mouse_click(x: int = None, y: int = None, button: str = "left", clicks: int = 1) -> str:
     """鼠标点击"""
-    success = _controller.click(x, y, button, clicks)
+    success = _get_controller().click(x, y, button, clicks)
     if success:
         pos_str = f"({x}, {y})" if x is not None and y is not None else "当前位置"
         return f"鼠标 {button} 键点击 {clicks} 次 at {pos_str}"
@@ -60,7 +71,7 @@ def mouse_click(x: int = None, y: int = None, button: str = "left", clicks: int 
 )
 def mouse_double_click(x: int = None, y: int = None, button: str = "left") -> str:
     """双击鼠标"""
-    success = _controller.click(x, y, button, 2)
+    success = _get_controller().click(x, y, button, 2)
     if success:
         pos_str = f"({x}, {y})" if x is not None and y is not None else "当前位置"
         return f"鼠标 {button} 键双击 at {pos_str}"
@@ -76,7 +87,7 @@ def mouse_double_click(x: int = None, y: int = None, button: str = "left") -> st
 )
 def mouse_scroll(clicks: int, x: int = None, y: int = None) -> str:
     """滚动鼠标"""
-    success = _controller.scroll(clicks, x, y)
+    success = _get_controller().scroll(clicks, x, y)
     if success:
         direction = "向上" if clicks > 0 else "向下"
         return f"鼠标滚轮{direction}滚动 {abs(clicks)} 单位"
@@ -98,7 +109,7 @@ def mouse_scroll(clicks: int, x: int = None, y: int = None) -> str:
 )
 def mouse_drag(start_x: int, start_y: int, end_x: int, end_y: int, duration: float = 0.5) -> str:
     """拖拽鼠标"""
-    success = _controller.drag(start_x, start_y, end_x, end_y, duration)
+    success = _get_controller().drag(start_x, start_y, end_x, end_y, duration)
     if success:
         return f"鼠标拖拽: ({start_x},{start_y}) → ({end_x},{end_y})"
     return "拖拽失败，请检查硬件控制器状态"
@@ -123,7 +134,7 @@ def keyboard_type(text: str, interval: float = 0.05) -> str:
     if any(ord(c) > 127 for c in text):
         return _type_via_clipboard(text)
     else:
-        success = _controller.type_text(text, interval)
+        success = _get_controller().type_text(text, interval)
         if success:
             preview = text[:50] + "..." if len(text) > 50 else text
             return f"键盘输入: {preview}"
@@ -137,6 +148,7 @@ def _type_via_clipboard(text: str) -> str:
     适用于中文/日文等非 ASCII 文本，避免依赖系统输入法。
     """
     import sys as _sys
+    controller = _get_controller()
     try:
         import subprocess
         if _sys.platform == "win32":
@@ -164,17 +176,17 @@ def _type_via_clipboard(text: str) -> str:
             modifier = "ctrl"
 
         if proc.returncode != 0:
-            success = _controller.type_text(text, interval=0.1)
+            success = controller.type_text(text, interval=0.1)
             if success:
                 return f"键盘输入: {text[:50]}"
             return "文本输入失败"
 
-        _controller.hotkey(modifier, "v")
+        controller.hotkey(modifier, "v")
         preview = text[:50] + "..." if len(text) > 50 else text
         return f"键盘输入(剪贴板): {preview}"
     except Exception as e:
         logger.error(f"剪贴板输入失败: {e}")
-        success = _controller.type_text(text, interval=0.1)
+        success = controller.type_text(text, interval=0.1)
         if success:
             return f"键盘输入: {text[:50]}"
         return "文本输入失败"
@@ -201,7 +213,7 @@ def keyboard_press(key: str = None, keys: list = None) -> str:
             key = keys
     if not key:
         return "[错误] 请指定按键，如 keyboard_press(key='enter')"
-    success = _controller.press_key(key)
+    success = _get_controller().press_key(key)
     if success:
         return f"按键: {key}"
     return f"按键 {key} 失败，请检查硬件控制器状态"
@@ -227,7 +239,7 @@ def keyboard_hotkey(keys: list = None, key: str = None) -> str:
         keys = [keys]
     if not keys or (len(keys) == 1 and keys[0] is None):
         return "[错误] 请指定按键，如 keyboard_hotkey(keys=['enter']) 或 keyboard_hotkey(key='enter')"
-    success = _controller.hotkey(*keys)
+    success = _get_controller().hotkey(*keys)
     if success:
         return f"组合键: {'+'.join(keys)}"
     return f"组合键 {'+'.join(keys)} 失败，请检查硬件控制器状态"
@@ -242,5 +254,5 @@ def keyboard_hotkey(keys: list = None, key: str = None) -> str:
 )
 def get_mouse_position() -> str:
     """获取鼠标位置"""
-    x, y = _controller.get_current_position()
+    x, y = _get_controller().get_current_position()
     return f"当前鼠标位置: ({x}, {y})"

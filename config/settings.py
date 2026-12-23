@@ -49,15 +49,15 @@ class Settings(BaseSettings):
 
         # ── 主模型配置（大/中/小三层，持久化到 ~/.cortex/settings.json）──
         "LARGE_MODEL_API_KEY", "LARGE_MODEL_API_URL", "LARGE_MODEL_NAME", "LARGE_MODEL_API_FORMAT",
-        "LARGE_MODEL_PROVIDER", "LARGE_MODEL_CONTEXT_LENGTH",
+        "LARGE_MODEL_PROVIDER", "LARGE_MODEL_CONTEXT_LENGTH", "LARGE_MODEL_MAX_TOKENS",
         "LARGE_MODEL_OPENROUTER_SUPPLIER",
         "LARGE_MODEL_ENABLE_THINKING", "LARGE_MODEL_ENABLE_IMAGE",
         "MEDIUM_MODEL_API_KEY", "MEDIUM_MODEL_API_URL", "MEDIUM_MODEL_NAME",
-        "MEDIUM_MODEL_PROVIDER", "MEDIUM_MODEL_CONTEXT_LENGTH",
+        "MEDIUM_MODEL_PROVIDER", "MEDIUM_MODEL_CONTEXT_LENGTH", "MEDIUM_MODEL_MAX_TOKENS",
         "MEDIUM_MODEL_OPENROUTER_SUPPLIER",
         "MEDIUM_MODEL_ENABLE_THINKING", "MEDIUM_MODEL_ENABLE_IMAGE",
         "SMALL_MODEL_API_KEY", "SMALL_MODEL_API_URL", "SMALL_MODEL_NAME",
-        "SMALL_MODEL_PROVIDER", "SMALL_MODEL_CONTEXT_LENGTH",
+        "SMALL_MODEL_PROVIDER", "SMALL_MODEL_CONTEXT_LENGTH", "SMALL_MODEL_MAX_TOKENS",
         "SMALL_MODEL_OPENROUTER_SUPPLIER",
         "SMALL_MODEL_ENABLE_THINKING", "SMALL_MODEL_ENABLE_IMAGE",
         "PERSONA_PROMPTS",# 自定义人设提示词（JSON: {role: prompt}）
@@ -101,6 +101,7 @@ class Settings(BaseSettings):
         "EMAIL_OWNER_TO", "EMAIL_MIN_INTERVAL_SECONDS",
 
         # ── 语音识别（Whisper / Skydive 全双工）──
+        "PERCEPTION_VOICE_ENABLED",
         "PERCEPTION_VOICE_MODEL",
         "PERCEPTION_VOICE_LANGUAGE",
         "PERCEPTION_VOICE_ENERGY_THRESHOLD",
@@ -192,6 +193,11 @@ class Settings(BaseSettings):
     MEDIUM_MODEL_CONTEXT_LENGTH: int = 0
     SMALL_MODEL_CONTEXT_LENGTH: int = 0
 
+    # ── 各模型最大输出 token 数（0 = 使用默认 40000）──
+    LARGE_MODEL_MAX_TOKENS: int = 0
+    MEDIUM_MODEL_MAX_TOKENS: int = 0
+    SMALL_MODEL_MAX_TOKENS: int = 0
+
     # @link:block Settings_GetContextLength = Think
     def get_context_length(self, model_key: str = "") -> int:
         """按模型层级获取输入上下文长度（token 数）
@@ -206,6 +212,17 @@ class Settings(BaseSettings):
         if model_key == "expert":
             return self.SMALL_MODEL_CONTEXT_LENGTH or self.CONTEXT_WINDOW_SIZE or 128000
         return self.CONTEXT_WINDOW_SIZE or 128000
+
+    # @link:block Settings_GetMaxTokens = Think
+    def get_max_tokens(self, model_key: str = "") -> int:
+        """按模型层级获取最大输出 token 数（0 表示未显式配置，回退默认）"""
+        if model_key in ("large", "orchestrator"):
+            return max(0, int(self.LARGE_MODEL_MAX_TOKENS or 0))
+        if model_key in ("supervisor", "medium"):
+            return max(0, int(self.MEDIUM_MODEL_MAX_TOKENS or 0))
+        if model_key in ("expert", "small", "lite"):
+            return max(0, int(self.SMALL_MODEL_MAX_TOKENS or 0))
+        return 0
 
     # @link:block Settings_ResolveModelTier = Think
     def resolve_model_tier(self, tier: str = "large") -> dict:
@@ -1004,6 +1021,13 @@ class Settings(BaseSettings):
             raise ValueError(f"context limit must be >= 0 (0 = unlimited), got {v}")
         return v
 
+    @field_validator("LARGE_MODEL_MAX_TOKENS", "MEDIUM_MODEL_MAX_TOKENS", "SMALL_MODEL_MAX_TOKENS")
+    @classmethod
+    def validate_model_max_tokens_non_negative(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(f"model max tokens must be >= 0 (0 = default), got {v}")
+        return v
+
 # @link:block FnConfigSettingsValidateExecutionMode_524ad0 = Structure
     @field_validator("EXECUTION_MODE")
     @classmethod
@@ -1093,6 +1117,7 @@ class Settings(BaseSettings):
         return seen
 
     # ── 语音识别（STT / Skydive 全双工语音） ──────────────────────────
+    PERCEPTION_VOICE_ENABLED: bool = True              # 语音输入总开关
     PERCEPTION_VOICE_MODEL: str = "tiny"               # Whisper 模型大小 (tiny/base/small/medium/large)
     PERCEPTION_VOICE_LANGUAGE: str = "zh"              # 语音识别语言
     PERCEPTION_VOICE_ENERGY_THRESHOLD: int = 300       # 静音能量阈值（越低越灵敏）
@@ -1150,7 +1175,7 @@ class Settings(BaseSettings):
     OUTPUT_TTS_ENABLED: bool = True                      # TTS 输出总开关（文本转语音）
     OUTPUT_TTS_LANGUAGE: str = "zh"                      # TTS 合成语言
     OUTPUT_TTS_OUTPUT_DIR: str = "data/output"           # TTS 音频输出目录
-    OUTPUT_TTS_BACKEND: str = "local"                    # local=gTTS(内置) / api=云端 API（OpenAI 兼容 /audio/speech）
+    OUTPUT_TTS_BACKEND: str = "local"                    # local=本地(edge-tts/Kokoro/Piper/say) / api=云端 API（OpenAI 兼容 /audio/speech）
     OUTPUT_TTS_API_KEY: str = ""                         # 云端 TTS API Key
     OUTPUT_TTS_API_URL: str = ""                         # 云端 TTS 地址（留空用 https://api.openai.com/v1/audio/speech）
     OUTPUT_TTS_API_MODEL: str = ""                       # 云端 TTS 模型名（留空用 tts-1）
@@ -1526,33 +1551,78 @@ class Settings(BaseSettings):
         return True
 
 # @link:block FnConfigSettingsDeleteMemoryLib_65be5e = Structure
-    def delete_memory_lib(self, name: str, physical: bool = True) -> bool:
-        """删除记忆库（允许删除任意库，包括默认库）。
+    def delete_memory_lib(self, name: str, physical: bool = False) -> bool:
+        """删除记忆库注册项（默认停用物理删除，防止误删共享数据库或用户数据）。
 
-        physical=True 时物理删除该库的数据库/向量索引/映射文件（不可恢复）。
+        安全保护：
+        - `physical=False` 为默认值，仅从 memory_libs.json 移除注册项，保留磁盘文件；
+        - 即使显式传入 `physical=True`，也拒绝物理删除主聊天数据库（`SQLITE_PATH`）、
+          知识库（`KNOWLEDGE_DB_PATH`）、Trace 库（`OBSERVABILITY_TRACE_DB_PATH`）
+          以及任何当前正在使用的路径；若物理删除失败则返回 `False` 且不移除注册项。
         删除后的兜底保证至少有一个记忆库可用：
         - 删的是当前库 → 自动切到剩余库（优先"默认"，否则第一个）
         - 删到最后一个库 → 自动重新生成一个新的"默认"库
         """
-        import os
         data = self.get_memory_libs()
         libs = data.get("libs", {})
         if name not in libs:
             return False
-        lib_files = libs.pop(name, None)
+        lib_files = libs.get(name) or {}
 
-        # 物理删除该库关联的数据文件（db/faiss/id_map/causal）
+        # 受保护的共享数据库路径（解析绝对真实路径，防默认库改名/符号链接后误删聊天库）
+        protected_paths = set()
+        for attr in ("SQLITE_PATH", "KNOWLEDGE_DB_PATH", "OBSERVABILITY_TRACE_DB_PATH"):
+            raw = getattr(self, attr, "")
+            if raw:
+                try:
+                    protected_paths.add(Path(raw).expanduser().resolve())
+                except OSError:
+                    protected_paths.add(Path(raw).expanduser().absolute())
+
+        # 若显式要求物理删除，先校验是否触碰受保护路径或被其他注册库引用
         if physical and lib_files:
+            other_paths = set()
+            for other_name, other_lib in libs.items():
+                if other_name == name or not isinstance(other_lib, dict):
+                    continue
+                for f in ("db", "faiss", "id_map", "causal"):
+                    op = other_lib.get(f)
+                    if op:
+                        try:
+                            other_paths.add(Path(op).expanduser().resolve())
+                        except OSError:
+                            other_paths.add(Path(op).expanduser().absolute())
+
+            targets: list[Path] = []
             for f in ("db", "faiss", "id_map", "causal"):
                 p = lib_files.get(f)
                 if not p:
                     continue
                 try:
-                    path = Path(p)
-                    if path.exists() and path.is_file():
+                    resolved = Path(p).expanduser().resolve()
+                except OSError:
+                    resolved = Path(p).expanduser().absolute()
+                if resolved in protected_paths:
+                    logger.error(
+                        "[memory_lib] 拒绝物理删除受保护数据库文件 (%s): %s", name, p
+                    )
+                    return False
+                if resolved in other_paths:
+                    logger.error(
+                        "[memory_lib] 拒绝物理删除仍被其他记忆库引用的文件 (%s): %s", name, p
+                    )
+                    return False
+                targets.append(resolved)
+
+            for path in targets:
+                if path.exists() and path.is_file():
+                    try:
                         path.unlink()
-                except Exception as e:
-                    logger.warning(f"[memory_lib] 物理删除文件失败 {p}: {e}")
+                    except Exception as e:
+                        logger.error("[memory_lib] 物理删除文件失败 %s: %s", path, e)
+                        return False
+
+        libs.pop(name, None)
 
         # 兜底：删到最后一个库 → 重新生成默认库
         if not libs:

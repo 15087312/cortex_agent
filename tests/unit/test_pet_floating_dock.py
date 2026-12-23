@@ -178,7 +178,6 @@ def test_pet_html_contains_three_modes_adaptive_observer_and_skydive_controls():
         "/setup/sensitive/status",
         "/setup/sensitive/open-settings",
         'value="drive"',
-        'value="background"',
         'value="guide"',
         'value="chat"',
         'id="auto-exec-btn"',
@@ -191,6 +190,8 @@ def test_pet_html_contains_three_modes_adaptive_observer_and_skydive_controls():
         "body: JSON.stringify({ reason: 'floating_dock_stop' })",
     ):
         assert token in html, f"missing expected token: {token}"
+    # 已完全移除无障碍操作选项，只保留真实鼠标/引导/对话
+    assert 'value="background"' not in html
     # 回归防护：严禁在自适应窗口内部使用 vw 单位导致 ResizeObserver <-> Qt 尺寸振荡抖动
     assert "92vw" not in html
 

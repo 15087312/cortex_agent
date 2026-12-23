@@ -170,8 +170,12 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> 
         if model_client is None:
             return False
         await reducer.reduce(session_id, conversation_text, owner_id=owner_id)
-        # 只要 reduce 成功执行（即使本批对话无值得记忆的新事件），也应推进水位，
-        # 避免下一轮重复把同一批无效对话反复喂给 LLM。
+        if getattr(reducer, "last_llm_failed", False):
+            logger.warning(
+                f"[threshold_extract] owner={owner_id} LLM 调用失败/超时，保留 pending_count 与水位线等待重试"
+            )
+            return False
+        # 仅当 reduce 真正完成 LLM 调用且无异常时（即使本批对话无值得记忆的新事件），才推进水位。
         return True
     except Exception as e:
         logger.warning(f"[threshold_extract] 总结失败: {e}", exc_info=True)

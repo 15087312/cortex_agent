@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from config.settings import settings
 from utils.logger import setup_logger
@@ -17,6 +17,11 @@ logger = setup_logger("pet_engine")
 
 class PetContextMixin:
     """上下文拼装、视觉截屏编码、消息构建与回复落盘/去重能力。"""
+
+    if TYPE_CHECKING:
+        _running: bool
+        @property
+        def config(self) -> Dict[str, Any]: ...
 
     async def build_context(self, query: str = "") -> str:
         """上下文：时间/用户身份 + 感知环境（仅自主探索开启时）+ 桌宠独立记忆（不用全局事件库）"""
@@ -80,12 +85,30 @@ class PetContextMixin:
 
 # @link:block FnModulesDesktopPetPetEngineCaptureScreenImageDataurl_91b4c2 = Structure
     def capture_screen_image_dataurl(self, max_width: int = 1024) -> Optional[str]:
-        """优先通过 Skydive ScreenCaptureKit 内存流截屏并编码为 JPEG dataURL，失败时回落 capture_screen_bytes。"""
-        now = time.time()
+        """优先通过 Skydive ScreenCaptureKit 内存流截屏并编码为 JPEG dataURL，失败时回落 capture_screen_bytes；含隐私守卫与并发锁。"""
+        import threading as _threading
+
+        lock = getattr(self, "_sck_lock", None)
+        if lock is None:
+            lock = _threading.Lock()
+            self._sck_lock = lock
+        now = time.monotonic()
         cache = getattr(self, "_screen_img_cache", None)
         if cache and cache.get("dataurl") and (now - cache.get("time", 0.0) < self._SCREEN_IMG_CACHE_TTL):
             return cache["dataurl"]
         try:
+            # 隐私守卫：敏感应用（1Password/钥匙串/系统设置等）或无法确认窗口时不上传截图
+            from modules.desktop_pet.skydive_runtime.privacy import PrivacyAndRiskGuard
+            from modules.desktop_pet.skydive_runtime.vision_stream import _detect_pet_window_pids, _get_active_window_tuple
+
+            win = _get_active_window_tuple()
+            if win is None:
+                logger.debug("[Pet] 无法确认当前前台窗口身份，跳过自动截屏")
+                return None
+            if not PrivacyAndRiskGuard().check_window(win).allowed:
+                logger.debug("[Pet] 当前窗口命中隐私黑名单，跳过自动截屏")
+                return None
+
             import base64
             import io
             import sys
@@ -95,17 +118,32 @@ class PetContextMixin:
             if sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
                 try:
                     from modules.desktop_pet.skydive_runtime.native_capture import ScreenCaptureKitStream
-                    sck = getattr(self, "_sck_stream", None)
-                    if sck is None:
-                        sck = ScreenCaptureKitStream(max_edge=max_width, jpeg_quality=0.8, fps=4.0)
-                        if sck.start():
-                            self._sck_stream = sck
-                        else:
+                    with lock:
+                        sck = getattr(self, "_sck_stream", None)
+                        if sck is not None and not sck.running:
+                            try:
+                                sck.stop()
+                            except Exception:
+                                pass
+                            self._sck_stream = None
                             sck = None
+                        if sck is None:
+                            sck = ScreenCaptureKitStream(
+                                max_edge=max_width,
+                                jpeg_quality=0.8,
+                                fps=4.0,
+                                exclude_pids=_detect_pet_window_pids(),
+                            )
+                            if sck.start():
+                                self._sck_stream = sck
+                            else:
+                                sck = None
                     if sck is not None and sck.running:
                         pkt = sck.get_latest_frame(max_age_s=1.2)
                         if pkt is not None and pkt.image is not None:
-                            img = pkt.image.convert("RGB")
+                            win_after = _get_active_window_tuple()
+                            if win_after is not None and win_after == win:
+                                img = pkt.image.convert("RGB")
                 except Exception as _sck_err:
                     logger.debug(f"[Pet] ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")
 
@@ -114,12 +152,15 @@ class PetContextMixin:
                 raw = capture_screen_bytes(max_width=max_width)
                 if not raw:
                     return None
+                win_after = _get_active_window_tuple()
+                if win_after is None or win_after != win or not PrivacyAndRiskGuard().check_window(win_after).allowed:
+                    return None
                 img = Image.open(io.BytesIO(raw)).convert("RGB")
 
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=80)
             dataurl = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-            self._screen_img_cache = {"time": time.time(), "dataurl": dataurl}
+            self._screen_img_cache = {"time": time.monotonic(), "dataurl": dataurl}
             return dataurl
         except Exception as e:
             logger.debug(f"[Pet] 同 API 屏幕截屏编码失败: {e}")
@@ -218,8 +259,16 @@ class PetContextMixin:
         try:
             from modules.desktop_pet.store import PetStore
             store = PetStore.get_instance()
-            store.add_history("user", text)
-            store.add_history("assistant", reply)
+            now_ts = time.time()
+            uid = store.add_history("user", text)
+            aid = store.add_history("assistant", reply)
+            emit = getattr(self, "_emit_pet_event", None)
+            if callable(emit):
+                if text and text.strip():
+                    emit("message", {"id": int(uid or 0), "role": "user", "content": text, "source": "chat", "created_at": now_ts})
+                if reply and reply.strip():
+                    emit("message", {"id": int(aid or 0), "role": "assistant", "content": reply, "source": "chat", "created_at": now_ts})
+                    emit("reply", {"time": now_ts, "text": reply})
         except Exception as e:
             # 桌宠历史的唯一落库点：失败会让整段对话从历史中消失
             logger.warning(f"[Pet] 对话历史落库失败: {e}", exc_info=True)

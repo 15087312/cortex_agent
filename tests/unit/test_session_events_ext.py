@@ -38,7 +38,7 @@ def test_unserializable_data_falls_back_to_string_preview(repo):
 
 def test_oversized_data_is_truncated(repo):
     """单条 data 超过上限时截断，避免一帧把表撑大"""
-    repo.append("s1", type="tool", event="tool_result", data={"output": "y" * 25000})
+    repo.append("s1", type="tool", event="tool_result", data={"output": "y" * (se._MAX_DATA_CHARS + 5000)})
     with repo._session() as s:
         raw = s.query(se.SessionEvent).filter(se.SessionEvent.session_id == "s1").one()
         stored_len = len(raw.data_json)

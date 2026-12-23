@@ -169,6 +169,26 @@ describe('ChatMessage', () => {
       wrapper.unmount()
       vi.useRealTimers()
     })
+
+    it('typing 过程中实时渲染 Markdown 标题与加粗（非原始纯文本）', async () => {
+      vi.useFakeTimers()
+      const mdText = '# 主标题\n\n## 二级标题\n\n- **项目名**：Cortex'
+      const wrapper = mountMsg({ role: 'assistant', content: mdText, typing: true })
+      await flushPromises()
+      // 推进几步使标题行已打完，但整条消息仍在打字中
+      vi.advanceTimersByTime(18 * 5)
+      await flushPromises()
+      expect(wrapper.find('.streaming-cursor').exists()).toBe(true)
+      const html = wrapper.find('.message-bubble').html()
+      expect(html).toContain('<h1>主标题</h1>')
+      expect(html).toContain('<h2>二级标题</h2>')
+      vi.advanceTimersByTime(500)
+      await flushPromises()
+      expect(wrapper.find('.streaming-cursor').exists()).toBe(false)
+      expect(wrapper.find('.message-bubble').html()).toContain('<strong>项目名</strong>')
+      wrapper.unmount()
+      vi.useRealTimers()
+    })
   })
 })
 

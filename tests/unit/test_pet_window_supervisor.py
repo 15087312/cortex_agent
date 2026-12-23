@@ -245,3 +245,33 @@ def test_user_stop_disables_auto_restart(monkeypatch):
     n = len(FakePopen.instances)
     s._monitor_tick()
     assert len(FakePopen.instances) == n  # 用户主动关闭后不复活
+
+
+def test_stop_returns_false_when_terminate_and_kill_fail(monkeypatch):
+    """子进程 terminate/kill 抛异常且进程仍存活时，stop 不得假返回 ok=True"""
+    s = _sup(monkeypatch)
+    r = s.start()
+    proc = FakePopen.instances[0]
+
+    def _boom():
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(proc, "terminate", _boom)
+    monkeypatch.setattr(proc, "kill", _boom)
+    out = s.stop()
+    assert out["ok"] is False
+    assert out["pid"] == r["pid"]
+    assert "reason" in out and out["reason"]
+
+
+def test_stop_returns_false_when_adopted_pid_terminate_fails(monkeypatch, tmp_path):
+    """收编的外部进程终止失败时，stop 应返回 ok=False"""
+    s = _sup(monkeypatch)
+    _pid_file(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    _pid_file(tmp_path).write_text(json.dumps({"pid": 4244, "started_at": 1.0}), encoding="utf-8")
+    monkeypatch.setattr(sup_mod, "_pid_alive", lambda pid: pid == 4244)
+    monkeypatch.setattr(sup_mod, "_terminate_pid", lambda pid, timeout=3.0: False)
+    out = s.stop()
+    assert out["ok"] is False
+    assert out["pid"] == 4244
+    assert "reason" in out and out["reason"]

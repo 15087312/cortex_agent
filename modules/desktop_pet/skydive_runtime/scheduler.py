@@ -28,7 +28,7 @@ class ScheduledAction:
     params: Dict[str, Any]
     generation: int
     reason: str = ""
-    executor_hint: str = "auto"   # auto / overlay / accessibility / browser / physical
+    executor_hint: str = "auto"   # auto / overlay / browser / physical
     requires_physical: bool = False
     is_partial_preview: bool = False
     window: str = ""
@@ -199,6 +199,12 @@ class ActionScheduler:
             try:
                 res = await task
             except asyncio.CancelledError:
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):
+                        pass
                 self._session.record_audit(
                     action=item.action,
                     executor=item.executor_hint,
@@ -206,6 +212,9 @@ class ActionScheduler:
                     reason="task_cancelled_during_execution",
                     window=item.window,
                 )
+                cur_task = asyncio.current_task()
+                if cur_task is not None and cur_task.cancelling() > 0:
+                    raise
                 return ExecutionResult(ok=False, status="cancelled", message="动作在执行中被打断")
             finally:
                 if self._current_task is task:

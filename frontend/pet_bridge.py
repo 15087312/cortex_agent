@@ -11,12 +11,27 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _open_local_url(req: urllib.request.Request, timeout: float):
+    """本机回环请求绕过系统 HTTP(S)/ALL 代理，避免 macOS 代理软件劫持或挂死 127.0.0.1 请求。"""
+    host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+    if urllib.request.urlopen is _DEFAULT_URLOPEN and host in _LOOPBACK_HOSTS:
+        return _LOOPBACK_OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def resolve_local_api_key() -> str:
@@ -51,7 +66,7 @@ def http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
     try:
         headers = _local_auth_headers({"Accept": "application/json"})
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_local_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
     except Exception as exc:
@@ -64,9 +79,36 @@ def http_send_json(url: str, payload: dict, method: str = "POST", timeout: float
         headers = _local_auth_headers({"Content-Type": "application/json", "Accept": "application/json"})
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_local_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
+    except urllib.error.HTTPError as exc:
+        raw = b""
+        try:
+            raw = exc.read()
+        except Exception:
+            pass
+        try:
+            parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+        except Exception:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        parsed.setdefault("success", False)
+        err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+        parsed.setdefault("detail", str(parsed.get("message") or err_obj.get("message") or f"HTTP {exc.code}"))
+        parsed["_http_status"] = exc.code
+        logger.warning("[pet_bridge] %s %s 返回 HTTP %s: %s", method, url, exc.code, parsed.get("detail"))
+        return parsed
+    except (TimeoutError, socket.timeout) as exc:
+        logger.warning("[pet_bridge] %s %s 超时: %s", method, url, exc)
+        return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            logger.warning("[pet_bridge] %s %s 超时: %s", method, url, exc)
+            return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
+        logger.warning("[pet_bridge] %s %s 连接失败: %s", method, url, exc.reason)
+        return {"success": False, "detail": f"无法连接后端服务（{exc.reason}）", "_error_kind": "url_error"}
     except Exception as exc:
         logger.warning("[pet_bridge] %s %s 失败: %s", method, url, exc)
         return None
@@ -140,6 +182,7 @@ if _QT_AVAILABLE:
 
             self._threads = [
                 threading.Thread(target=self._poll_loop, daemon=True, name="pet-bridge-poll"),
+                threading.Thread(target=self._events_sse_loop, daemon=True, name="pet-bridge-events-sse"),
                 threading.Thread(target=self._overlay_sse_loop, daemon=True, name="pet-bridge-overlay-sse"),
                 threading.Thread(target=self._move_sse_loop, daemon=True, name="pet-bridge-move-sse"),
             ]
@@ -227,10 +270,11 @@ if _QT_AVAILABLE:
                 if tick % 4 == 0:
                     cfg_resp = http_get_json(f"{self.backend_url}/config")
                     cfg = cfg_resp.get("data") if isinstance(cfg_resp, dict) and isinstance(cfg_resp.get("data"), dict) else None
-                    want = bool(cfg.get("DESKTOP_PET_ENABLED", True)) if cfg is not None else True
-                    if want != self._last_pet_enabled:
-                        self._last_pet_enabled = want
-                        self.pet_enabled_changed.emit(want)
+                    if cfg is not None:
+                        want = bool(cfg.get("DESKTOP_PET_ENABLED", True))
+                        if want != self._last_pet_enabled:
+                            self._last_pet_enabled = want
+                            self.pet_enabled_changed.emit(want)
 
                 # 5) 系统权限检查（每 ~9.6s）
                 if tick % 8 == 0:
@@ -243,6 +287,42 @@ if _QT_AVAILABLE:
 
                 time.sleep(1.2)
 
+        # ── 单一桌宠实时消息/回复 SSE 线程（毫秒级直推气泡，不再干等 1.2s 轮询） ──
+
+        def _events_sse_loop(self) -> None:
+            url = f"{self.backend_url}/stream/pet/events"
+            while self._running:
+                try:
+                    headers = _local_auth_headers({"Accept": "text/event-stream"})
+                    req = urllib.request.Request(url, headers=headers)
+                    with _open_local_url(req, timeout=45) as resp:
+                        cur_event = ""
+                        for raw_line in resp:
+                            if not self._running:
+                                break
+                            if raw_line.startswith(b"event:"):
+                                cur_event = bytes(raw_line[6:]).decode("utf-8", errors="ignore").strip()
+                                continue
+                            data = parse_sse_data(raw_line)
+                            if not data:
+                                continue
+                            ev_name = cur_event
+                            cur_event = ""
+                            if ev_name == "reply" and data.get("text"):
+                                t = float(data.get("time") or time.time())
+                                txt = str(data.get("text") or "").strip()
+                                if txt and t != self._last_reply_time:
+                                    self._poll_initialized = True
+                                    self._last_reply_time = t
+                                    meta = {k: data[k] for k in ("x", "y", "coord_space") if k in data}
+                                    meta["source"] = "reply"
+                                    self.reply_received.emit(txt, t)
+                                    self.bubble_received.emit(txt, meta)
+                except Exception as exc:
+                    logger.debug("[pet_bridge] events SSE 断开，稍后重连: %s", exc)
+                    if self._running:
+                        time.sleep(1.0)
+
         # ── 单一 Skydive Overlay SSE 线程 ──
 
         def _overlay_sse_loop(self) -> None:
@@ -251,7 +331,7 @@ if _QT_AVAILABLE:
                 try:
                     headers = _local_auth_headers({"Accept": "text/event-stream"})
                     req = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=45) as resp:
+                    with _open_local_url(req, timeout=45) as resp:
                         for raw_line in resp:
                             if not self._running:
                                 break
@@ -279,7 +359,7 @@ if _QT_AVAILABLE:
                 try:
                     headers = _local_auth_headers({"Accept": "text/event-stream"})
                     req = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=30) as resp:
+                    with _open_local_url(req, timeout=30) as resp:
                         for raw_line in resp:
                             if not self._running:
                                 break
@@ -373,4 +453,42 @@ def apply_macos_always_on_top(widget, *, level: int = 25, has_shadow: bool = Fal
         return True
     except Exception as exc:
         logger.warning("[pet_bridge] apply_macos_always_on_top 失败: %s", exc)
+        return False
+
+
+def activate_macos_window(widget) -> bool:
+    """在 macOS 上显式激活当前 Qt 进程并将无框置顶窗设为 KeyWindow，确保点击输入框能接收键盘与中文输入法。"""
+    import sys
+    if sys.platform != "darwin" or widget is None:
+        return False
+    try:
+        import ctypes
+        from ctypes import c_void_p, c_char_p, c_bool
+
+        objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.dylib")
+        objc.objc_getClass.argtypes = [c_char_p]
+        objc.objc_getClass.restype = c_void_p
+        objc.sel_registerName.argtypes = [c_char_p]
+        objc.sel_registerName.restype = c_void_p
+
+        msg_id = ctypes.CFUNCTYPE(c_void_p, c_void_p, c_void_p)(("objc_msgSend", objc))
+        msg_bool = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_bool)(("objc_msgSend", objc))
+        msg_void_id = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_void_p)(("objc_msgSend", objc))
+
+        ns_app_cls = objc.objc_getClass(b"NSApplication")
+        if ns_app_cls:
+            ns_app = msg_id(ns_app_cls, objc.sel_registerName(b"sharedApplication"))
+            if ns_app:
+                msg_bool(ns_app, objc.sel_registerName(b"activateIgnoringOtherApps:"), True)
+
+        view_ptr = int(widget.winId())
+        if not view_ptr:
+            return False
+        ns_win = msg_id(c_void_p(view_ptr), objc.sel_registerName(b"window"))
+        if not ns_win:
+            return False
+        msg_void_id(ns_win, objc.sel_registerName(b"makeKeyAndOrderFront:"), None)
+        return True
+    except Exception as exc:
+        logger.debug("[pet_bridge] activate_macos_window 失败: %s", exc)
         return False

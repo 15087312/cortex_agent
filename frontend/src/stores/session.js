@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { endpoints } from '@/api.js'
+import { autoDetectApiKey, endpoints } from '@/api.js'
 import { useI18n } from '@/i18n/init.js'
 
 export const useSessionStore = defineStore('session', () => {
@@ -22,34 +22,24 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  /**
-   * 带退避重试的会话列表加载 —— 快速启动（--qt）下窗口比后端早约 5~7s 打开，
-   * 首屏 GET /stream/sessions 会被 Qt 代理 502 拒绝，普通 loadSessions 静默置空后
-   * 再无重试，列表永久空白。此方法在失败后每秒重试，直到后端就绪拿到列表。
-   */
+  // Qt 窗口可能比后端先就绪。只有请求失败才重试，空列表也算成功。
   async function loadSessionsWithRetry(maxAttempts = 20) {
-    await loadSessions()
-    if (sessions.value.length || _loading) return
+    if (_loading) return
     _loading = true
     let attempt = 0
     const tick = async () => {
+      await autoDetectApiKey()
       if (!_loading) return
-      try {
-        const r = await endpoints.sessions()
-        const list = r.data || []
-        if (list.length) {
-          sessions.value = list
-          _stopRetry()
-          return
-        }
-      } catch { /* 后端尚未就绪，继续重试 */ }
-      if (++attempt >= maxAttempts) {
+      await loadSessions()
+      if (!_loading) return
+      if (attempt >= maxAttempts) {
         _stopRetry()
         return
       }
-      _retryTimer = setTimeout(tick, 1000)
+      _retryTimer = setTimeout(tick, Math.min(250 * 2 ** attempt, 1000))
+      attempt++
     }
-    _retryTimer = setTimeout(tick, 1000)
+    await tick()
   }
 
   function _stopRetry() {

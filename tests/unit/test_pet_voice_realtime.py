@@ -513,10 +513,13 @@ def test_pipeline_without_ws_send_or_bus(monkeypatch):
     )
     p = RealtimeVoicePipeline()
     p.start()
-    p._on_final("孤立的一句话")
-    p._on_partial("x")
-    p._on_interrupt()
-    assert p.state is VoiceState.THINKING
+    try:
+        p._on_final("孤立的一句话")
+        p._on_partial("x")
+        p._on_interrupt()
+        assert p.state is VoiceState.THINKING
+    finally:
+        p.stop()
 
 
 # ── ASR 模型选择 / 后端 ──
@@ -676,9 +679,12 @@ def test_pipeline_survives_missing_event_bus(monkeypatch):
     )
     p = RealtimeVoicePipeline()
     p.start()
-    assert p._event_bus is None
-    p._on_final("没总线也得能说话")
-    assert p.state is VoiceState.THINKING
+    try:
+        assert p._event_bus is None
+        p._on_final("没总线也得能说话")
+        assert p.state is VoiceState.THINKING
+    finally:
+        p.stop()
 
 
 def test_pipeline_continuous_speech_keeps_single_round(pipeline):

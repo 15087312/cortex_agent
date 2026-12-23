@@ -1,13 +1,44 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
-import { readFileSync } from 'fs'
+import { readFileSync, existsSync } from 'fs'
+import { homedir } from 'os'
 
 // 统一版本读取路径：以根目录 VERSION 文件为单一来源（与后端 cortex/version.py、pyproject.toml 同源）
 const __appVersion = readFileSync(resolve(__dirname, '../VERSION'), 'utf-8').trim()
 
+function _readUiBridgeSecret() {
+  try {
+    const p = resolve(homedir(), '.cortex', '.ui-bridge')
+    if (existsSync(p)) return readFileSync(p, 'utf-8').trim()
+  } catch {}
+  return ''
+}
+
+function _readBackendPort() {
+  try {
+    const p = resolve(homedir(), '.cortex', 'backend.port')
+    if (existsSync(p)) {
+      const n = parseInt(readFileSync(p, 'utf-8').trim(), 10)
+      if (Number.isInteger(n) && n >= 1 && n <= 65535) return n
+    }
+  } catch {}
+  return 8080
+}
+
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    {
+      name: 'cortex-backend-port',
+      configureServer(server) {
+        server.middlewares.use('/backend-port', (_req, res) => {
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ port: _readBackendPort() }))
+        })
+      },
+    },
+  ],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src'),
@@ -24,11 +55,25 @@ export default defineConfig({
         target: 'http://localhost:8080',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ''),
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq, req) => {
+            const url = req.url || ''
+            if (url === '/api/config/client-session' || url.startsWith('/api/setup/sensitive/')) {
+              const secret = _readUiBridgeSecret()
+              if (secret) proxyReq.setHeader('X-Cortex-Bridge', secret)
+            }
+          })
+        },
       },
       // /stream 保留前缀：chat_gateway 的 WS 端点是 /stream/ws/{sid}
       '/stream': {
         target: 'ws://localhost:8080',
         ws: true,
+      },
+      // /audio 代理：桌宠 TTS 音频播放（防止开发态 404 无声）
+      '/audio': {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
       },
     },
   },

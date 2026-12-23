@@ -228,12 +228,9 @@ class WorkflowCheckpointManager:
             updated_at=time.time(),
         )
         with self._lock:
+            self._persist_row(cp)
             self._memory_cache[checkpoint_id] = cp
-            try:
-                self._persist_row(cp)
-                logger.info(f"[Checkpoint] 已事务持久化检查点: {checkpoint_id} (status={status.value})")
-            except Exception as e:
-                logger.error(f"[Checkpoint] 写入 SQLite 失败: {e}")
+            logger.info(f"[Checkpoint] 已事务持久化检查点: {checkpoint_id} (status={status.value})")
         return cp
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointComputeResumeSignature_64f537 = Structure
@@ -303,7 +300,13 @@ class WorkflowCheckpointManager:
                     logger.warning(f"[Checkpoint] HITL 恢复签名校验失败: {target_cp.checkpoint_id}")
                     return None
 
-            # 唤醒：将外部结果回填入 state，状态改为 ACTIVE
+            # 唤醒：先快照旧状态，SQLite 事务落盘成功后再保持新状态；失败则回滚并抛出异常
+            old_status = target_cp.status
+            old_waiting_id = target_cp.waiting_delegation_id
+            old_updated_at = target_cp.updated_at
+            has_old_result = "last_delegation_result" in target_cp.state
+            old_result = target_cp.state.get("last_delegation_result")
+
             target_cp.status = CheckpointStatus.ACTIVE
             target_cp.state["last_delegation_result"] = delegation_result
             target_cp.waiting_delegation_id = None
@@ -313,7 +316,15 @@ class WorkflowCheckpointManager:
                 self._persist_row(target_cp)
                 logger.info(f"[Checkpoint] 成功唤醒工作流: {target_cp.checkpoint_id} (delegation={waiting_delegation_id})")
             except Exception as e:
-                logger.error(f"[Checkpoint] 写入 SQLite 失败: {e}")
+                target_cp.status = old_status
+                target_cp.waiting_delegation_id = old_waiting_id
+                target_cp.updated_at = old_updated_at
+                if has_old_result:
+                    target_cp.state["last_delegation_result"] = old_result
+                else:
+                    target_cp.state.pop("last_delegation_result", None)
+                logger.error(f"[Checkpoint] 写入 SQLite 失败，已回滚唤醒状态: {e}")
+                raise
 
             return target_cp
 

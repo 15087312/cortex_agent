@@ -119,11 +119,11 @@ class PetTaskQueue:
 
     # ── 对外接口 ──
 
-    def preempt_auto_think(self) -> bool:
-        """用户主动说话或发送消息时，立即打断正在进行的后台主动思考（例如 60~300s sleep），避免语音回复被堵死。"""
+    def preempt_kinds(self, kinds: tuple[str, ...] = ("auto_think",)) -> bool:
+        """打断当前正在执行或排队中的指定类型后台循环任务，避免持续循环堵死新的用户输入。"""
         preempted = False
         cur = getattr(self, "_current_task", None)
-        if cur is not None and self._running_kind == "auto_think":
+        if cur is not None and self._running_kind in kinds:
             cur.cancel()
             preempted = True
         q = self._queue
@@ -134,7 +134,7 @@ class PetTaskQueue:
                     t = q.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-                if t.kind == "auto_think":
+                if t.kind in kinds:
                     t.cancel()
                     preempted = True
                     q.task_done()
@@ -143,18 +143,24 @@ class PetTaskQueue:
             for t in kept:
                 q.put_nowait(t)
         if preempted:
-            logger.info("[Pet] 用户语音/消息到达，已抢占后台主动思考任务")
+            logger.info(f"[Pet] 用户新消息到达，已中断后台持续循环任务 ({','.join(kinds)})")
         return preempted
+
+    def preempt_auto_think(self) -> bool:
+        """用户主动说话或发送消息时，立即打断正在进行的后台主动思考与后台持续循环。"""
+        return self.preempt_kinds(("auto_think", "chat_loop"))
 
 # @link:block FnModulesDesktopPetTaskQueueSubmit_f39f65 = Structure
     async def submit(self, kind: str, factory: Callable[[], Coroutine[Any, Any, Any]]) -> Optional[asyncio.Future]:
         """入队一个任务，返回绑定调用方循环的 Future（await 它拿结果）。
 
-        kind 仅用于日志（chat / stream / auto_think ...）。
+        kind 仅用于日志与抢占策略（chat / stream / chat_loop / auto_think ...）。
         """
         self._ensure_worker()
         if kind in ("chat", "stream"):
-            self.preempt_auto_think()
+            self.preempt_kinds(("auto_think", "chat_loop"))
+        elif kind == "chat_loop":
+            self.preempt_kinds(("auto_think", "chat_loop", "stream"))
         task = PetTask(kind, factory)
         assert self._queue is not None
         depth = self._queue.qsize()

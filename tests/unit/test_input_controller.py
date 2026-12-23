@@ -122,7 +122,7 @@ def test_typewrite():
 def test_typewrite_default_interval():
     ctrl, fc = _make_ctrl()
     assert ctrl.typewrite("hi") is True
-    fc.type_text.assert_called_once_with("hi", 0.05)
+    fc.type_text.assert_called_once_with("hi", 0.0)
 
 
 def test_key_down():

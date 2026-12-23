@@ -599,6 +599,7 @@ class ThinkingControlDecision:
     wait_seconds: Optional[int] = None
     reason: str = ""
     result_summary: str = ""
+    failed: bool = False
     delegations: List[Dict[str, Any]] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
 
@@ -616,9 +617,172 @@ class ThinkingControlDecision:
             wait_seconds=wait_seconds,
             reason=str(payload.get("reason", "") or ""),
             result_summary=str(payload.get("result_summary", "") or ""),
+            failed=bool(payload.get("failed", False)),
             delegations=list(payload.get("delegations", []) or []),
             raw=dict(payload),
         )
+
+
+SPAWN_AGENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spawn_agent",
+        "description": (
+            "从角色模板创建 1~5 个持久化连续角色实例（自动中文序号命名，如实现专家一号、二号、三号）。"
+            "每个实例拥有独立对话框与独立长期记忆，且归属当前调用者（主管只能管理自己创建的专家）。"
+            "若同时传入 task，则创建后立即启动执行并挂起等待；不传 task 则仅创建待命实例。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "template_key": {
+                    "type": "string",
+                    "description": "角色模板名（从可委托主管/专家列表选择，如 code_writer / tester / code_supervisor）。",
+                },
+                "count": {
+                    "type": "integer",
+                    "description": "要创建的实例数量（1-5，默认 1）。",
+                },
+                "display_name": {
+                    "type": "string",
+                    "description": "可选，自定义展示名（仅 count=1 时生效；否则自动按 一号/二号/三号 命名）。",
+                },
+                "task": {
+                    "type": "string",
+                    "description": "可选，创建后立即派发的初始任务（仅 count=1 时自动执行并挂起等待）。",
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "description": "下级思考超时（秒），范围 1-600，默认 300。",
+                },
+                "workdir": {
+                    "type": "string",
+                    "description": "可选，工作区绝对路径。",
+                },
+            },
+            "required": ["template_key"],
+        },
+    },
+}
+
+LIST_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "list_agents",
+        "description": (
+            "查看当前调用者名下已创建的全部连续角色实例（名称、instance_id、模板、状态、最近任务与摘要、消息数、是否有断点）。"
+            "只能看到自己创建的下级实例，确保树状协作边界清晰。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "template_key": {
+                    "type": "string",
+                    "description": "可选，按角色模板筛选。",
+                },
+                "include_archived": {
+                    "type": "boolean",
+                    "description": "可选，是否包含已归档实例（默认 false）。",
+                },
+            },
+        },
+    },
+}
+
+TALK_TO_AGENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "talk_to_agent",
+        "description": (
+            "与自己创建的某个连续角色实例对话：可派发新任务、追问细节、纠正方向或分享心得。"
+            "对话会写入该实例专属对话框，唤醒时它能看到自己之前的往来记忆与长期经验。"
+            "mode='task'（默认）会在实例空闲/失败时唤醒执行并等待结果；mode='note' 仅投递心得/提醒到对方收件箱，不打断正在运行的任务。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "instance_id": {
+                    "type": "string",
+                    "description": "目标实例 ID（来自 spawn_agent 或 list_agents，如 impl_expert_002）。",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "要发送的任务指令、追问或心得内容。",
+                },
+                "mode": {
+                    "type": "string",
+                    "description": "task=派发/对话并唤醒等待结果（默认）；note=仅留言/分享心得不强制唤醒。",
+                    "enum": ["task", "note"],
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "description": "mode='task' 时的超时上限（秒），范围 1-600，默认 300。",
+                },
+                "workdir": {
+                    "type": "string",
+                    "description": "可选，覆盖工作区绝对路径。",
+                },
+            },
+            "required": ["instance_id", "message"],
+        },
+    },
+}
+
+INSPECT_AGENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "inspect_agent",
+        "description": (
+            "查看自己创建的某个角色实例的专属对话框历史、实时状态、最近任务摘要与是否保留断点。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "instance_id": {
+                    "type": "string",
+                    "description": "目标实例 ID（来自 spawn_agent 或 list_agents）。",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "最多返回的专属对话消息条数（默认 20，范围 1-50）。",
+                },
+                "max_len": {
+                    "type": "integer",
+                    "description": "每条消息最大字符数（默认 600，范围 100-2000）。",
+                },
+            },
+            "required": ["instance_id"],
+        },
+    },
+}
+
+RESUME_AGENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "resume_agent",
+        "description": (
+            "让处于失败/中断态的自己名下实例，带着原有断点记忆（已完成工具结果）和专属对话框记忆继续执行。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "instance_id": {
+                    "type": "string",
+                    "description": "要续跑的实例 ID。",
+                },
+                "instruction": {
+                    "type": "string",
+                    "description": "可选，续跑时的补充指令；不传则沿用上一次任务继续。",
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "description": "超时上限（秒），范围 1-600，默认 300。",
+                },
+            },
+            "required": ["instance_id"],
+        },
+    },
+}
 
 
 # ── 门面注册（供 security_system 取用，避免其 import 本模块）──────────────
@@ -632,6 +796,11 @@ _CONTROL_TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "stop_task": STOP_TASK_TOOL,
     "create_agent": CREATE_AGENT_TOOL,
     "update_persona": UPDATE_PERSONA_TOOL,
+    "spawn_agent": SPAWN_AGENT_TOOL,
+    "list_agents": LIST_AGENTS_TOOL,
+    "talk_to_agent": TALK_TO_AGENT_TOOL,
+    "inspect_agent": INSPECT_AGENT_TOOL,
+    "resume_agent": RESUME_AGENT_TOOL,
     "request_skill": REQUEST_SKILL_TOOL,
     "list_skills": LIST_SKILLS_TOOL,
     "stop_skill": STOP_SKILL_TOOL,

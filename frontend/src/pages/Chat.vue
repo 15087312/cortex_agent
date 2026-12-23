@@ -168,6 +168,7 @@ const ERROR_PREFIXES = ['[思考失败]', '[模型调用失败]', '[工具调用
 
 const _onThinking = (d) => {
   if (!_isCurrent(d)) return
+  if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   // 统一分派：安全审批/提问/思考折叠/专家气泡 由 store 的 dispatchThinking 处理（与恢复同一规则）
   const kind = chat.dispatchThinking(d)
   if (kind === 'approval' || kind === 'intent' || kind === 'thinking' || kind === 'expert' || kind === 'tool_trace') {
@@ -265,6 +266,7 @@ const _onRunnerFailed = (d) => {
 }
 const _onStatus = (d) => {
   if (!_isCurrent(d)) return
+  if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   chat.elapsed = d.data?.elapsed_s || 0
   // 解析 thinking_progress → 在线模型状态（大循环 指挥/主管/专家 层级）+ 上下文占用。
   // store 侧保持“最近一次非零 token”语义：心跳带 0 时不清空上下文条。
@@ -280,6 +282,16 @@ const _onStatus = (d) => {
 }
 
 const _onAck = (d) => {
+  if (d.event === 'session_ready') {
+    const targetSid = d.session_id || session.sessionId
+    if (targetSid && typeof d.data?.processing === 'boolean') {
+      chat.markProcessing(targetSid, d.data.processing)
+      if (targetSid === session.sessionId && d.data.processing) {
+        chat.hint = t('chat.thinking')
+      }
+    }
+    return
+  }
   if (!_isCurrent(d)) return
   // 任何 ack（received / busy）带 message_id 都回填最后一条 user 消息（供删除/编辑使用）。
   // busy 时后端也已保存 user 消息（不再丢弃），故需回填其 id 保持一致
@@ -335,6 +347,31 @@ function tracesAfter(item) {
   return out
 }
 
+const inlineTracesOpen = ref({})
+
+function _inlineTraceKey(item) {
+  return item._id || item.id || ''
+}
+
+function isInlineTracesOpen(item) {
+  return !!inlineTracesOpen.value[_inlineTraceKey(item)]
+}
+
+function toggleInlineTraces(item) {
+  const key = _inlineTraceKey(item)
+  if (!key) return
+  inlineTracesOpen.value = {
+    ...inlineTracesOpen.value,
+    [key]: !inlineTracesOpen.value[key],
+  }
+}
+
+function inlineTracesStatus(list) {
+  if (list.some(tr => tr.status === 'running')) return 'tr-running'
+  if (list.some(tr => ['error', 'timeout', 'denied', 'invalid', 'interrupted'].includes(tr.status))) return 'tr-error'
+  return 'tr-ok'
+}
+
 // 无法定位到消息的轨迹（历史回放 / 尚无消息时的调用）→ 仍走折叠面板
 const detachedTraces = computed(() => {
   const keys = new Set()
@@ -348,6 +385,7 @@ const detachedTraces = computed(() => {
 // 流式正文增量（Phase 3）：边收边写进尾巴气泡，最终 message 到达时替换
 const _onChunk = (d) => {
   if (!_isCurrent(d)) return
+  if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   chat.appendStreamChunk(d)
   scrollBottom()
 }
@@ -355,6 +393,7 @@ const _onChunk = (d) => {
 // 结构化工具轨迹：tool_call 建“运行中”行，tool_result 原地补齐状态/耗时/预览
 const _onTool = (d) => {
   if (!_isCurrent(d)) return
+  if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   if (d.event === 'tool_call') {
     // 工具调用开始 → 把上一轮流式正文落成一条普通助手消息，再接工具卡片。
     // 不能直接 clearStream：模型调用工具前的说明（如“我先看看文件”）也是给用户看的，
@@ -466,9 +505,26 @@ onMounted(async () => {
   ws.wsClient.on('chunk', _onChunk)
   // 会话列表：带退避重试（快速启动时后端可能尚未就绪，首屏请求会 502）
   session.loadSessionsWithRetry()
-  // 连接看门狗：处理中断开 → 复位加载态并提示，避免"一直加载"
+  // 连接看门狗：忽略切换会话/WS 握手与重连窗口，仅在连续真正失连且重连失败时才提示断连
+  let _missedTicks = 0
   watchTimer = setInterval(() => {
-    if (chat.processing && !ws.wsClient.isConnected(session.sessionId)) {
+    const sid = session.sessionId
+    if (!sid || !chat.processing || chat.switching) {
+      _missedTicks = 0
+      return
+    }
+    if (ws.wsClient.isConnected(sid) || ws.wsClient.isConnecting?.(sid)) {
+      _missedTicks = 0
+      return
+    }
+    _missedTicks++
+    if (_missedTicks === 1) {
+      // 首次检测到断连：先主动重连一次，不立刻清空处理态
+      try { ws.wsClient.connect(sid).catch(() => {}) } catch {}
+      return
+    }
+    if (_missedTicks >= 3) {
+      _missedTicks = 0
       chat.finalizeStream('')
       toast.show(t('chat.connectionLost'), 'error')
     }
@@ -477,9 +533,11 @@ onMounted(async () => {
   loadTodos()
 })
 
-// KeepAlive 缓存下 onMounted 只首次执行——切页回来刷新会话列表，并回到最新消息
+// KeepAlive 初次挂载也会触发 onActivated，首次加载交给上面的带重试请求。
+let firstActivation = true
 onActivated(() => {
-  session.loadSessions()
+  if (firstActivation) firstActivation = false
+  else session.loadSessions()
   if (session.sessionId && chat.messages.length) scrollBottom(true)
 })
 
@@ -517,8 +575,8 @@ function handleSend({ text, attachments, webSearch, skillId }) {
 }
 
 async function handleNewSession() {
-  // init() 内部 resetProjections()：上下文占用/todo 随之清零
-  await chat.init()
+  // 仅重置当前视图，不中断后台运行中会话的 WS 连接与处理状态（支持多会话并行）
+  await chat.startNewSession()
 }
 
 async function handleSessionSelect(sid) {
@@ -542,7 +600,7 @@ async function handleSessionDelete(sid) {
     if (session.sessions.length > 0) {
       await chat.switchToSession(session.sessions[0].session_id)
     } else {
-      await chat.init()
+      await chat.startNewSession()
     }
     renderLimit.value = RENDER_LIMIT
     scrollBottom(true)
@@ -738,14 +796,21 @@ function handleAnswerIntent(requestId, answer) {
             @approve="handleApprove"
             @answer-intent="handleAnswerIntent"
           />
-          <!-- 本步骤调用的工具卡片：跟在这条消息下面，形成“说一句 → 调工具 → 接着说”的顺序 -->
+          <!-- 本步骤调用的工具卡片：跟在这条消息下面，默认折叠、点击展开 -->
           <div v-if="tracesAfter(item).length" class="chat-traces-inline">
-            <template v-for="tr in tracesAfter(item)" :key="tr._id || tr.time">
-              <ToolCard v-if="tr.kind === 'tool'" :trace="tr" />
-              <div v-else class="trace-item">
-                <span class="trace-dot"></span>{{ tr.text }}
-              </div>
-            </template>
+            <div class="chat-traces-inline-header" @click="toggleInlineTraces(item)">
+              <span class="trace-dot" :class="inlineTracesStatus(tracesAfter(item))"></span>
+              <span class="chat-traces-inline-title">{{ $t('chat.tracesTitle', { count: tracesAfter(item).length }) }}</span>
+              <span class="chevron">{{ isInlineTracesOpen(item) ? $t('chat.tracesCollapse') : $t('chat.tracesExpand') }}</span>
+            </div>
+            <div v-if="isInlineTracesOpen(item)" class="chat-traces-inline-body">
+              <template v-for="tr in tracesAfter(item)" :key="tr._id || tr.time">
+                <ToolCard v-if="tr.kind === 'tool'" :trace="tr" />
+                <div v-else class="trace-item">
+                  <span class="trace-dot"></span>{{ tr.text }}
+                </div>
+              </template>
+            </div>
           </div>
         </template>
 

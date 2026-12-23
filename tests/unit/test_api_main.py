@@ -290,9 +290,8 @@ def test_auth_sensitive_config_write_requires_key(client, auth_key, reset_rate_l
 
 def test_auth_whitelisted_paths_bypass(client, auth_key, reset_rate_limit):
     # 公开只读 GET 端点无需密钥
-    for path in ("/health", "/dashboard"):
-        resp = client.get(path)
-        assert resp.status_code in (200, 404), path
+    assert client.get("/health").status_code == 200
+    assert client.get("/dashboard").status_code in (200, 404)
     # 非公开业务接口（如 /config）即使本机回环也必须携带有效凭证
     assert client.get("/config").status_code == 401
     # 写请求携带跨站 Origin 必须被拒绝
@@ -420,7 +419,7 @@ def test_http_exception_non_str_detail(client, no_auth, reset_rate_limit):
         _cleanup_route(app, "/__httpexc_listdetail__")
 
 
-def test_validation_error_handler(client, reset_rate_limit):
+def test_validation_error_handler(client, reset_rate_limit, no_auth):
     resp = client.put("/config/DEBUG", content="", headers={"Content-Type": "application/json"})
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
@@ -500,7 +499,7 @@ def test_register_module_routers_includes_all():
 # Config API
 # ---------------------------------------------------------------------------
 
-def test_get_config(client, reset_rate_limit, fake_settings):
+def test_get_config(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.get("/config")
     assert resp.status_code == 200
     data = resp.json()["data"]
@@ -523,13 +522,13 @@ def test_update_config_field_not_found(client, no_auth, reset_rate_limit, fake_s
     assert resp.json()["error"]["code"] == "NOT_FOUND"
 
 
-def test_update_config_bad_value_type(client, reset_rate_limit, fake_settings):
+def test_update_config_bad_value_type(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.put("/config/DEBUG", json={"value": "notabool"})
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-def test_update_config_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_config_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
     resp = client.put("/config/DEBUG", json={"value": True})
@@ -556,7 +555,7 @@ def test_update_config_context_limit_mode(client, no_auth, reset_rate_limit, fak
     assert fake_settings.CONTEXT_COMPRESS_RATIO == 0.9
 
 
-def test_update_config_persists_before_apply(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_config_persists_before_apply(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     """§102：先落盘、再应用——save 收到的是待写入新值，且此时内存仍是旧值"""
     from config.settings import Settings
     before = fake_settings.DEBUG
@@ -577,7 +576,7 @@ def test_update_config_persists_before_apply(client, reset_rate_limit, fake_sett
     assert fake_settings.DEBUG is (not before)
 
 
-def test_update_config_cortex_mode_sets_env(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_config_cortex_mode_sets_env(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_user_config", return_value=None)
     monkeypatch.setenv("CORTEX_MODE", "sentinel")
@@ -603,7 +602,7 @@ def test_update_config_model_reload_failure_warns(client, no_auth, reset_rate_li
     assert resp.status_code == 409
 
 
-def test_update_config_internal_error_500(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_config_internal_error_500(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     """落盘失败 → 500，且内存值不被应用（重启后不会“回滚”）"""
     from config.settings import Settings
     before = fake_settings.DEBUG
@@ -614,7 +613,7 @@ def test_update_config_internal_error_500(client, reset_rate_limit, fake_setting
     assert fake_settings.DEBUG is before
 
 
-def test_update_config_cortex_mode_persist_failure_keeps_env(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_config_cortex_mode_persist_failure_keeps_env(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     """落盘失败时不写 CORTEX_MODE 环境变量（内存与环境保持一致）"""
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_user_config", side_effect=RuntimeError("disk broken"))
@@ -635,7 +634,7 @@ def _mock_loader(monkeypatch, roles=None):
     return loader
 
 
-def test_get_personas(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_get_personas(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     _mock_loader(monkeypatch, roles={
         "assistant": {"name": "助手", "tier": "medium", "personality": "default"},
     })
@@ -650,7 +649,7 @@ def test_get_personas(client, reset_rate_limit, fake_settings, monkeypatch):
     assert personas[0]["system_override"] == "系统覆盖"
 
 
-def test_get_memory_libs(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_get_memory_libs(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "get_memory_libs", return_value={
         "current": "默认",
@@ -664,13 +663,13 @@ def test_get_memory_libs(client, reset_rate_limit, fake_settings, monkeypatch):
     assert {l["name"] for l in data["libs"]} == {"默认", "工作"}
 
 
-def test_create_memory_lib_empty_name_422(client, reset_rate_limit, fake_settings):
+def test_create_memory_lib_empty_name_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.post("/config/memory-libs", json={"name": "  "})
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-def test_create_memory_lib_conflict_409(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_create_memory_lib_conflict_409(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "create_memory_lib", return_value=None)
     resp = client.post("/config/memory-libs", json={"name": "已存在"})
@@ -678,7 +677,7 @@ def test_create_memory_lib_conflict_409(client, reset_rate_limit, fake_settings,
     assert resp.json()["error"]["code"] == "BAD_REQUEST"
 
 
-def test_create_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_create_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "create_memory_lib", return_value={"db": "x"})
     resp = client.post("/config/memory-libs", json={"name": "新库"})
@@ -686,14 +685,14 @@ def test_create_memory_lib_success(client, reset_rate_limit, fake_settings, monk
     assert resp.json()["data"]["name"] == "新库"
 
 
-def test_switch_memory_lib_404(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_switch_memory_lib_404(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "switch_memory_lib", return_value=False)
     resp = client.put("/config/memory-libs/current", json={"name": "ghost"})
     assert resp.status_code == 404
 
 
-def test_switch_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_switch_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "switch_memory_lib", return_value=True)
     resp = client.put("/config/memory-libs/current", json={"name": "工作"})
@@ -701,33 +700,33 @@ def test_switch_memory_lib_success(client, reset_rate_limit, fake_settings, monk
     assert resp.json()["data"]["current"] == "工作"
 
 
-def test_rename_memory_lib_missing_fields_422(client, reset_rate_limit, fake_settings):
+def test_rename_memory_lib_missing_fields_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.put("/config/memory-libs/rename", json={"old_name": "a"})
     assert resp.status_code == 422
 
 
-def test_rename_memory_lib_fail_409(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_rename_memory_lib_fail_409(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "rename_memory_lib", return_value=False)
     resp = client.put("/config/memory-libs/rename", json={"old_name": "a", "new_name": "b"})
     assert resp.status_code == 409
 
 
-def test_rename_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_rename_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "rename_memory_lib", return_value=True)
     resp = client.put("/config/memory-libs/rename", json={"old_name": "a", "new_name": "b"})
     assert resp.status_code == 200
 
 
-def test_delete_memory_lib_404(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_delete_memory_lib_404(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "delete_memory_lib", return_value=False)
     resp = client.delete("/config/memory-libs/默认")
     assert resp.status_code == 404
 
 
-def test_delete_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_delete_memory_lib_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "delete_memory_lib", return_value=True)
     resp = client.delete("/config/memory-libs/旧库")
@@ -735,7 +734,7 @@ def test_delete_memory_lib_success(client, reset_rate_limit, fake_settings, monk
     assert resp.json()["data"]["deleted"] == "旧库"
 
 
-def test_update_persona_with_and_without_override(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_persona_with_and_without_override(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     # 原子写入：persona + system_override 合并为单次 set_persona_and_override
     _mock_method(monkeypatch, Settings, "set_persona_and_override",
@@ -752,7 +751,7 @@ def test_update_persona_with_and_without_override(client, reset_rate_limit, fake
     assert resp2.json()["data"]["system_override"] == "全量覆盖"
 
 
-def test_get_role_tools(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_get_role_tools(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "get_role_tools", return_value={"whitelist": [], "blacklist": []})
     resp = client.get("/config/tools/assistant")
@@ -760,7 +759,7 @@ def test_get_role_tools(client, reset_rate_limit, fake_settings, monkeypatch):
     assert resp.json()["data"]["tools"] == {"whitelist": [], "blacklist": []}
 
 
-def test_update_role_tools_valid(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_role_tools_valid(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "set_role_tools", return_value={})
     _mock_method(monkeypatch, Settings, "get_role_tools", return_value={"whitelist": ["git"]})
@@ -769,12 +768,12 @@ def test_update_role_tools_valid(client, reset_rate_limit, fake_settings, monkey
     assert resp.json()["data"]["tools"]["whitelist"] == ["git"]
 
 
-def test_update_role_tools_invalid_422(client, reset_rate_limit, fake_settings):
+def test_update_role_tools_invalid_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.put("/config/tools/assistant", json={"tools": "not-a-dict"})
     assert resp.status_code == 422
 
 
-def test_get_model_params(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_get_model_params(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "get_model_params", return_value={"temperature": 0.7})
     resp = client.get("/config/model-params/assistant")
@@ -782,7 +781,7 @@ def test_get_model_params(client, reset_rate_limit, fake_settings, monkeypatch):
     assert resp.json()["data"]["params"] == {"temperature": 0.7}
 
 
-def test_update_model_params_valid(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_update_model_params_valid(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "set_model_params", return_value={})
     _mock_method(monkeypatch, Settings, "get_model_params", return_value={"max_tokens": 100})
@@ -791,7 +790,7 @@ def test_update_model_params_valid(client, reset_rate_limit, fake_settings, monk
     assert resp.json()["data"]["params"]["max_tokens"] == 100
 
 
-def test_update_model_params_invalid_422(client, reset_rate_limit, fake_settings):
+def test_update_model_params_invalid_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.put("/config/model-params/assistant", json={"params": [1, 2]})
     assert resp.status_code == 422
 
@@ -800,24 +799,24 @@ def test_update_model_params_invalid_422(client, reset_rate_limit, fake_settings
 # 自定义 Agent
 # ---------------------------------------------------------------------------
 
-def test_create_agent_missing_fields_422(client, reset_rate_limit, fake_settings):
+def test_create_agent_missing_fields_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.post("/management/orchestration/agents", json={"role": "r"})
     assert resp.status_code == 422
 
 
-def test_create_agent_invalid_tier_422(client, reset_rate_limit, fake_settings):
+def test_create_agent_invalid_tier_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.post("/management/orchestration/agents", json={"role": "r", "name": "n", "tier": "bogus"})
     assert resp.status_code == 422
 
 
-def test_create_agent_builtin_conflict_409(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_create_agent_builtin_conflict_409(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     _mock_loader(monkeypatch, roles={"assistant": {"name": "助手"}})
     resp = client.post("/management/orchestration/agents", json={"role": "assistant", "name": "n", "tier": "expert"})
     assert resp.status_code == 409
     assert resp.json()["error"]["code"] == "CONFLICT"
 
 
-def test_create_agent_already_exists_409(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_create_agent_already_exists_409(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_loader(monkeypatch, roles={})
     _mock_method(monkeypatch, Settings, "get_custom_agent", return_value={"role": "custom1"})
@@ -825,7 +824,7 @@ def test_create_agent_already_exists_409(client, reset_rate_limit, fake_settings
     assert resp.status_code == 409
 
 
-def test_create_agent_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_create_agent_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_loader(monkeypatch, roles={})
     _mock_method(monkeypatch, Settings, "get_custom_agent", return_value=None)
@@ -835,7 +834,7 @@ def test_create_agent_success(client, reset_rate_limit, fake_settings, monkeypat
     assert resp.json()["data"]["agent"]["role"] == "new1"
 
 
-def test_delete_agent_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_delete_agent_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "delete_custom_agent", return_value=True)
     # set_persona / set_system_override 已删，delete_custom_agent 已单次原子清理
@@ -846,14 +845,14 @@ def test_delete_agent_success(client, reset_rate_limit, fake_settings, monkeypat
     assert resp.json()["success"] is True
 
 
-def test_delete_agent_not_found(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_delete_agent_not_found(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "delete_custom_agent", return_value=False)
     resp = client.delete("/management/orchestration/agents/ghost")
     assert resp.status_code == 404
 
 
-def test_toggle_agent_not_found(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_toggle_agent_not_found(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     _mock_loader(monkeypatch, roles={})
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "get_custom_agent", return_value=None)
@@ -861,7 +860,7 @@ def test_toggle_agent_not_found(client, reset_rate_limit, fake_settings, monkeyp
     assert resp.status_code == 404
 
 
-def test_toggle_agent_builtin_large_active(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_toggle_agent_builtin_large_active(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_loader(monkeypatch, roles={"commander": {"tier": "large"}})
     _mock_method(monkeypatch, Settings, "get_custom_agent", return_value=None)
@@ -875,7 +874,7 @@ def test_toggle_agent_builtin_large_active(client, reset_rate_limit, fake_settin
     _S.set_agent_active.assert_not_called()
 
 
-def test_toggle_agent_custom_active(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_toggle_agent_custom_active(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_loader(monkeypatch, roles={})
     _mock_method(monkeypatch, Settings, "get_custom_agent", return_value={"role": "custom1", "tier": "expert"})
@@ -889,7 +888,7 @@ def test_toggle_agent_custom_active(client, reset_rate_limit, fake_settings, mon
 # 人设预设
 # ---------------------------------------------------------------------------
 
-def test_list_persona_presets(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_list_persona_presets(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "get_persona_presets", return_value=[{"id": "p1", "name": "预设1"}])
     resp = client.get("/management/persona-presets")
@@ -897,12 +896,12 @@ def test_list_persona_presets(client, reset_rate_limit, fake_settings, monkeypat
     assert resp.json()["data"]["presets"][0]["name"] == "预设1"
 
 
-def test_save_persona_preset_empty_name_422(client, reset_rate_limit, fake_settings):
+def test_save_persona_preset_empty_name_422(client, reset_rate_limit, fake_settings, no_auth):
     resp = client.post("/management/persona-presets", json={"name": ""})
     assert resp.status_code == 422
 
 
-def test_save_persona_preset_with_personas(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_save_persona_preset_with_personas(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "save_persona_preset", return_value={"id": "p9"})
     resp = client.post("/management/persona-presets", json={"name": "预设", "personas": {"a": "p"}})
@@ -910,7 +909,7 @@ def test_save_persona_preset_with_personas(client, reset_rate_limit, fake_settin
     assert resp.json()["data"]["preset"] == {"id": "p9"}
 
 
-def test_save_persona_preset_reads_current(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_save_persona_preset_reads_current(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_loader(monkeypatch, roles={"assistant": {"name": "助手"}})
     _mock_method(monkeypatch, Settings, "get_custom_agents", return_value=[{"role": "custom1"}])
@@ -922,28 +921,28 @@ def test_save_persona_preset_reads_current(client, reset_rate_limit, fake_settin
     assert save.call_args[0][2] == {"assistant": "p"}
 
 
-def test_delete_persona_preset_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_delete_persona_preset_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "delete_persona_preset", return_value=True)
     resp = client.delete("/management/persona-presets/p1")
     assert resp.status_code == 200
 
 
-def test_delete_persona_preset_not_found(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_delete_persona_preset_not_found(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "delete_persona_preset", return_value=False)
     resp = client.delete("/management/persona-presets/p1")
     assert resp.status_code == 404
 
 
-def test_apply_persona_preset_success(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_apply_persona_preset_success(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "apply_persona_preset", return_value=True)
     resp = client.put("/management/persona-presets/p1/apply")
     assert resp.status_code == 200
 
 
-def test_apply_persona_preset_not_found(client, reset_rate_limit, fake_settings, monkeypatch):
+def test_apply_persona_preset_not_found(client, reset_rate_limit, fake_settings, monkeypatch, no_auth):
     from config.settings import Settings
     _mock_method(monkeypatch, Settings, "apply_persona_preset", return_value=False)
     resp = client.put("/management/persona-presets/p1/apply")
@@ -955,7 +954,7 @@ def test_apply_persona_preset_not_found(client, reset_rate_limit, fake_settings,
 # ---------------------------------------------------------------------------
 
 def test_get_api_key_dev_hides_plaintext(client, reset_rate_limit, auth_key, fake_settings):
-    resp = client.get("/config/api-key")
+    resp = client.get("/config/api-key", headers=_auth_headers())
     assert resp.status_code == 200
     assert resp.json()["data"]["configured"] is True
     assert resp.json()["data"]["api_key"] == ""
@@ -965,7 +964,7 @@ def test_get_api_key_dev_hides_plaintext(client, reset_rate_limit, auth_key, fak
 def test_get_api_key_prod_loopback_hides_key(client, reset_rate_limit, auth_key, fake_settings, monkeypatch):
     fake_settings.APP_ENV = "production"
     monkeypatch.setattr("api.main._get_client_ip", lambda req: "127.0.0.1")
-    resp = client.get("/config/api-key")
+    resp = client.get("/config/api-key", headers=_auth_headers())
     assert resp.json()["data"]["api_key"] == ""
     assert "test-secret-key" not in resp.text
 
@@ -973,7 +972,7 @@ def test_get_api_key_prod_loopback_hides_key(client, reset_rate_limit, auth_key,
 def test_get_api_key_prod_remote_hidden(client, reset_rate_limit, auth_key, fake_settings, monkeypatch):
     fake_settings.APP_ENV = "production"
     monkeypatch.setattr("api.main._get_client_ip", lambda req: "192.168.1.5")
-    resp = client.get("/config/api-key")
+    resp = client.get("/config/api-key", headers=_auth_headers())
     data = resp.json()["data"]
     assert data["configured"] is True
     assert data["api_key"] == ""
@@ -1077,6 +1076,81 @@ def test_api_log_empty_response_body(client, reset_rate_limit, no_auth, _mock_ap
         assert _mock_api_log_store.add.call_args.kwargs["response_body"] == ""
     finally:
         _cleanup_route(app, "/__emptyresp__")
+
+
+def test_api_log_streams_large_response_without_full_buffer(client, reset_rate_limit, no_auth, _mock_api_log_store):
+    from fastapi.responses import StreamingResponse
+    from api.main import app, _API_LOG_MAX_RESP_BODY
+
+    async def _gen():
+        for _ in range(100):
+            yield b"a" * 1024
+
+    _add_temp_route(app, "GET", "/__bigstream__", StreamingResponse(_gen(), media_type="text/plain"))
+    try:
+        resp = client.get("/__bigstream__")
+        assert resp.status_code == 200
+        assert len(resp.content) == 100 * 1024
+        _mock_api_log_store.add.assert_called()
+        logged = _mock_api_log_store.add.call_args.kwargs["response_body"]
+        assert len(logged) <= _API_LOG_MAX_RESP_BODY + len("\n...[已截断]")
+        assert "已截断" in logged
+    finally:
+        _cleanup_route(app, "/__bigstream__")
+
+
+def test_api_log_skips_capture_when_content_length_exceeds_limit(client, reset_rate_limit, no_auth, _mock_api_log_store):
+    from fastapi.responses import Response
+    from api.main import app, _API_LOG_MAX_CAPTURE_BYTES
+
+    payload = b"b" * (_API_LOG_MAX_CAPTURE_BYTES + 1024)
+    _add_temp_route(app, "GET", "/__bigcl__", Response(content=payload, media_type="text/plain"))
+    try:
+        resp = client.get("/__bigcl__")
+        assert resp.status_code == 200
+        assert resp.content == payload
+        _mock_api_log_store.add.assert_called()
+        logged = _mock_api_log_store.add.call_args.kwargs["response_body"]
+        assert "响应体过大" in logged
+    finally:
+        _cleanup_route(app, "/__bigcl__")
+
+
+def test_api_log_skips_chunked_or_unknown_length_request_body(client, reset_rate_limit, no_auth, _mock_api_log_store):
+    from api.main import app
+
+    _add_temp_route(app, "POST", "/__chunked__", {"ok": 1})
+    try:
+        resp = client.post(
+            "/__chunked__",
+            content=(b"chunk" for _ in range(3)),
+            headers={"Content-Type": "text/plain"},
+        )
+        assert resp.status_code == 200
+        _mock_api_log_store.add.assert_called()
+        req_body = _mock_api_log_store.add.call_args.kwargs["request_body"]
+        assert "跳过日志记录" in req_body
+    finally:
+        _cleanup_route(app, "/__chunked__")
+
+
+def test_api_log_ignores_uppercase_stream_content_type(client, reset_rate_limit, no_auth, _mock_api_log_store):
+    from fastapi.responses import Response
+    from api.main import app
+
+    _add_temp_route(
+        app,
+        "GET",
+        "/__upperct__",
+        Response(content="data: secret", headers={"Content-Type": "Text/Event-Stream; charset=utf-8"}),
+    )
+    try:
+        resp = client.get("/__upperct__")
+        assert resp.status_code == 200
+        _mock_api_log_store.add.assert_called()
+        assert _mock_api_log_store.add.call_args.kwargs["response_body"] == ""
+    finally:
+        _cleanup_route(app, "/__upperct__")
 
 
 # ---------------------------------------------------------------------------
@@ -1615,12 +1689,12 @@ def test_system_licenses_serves_meipass_package_copy(client, auth_key, reset_rat
 def test_system_licenses_missing_returns_404(client, auth_key, reset_rate_limit, monkeypatch, tmp_path):
     """_MEIPASS 与根目录都找不到声明文件 → 404 LICENSES_NOT_FOUND"""
     import sys as _sys
-    import api.main as m
-    real_path = m.Path
+    import api.routers.system as sys_router
+    real_path = sys_router.Path
     monkeypatch.setattr(_sys, "_MEIPASS", str(tmp_path / "empty"), raising=False)
     # 开发态根目录回退 → 重定向到 tmp_path（无声明文件）。代码里对 Path 的调用
     # 仅构造候选路径，不依赖磁盘真实 __file__，lambda 重定向即可精确控制。
-    monkeypatch.setattr(m, "Path", lambda *_a: real_path(tmp_path))
+    monkeypatch.setattr(sys_router, "Path", lambda *_a: real_path(tmp_path))
     resp = client.get("/system/licenses", headers=_auth_headers())
     assert resp.status_code == 404
     body = resp.json()
@@ -1649,3 +1723,19 @@ def test_update_config_mental_model_success(client, no_auth, reset_rate_limit, f
     resp = client.put("/config/MENTAL_MODEL_MAX_TOKENS", json={"value": 2048})
     assert resp.status_code == 200
     assert fake_settings.MENTAL_MODEL_MAX_TOKENS == 2048
+
+
+def test_observability_traces_limit_validation(client, auth_key, reset_rate_limit, monkeypatch):
+    """GET /observability/traces 的 limit 必须在 1~500 之间。"""
+    fake_tracer = MagicMock()
+    fake_tracer.store = MagicMock()
+    fake_tracer.store.list_traces.return_value = []
+    monkeypatch.setattr("infra.observability.otel_tracer.get_tracer", lambda: fake_tracer)
+
+    assert client.get("/observability/traces?limit=0", headers=_auth_headers()).status_code == 422
+    assert client.get("/observability/traces?limit=-5", headers=_auth_headers()).status_code == 422
+    assert client.get("/observability/traces?limit=501", headers=_auth_headers()).status_code == 422
+
+    ok = client.get("/observability/traces?limit=25", headers=_auth_headers())
+    assert ok.status_code == 200
+    fake_tracer.store.list_traces.assert_called_once_with(limit=25)

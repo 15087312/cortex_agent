@@ -505,11 +505,11 @@ _MENTAL_MODEL_CONFIG_KEYS = {
 # 主模型配置键：变更后需重建模型实例（客户端在构造时读取配置）
 _MODEL_CONFIG_KEYS = {
     "LARGE_MODEL_API_KEY", "LARGE_MODEL_API_URL", "LARGE_MODEL_NAME", "LARGE_MODEL_API_FORMAT",
-    "LARGE_MODEL_PROVIDER", "LARGE_MODEL_CONTEXT_LENGTH", "LARGE_MODEL_OPENROUTER_SUPPLIER",
+    "LARGE_MODEL_PROVIDER", "LARGE_MODEL_CONTEXT_LENGTH", "LARGE_MODEL_MAX_TOKENS", "LARGE_MODEL_OPENROUTER_SUPPLIER",
     "MEDIUM_MODEL_API_KEY", "MEDIUM_MODEL_API_URL", "MEDIUM_MODEL_NAME",
-    "MEDIUM_MODEL_PROVIDER", "MEDIUM_MODEL_CONTEXT_LENGTH", "MEDIUM_MODEL_OPENROUTER_SUPPLIER",
+    "MEDIUM_MODEL_PROVIDER", "MEDIUM_MODEL_CONTEXT_LENGTH", "MEDIUM_MODEL_MAX_TOKENS", "MEDIUM_MODEL_OPENROUTER_SUPPLIER",
     "SMALL_MODEL_API_KEY", "SMALL_MODEL_API_URL", "SMALL_MODEL_NAME",
-    "SMALL_MODEL_PROVIDER", "SMALL_MODEL_CONTEXT_LENGTH", "SMALL_MODEL_OPENROUTER_SUPPLIER",
+    "SMALL_MODEL_PROVIDER", "SMALL_MODEL_CONTEXT_LENGTH", "SMALL_MODEL_MAX_TOKENS", "SMALL_MODEL_OPENROUTER_SUPPLIER",
     *_MEMORY_MODEL_CONFIG_KEYS,
 }
 
@@ -643,8 +643,8 @@ async def api_key_middleware(request: Request, call_next):
     method = request.method.upper()
     is_loopback = _is_loopback_client(request)
 
-    # 桌面操控端点：仅限本机回环（后续仍走统一凭证校验）
-    if path.startswith("/stream/pet/skydive/") and not is_loopback:
+    # 桌面操控与键鼠/截屏端点：仅限本机回环（后续仍走统一凭证校验）
+    if (path.startswith("/stream/pet/skydive/") or path.startswith("/output/")) and not is_loopback:
         return JSONResponse(status_code=403, content={"detail": "桌面操作仅限本机"})
 
     # 公开只读 GET/HEAD 端点与静态资源（绝不放行任何写方法）
@@ -663,6 +663,10 @@ async def api_key_middleware(request: Request, call_next):
             status_code=403,
             content=error_response(ErrorCode.FORBIDDEN, "拒绝跨站来源请求").model_dump(),
         )
+
+    # 本机桌宠组件排除区上报：仅限本机回环且非跨站浏览器来源
+    if method == "POST" and path == "/stream/pet/skydive/v2/exclude-regions" and is_loopback:
+        return await call_next(request)
 
     from infra.local_session import trusted_proxy, valid
 
@@ -736,7 +740,7 @@ _TRUSTED_PROXIES = {"127.0.0.1", "::1"}  # Q-7: Whitelist of trusted reverse pro
 _MAX_RATE_LIMIT_KEYS = 10000  # 防止内存泄漏：最多跟踪的 IP:minute 组合数
 # 高频本地轮询端点跳过限流（桌宠轮询/健康检查/前端初始化等只读查询，与 _API_GET_IGNORE 对齐）
 _RATE_LIMIT_WHITELIST_PATHS = (
-    "/stream/pet/move", "/stream/pet/last-reply",
+    "/stream/pet/move", "/stream/pet/last-reply", "/stream/pet/events",
     "/stream/status", "/stream/sessions",
     "/config", "/health", "/metrics", "/dashboard", "/dashboard/",
 )
@@ -797,6 +801,9 @@ _API_REQ_BODY_IGNORE_CT = ("multipart/form-data", "application/x-www-form-urlenc
 # 记录上限（与 ApiLogStore._MAX_RESP_BODY 配合，避免超大响应拖慢/撑爆）
 _API_LOG_MAX_RESP_BODY = 8000
 _API_LOG_MAX_REQ_BODY = 4000
+_API_LOG_MAX_CAPTURE_BYTES = 32768       # 响应流最多仅抓取前 32 KiB 用于日志，防止大响应 OOM
+_API_LOG_MAX_REQ_CAPTURE_BYTES = 16384   # 请求体最多仅解码/脱敏前 16 KiB
+_API_LOG_MAX_REQ_READ_BYTES = 1024 * 1024  # 请求体 Content-Length > 1 MiB 时直接跳过读取
 
 # 脱敏：屏蔽常见密钥/口令字段的值（含嵌套 {"set": "..."}、sk- 密钥与 Bearer token）
 import re as _re
@@ -823,13 +830,43 @@ def _truncate_body(text: str, limit: int) -> str:
     return text
 
 
+def _parse_content_length(headers) -> Optional[int]:
+    raw = (headers.get("content-length") or "").strip()
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        return val if val >= 0 else None
+    except ValueError:
+        return None
+
+
+def _record_api_log(
+    method: str,
+    path: str,
+    status_code: int,
+    elapsed_ms: float,
+    req_body: str,
+    resp_body: str,
+) -> None:
+    try:
+        from modules.management.api_log_store import ApiLogStore
+        ApiLogStore.get_instance().add(
+            method, path, status_code, elapsed_ms,
+            request_body=req_body,
+            response_body=resp_body,
+        )
+    except Exception as _swallowed_err:
+        logger.warning(f"[api_request_log_middleware] 请求日志落库失败: {_swallowed_err}")
+
+
 # @link:block FnApiMainApiRequestLogMiddleware_98e87f = Structure
 @app.middleware("http")
 async def api_request_log_middleware(request: Request, call_next):
     """记录 API 请求（持久化 SQLite，供仪表盘筛选/分析/追溯）
 
-    记录详细参数与返回值（请求体/响应体），敏感字段脱敏，超大 body 截断；
-    流式响应（SSE）与二进制内容不读取 body，保留原响应直通。
+    记录详细参数与返回值（请求体/响应体），敏感字段脱敏，超大 body 有界采样截断；
+    流式响应（SSE）、二进制内容与超大响应不整包缓冲到内存，避免 OOM。
     """
     t0 = time.monotonic()
     _skip_sensitive_body = any(request.url.path.startswith(p) for p in _API_SENSITIVE_BODY_PREFIXES) or (
@@ -839,13 +876,25 @@ async def api_request_log_middleware(request: Request, call_next):
     # 读取并缓存请求体（Starlette 会写入 request._body，不影响下游消费）
     req_body = ""
     try:
-        ct = request.headers.get("content-type", "")
+        ct = (request.headers.get("content-type") or "").lower()
+        transfer_enc = (request.headers.get("transfer-encoding") or "").lower()
         if _skip_sensitive_body:
             req_body = "[REDACTED_SENSITIVE_BODY]"
         elif request.method in ("POST", "PUT", "PATCH", "DELETE") and not any(k in ct for k in _API_REQ_BODY_IGNORE_CT):
-            req_body = _truncate_body(
-                _sanitize_body((await request.body()).decode("utf-8", errors="replace")), _API_LOG_MAX_REQ_BODY
-            )
+            req_cl = _parse_content_length(request.headers)
+            if "chunked" in transfer_enc or req_cl is None:
+                req_body = "[分块/未知长度请求体，已跳过日志记录]"
+            elif req_cl > _API_LOG_MAX_REQ_READ_BYTES:
+                req_body = f"[请求体过大，已跳过日志记录: {req_cl} bytes]"
+            else:
+                raw_req = await request.body()
+                req_overflow = len(raw_req) > _API_LOG_MAX_REQ_CAPTURE_BYTES
+                req_body = _truncate_body(
+                    _sanitize_body(raw_req[:_API_LOG_MAX_REQ_CAPTURE_BYTES].decode("utf-8", errors="replace")),
+                    _API_LOG_MAX_REQ_BODY,
+                )
+                if req_overflow and not req_body.endswith("\n...[已截断]"):
+                    req_body += "\n...[已截断]"
         # GET/DELETE 无 body：记录 query 参数，让详情有内容可看（否则恒为“无记录”）
         elif request.url.query:
             req_body = _truncate_body(
@@ -860,35 +909,83 @@ async def api_request_log_middleware(request: Request, call_next):
         if (request.method == "GET" and request.url.path in _API_GET_IGNORE) or request.url.path.startswith(("/audio/", "/pet/")):
             return response
 
-        resp_body = ""
-        resp_ct = response.headers.get("content-type", "")
+        resp_ct = (response.headers.get("content-type") or "").lower()
         if _skip_sensitive_body:
-            resp_body = "[REDACTED_SENSITIVE_BODY]"
-        elif not any(k in resp_ct for k in _API_BODY_IGNORE_CT):
-            # 消费响应体以便记录，随后重建响应（保留 headers / background）
-            chunks = []
-            async for chunk in response.body_iterator:
-                chunks.append(chunk)
-            resp_bytes = b"".join(chunks)
-            if resp_bytes:
-                resp_body = _truncate_body(
-                    _sanitize_body(resp_bytes.decode("utf-8", errors="replace")), _API_LOG_MAX_RESP_BODY
-                )
-            new_resp = Response(
-                content=resp_bytes,
-                status_code=response.status_code,
-                headers={k: v for k, v in response.headers.items() if k.lower() not in ("content-length", "content-encoding")},
-                media_type=response.media_type,
+            _record_api_log(
+                request.method, request.url.path, response.status_code,
+                (time.monotonic() - t0) * 1000, req_body, "[REDACTED_SENSITIVE_BODY]",
             )
-            new_resp.background = response.background
-            response = new_resp
+            return response
 
-        from modules.management.api_log_store import ApiLogStore
-        ApiLogStore.get_instance().add(
+        if any(k in resp_ct for k in _API_BODY_IGNORE_CT):
+            _record_api_log(
+                request.method, request.url.path, response.status_code,
+                (time.monotonic() - t0) * 1000, req_body, "",
+            )
+            return response
+
+        resp_cl = _parse_content_length(response.headers)
+        if resp_cl is not None and resp_cl > _API_LOG_MAX_CAPTURE_BYTES:
+            _record_api_log(
+                request.method, request.url.path, response.status_code,
+                (time.monotonic() - t0) * 1000, req_body,
+                f"[响应体过大，已跳过日志记录: {resp_cl} bytes]",
+            )
+            return response
+
+        if hasattr(response, "body_iterator"):
+            orig_iter = response.body_iterator
+            captured = bytearray()
+            overflowed = False
+
+            async def _tee_body():
+                nonlocal overflowed
+                try:
+                    async for chunk in orig_iter:
+                        chunk_bytes = chunk.encode("utf-8", errors="replace") if isinstance(chunk, str) else bytes(chunk)
+                        if len(captured) < _API_LOG_MAX_CAPTURE_BYTES:
+                            remaining = _API_LOG_MAX_CAPTURE_BYTES - len(captured)
+                            if len(chunk_bytes) > remaining:
+                                captured.extend(chunk_bytes[:remaining])
+                                overflowed = True
+                            else:
+                                captured.extend(chunk_bytes)
+                        elif chunk_bytes:
+                            overflowed = True
+                        yield chunk
+                finally:
+                    rb = ""
+                    if captured:
+                        try:
+                            rb = _truncate_body(
+                                _sanitize_body(bytes(captured).decode("utf-8", errors="replace")),
+                                _API_LOG_MAX_RESP_BODY,
+                            )
+                            if overflowed and not rb.endswith("\n...[已截断]"):
+                                rb += "\n...[已截断]"
+                        except Exception as _err:
+                            logger.warning(f"[api_request_log_middleware] 响应体日志格式化失败: {_err}")
+                    _record_api_log(
+                        request.method, request.url.path, response.status_code,
+                        (time.monotonic() - t0) * 1000, req_body, rb,
+                    )
+
+            response.body_iterator = _tee_body()
+            return response
+
+        raw_body = getattr(response, "body", b"") or b""
+        resp_body = ""
+        if raw_body:
+            body_overflow = len(raw_body) > _API_LOG_MAX_CAPTURE_BYTES
+            resp_body = _truncate_body(
+                _sanitize_body(raw_body[:_API_LOG_MAX_CAPTURE_BYTES].decode("utf-8", errors="replace")),
+                _API_LOG_MAX_RESP_BODY,
+            )
+            if body_overflow and not resp_body.endswith("\n...[已截断]"):
+                resp_body += "\n...[已截断]"
+        _record_api_log(
             request.method, request.url.path, response.status_code,
-            (time.monotonic() - t0) * 1000,
-            request_body=req_body,
-            response_body=resp_body,
+            (time.monotonic() - t0) * 1000, req_body, resp_body,
         )
     except Exception as _swallowed_err:
         logger.warning(f"[api_request_log_middleware] 请求日志落库失败: {_swallowed_err}")

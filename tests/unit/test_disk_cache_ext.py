@@ -147,9 +147,15 @@ def test_get_failure_returns_default(raising):
     assert raising.get("k", default="d") == "d"
 
 
-def test_delete_failure_returns_true(raising):
-    # del obj[key] 不支持 → 触发 except (KeyError, Exception) → True
-    assert raising.delete("k") is True
+def test_delete_failure_returns_false(raising):
+    # 非 KeyError 的后端异常不得伪装成删除成功
+    assert raising.delete("k") is False
+
+
+def test_delete_missing_key_returns_true(disk, mem):
+    # 键本身不存在（KeyError）仍保持幂等返回 True
+    assert disk.delete("nonexistent_key") is True
+    assert mem.delete("nonexistent_key") is True
 
 
 def test_exists_failure_returns_false(raising):

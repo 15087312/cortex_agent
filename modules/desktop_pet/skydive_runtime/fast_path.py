@@ -23,11 +23,15 @@ class FastCommand:
     requires_physical: bool = False
 
 
-_STOP_RE = re.compile(r"^(?:停|停下|停止|别动|别点了停|算了|取消|结束|stop|abort)[！!。.\s]*$", re.IGNORECASE)
-_PAUSE_RE = re.compile(r"^(?:暂停|停一下|等一下|等会|先别动|pause)[！!。.\s]*$", re.IGNORECASE)
-_RESUME_RE = re.compile(r"^(?:继续|接着来|恢复|resume|continue)[！!。.\s]*$", re.IGNORECASE)
+_STOP_RE = re.compile(
+    r"^(?:(?:别点了[，,！!\s]*)?(?:停|停下|停止|别动|算了|取消|结束|stop|abort))[！!。，,？?\s]*$",
+    re.IGNORECASE,
+)
+_PAUSE_RE = re.compile(r"^(?:暂停|停一下|等一下|等会|先别动|pause)[！!。，,？?\s]*$", re.IGNORECASE)
+_RESUME_RE = re.compile(r"^(?:继续|接着来|恢复|resume|continue)[！!。，,？?\s]*$", re.IGNORECASE)
 _CLEAR_RE = re.compile(r"(?:清除|清掉|隐藏|关掉)(?:标注|画圈|指针|鼠标|引导)", re.IGNORECASE)
-_GUIDE_RE = re.compile(r"(?:别点|不要点|只指|指给我看|告诉我.{0,12}(?:在哪|位置)|引导模式)", re.IGNORECASE)
+_GUIDE_RE = re.compile(r"(?:别点|不要点|只指|指给我看|引导模式)", re.IGNORECASE)
+_NEGATION_RE = re.compile(r"(?:不要|别|不用|禁止|先别|停止|取消|别再|没让你|不是|暂不|勿)", re.IGNORECASE)
 _SCROLL_DOWN_RE = re.compile(r"(?:往下|向下|页面下|往下面)(?:滚|滑|翻)(?:动|一下|一点)?", re.IGNORECASE)
 _SCROLL_UP_RE = re.compile(r"(?:往上|向上|页面上|往上面)(?:滚|滑|翻)(?:动|一下|一点)?", re.IGNORECASE)
 _WATCH_RE = re.compile(r"(?:帮我)?(?:盯着|看着|监控|留意).*(?:告诉我|提醒我|通知我|结束|报错|弹窗)", re.IGNORECASE)
@@ -53,14 +57,15 @@ def parse_fast_command(text: str) -> Optional[FastCommand]:
     if _RESUME_RE.match(clean):
         return FastCommand(kind="resume", reason="用户恢复执行指令", latency_ms=_ms())
 
-    if _CLEAR_RE.search(clean):
+    has_neg = bool(_NEGATION_RE.search(clean))
+    if _CLEAR_RE.search(clean) and not has_neg:
         return FastCommand(kind="clear_overlay", reason="清除桌面标注与虚拟指针", latency_ms=_ms())
 
-    if _GUIDE_RE.search(clean):
+    if _GUIDE_RE.search(clean) and len(clean) <= 24:
         return FastCommand(kind="switch_guide", params={"goal": clean}, reason="立即切换引导模式（仅标注不点击）", latency_ms=_ms())
 
-    if _SCROLL_DOWN_RE.search(clean) and len(clean) <= 18:
-        clicks = -5 if ("多" in clean or "大" in clean) else -3
+    if _SCROLL_DOWN_RE.search(clean) and len(clean) <= 18 and not has_neg:
+        clicks = -5 if ("多" in clean or "大幅" in clean or "到底" in clean) else -3
         return FastCommand(
             kind="scroll",
             params={"clicks": clicks},
@@ -69,8 +74,8 @@ def parse_fast_command(text: str) -> Optional[FastCommand]:
             requires_physical=True,
         )
 
-    if _SCROLL_UP_RE.search(clean) and len(clean) <= 18:
-        clicks = 5 if ("多" in clean or "大" in clean) else 3
+    if _SCROLL_UP_RE.search(clean) and len(clean) <= 18 and not has_neg:
+        clicks = 5 if ("多" in clean or "大幅" in clean or "到顶" in clean) else 3
         return FastCommand(
             kind="scroll",
             params={"clicks": clicks},
@@ -79,7 +84,7 @@ def parse_fast_command(text: str) -> Optional[FastCommand]:
             requires_physical=True,
         )
 
-    if clean in ("回车", "按回车", "确认回车", "enter"):
+    if clean.lower() in ("回车", "按回车", "确认回车", "enter"):
         return FastCommand(
             kind="press",
             params={"key": "enter"},
@@ -88,7 +93,7 @@ def parse_fast_command(text: str) -> Optional[FastCommand]:
             requires_physical=True,
         )
 
-    if _WATCH_RE.search(clean):
+    if _WATCH_RE.search(clean) and not has_neg:
         return FastCommand(
             kind="watch",
             params={"goal": clean},
@@ -96,7 +101,7 @@ def parse_fast_command(text: str) -> Optional[FastCommand]:
             latency_ms=_ms(),
         )
 
-    if _RECALL_RE.search(clean):
+    if _RECALL_RE.search(clean) and not has_neg:
         return FastCommand(
             kind="recall",
             params={"query": clean},

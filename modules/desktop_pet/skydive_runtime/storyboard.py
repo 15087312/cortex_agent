@@ -71,7 +71,7 @@ def assign_tile_sizes(
         is_latest = idx == n - 1
         base_w = 620 if (item.tier == "high" or is_latest) else (420 if item.tier == "medium" else 310)
         w_ratio = _TIER_WEIGHT.get(item.tier, 0.65)
-        target_w = int(max(240, min(canvas_width // 2, base_w * (1.0 if is_latest else w_ratio + 0.3))))
+        target_w = int(max(min(240, max(64, canvas_width // 2)), min(canvas_width // 2, base_w * (1.0 if is_latest else w_ratio + 0.3))))
         aspect = item.image.height / max(1, item.image.width)
         target_h = max(120, int(round(target_w * aspect)))
         sizes.append((target_w, target_h))
@@ -117,6 +117,23 @@ def pack_frames(
 
     total_w = min(canvas_width, max(max_x, 320))
     total_h = max(cursor_y + row_h + padding, 180)
+    max_canvas_height = 2400
+    if total_h > max_canvas_height:
+        scale_h = max_canvas_height / float(total_h)
+        tiles = [
+            PackedTile(
+                index=t.index,
+                x=int(round(t.x * scale_h)),
+                y=int(round(t.y * scale_h)),
+                width=max(16, int(round(t.width * scale_h))),
+                height=max(16, int(round(t.height * scale_h))),
+                tier=t.tier,
+                timestamp=t.timestamp,
+                label=t.label,
+            )
+            for t in tiles
+        ]
+        total_h = max_canvas_height
     return total_w, total_h, tiles
 
 
@@ -139,11 +156,16 @@ def build_storyboard_sheet(
     t0 = selected[0].timestamp
     for tile in tiles:
         src = selected[tile.index]
-        resized = src.image.convert("RGB").resize((tile.width, tile.height), Image.Resampling.BILINEAR)
+        src_img = src.image
+        if src_img.size != (tile.width, tile.height):
+            src_img = src_img.resize((tile.width, tile.height), Image.Resampling.BILINEAR)
+        resized = src_img if src_img.mode == "RGB" else src_img.convert("RGB")
         canvas.paste(resized, (tile.x, tile.y))
         dt = max(0.0, src.timestamp - t0)
-        tag = f"{tile.label} +{dt:.1f}s [{tile.tier[0].upper()}]"
-        draw.rectangle([tile.x, tile.y, tile.x + min(tile.width, 130), tile.y + 18], fill=(15, 23, 42))
+        tier_char = (tile.tier or "m")[0].upper()
+        tag = f"{tile.label} +{dt:.1f}s [{tier_char}]"
+        tag_w = min(tile.width, max(130, len(tag) * 7 + 8))
+        draw.rectangle([tile.x, tile.y, tile.x + tag_w, tile.y + 18], fill=(15, 23, 42))
         draw.text((tile.x + 4, tile.y + 3), tag, fill=(241, 245, 249))
 
     buf = io.BytesIO()

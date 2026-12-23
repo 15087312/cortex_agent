@@ -32,8 +32,8 @@ DURABLE_TYPES = frozenset({
     "runner_failed",  # 子 runner 失败（status 帧的 runner_failed 事件），刷新后仍可见
 })
 
-_MAX_CONTENT_CHARS = 8000     # 单条事件正文上限（思考文本/消息正文）
-_MAX_DATA_CHARS = 20000       # data JSON 上限（工具结果预览已在上游截断）
+_MAX_CONTENT_CHARS = 200000   # 单条事件正文上限（保留完整专家/模型输出）
+_MAX_DATA_CHARS = 500000      # data JSON 上限（避免长专家输出在刷新回放时被截断）
 _MAX_LIST_LIMIT = 2000        # 单次读取上限，避免一帧过大
 
 

@@ -122,14 +122,16 @@ def test_real_http_download_cancellation_aborts_and_cleans_part_file(tmp_path):
 
 
 def test_real_zip_binary_download_extracts_executable(tmp_path):
-    """真实本地 HTTP ZIP 下载：提取目标二进制并设置可执行位。"""
+    """真实本地 HTTP ZIP 下载：SHA256 校验通过后提取目标二进制并设置可执行位。"""
     from modules.management.component_installer import _download_zip_binaries_with_progress
 
     zbuf = io.BytesIO()
     with zipfile.ZipFile(zbuf, "w") as zf:
         zf.writestr("bin/fake_ffmpeg", "#!/bin/sh\necho ok\n")
         zf.writestr("README.txt", "ignore me")
-    srv, base = _start_blob_server({"/ffmpeg.zip": zbuf.getvalue()})
+    zip_bytes = zbuf.getvalue()
+    zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+    srv, base = _start_blob_server({"/ffmpeg.zip": zip_bytes})
     dest = tmp_path / "tools"
     stages = []
     try:
@@ -137,6 +139,7 @@ def test_real_zip_binary_download_extracts_executable(tmp_path):
             f"{base}/ffmpeg.zip", ["fake_ffmpeg"], dest,
             lambda **kw: stages.append(kw.get("stage", "")),
             label="fake_ffmpeg",
+            expected_sha256=zip_sha,
         )
         extracted = dest / "fake_ffmpeg"
         assert extracted.exists()
@@ -148,6 +151,43 @@ def test_real_zip_binary_download_extracts_executable(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_download_file_rejects_exceeding_max_bytes(tmp_path):
+    """下载体积超过 max_bytes 时必须立即中止并清理 .part 临时文件。"""
+    from modules.management.component_installer import _download_file_with_progress
+
+    payload = b"A" * 200_000
+    srv, base = _start_blob_server({"/oversized.bin": payload})
+    dest = tmp_path / "oversized.bin"
+    try:
+        with pytest.raises(RuntimeError, match="超过下载上限"):
+            _download_file_with_progress(
+                f"{base}/oversized.bin",
+                dest,
+                lambda **kw: None,
+                label="oversized.bin",
+                max_bytes=50_000,
+            )
+        assert not dest.exists()
+        assert not (tmp_path / "oversized.bin.part").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_zip_binary_requires_sha256_by_default(tmp_path):
+    """默认 fail-closed：未提供 expected_sha256 时拒绝下载并 chmod 可执行文件。"""
+    from modules.management.component_installer import _download_zip_binaries_with_progress
+
+    with pytest.raises(RuntimeError, match="SHA256"):
+        _download_zip_binaries_with_progress(
+            "unused-local-placeholder",
+            ["ffmpeg"],
+            tmp_path / "tools",
+            lambda **kw: None,
+            label="ffmpeg",
+        )
 
 
 def test_real_subprocess_cmd_streaming_progress_and_logs():

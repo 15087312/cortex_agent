@@ -418,8 +418,10 @@ class EventReducer:
 # @link:block FnModulesMemoryEventReducerCallLlm_f6bda1 = Structure
     async def _call_llm(self, conversation_text: str, existing_nodes: Optional[List[dict]] = None) -> dict:
         """调用 LLM 生成事件、因果关系，以及对已有经验的确认/反驳。"""
+        self.last_llm_failed = False
         if not self._model_client:
             logger.warning("[EventReducer] 无模型客户端，跳过记忆提取")
+            self.last_llm_failed = True
             return self._empty_result()
 
         prompt = REDUCE_PROMPT_TEMPLATE.format(
@@ -441,6 +443,7 @@ class EventReducer:
             )
             return self._parse_response(response)
         except Exception as e:
+            self.last_llm_failed = True
             logger.warning(f"[EventReducer] LLM 调用失败: {e}", exc_info=True)
             return self._empty_result()
         finally:

@@ -493,6 +493,15 @@ def _backend_base():
         return "http://127.0.0.1:8080"
 
 
+def _local_auth_headers(base: dict) -> dict:
+    """复用 pet_bridge 的本机凭证头（X-API-Key / X-Cortex-Bridge），避免开启 API Key 后返回 401。"""
+    try:
+        from pet_bridge import _local_auth_headers as _pet_auth_headers
+        return _pet_auth_headers(base)
+    except Exception:
+        return dict(base)
+
+
 def _stop_pet():
     """关闭桌宠窗口（Qt 退出时调用）。
 
@@ -512,7 +521,7 @@ def _stop_pet():
             req = _urlreq.Request(
                 _backend_base() + "/stream/pet/window/stop",
                 data=_json.dumps({}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=_local_auth_headers({"Content-Type": "application/json"}),
                 method="POST",
             )
             with _urlreq.urlopen(req, timeout=3) as resp:
@@ -963,7 +972,11 @@ def main():
         try:
             # 遵循上次的设置：~/.cortex/settings.json 里 DESKTOP_PET_ENABLED=false 时
             # 不自动拉起桌宠，避免用户每次打开项目都被重新弹出桌宠。
-            with _urlreq.urlopen(_backend_base() + "/config", timeout=5) as resp:
+            _cfg_req = _urlreq.Request(
+                _backend_base() + "/config",
+                headers=_local_auth_headers({"Accept": "application/json"}),
+            )
+            with _urlreq.urlopen(_cfg_req, timeout=5) as resp:
                 _cfg = (_json.loads(resp.read().decode("utf-8") or "{}") or {}).get("data") or {}
             if _cfg.get("DESKTOP_PET_ENABLED") is False:
                 print("[..] 桌宠已关闭（遵循上次设置），不自动启动", flush=True)
@@ -978,7 +991,7 @@ def main():
             req = _urlreq.Request(
                 _backend_base() + "/stream/pet/window/start",
                 data=_json.dumps({}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=_local_auth_headers({"Content-Type": "application/json"}),
                 method="POST",
             )
             with _urlreq.urlopen(req, timeout=15) as resp:

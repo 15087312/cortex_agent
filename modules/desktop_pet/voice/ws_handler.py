@@ -43,35 +43,67 @@ class VoiceWebSocketHandler:
             )
             self._pipeline = pipeline
 
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
+            send_q: asyncio.Queue = asyncio.Queue(maxsize=256)
+
+            def _enqueue(payload: str) -> None:
+                try:
+                    send_q.put_nowait(payload)
+                except asyncio.QueueFull:
+                    try:
+                        send_q.get_nowait()
+                        send_q.put_nowait(payload)
+                    except (asyncio.QueueEmpty, asyncio.QueueFull):
+                        pass
 
 # @link:block FnModulesDesktopPetVoiceWsHandlerSyncSend_493753 = Structure
             def _sync_send(data: dict):
-                fut = asyncio.run_coroutine_threadsafe(
-                    self._ws.send_text(json.dumps(data, ensure_ascii=False)),
-                    loop,
-                )
-                fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+                if not self._running or loop.is_closed():
+                    return
+                try:
+                    payload = json.dumps(data, ensure_ascii=False)
+                    loop.call_soon_threadsafe(_enqueue, payload)
+                except RuntimeError:
+                    pass
 
+            async def _sender():
+                while True:
+                    payload = await send_q.get()
+                    if payload is None:
+                        break
+                    await self._ws.send_text(payload)
+
+            sender_task = asyncio.create_task(_sender())
             pipeline.start(ws_send=_sync_send)
 
-            while self._running:
-                try:
-                    message = await self._ws.receive()
-                    if message["type"] == "websocket.disconnect":
+            try:
+                while self._running:
+                    try:
+                        message = await self._ws.receive()
+                        if message["type"] == "websocket.disconnect":
+                            break
+
+                        if "bytes" in message and message["bytes"]:
+                            # VAD/Whisper/声纹属于 CPU 密集同步操作，放到线程池避免阻塞 FastAPI 主事件循环
+                            await asyncio.to_thread(pipeline.feed_audio, message["bytes"])
+                        elif "text" in message and message["text"]:
+                            await self._handle_text(message["text"])
+
+                    except WebSocketDisconnect:
                         break
-
-                    if "bytes" in message and message["bytes"]:
-                        # VAD/Whisper/声纹属于 CPU 密集同步操作，放到线程池避免阻塞 FastAPI 主事件循环
-                        await asyncio.to_thread(pipeline.feed_audio, message["bytes"])
-                    elif "text" in message and message["text"]:
-                        await self._handle_text(message["text"])
-
-                except WebSocketDisconnect:
-                    break
-                except Exception as e:
-                    logger.warning(f"WS 接收异常，语音连接终止: {e}")
-                    break
+                    except Exception as e:
+                        logger.warning(f"WS 接收异常，语音连接终止: {e}")
+                        break
+            finally:
+                try:
+                    send_q.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+                sender_task.cancel()
+                try:
+                    await asyncio.wait_for(sender_task, timeout=0.5)
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                    pass
 
         except Exception as e:
             logger.error(f"实时语音 WS 启动失败: {e}")
@@ -85,15 +117,17 @@ class VoiceWebSocketHandler:
         """处理前端发来的文本命令"""
         try:
             data = json.loads(text)
+            if not isinstance(data, dict):
+                return
             cmd = data.get("command")
 
             if cmd == "reset":
                 if self._pipeline:
-                    self._pipeline.reset()
+                    await asyncio.to_thread(self._pipeline.reset)
             elif cmd == "tts_done":
-                # 前端播放完 TTS → 状态机回到 IDLE
-                if self._pipeline:
-                    self._pipeline.notify_tts_finished()
+                # 前端播放完 TTS → 清空当前活跃管线并把状态机回到 IDLE
+                from modules.desktop_pet.voice.pipeline import notify_tts_finished
+                notify_tts_finished()
             elif cmd == "stop":
                 self._running = False
 

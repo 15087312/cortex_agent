@@ -80,6 +80,8 @@ def _safe_request(method: str, url: str, *, data=None, headers=None, timeout: in
                 current_data = None
             continue
         break
+    else:
+        raise ValueError("重定向次数过多")
 
     try:
         max_bytes = max_chars * 4

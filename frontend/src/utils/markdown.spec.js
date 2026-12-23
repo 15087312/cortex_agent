@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { computed } from 'vue'
 import { renderMarkdown, parseMarkdownSegments, copyCodeBlock } from './markdown.js'
 
 describe('renderMarkdown', () => {
@@ -22,10 +23,15 @@ describe('renderMarkdown', () => {
     expect(html).toContain('class="inlines-code"')
   })
 
-  it('代码块语法高亮', () => {
-    const html = renderMarkdown('```js\nconst x = 1\n```')
-    expect(html).toContain('<pre')
-    expect(html).toContain('<code')
+  it('首次显示代码块先转义，异步加载后自动补上语法高亮', async () => {
+    const html = computed(() => renderMarkdown('```js\nconst x = "<script>"\n```'))
+    expect(html.value).toContain('<pre')
+    expect(html.value).toContain('<code')
+    expect(html.value).toContain('&lt;script&gt;')
+    expect(html.value).not.toContain('hljs-keyword')
+    await vi.dynamicImportSettled()
+    expect(html.value).toContain('hljs-keyword')
+    expect(html.value).not.toContain('<script>')
   })
 })
 

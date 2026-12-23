@@ -79,6 +79,9 @@ class ModelRunnerManager:
         caller_model_id: str = "",
         caller_tier: str = "",
         workdir: str = "",
+        resume_from_delegation_id: str = "",
+        instance_id: str = "",
+        display_name: str = "",
     ) -> Optional[str]:
         """创建并启动一个 ModelRunner"""
         try:
@@ -110,34 +113,49 @@ class ModelRunnerManager:
             except Exception as _swallowed_err:
                 logger.debug(f"[start_runner] ignored Exception: {_swallowed_err}")
 
-            # ── 多实例支持：为 model_id 生成唯一后缀 ──
-            base = _re.sub(r"_\d{3}$", "", base_model_id) if base_model_id else identity_key
-            with self._lock:
-                existing = [mid for mid in self._runners if mid.startswith(base)]
-                instance_num = len(existing) + 1
-                model_id = f"{base}_{instance_num:03d}"
+            # ── 多实例支持：连续实例复用传入 instance_id/display_name，否则生成新编号 ──
+            _explicit_inst_id = (instance_id or "").strip()
+            if _explicit_inst_id:
+                model_id = _explicit_inst_id
+                if display_name:
+                    identity.name = display_name
+                max_tier = self.MAX_RUNNERS.get(tier, 8)
+                with self._lock:
+                    current = self._count_by_tier.get(tier, 0)
+                    if current >= max_tier and model_id not in self._runners:
+                        logger.warning(
+                            f"[ModelRunnerManager] {tier} runner 已达上限 "
+                            f"({current}/{max_tier})，拒绝唤醒 {model_id}"
+                        )
+                        return None
+            else:
+                base = _re.sub(r"_\d{3}$", "", base_model_id) if base_model_id else identity_key
+                with self._lock:
+                    existing = [mid for mid in self._runners if mid.startswith(base)]
+                    instance_num = len(existing) + 1
+                    model_id = f"{base}_{instance_num:03d}"
 
-            # ── 容量检查 ──
-            from modules.thinking.identity import get_permissions as _get_perm
+                # ── 容量检查 ──
+                from modules.thinking.identity import get_permissions as _get_perm
 
-            perms = _get_perm(identity_key)
-            max_per_role = getattr(perms, "max_concurrent_runners", 1)
-            max_tier = self.MAX_RUNNERS.get(tier, 8)
+                perms = _get_perm(identity_key)
+                max_per_role = getattr(perms, "max_concurrent_runners", 1)
+                max_tier = self.MAX_RUNNERS.get(tier, 8)
 
-            with self._lock:
-                if instance_num > max_per_role:
-                    logger.warning(
-                        f"[ModelRunnerManager] {identity_key} 实例已达上限 "
-                        f"({instance_num-1}/{max_per_role})，拒绝创建 {model_id}"
-                    )
-                    return None
-                current = self._count_by_tier.get(tier, 0)
-                if current >= max_tier:
-                    logger.warning(
-                        f"[ModelRunnerManager] {tier} runner 已达上限 "
-                        f"({current}/{max_tier})，拒绝创建 {identity_key}"
-                    )
-                    return None
+                with self._lock:
+                    if instance_num > max_per_role:
+                        logger.warning(
+                            f"[ModelRunnerManager] {identity_key} 实例已达上限 "
+                            f"({instance_num-1}/{max_per_role})，拒绝创建 {model_id}"
+                        )
+                        return None
+                    current = self._count_by_tier.get(tier, 0)
+                    if current >= max_tier:
+                        logger.warning(
+                            f"[ModelRunnerManager] {tier} runner 已达上限 "
+                            f"({current}/{max_tier})，拒绝创建 {identity_key}"
+                        )
+                        return None
 
             # 更新 identity 为唯一 model_id
             identity.model_id = model_id
@@ -193,11 +211,48 @@ class ModelRunnerManager:
                 runner._delegation_id = probe_id
             if origin_task_id:
                 runner._origin_task_id = origin_task_id
+            if _explicit_inst_id:
+                runner._instance_id = _explicit_inst_id
+                try:
+                    from modules.database.agent_instance_repo import get_messages, update_instance
+                    update_instance(
+                        _explicit_inst_id,
+                        status="running",
+                        last_task=task_description[:500],
+                        last_delegation_id=probe_id or "",
+                    )
+                    runner._instance_dialog_history = get_messages(
+                        _explicit_inst_id, session_id=self.session_id, limit=20,
+                    )
+                except Exception as _inst_err:
+                    logger.debug(f"[ModelRunnerManager] 连续实例状态/对话加载跳过: {_inst_err}")
 
-            # 记录本 runner 为委托链节点（probe_started 激活即产生一个委托节点）
+            # 断点续跑：从源委托加载已保存的 ReAct 断点记忆，让专家从中断处继续
             bb = getattr(self, "blackboard", None)
+            _resume_did = (resume_from_delegation_id or "").strip()
+            if _resume_did:
+                runner._resume_from_delegation_id = _resume_did
+                _cp = None
+                if bb is not None and hasattr(bb, "get_resume_checkpoint"):
+                    _cp = bb.get_resume_checkpoint(_resume_did)
+                if _cp:
+                    runner._resume_context = _cp
+                    runner._resume_requested = True
+                    _cp_len = len(_cp.get("messages", [])) if isinstance(_cp, dict) else len(_cp)
+                    logger.info(
+                        f"[ModelRunnerManager] {model_id} 从委托 {_resume_did} 加载断点记忆 ({_cp_len} 条消息)"
+                    )
+                else:
+                    logger.warning(
+                        f"[ModelRunnerManager] {model_id} 请求续跑委托 {_resume_did}，但未找到对应断点快照，将基于黑板上下文继续"
+                    )
+
+            # 记录本 runner 为委托链节点（probe_started 激活即产生一个委托节点，并推进状态为 running）
             if probe_id and bb is not None and hasattr(bb, "write_delegation"):
                 try:
+                    _start_progress = (
+                        f"已从委托 {_resume_did} 断点续跑，正在执行" if _resume_did else "已启动，正在执行"
+                    )
                     _existing = bb.delegations.get(probe_id) if hasattr(bb, "delegations") else None
                     if _existing is None:
                         bb.write_delegation(
@@ -212,13 +267,23 @@ class ModelRunnerManager:
                             origin_task_id=origin_task_id or task_id,
                             probe_id=probe_id,
                             target_tier=tier,
+                            metadata={"resumed_from": _resume_did} if _resume_did else None,
                         )
-                    else:
                         if hasattr(bb, "update_delegation_progress"):
                             bb.update_delegation_progress(
                                 probe_id,
+                                progress=_start_progress,
                                 target_model_id=model_id,
-                                status=_existing.status,
+                                status="running",
+                            )
+                    else:
+                        if hasattr(bb, "update_delegation_progress"):
+                            _next_status = "running" if _existing.status in ("pending", "") else _existing.status
+                            bb.update_delegation_progress(
+                                probe_id,
+                                progress=_start_progress,
+                                target_model_id=model_id,
+                                status=_next_status,
                             )
                     if hasattr(bb, "persist"):
                         bb.persist()
@@ -333,6 +398,7 @@ class ModelRunnerManager:
                 "tier": r.tier,
                 "name": r.identity.name,
                 "role": r.identity.role,
+                "delegation_id": getattr(r, "_delegation_id", ""),
                 "round": len(r._thinker.history_thoughts) if r._thinker and r._thinker.history_thoughts else 0,
                 "running": r._running,
                 "status": r._status,
@@ -512,6 +578,9 @@ class ModelRunnerManager:
         caller_model_id = content.get("caller_model_id", "")
         caller_tier = content.get("caller_tier", "")
         workdir = str(content.get("workdir", "") or "").strip()
+        resume_from_delegation_id = str(content.get("resume_from_delegation_id", "") or "").strip()
+        instance_id = str(content.get("instance_id", "") or "").strip()
+        display_name = str(content.get("display_name", "") or "").strip()
 
         if return_to_session_id and return_to_session_id != self.session_id:
             return
@@ -534,6 +603,9 @@ class ModelRunnerManager:
             caller_model_id=caller_model_id,
             caller_tier=caller_tier,
             workdir=workdir,
+            resume_from_delegation_id=resume_from_delegation_id,
+            instance_id=instance_id,
+            display_name=display_name,
         )
         if model_id:
             logger.info(

@@ -297,6 +297,13 @@ def get_permissions(template_key: str) -> ModelPermissions:
 
 # ── ModelIdentity ──
 
+_DEFAULT_MAX_TOKENS_BY_TIER: Dict[str, int] = {
+    "large": 40000,
+    "supervisor": 40000,
+    "expert": 40000,
+}
+
+
 @dataclass
 class ModelIdentity:
     """模型身份 — 每个模型实例的独立配置"""
@@ -312,7 +319,7 @@ class ModelIdentity:
     capability: str = ""
     tool_whitelist: List[str] = field(default_factory=list)
     model_name: str = ""
-    max_tokens: int = 256
+    max_tokens: int = 40000
     temperature: float = 0.2
     reasoning_effort: str = ""  # 推理强度：low/medium/high（留空使用模型默认）
     startup: str = "on_demand"
@@ -351,6 +358,7 @@ class ModelIdentity:
         # 模型名，从 YAML 的 model_names 段读取
         model_names = get_identities().get("_model_names", {})
         resolved_model_name = template.get("model_name", "") or model_names.get(tier, "")
+        default_max_tokens = _DEFAULT_MAX_TOKENS_BY_TIER.get(tier, 40000)
 
         data = {
             "model_id": template["model_id"],
@@ -364,7 +372,7 @@ class ModelIdentity:
             "capability": template.get("capability", ""),
             "tool_whitelist": whitelist,
             "model_name": resolved_model_name,
-            "max_tokens": template.get("max_tokens", 256),
+            "max_tokens": template.get("max_tokens") or default_max_tokens,
             "temperature": template.get("temperature", 0.2),
             "startup": get_startup_mode(template_key),
             "default_skill": DEFAULT_SKILL_IDS.get(template_key, ""),

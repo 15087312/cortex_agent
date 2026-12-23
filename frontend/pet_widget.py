@@ -110,6 +110,7 @@ class PetWidget(QWidget):
 
     _apply_move_signal = pyqtSignal(int, int)
     _apply_resize_signal = pyqtSignal(int, int, str)
+    _pet_enabled_signal = pyqtSignal(bool)
 
     def __init__(self, backend_url: str = BACKEND_URL):
         super().__init__(
@@ -127,7 +128,8 @@ class PetWidget(QWidget):
         self._display_mode = "pet_only"
 
         self.view = QWebEngineView(self)
-        if self.backend_url == f"http://127.0.0.1:{_BACKEND_PORT}":
+        from infra.local_session import local_origin
+        if local_origin(self.backend_url):
             self._session_interceptor = _PetSessionInterceptor(self.backend_url, self)
             self.view.page().setUrlRequestInterceptor(self._session_interceptor)
         self.view.setGeometry(0, 0, PET_W, PET_H)
@@ -159,6 +161,11 @@ class PetWidget(QWidget):
 
         self._apply_move_signal.connect(self._apply_move)
         self._apply_resize_signal.connect(self._apply_resize)
+        self._pet_enabled_signal.connect(self._on_pet_enabled_changed)
+        self._exclude_timer = QTimer(self)
+        self._exclude_timer.setSingleShot(True)
+        self._exclude_timer.setInterval(100)
+        self._exclude_timer.timeout.connect(self._flush_exclude_region)
         if self._bridge is not None:
             self._bridge.move_received.connect(self._apply_move)
             self._bridge.layout_received.connect(self._on_bridge_layout)
@@ -203,18 +210,6 @@ class PetWidget(QWidget):
 
         self._place_default()
 
-    @staticmethod
-    def _local_api_key() -> str:
-        key = (os.environ.get("SIMPLE_API_KEY") or "").strip()
-        if key:
-            return key
-        try:
-            from config.settings import settings
-
-            return str(getattr(settings, "SIMPLE_API_KEY", "") or "").strip()
-        except Exception:
-            return ""
-
     def _on_bridge_layout(self, w: int, h: int, anchor: str, mode: str) -> None:
         if mode in ("both", "pet_only", "bar_only"):
             self._display_mode = mode
@@ -233,7 +228,7 @@ class PetWidget(QWidget):
         def _run():
             try:
                 data = json.dumps(payload).encode("utf-8")
-                from frontend.pet_bridge import _local_auth_headers
+                from frontend.pet_bridge import _local_auth_headers, _open_local_url
                 headers = _local_auth_headers({"Content-Type": "application/json", "Accept": "application/json"})
                 req = urllib.request.Request(
                     f"{self.backend_url}/stream/pet/skydive/v2/{path}",
@@ -241,7 +236,8 @@ class PetWidget(QWidget):
                     headers=headers,
                     method="POST",
                 )
-                urllib.request.urlopen(req, timeout=5).read()
+                with _open_local_url(req, timeout=5) as resp:
+                    resp.read()
             except (OSError, ValueError, RuntimeError) as _exc:
                 import logging as _logging; _logging.getLogger(__name__).debug("[_run] 上报 Skydive 排除区域失败: %s", _exc)
 
@@ -330,13 +326,13 @@ class PetWidget(QWidget):
     def _move_sse_loop(self):
         while getattr(self, "_sse_running", True):
             try:
-                from frontend.pet_bridge import _local_auth_headers
+                from frontend.pet_bridge import _local_auth_headers, _open_local_url
                 headers = _local_auth_headers({"Accept": "text/event-stream"})
                 req = urllib.request.Request(
                     f"{self.backend_url}/stream/pet/move/stream",
                     headers=headers,
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with _open_local_url(req, timeout=30) as resp:
                     for line in resp:
                         if not getattr(self, "_sse_running", True):
                             break
@@ -350,8 +346,8 @@ class PetWidget(QWidget):
                                 mode = m.get("display_mode")
                                 if mode in ("both", "pet_only", "bar_only"):
                                     self._display_mode = mode
-                                w = int(float(m.get("width", self.width())))
-                                h = int(float(m.get("height", self.height())))
+                                w = int(float(m.get("width", 0) or 0))
+                                h = int(float(m.get("height", 0) or 0))
                                 anchor = str(m.get("anchor") or "bottom_center")
                                 self._apply_resize_signal.emit(w, h, anchor)
                             else:
@@ -381,9 +377,11 @@ class PetWidget(QWidget):
             else:
                 ax, ay, aw, ah = 0, 0, 1920, 1080
             g = self.geometry()
+            tw = int(w) if w and int(w) > 0 else g.width()
+            th = int(h) if h and int(h) > 0 else g.height()
             nx, ny, nw, nh = clamp_adaptive_geometry(
                 g.x(), g.y(), g.width(), g.height(),
-                w, h,
+                tw, th,
                 ax, ay, aw, ah,
                 anchor=anchor,
             )
@@ -396,7 +394,13 @@ class PetWidget(QWidget):
             import logging as _logging; _logging.getLogger(__name__).debug("[_apply_resize] 调整桌宠窗口几何失败: %s", _exc)
 
     def _report_exclude_region(self) -> None:
-        """P1-03：将桌宠窗口当前屏幕矩形（保留多屏负坐标）上报给 Skydive 2.0，自动从实时视觉帧差中排除。"""
+        """P1-03：防抖上报桌宠窗口当前屏幕矩形（保留多屏负坐标），自动从实时视觉帧差中排除。"""
+        try:
+            self._exclude_timer.start()
+        except (RuntimeError, AttributeError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_report_exclude_region] 启动防抖定时器失败: %s", _exc)
+
+    def _flush_exclude_region(self) -> None:
         try:
             g = self.geometry()
             if g.width() <= 0 or g.height() <= 0:
@@ -404,13 +408,21 @@ class PetWidget(QWidget):
             box = [int(g.x()), int(g.y()), int(g.x() + g.width()), int(g.y() + g.height())]
             self._post_skydive("exclude-regions", {"source": "pet_widget", "regions": [box]})
         except (RuntimeError, AttributeError, ValueError) as _exc:
-            import logging as _logging; _logging.getLogger(__name__).debug("[_report_exclude_region] 计算排除区域失败: %s", _exc)
+            import logging as _logging; _logging.getLogger(__name__).debug("[_flush_exclude_region] 计算排除区域失败: %s", _exc)
 
     def closeEvent(self, event) -> None:
         self._sse_running = False
         try:
-            self._post_skydive("exclude-regions", {"source": "pet_widget", "regions": []})
+            self._exclude_timer.stop()
+            from frontend.pet_bridge import http_send_json
+            http_send_json(
+                f"{self.backend_url}/stream/pet/skydive/v2/exclude-regions",
+                {"source": "pet_widget", "regions": []},
+                timeout=1.0,
+            )
             if self._overlay is not None:
+                if hasattr(self._overlay, "stop"):
+                    self._overlay.stop()
                 self._overlay.close()
             if self._dialog is not None:
                 self._dialog.close()
@@ -425,19 +437,23 @@ class PetWidget(QWidget):
     # ── 桌宠开关（DESKTOP_PET_ENABLED）实时控制窗口显示 ──
 
     def _check_pet_enabled(self):
-        try:
-            from frontend.pet_bridge import _local_auth_headers
-            req = urllib.request.Request(
-                f"{self.backend_url}/config",
-                headers=_local_auth_headers({"Accept": "application/json"}),
-            )
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                cfg = json.loads(resp.read().decode("utf-8")).get("data", {})
-            want = bool(cfg.get("DESKTOP_PET_ENABLED", True))
-        except Exception:
-            want = True  # 后端不可达时默认显示
-        if want != self.isVisible():
-            self.setVisible(want)
+        import threading
+
+        def _fetch():
+            try:
+                from frontend.pet_bridge import _local_auth_headers, _open_local_url
+                req = urllib.request.Request(
+                    f"{self.backend_url}/config",
+                    headers=_local_auth_headers({"Accept": "application/json"}),
+                )
+                with _open_local_url(req, timeout=3) as resp:
+                    cfg = json.loads(resp.read().decode("utf-8")).get("data", {})
+                if isinstance(cfg, dict) and "DESKTOP_PET_ENABLED" in cfg:
+                    self._pet_enabled_signal.emit(bool(cfg.get("DESKTOP_PET_ENABLED", True)))
+            except Exception:
+                return
+
+        threading.Thread(target=_fetch, daemon=True, name="pet-cfg-check").start()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

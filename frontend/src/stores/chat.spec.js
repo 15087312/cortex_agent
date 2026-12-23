@@ -1277,3 +1277,38 @@ it('addMentalStep / markTurnDone 写入运行轨迹且去重', () => {
   chat.markTurnDone()
   expect(chat.trajectory).toHaveLength(2)
 })
+
+describe('双会话并发与切换状态保持', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.spyOn(endpoints, 'sessionEvents').mockResolvedValue({ data: { events: [], last_seq: 0 } })
+    vi.spyOn(endpoints, 'sessionProjections').mockResolvedValue({ data: { projections: [] } })
+  })
+
+  it('startNewSession 不清空其他会话的 processing 状态，也不调用 disconnectAll', async () => {
+    const chat = useChatStore()
+    const session = useSessionStore()
+    const discAllSpy = vi.spyOn(wsClient, 'disconnectAll')
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    vi.spyOn(endpoints, 'sessionMessages').mockResolvedValue({ data: [] })
+    vi.spyOn(endpoints, 'sessionDialog').mockResolvedValue({ data: { dialog: [] } })
+
+    session.sessionId = 'sA'
+    chat.markProcessing('sA', true)
+    expect(chat.processing).toBe(true)
+
+    // 点击"新建会话" → 仅重置当前视图，不杀后台 sA 的 WS 和运行态
+    chat.startNewSession()
+    expect(discAllSpy).not.toHaveBeenCalled()
+    expect(session.sessionId).toBeNull()
+    expect(chat.isProcessingSession('sA')).toBe(true)
+
+    // 切回 sA → 依然处于运行态（停止按钮保持）且 hint 恢复
+    await chat.switchToSession('sA')
+    expect(session.sessionId).toBe('sA')
+    expect(chat.processing).toBe(true)
+    expect(chat.switching).toBe(false)
+    expect(chat.hint).toBeTruthy()
+    vi.restoreAllMocks()
+  })
+})

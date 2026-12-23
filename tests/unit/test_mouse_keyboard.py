@@ -28,6 +28,20 @@ def ctrl(monkeypatch):
     return c
 
 
+def test_controller_created_only_on_first_valid_operation(monkeypatch):
+    factory = MagicMock()
+    factory.return_value.get_current_position.return_value = (10, 20)
+    monkeypatch.setattr(mouse_keyboard, "PyAutoGUIController", factory)
+    monkeypatch.setattr(mouse_keyboard, "_controller", None)
+
+    mouse_keyboard.keyboard_type("")
+    factory.assert_not_called()
+    mouse_keyboard.get_mouse_position()
+    mouse_keyboard.keyboard_press("enter")
+    factory.assert_called_once_with()
+    factory.return_value.press_key.assert_called_once_with("enter")
+
+
 # ── mouse_move ───────────────────────────────────────────────────────────────
 
 def test_mouse_move_success(ctrl):

@@ -49,6 +49,7 @@ def _validate_pet_api_url(url: str) -> None:
 
 class PetChatRequest(BaseModel):
     text: str = Field(default="", max_length=20000)
+    immediate: bool = False
 
 
 class PetMoveRequest(BaseModel):
@@ -223,52 +224,70 @@ async def pet_move_stream():
     return EventSourceResponse(gen())
 
 # @link:block FnModulesDesktopPetApiPetChatStream_8dab52 = Structure
+@router.get("/events")
+async def pet_events_stream():
+    """桌宠实时消息/回复 SSE 通道（悬浮输入框/语音/模型产出毫秒级推送到桌宠页与独立气泡）。"""
+    from sse_starlette.sse import EventSourceResponse
+    from modules.desktop_pet.pet_engine import PetEngine
+
+    engine = PetEngine.get_instance()
+    handle = engine.subscribe_events()
+    _loop, q = handle
+
+    async def _gen():
+        try:
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield {
+                        "event": str(ev.get("event") or "message"),
+                        "data": json.dumps(ev.get("data") or {}, ensure_ascii=False),
+                    }
+                except asyncio.TimeoutError:
+                    yield {"event": "ping", "data": "{}"}
+        finally:
+            engine.unsubscribe_events(handle)
+
+    return EventSourceResponse(_gen(), headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @router.post("/send")
 async def pet_unified_send(body: PetChatRequest):
-    """统一对话入口（供悬浮胶囊对话框与外部客户端共用同一条 pet_history 时间线）。
+    """纯桌宠对话入口（与 Skydive 桌面操作完全分离）。
 
-    复用 SkydiveVoiceBridge.route_utterance() 分流：
-    - 活跃 Skydive 会话或明确控屏意图 → 交由 SkydiveOrchestrator 执行（仅把摘要回写 pet_history）；
-    - 普通对话 → 交由 PetEngine.chat() 执行并写入 pet_history(source='chat') + 更新 last_reply。
+    桌面操作请直接调用 /stream/pet/skydive/v2/session/start 或 /instruction。
+    本接口仅交由 PetEngine.send_and_continue() 写入 pet_history 并广播 SSE；
+    body.immediate=True 时毫秒级返回 accepted，不阻塞等待整轮 ReAct 完成。
     """
     from modules.desktop_pet.pet_engine import PetEngine
-    from modules.desktop_pet.skydive_runtime.session import ControlMode, get_session_manager
-    from modules.desktop_pet.skydive_runtime.voice_bridge import SkydiveVoiceBridge
 
     text = (body.text or "").strip()
     if not text:
         raise HTTPException(status_code=422, detail="empty text")
 
-    mgr = get_session_manager()
-    active_orch = mgr.get_active_orchestrator()
-    bridge = SkydiveVoiceBridge(is_skydive_active=lambda: active_orch is not None)
-    route = bridge.route_utterance(text, owner_verified=True, is_partial=False)
-
-    if route.target == "skydive":
-        if active_orch is not None:
-            res = await active_orch.handle_instruction(
-                text, owner_verified=True, auto_execute=True, continuous=True
-            )
-            return {"success": True, "data": {"target": "skydive", **res}}
-        from modules.desktop_pet.skydive_runtime.access import DiveError, check_access
-        from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
-
-        try:
-            check_access(PetEngine.get_instance())
-        except DiveError as exc:
-            return JSONResponse(
-                status_code=403,
-                content={"success": False, "detail": str(exc), "data": {"target": "skydive", "status": "blocked", "reason": str(exc)}},
-            )
-        sess = mgr.start_session(goal=text, mode=ControlMode.BACKGROUND, allowed_apps=[])
-        orch = SkydiveOrchestrator(sess, auto_execute_default=True)
-        orch.start(auto_run_goal=True, auto_execute=True, register_global=True)
-        return {"success": True, "data": {"target": "skydive", "status": "started", "session_id": sess.session_id}}
-
     engine = PetEngine.get_instance()
     if not engine.enabled:
         raise HTTPException(status_code=409, detail="desktop pet disabled")
-    reply = await engine.chat(text)
+    if body.immediate and hasattr(engine, "send_and_continue"):
+        await engine.send_and_continue(text, wait_for_reply=False)
+        return {
+            "success": True,
+            "data": {
+                "target": "pet_chat",
+                "status": "accepted",
+                "message_id": int(getattr(engine, "last_submitted_history_id", 0) or 0),
+                "looping": True,
+            },
+        }
+    if hasattr(engine, "send_and_continue"):
+        reply = await engine.send_and_continue(text)
+    else:
+        reply = await engine.chat(text)
+    if not reply and getattr(engine, "last_chat_error", ""):
+        return JSONResponse(
+            status_code=502,
+            content={"success": False, "detail": f"桌宠回复失败：{engine.last_chat_error}"},
+        )
     if reply:
         try:
             import time as _time
@@ -280,7 +299,7 @@ async def pet_unified_send(body: PetChatRequest):
                 engine.last_reply = {"time": _time.time(), "text": clean_reply}
         except (ImportError, AttributeError) as _exc:
             logger.debug("[pet_unified_send] 同步桌宠 last_reply 跳过: %s", _exc)
-    return {"success": True, "data": {"target": "pet_chat", "reply": reply or ""}}
+    return {"success": True, "data": {"target": "pet_chat", "reply": reply or "", "looping": True}}
 
 
 @router.post("/chat")
@@ -300,6 +319,7 @@ async def pet_chat_stream(body: PetChatRequest):
             from modules.desktop_pet.store import PetStore
 
             text = (body.text or "").strip()
+            # 桌宠对话与 Skydive 桌面操作已完全分离：本端点仅走 PetEngine 聊天。
             extra_system = ""
             if not text:
                 # 主动思考模式：空输入 = 桌宠自己决定说什么（页面加载自动触发）。

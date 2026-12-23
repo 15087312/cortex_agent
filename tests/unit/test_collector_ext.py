@@ -145,6 +145,8 @@ def test_collect_database_with_tables(monkeypatch, tmp_path):
     conn.commit()
     conn.close()
 
+    from config.settings import settings as app_settings
+    monkeypatch.setattr(app_settings, "MEMORY_DB_PATH", "")
     monkeypatch.setattr(coll_mod, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(_disk_cache_mod.disk_cache, "get_stats", lambda: {"mode": "disk", "size": 1})
     sc = StatusCollector(ModuleRegistry())
@@ -155,7 +157,9 @@ def test_collect_database_with_tables(monkeypatch, tmp_path):
 
 
 def test_collect_database_connect_fail(monkeypatch, tmp_path):
-    """SQLite 连接失败 → 降级为 healthy + 空表列表（内部异常被吞）"""
+    """SQLite 连接失败 → 报告 error + 空表列表"""
+    from config.settings import settings as app_settings
+    monkeypatch.setattr(app_settings, "MEMORY_DB_PATH", "")
     monkeypatch.setattr(coll_mod, "PROJECT_ROOT", tmp_path / "nonexistent")
     monkeypatch.setattr(_disk_cache_mod.disk_cache, "get_stats", lambda: {"mode": "disk"})
     sc = StatusCollector(ModuleRegistry())

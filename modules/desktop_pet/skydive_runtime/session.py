@@ -14,18 +14,36 @@ from typing import Any, Callable, Dict, List, Optional, Set
 logger = logging.getLogger(__name__)
 
 
-def _broadcast_to_queues(queues: Set[asyncio.Queue], payload: Dict[str, Any], label: str) -> None:
-    for q in list(queues):
+_MAX_GLOBAL_SUBSCRIBERS = 32
+
+
+def _put_queue_nowait(q: asyncio.Queue, payload: Dict[str, Any], label: str) -> None:
+    try:
+        q.put_nowait(payload)
+    except asyncio.QueueFull:
         try:
+            q.get_nowait()
             q.put_nowait(payload)
-        except asyncio.QueueFull:
+        except (asyncio.QueueEmpty, asyncio.QueueFull) as exc:
+            logger.debug("[%s] 队列丢弃旧消息后重投失败: %s", label, exc)
+    except RuntimeError as exc:
+        logger.debug("[%s] 队列广播失败: %s", label, exc)
+
+
+def _broadcast_to_queues(queues: Any, payload: Dict[str, Any], label: str) -> None:
+    items = list(queues.items()) if isinstance(queues, dict) else [(q, None) for q in list(queues)]
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    for q, loop in items:
+        if loop is not None and not loop.is_closed() and loop is not running:
             try:
-                q.get_nowait()
-                q.put_nowait(payload)
-            except (asyncio.QueueEmpty, asyncio.QueueFull) as exc:
-                logger.debug("[%s] 队列丢弃旧消息后重投失败: %s", label, exc)
-        except RuntimeError as exc:
-            logger.debug("[%s] 队列广播失败: %s", label, exc)
+                loop.call_soon_threadsafe(_put_queue_nowait, q, payload, label)
+            except RuntimeError as exc:
+                logger.debug("[%s] 跨线程投递队列失败: %s", label, exc)
+        else:
+            _put_queue_nowait(q, payload, label)
 
 
 class ControlMode(str, Enum):
@@ -33,7 +51,7 @@ class ControlMode(str, Enum):
 
     DRY_RUN = "dry_run"          # 只展示计划，不绘制不执行
     GUIDE = "guide"              # 桌面虚拟指针 + 画圈/箭头/文字指引，0 次移动真实鼠标
-    BACKGROUND = "background"    # 后台控件/浏览器操作，尽量不占用用户物理鼠标
+    BACKGROUND = "background"    # 兼容旧调用的别名（已统一走真实鼠标执行器）
     DRIVE = "drive"              # 控制真实键鼠（受用户接管与双击 Esc 保护）
 
 
@@ -140,8 +158,8 @@ class SkydiveSession:
         self._audit_log: List[AuditEntry] = []
         self._pending_approval: Optional[Dict[str, Any]] = None
         self._active_tasks: Set[asyncio.Task] = set()
-        self._event_queues: Set[asyncio.Queue] = set()
-        self._overlay_queues: Set[asyncio.Queue] = set()
+        self._event_queues: Dict[asyncio.Queue, Optional[asyncio.AbstractEventLoop]] = {}
+        self._overlay_queues: Dict[asyncio.Queue, Optional[asyncio.AbstractEventLoop]] = {}
         self._on_interrupt_hooks: List[Callable[[str], None]] = []
         self._on_stop_hooks: List[Callable[[str], None]] = []
 
@@ -170,6 +188,15 @@ class SkydiveSession:
         with self._lock:
             return self._step_count
 
+    def set_state(self, new_state: SessionState) -> bool:
+        """线程安全更新会话状态；STOPPED 为终态不可逆转。"""
+        with self._lock:
+            if self._stopped and new_state != SessionState.STOPPED:
+                return False
+            self.state = SessionState(new_state)
+            self.updated_at = time.time()
+            return True
+
     def is_generation_current(self, gen: int) -> bool:
         with self._lock:
             return (not self._stopped) and (not self._paused) and (gen == self._generation)
@@ -184,12 +211,36 @@ class SkydiveSession:
             self._on_stop_hooks.append(fn)
 
     def register_task(self, task: asyncio.Task) -> None:
+        def _discard(t: asyncio.Task) -> None:
+            with self._lock:
+                self._active_tasks.discard(t)
+
         with self._lock:
             if self._stopped:
-                task.cancel()
+                self._cancel_task_safely(task)
                 return
             self._active_tasks.add(task)
-        task.add_done_callback(lambda t: self._active_tasks.discard(t))
+        task.add_done_callback(_discard)
+
+    @staticmethod
+    def _cancel_task_safely(task: asyncio.Task) -> None:
+        if task.done():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        try:
+            t_loop = task.get_loop()
+        except RuntimeError:
+            t_loop = None
+        if t_loop is not None and not t_loop.is_closed() and t_loop is not running:
+            try:
+                t_loop.call_soon_threadsafe(task.cancel)
+                return
+            except RuntimeError as exc:
+                logger.debug("[_cancel_task_safely] 跨线程取消任务失败: %s", exc)
+        task.cancel()
 
     @staticmethod
     def _current_asyncio_task() -> Optional[asyncio.Task]:
@@ -207,7 +258,7 @@ class SkydiveSession:
                 kept.add(t)
                 continue
             if not t.done():
-                t.cancel()
+                self._cancel_task_safely(t)
                 cancelled += 1
         self._active_tasks = kept
         return cancelled
@@ -248,11 +299,12 @@ class SkydiveSession:
     def set_goal(self, goal: str) -> int:
         """更新任务目标并立即废弃旧世代计划。"""
         with self._lock:
+            if self._stopped:
+                return self._generation
             self.goal = (goal or "").strip()
             self._paused = False
             self._pause_reason = ""
-            if not self._stopped:
-                self.state = SessionState.OBSERVING
+            self.state = SessionState.OBSERVING
         gen = self.bump_generation("goal_changed")
         self.emit_event("goal_updated", {"goal": self.goal, "generation": gen})
         return gen
@@ -261,6 +313,8 @@ class SkydiveSession:
         """动态切换模式（例如语音说“别点，告诉我位置就行”立即切入 GUIDE）。"""
         new_mode = ControlMode(mode)
         with self._lock:
+            if self._stopped:
+                return self._generation
             self.mode = new_mode
         gen = self.bump_generation(f"mode:{new_mode.value}")
         self.emit_event("mode_changed", {"mode": new_mode.value, "generation": gen})
@@ -275,6 +329,8 @@ class SkydiveSession:
     ) -> int:
         """运行中动态更新授权应用与区域，并推进世代号废弃旧范围下待确认动作。"""
         with self._lock:
+            if self._stopped:
+                return self._generation
             if allowed_apps is not None:
                 self.allowed_apps = [str(a).strip() for a in allowed_apps if str(a).strip()]
             self.allowed_region = allowed_region
@@ -365,9 +421,12 @@ class SkydiveSession:
         now = time.time()
         eff_ttl = self.approval_ttl_s if ttl_s is None else max(0.1, float(ttl_s))
         with self._lock:
+            if self._stopped:
+                return ""
+            gen = self._generation
             self._pending_approval = {
                 "token": token,
-                "generation": self._generation,
+                "generation": gen,
                 "decision": dict(decision),
                 "risk_reason": risk_reason,
                 "created_at": now,
@@ -379,7 +438,7 @@ class SkydiveSession:
             "approval_required",
             {
                 "token": token,
-                "generation": self._generation,
+                "generation": gen,
                 "decision": dict(decision),
                 "risk_reason": risk_reason,
                 "expires_at": now + eff_ttl,
@@ -410,6 +469,8 @@ class SkydiveSession:
                 expired = True
             else:
                 self._pending_approval = None
+                if not self._stopped and not self._paused and self.state == SessionState.WAITING_APPROVAL:
+                    self.state = SessionState.OBSERVING
                 return p
         if expired:
             self.record_audit(
@@ -460,47 +521,55 @@ class SkydiveSession:
 
     def subscribe_events(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._event_queues.add(q)
+            self._event_queues[q] = loop
         return q
 
     def unsubscribe_events(self, q: asyncio.Queue) -> None:
         with self._lock:
-            self._event_queues.discard(q)
+            self._event_queues.pop(q, None)
 
     def subscribe_overlay(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._overlay_queues.add(q)
+            self._overlay_queues[q] = loop
         return q
 
     def unsubscribe_overlay(self, q: asyncio.Queue) -> None:
         with self._lock:
-            self._overlay_queues.discard(q)
+            self._overlay_queues.pop(q, None)
 
-    def _broadcast(self, queues: Set[asyncio.Queue], payload: Dict[str, Any]) -> None:
+    def _broadcast(self, queues: Any, payload: Dict[str, Any]) -> None:
         _broadcast_to_queues(queues, payload, "_broadcast")
 
     def emit_event(self, event_type: str, data: Optional[Dict[str, Any]] = None) -> None:
-        msg = {
-            "event": event_type,
-            "session_id": self.id,
-            "mode": self.mode.value,
-            "state": self.state.value,
-            "generation": self.generation,
-            "ts": round(time.time(), 3),
-            "data": data or {},
-        }
         with self._lock:
-            targets = set(self._event_queues)
+            msg = {
+                "event": event_type,
+                "session_id": self.id,
+                "mode": self.mode.value,
+                "state": self.state.value,
+                "generation": self._generation,
+                "ts": round(time.time(), 3),
+                "data": data or {},
+            }
+            targets = dict(self._event_queues)
         self._broadcast(targets, msg)
 
     def emit_overlay(self, cmd: OverlayCommand) -> None:
-        if cmd.generation == 0:
-            cmd.generation = self.generation
-        payload = cmd.to_dict()
         with self._lock:
-            targets = set(self._overlay_queues)
+            if cmd.generation == 0:
+                cmd.generation = self._generation
+            payload = cmd.to_dict()
+            targets = dict(self._overlay_queues)
         self._broadcast(targets, payload)
 
     def snapshot(self) -> Dict[str, Any]:
@@ -539,10 +608,11 @@ class SkydiveSessionManager:
 
     def __init__(self):
         self._lock = threading.RLock()
+        self._start_lock = threading.Lock()
         self._current: Optional[SkydiveSession] = None
         self._active_orchestrator: Any = None
-        self._global_overlay_queues: Set[asyncio.Queue] = set()
-        self._global_event_queues: Set[asyncio.Queue] = set()
+        self._global_overlay_queues: Dict[asyncio.Queue, Optional[asyncio.AbstractEventLoop]] = {}
+        self._global_event_queues: Dict[asyncio.Queue, Optional[asyncio.AbstractEventLoop]] = {}
         self._exclude_regions: Dict[str, List[tuple[int, int, int, int]]] = {}
 
     @property
@@ -597,79 +667,96 @@ class SkydiveSessionManager:
         mode: ControlMode = ControlMode.GUIDE,
         **kwargs: Any,
     ) -> SkydiveSession:
-        # 切换会话前统一走总控停止，确保旧视觉采集与接管监听彻底退出
-        self.stop_current("replaced_by_new_session")
-        with self._lock:
-            sess = SkydiveSession(goal=goal, mode=mode, **kwargs)
-            # 挂接全局 overlay 与全局事件转发，使常驻 Qt 覆盖层和前端 WS 无需随会话重启而丢订阅
-            orig_emit_overlay = sess.emit_overlay
-            orig_emit_event = sess.emit_event
+        # 切换会话串行化并统一走总控停止，确保旧视觉采集与接管监听彻底退出
+        with self._start_lock:
+            self.stop_current("replaced_by_new_session")
+            with self._lock:
+                sess = SkydiveSession(goal=goal, mode=mode, **kwargs)
+                # 挂接全局 overlay 与全局事件转发，使常驻 Qt 覆盖层和前端 WS 无需随会话重启而丢订阅
+                orig_emit_overlay = sess.emit_overlay
+                orig_emit_event = sess.emit_event
 
-            def _emit_with_global_overlay(cmd: OverlayCommand) -> None:
-                orig_emit_overlay(cmd)
-                self.broadcast_overlay(cmd.to_dict())
+                def _emit_with_global_overlay(cmd: OverlayCommand) -> None:
+                    orig_emit_overlay(cmd)
+                    self.broadcast_overlay(cmd.to_dict())
 
-            def _emit_with_global_event(event_type: str, data: Optional[Dict[str, Any]] = None) -> None:
-                orig_emit_event(event_type, data)
-                msg = {
-                    "event": event_type,
-                    "session_id": sess.id,
-                    "mode": sess.mode.value,
-                    "state": sess.state.value,
-                    "generation": sess.generation,
-                    "ts": round(time.time(), 3),
-                    "data": data or {},
-                }
-                self.broadcast_event(msg)
+                def _emit_with_global_event(event_type: str, data: Optional[Dict[str, Any]] = None) -> None:
+                    orig_emit_event(event_type, data)
+                    with sess._lock:
+                        msg = {
+                            "event": event_type,
+                            "session_id": sess.id,
+                            "mode": sess.mode.value,
+                            "state": sess.state.value,
+                            "generation": sess._generation,
+                            "ts": round(time.time(), 3),
+                            "data": data or {},
+                        }
+                    self.broadcast_event(msg)
 
-            sess.emit_overlay = _emit_with_global_overlay  # type: ignore[method-assign]
-            sess.emit_event = _emit_with_global_event  # type: ignore[method-assign]
-            self._current = sess
-            return sess
+                sess.emit_overlay = _emit_with_global_overlay  # type: ignore[method-assign]
+                sess.emit_event = _emit_with_global_event  # type: ignore[method-assign]
+                self._current = sess
+                return sess
 
     def stop_current(self, reason: str = "user_stop") -> bool:
         with self._lock:
             orch = self._active_orchestrator
             sess = self._current
+        stopped_any = False
         if orch is not None and not orch.session.is_stopped:
             orch.stop(reason)
+            stopped_any = True
             with self._lock:
                 if self._active_orchestrator is orch:
                     self._active_orchestrator = None
-            return True
-        if sess is None or sess.is_stopped:
-            return False
-        sess.stop(reason)
-        return True
+        if sess is not None and (orch is None or sess is not orch.session) and not sess.is_stopped:
+            sess.stop(reason)
+            stopped_any = True
+        return stopped_any
 
     def subscribe_global_overlay(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._global_overlay_queues.add(q)
+            while len(self._global_overlay_queues) >= _MAX_GLOBAL_SUBSCRIBERS:
+                oldest = next(iter(self._global_overlay_queues))
+                self._global_overlay_queues.pop(oldest, None)
+            self._global_overlay_queues[q] = loop
         return q
 
     def unsubscribe_global_overlay(self, q: asyncio.Queue) -> None:
         with self._lock:
-            self._global_overlay_queues.discard(q)
+            self._global_overlay_queues.pop(q, None)
 
     def subscribe_global_events(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._lock:
-            self._global_event_queues.add(q)
+            while len(self._global_event_queues) >= _MAX_GLOBAL_SUBSCRIBERS:
+                oldest = next(iter(self._global_event_queues))
+                self._global_event_queues.pop(oldest, None)
+            self._global_event_queues[q] = loop
         return q
 
     def unsubscribe_global_events(self, q: asyncio.Queue) -> None:
         with self._lock:
-            self._global_event_queues.discard(q)
+            self._global_event_queues.pop(q, None)
 
     def broadcast_overlay(self, payload: Dict[str, Any]) -> None:
         with self._lock:
-            targets = set(self._global_overlay_queues)
+            targets = dict(self._global_overlay_queues)
         _broadcast_to_queues(targets, payload, "broadcast_overlay")
 
     def broadcast_event(self, payload: Dict[str, Any]) -> None:
         with self._lock:
-            targets = set(self._global_event_queues)
+            targets = dict(self._global_event_queues)
         _broadcast_to_queues(targets, payload, "broadcast_event")
 
 

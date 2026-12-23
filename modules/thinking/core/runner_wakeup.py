@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from utils.logger import setup_logger
 
@@ -16,6 +16,18 @@ logger = setup_logger("model_runner")
 
 class RunnerWakeupMixin:
     """事件唤醒、委派汇总、父级通知与 ask_user 等待响应能力。"""
+
+    if TYPE_CHECKING:
+        _return_to_model_id: str
+        _return_to_session_id: str
+        _running: bool
+        _task_id: str
+        _thinker: Any
+        _wakeup_event: Any
+        model_id: str
+        session_id: str
+        tier: str
+        async def _check_messages(self) -> list: ...
 
     def _on_wakeup_message(self, _msg: Any = None) -> None:
         """MessageBus 订阅回调 — 收到消息时立即唤醒等待循环"""
@@ -55,10 +67,10 @@ class RunnerWakeupMixin:
             role = v.get("role", "")
             task = v.get("task", "")
             status = v.get("status", "")
-            response = v.get("response", "")[:200]
+            response = v.get("response", "")
             line = f"- {role}: {task} [{status}]"
             if response:
-                line += f"\n  结果摘要: {response}"
+                line += f"\n  结果: {response}"
             lines.append(line)
         return "\n".join(lines)
 
@@ -137,7 +149,7 @@ class RunnerWakeupMixin:
                                             delegation_id,
                                             progress=("失败" if _is_failed else f"已完成，结果来自 {source}"),
                                             status="failed" if _is_failed else "replied",
-                                            context_summary=result[:200],
+                                            context_summary=result,
                                         )
                                         bb.update_delegation_status(
                                             delegation_id,
@@ -156,11 +168,25 @@ class RunnerWakeupMixin:
                                 "large": "大模型",
                             }.get(source_tier, "委托方")
                             role_label = f"({source_role})" if source_role else ""
-                            wakeup_msg = (
-                                f"【{tier_label}{role_label}任务结果 from {source}】\n"
-                                f"source_tier={source_tier}\n"
-                                f"{result}"
-                            )
+                            if _is_failed:
+                                _has_cp = bool(content.get("has_resume_checkpoint"))
+                                _resume_hint = (
+                                    f"该委托已保留断点记忆，请优先调用 resume_delegation(delegation_id=\"{delegation_id}\", wait_seconds=300) 从中断处继续，不要重新 delegate_task 从头开始。"
+                                    if delegation_id
+                                    else "请检查委托状态后决定续跑或调整任务。"
+                                )
+                                wakeup_msg = (
+                                    f"【{tier_label}{role_label}执行失败 from {source}】\n"
+                                    f"source_tier={source_tier} | delegation_id={delegation_id} | failed=True | has_checkpoint={_has_cp}\n"
+                                    f"失败原因: {result}\n"
+                                    f"【建议】{_resume_hint}"
+                                )
+                            else:
+                                wakeup_msg = (
+                                    f"【{tier_label}{role_label}任务结果 from {source}】\n"
+                                    f"source_tier={source_tier} | delegation_id={delegation_id}\n"
+                                    f"{result}"
+                                )
                             logger.info(
                                 f"[ModelRunner] {self.model_id} 收到 {source} "
                                 f"({source_tier}) 的任务结果 (delegation_id={delegation_id})"
@@ -281,6 +307,7 @@ class RunnerWakeupMixin:
         # 判断唤醒类型
         is_progress_report = "【进度汇报】" in supervisor_result
         is_timeout_report = "【等待超时" in supervisor_result
+        is_failed_report = "failed=True" in supervisor_result or "执行失败 from " in supervisor_result
 
         # 从唤醒消息中解析来源层级
         source_tier = ""
@@ -298,6 +325,7 @@ class RunnerWakeupMixin:
 
         # 统计待处理的委托信息
         completed_count = 0
+        failed_count = 0
         pending_count = 0
         has_results = False
 
@@ -307,11 +335,31 @@ class RunnerWakeupMixin:
                 if k != "natural_delegation"
             }
             pending_count = sum(1 for v in _real_pending.values() if v.get("status") == "pending")
-            completed_count = sum(1 for v in _real_pending.values() if v.get("result_received"))
+            completed_count = sum(
+                1 for v in _real_pending.values()
+                if v.get("result_received") or v.get("status") == "completed"
+            )
+            failed_count = sum(1 for v in _real_pending.values() if v.get("status") == "failed")
             has_results = completed_count > 0
+
+        # 兜底：若唤醒消息本身就是下级任务结果（即使本地 pending 已被清空或未命中 key），也视为已有结果
+        if (
+            not has_results
+            and not is_progress_report
+            and not is_timeout_report
+            and not is_failed_report
+            and (
+                "任务结果 from " in supervisor_result
+                or "【所有委托任务已完成】" in supervisor_result
+            )
+        ):
+            has_results = True
+            completed_count = max(completed_count, 1)
 
         # 根据已有结果调整提示词
         delegation_summary = f"已完成 {completed_count} 个委托任务"
+        if failed_count > 0:
+            delegation_summary += f"，失败 {failed_count} 个"
         if pending_count > 0:
             delegation_summary += f"，还有 {pending_count} 个待处理"
 
@@ -326,6 +374,15 @@ class RunnerWakeupMixin:
 1️⃣ **继续等待**：专家运行正常，调用 continue_thinking(wait_seconds=N) 继续等待
 2️⃣ **检查进度**：如果觉得进展太慢，可以 delegate_task 给专家发送检查指令
 3️⃣ **输出部分结果**：如果已有足够信息，调用 continue_thinking(result_summary=..., continue=False)"""
+        elif is_failed_report and not has_results:
+            # 下级执行失败且保留断点 → 优先引导 resume_delegation 续跑，避免从头重派
+            core_prompt = f"""【下级执行失败 — 建议断点续跑】
+{tier_label}在执行中遇到异常/超时中断，但已完成工具结果已保存在断点中。
+
+你的选择：
+1️⃣ **优先断点续跑**：调用 resume_delegation(delegation_id=<上方反馈中的 delegation_id>, wait_seconds=300)，让{tier_label}带着上一次记忆从中断处继续（不要直接 delegate_task 从头重派）
+2️⃣ **调整方案重派**：仅当原任务本身需要拆分或更换角色时，才调用 delegate_task
+3️⃣ **如实汇报**：若已多次重试仍失败，调用 continue_thinking(result_summary=..., continue=False) 如实说明失败原因"""
         elif is_timeout_report:
             # 超时提醒 → 委托已超时，需要决策
             core_prompt = f"""【等待超时】
@@ -333,7 +390,7 @@ class RunnerWakeupMixin:
 
 你的选择：
 1️⃣ **继续等待**：专家可能仍在工作，调用 continue_thinking(wait_seconds=N)
-2️⃣ **重新委托**：用不同方式重新组织任务
+2️⃣ **断点续跑**：若专家已停止，调用 resume_delegation(delegation_id=..., wait_seconds=300) 从断点继续
 3️⃣ **输出部分结果**：如果已经有部分结果，汇总后输出给用户"""
         elif has_results:
             # 已获得结果 → 强烈引导完成

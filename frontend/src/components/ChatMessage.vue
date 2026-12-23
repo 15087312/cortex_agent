@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { parseMarkdownSegments } from '@/utils/markdown.js'
+import { sanitizeHtml } from '@/utils/sanitize.js'
 import CodeBlock from '@/components/CodeBlock.vue'
 import Icon from '@/components/Icon.vue'
 import DeepThinking from '@/components/DeepThinking.vue'
@@ -30,22 +31,23 @@ const userHtml = computed(() => {
   return escapeHtml(props.message.content).replace(/\n/g, '<br>')
 })
 
-/** AI 消息：Markdown 结构化解析为 text / code 片段（主管/专家气泡同样支持） */
-const segments = computed(() => {
-  if (isUser.value || (kind.value && kind.value !== 'expert')) return []
-  return parseMarkdownSegments(props.message.content)
-})
-
 function escapeHtml(s) {
   const d = document.createElement('div')
   d.textContent = s
   return d.innerHTML
 }
 
-// ── 打字机效果（仅 typing:true 的 AI 消息，对齐 js _typeMessage） ──
+// ── 打字机效果（仅 typing:true 的 AI 消息，实时解析 Markdown 逐字揭示） ──
 const typing = ref(false)
 const shown = ref('')
 let typeTimer = null
+
+/** AI 消息：Markdown 结构化解析为 text / code 片段（打字机与流式期间同样实时渲染） */
+const segments = computed(() => {
+  if (isUser.value || (kind.value && kind.value !== 'expert')) return []
+  const raw = typing.value ? shown.value : props.message.content
+  return parseMarkdownSegments(raw)
+})
 
 watch(
   () => props.message?.content,
@@ -56,17 +58,20 @@ watch(
 )
 
 function startTyping() {
+  if (typeTimer) clearTimeout(typeTimer)
   const full = props.message.content || ''
   if (!full) return
   typing.value = true
   shown.value = ''
+  const stepSize = Math.max(3, Math.ceil(full.length / 240))
   let i = 0
   const step = () => {
-    i = Math.min(i + 3, full.length)
+    i = Math.min(i + stepSize, full.length)
     shown.value = full.slice(0, i)
     if (i < full.length) {
       typeTimer = setTimeout(step, 18)
     } else {
+      typeTimer = null
       typing.value = false
       props.message.typingDone = true
     }
@@ -138,6 +143,25 @@ function submitIntent() {
       </div>
     </template>
 
+    <!-- 任务分配 / 委托过程卡片（谁 → 委派给谁 + 任务内容） -->
+    <template v-else-if="kind === 'delegation'">
+      <div class="message-avatar" :class="message.avatarCls"></div>
+      <div class="message-body">
+        <div class="message-name" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>{{ message.name || $t('chatMessage.commander') }}</span>
+          <span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--accent-soft, rgba(99,102,241,.14));color:var(--accent);font-weight:600">{{ message.tag || '委托' }}</span>
+          <template v-if="message.target">
+            <span style="color:var(--text-muted);font-size:12px">→</span>
+            <span style="font-size:12px;font-weight:600;color:var(--text)">{{ message.target }}</span>
+          </template>
+        </div>
+        <div
+          class="message-bubble delegation-bubble"
+          style="border-left:3px solid var(--accent);background:var(--bg-secondary, rgba(148,163,184,.08));font-size:13px;white-space:pre-wrap;word-break:break-word"
+        >{{ message.content }}</div>
+      </div>
+    </template>
+
     <!-- 主管/专家实际输出：仅 Markdown 内容（推理/工具轨迹统一在过程流） -->
     <template v-else-if="kind === 'expert'">
       <div class="message-avatar" :class="message.avatarCls"></div>
@@ -147,7 +171,7 @@ function submitIntent() {
         <div class="message-bubble expert-bubble">
           <template v-if="segments.length">
             <template v-for="(seg, si) in segments" :key="si">
-              <div v-if="seg.type === 'text'" v-html="seg.html"></div>
+              <div v-if="seg.type === 'text'" v-html="sanitizeHtml(seg.html)"></div>
               <CodeBlock
                 v-else-if="seg.type === 'code'"
                 :language="seg.language"
@@ -177,16 +201,10 @@ function submitIntent() {
             <div v-if="message.content" v-html="userHtml"></div>
           </div>
 
-          <!-- AI 消息打字中：纯文本逐字揭示 -->
-          <template v-else-if="typing">
-            <div v-html="escapeHtml(shown)"></div>
-            <span class="streaming-cursor">▊</span>
-          </template>
-
-          <!-- AI 消息完成：文本片段 v-html + 代码块 CodeBlock 组件 -->
+          <!-- AI 消息（流式 / 打字机 / 完成统一实时渲染 Markdown 片段 + 代码块） -->
           <template v-else>
             <template v-for="(seg, i) in segments" :key="i">
-              <div v-if="seg.type === 'text'" v-html="seg.html"></div>
+              <div v-if="seg.type === 'text'" v-html="sanitizeHtml(seg.html)"></div>
               <CodeBlock
                 v-else-if="seg.type === 'code'"
                 :language="seg.language"
@@ -194,8 +212,8 @@ function submitIntent() {
                 :highlighted-html="seg.highlightedHtml"
               />
             </template>
-            <!-- 流式中：光标提示“还在写” -->
-            <span v-if="isStreaming" class="streaming-cursor">▊</span>
+            <!-- 打字中或流式中：光标提示“还在写” -->
+            <span v-if="typing || isStreaming" class="streaming-cursor">▊</span>
           </template>
         </div>
         <div v-if="!typing && !isStreaming" class="message-actions">

@@ -329,7 +329,7 @@ def test_constructor_falls_back_when_settings_unavailable(monkeypatch):
     """配置读取失败时用默认值启动，而不是让桌宠整个起不来"""
     monkeypatch.setitem(sys.modules, "config.settings", None)
     listener = BackendMicListener(on_utterance=lambda t: None)
-    assert listener._silence_duration == 0.3
+    assert listener._silence_duration == 0.8
     assert listener._max_utterance == 60
 
 

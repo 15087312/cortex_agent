@@ -1,3 +1,4 @@
+import inspect
 """ai_tools 测试（此前 13% 覆盖）：代码校验 / 创建 / 列表 / 删除"""
 import json
 from unittest.mock import MagicMock, patch
@@ -165,3 +166,81 @@ def test_add_remove_persisted(monkeypatch):
     assert "t1" in store
     assert _at._remove_persisted("t1") is True
     assert "t1" not in store
+
+
+# ── 安全回归：顶层非字面量赋值阻断 + 子进程隔离与超时 ─────────────────────────
+
+def test_validate_allows_top_level_pure_constant():
+    code = "FACTOR = 2\nNAMES = ('a', 'b')\ndef my_tool(x):\n    return x * FACTOR\n"
+    assert at._validate_tool_code(code, "my_tool") is None
+
+
+def test_validate_forbids_top_level_non_constant_assign():
+    bomb = "X = 9 ** 9 ** 9\ndef my_tool():\n    return 1\n"
+    r = at._validate_tool_code(bomb, "my_tool")
+    assert r is not None and "纯字面量常量" in r
+
+    call_assign = "X = list(range(10))\ndef my_tool():\n    return len(X)\n"
+    r2 = at._validate_tool_code(call_assign, "my_tool")
+    assert r2 is not None and "纯字面量常量" in r2
+
+
+def test_sandboxed_tool_runs_in_subprocess_and_times_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(at, "_AI_TOOLS_FILE", tmp_path / "ai_tools.json")
+    monkeypatch.setattr(at, "_TOOL_EXEC_TIMEOUT_SECONDS", 1.0)
+    ok_name = "test_sandbox_add"
+    hang_name = "test_sandbox_hang"
+    try:
+        assert "创建成功" in at.create_tool(
+            ok_name, "加法", f"def {ok_name}(a, b):\n    return a + b\n"
+        )
+        ok_info = at.ToolRegistry.get_tool(ok_name)
+        assert ok_info is not None
+        assert ok_info.func(19, 23) == 42
+
+        assert "创建成功" in at.create_tool(
+            hang_name, "死循环", f"def {hang_name}():\n    while True:\n        pass\n"
+        )
+        hang_info = at.ToolRegistry.get_tool(hang_name)
+        assert hang_info is not None
+        with pytest.raises(TimeoutError):
+            hang_info.func()
+    finally:
+        at.ToolRegistry.unregister(ok_name)
+        at.ToolRegistry.unregister(hang_name)
+
+
+
+def test_sandboxed_tool_print_does_not_corrupt_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(at, "_AI_TOOLS_FILE", tmp_path / "ai_tools.json")
+    name = "test_sandbox_print"
+    try:
+        assert "创建成功" in at.create_tool(
+            name,
+            "打印测试",
+            f"def {name}(x):\n    print('debug line')\n    return x + 1\n",
+        )
+        info = at.ToolRegistry.get_tool(name)
+        assert info is not None
+        assert info.func(41) == 42
+    finally:
+        at.ToolRegistry.unregister(name)
+
+
+def test_build_signature_preserves_literal_defaults():
+    code = 'def sample(a: int, b: int = 5, c: str = "hi", *, d: bool = True):\n    return a\n'
+    sig = at._build_signature_from_ast(code, "sample")
+    assert sig is not None
+    assert sig.parameters["a"].default is inspect.Parameter.empty
+    assert sig.parameters["b"].default == 5
+    assert sig.parameters["c"].default == "hi"
+    assert sig.parameters["d"].default is True
+
+
+def test_sandbox_env_strips_secrets(monkeypatch):
+    monkeypatch.setenv("SIMPLE_API_KEY", "super-secret-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    env = at._sandbox_env()
+    assert "SIMPLE_API_KEY" not in env
+    assert "OPENAI_API_KEY" not in env
+    assert env["PYTHONIOENCODING"] == "utf-8"

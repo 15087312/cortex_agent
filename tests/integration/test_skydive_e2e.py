@@ -1,10 +1,10 @@
 """Skydive 端到端测试（E2E）— 覆盖 HTTP API / WebSocket / SSE Overlay / 编排器 / 视觉 / 记忆 / 执行器全链路。
 
 覆盖场景：
-1. V2 全生命周期端到端：HTTP 启动 → WS 建连 → 普通指令自动执行（Accessibility + 视觉验证 + Overlay 推送）→
+1. V2 全生命周期端到端：HTTP 启动 → WS 建连 → 普通指令自动执行（真实鼠标 PhysicalExecutor + 视觉验证 + Overlay 推送）→
    高风险动作二次确认审批 → SSE /overlay/stream 实时投递与 ping=15 保活 → WS 停机与清理；
 2. 双模式 KV 记忆 + 持久化历史库（SkydiveHistoryStore）+ LLM 异常不污染 KV + /v2/memory/recall 回溯（含仅传 end）；
-3. mac_ax_only 暂停/恢复不误启接管监听 + 无障碍键盘动作（press / 白名单 hotkey）+ 运行中热更新 /v2/session/scope；
+3. 真实键鼠 DRIVE 暂停/恢复同步停启接管监听 + 安全按键/白名单 hotkey + 运行中热更新 /v2/session/scope；
 4. WebSocket 并发事件洪泛 + 慢规划异步派发 + ping/status/stop 串行安全发送不阻塞不竞态；
 5. 原生 SCK 二进制帧管道短读（short-read）重组解码 + _get_active_window_tuple 真实检测与 fail-closed；
 6. V1/V2 桌面控制权互斥（409）+ V1 Frame.matches 边缘遮罩坐标钳制；
@@ -32,7 +32,7 @@ from frontend.virtual_cursor import ScreenRect, VirtualCursorEngine, map_image_t
 from modules.desktop_pet.skydive_runtime import primitives as v1_skydive
 from modules.desktop_pet import skydive_api
 from modules.desktop_pet.skydive_runtime.coords import DesktopRect
-from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
 from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
 from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
 from modules.desktop_pet.skydive_runtime.kv_memory import KVScreenFrame, SharedKVCacheMemory
@@ -116,23 +116,22 @@ async def test_e2e_v2_http_ws_sse_overlay_and_approval_flow(skydive_app):
     orch = get_session_manager().active_orchestrator
     assert orch is not None
     orch.voice._enable_real_tts = False
+    orch.auto_approve_risk = False
     orch.post_action_wait_s = 0.0
     orch.cursor_click_anim_s = 0.0
 
-    # 注入可控采集、规划与无障碍执行器（不触发真实系统键鼠）
+    # 注入可控采集、规划与真实键鼠执行器（不触发真实系统键鼠）
     img_before = _solid_image((20, 20, 20), (1000, 600))
     img_after = _solid_image((200, 200, 200), (1000, 600))
     cur_frame = [img_before]
-    ax_calls: list[tuple[str, dict]] = []
+    phys_calls: list[tuple[str, dict]] = []
+
+    def _fake_phys(frame_obj, decision, cancelled):
+        phys_calls.append((decision.action, decision.model_dump()))
+        cur_frame[0] = img_after
 
     orch.vision._capture_fn = lambda: (cur_frame[0], ("PyCharm", "ai_backend", "com.jetbrains.pycharm"))
-    orch.accessibility = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (
-            ax_calls.append((action, dict(params))) or (cur_frame.__setitem__(0, img_after) is None),
-            "AXPress ok",
-        ),
-    )
+    orch.physical = PhysicalExecutor(execute_fn=_fake_phys)
     orch.planner = HybridPlanner(
         fast_plan_fn=AsyncMock(
             side_effect=[
@@ -152,7 +151,7 @@ async def test_e2e_v2_http_ws_sse_overlay_and_approval_flow(skydive_app):
             hello = ws.receive_json()
             assert hello["event"] == "connected" and hello["active"] is True
 
-            # 3) 普通指令 → 自动走 Accessibility 执行并推送虚拟光标到 SSE
+            # 3) 普通指令 → 自动走 PhysicalExecutor 执行并推送虚拟光标到 SSE
             r_step1 = client.post(
                 "/stream/pet/skydive/v2/session/instruction",
                 json={"text": "点一下运行按钮", "auto_execute": True},
@@ -160,9 +159,9 @@ async def test_e2e_v2_http_ws_sse_overlay_and_approval_flow(skydive_app):
             assert r_step1.status_code == 200
             d1 = r_step1.json()["data"]
             assert d1["status"] == "executed"
-            assert d1["executor"] == "accessibility_macos"
+            assert d1["executor"] == "physical"
             assert d1["verification"]["verified"] is True
-            assert len(ax_calls) == 1
+            assert len(phys_calls) == 1
 
             # SSE 队列收到虚拟光标/标注指令
             sse_item = await asyncio.wait_for(sse_resp.body_iterator.__anext__(), timeout=1.0)
@@ -178,7 +177,7 @@ async def test_e2e_v2_http_ws_sse_overlay_and_approval_flow(skydive_app):
             assert r_step2.status_code == 200
             d2 = r_step2.json()["data"]
             assert d2["status"] == "waiting_approval" and d2["approval"]
-            assert len(ax_calls) == 1
+            assert len(phys_calls) == 1
 
             # 5) 通过 HTTP 审批确认后执行
             r_approve = client.post(
@@ -187,7 +186,7 @@ async def test_e2e_v2_http_ws_sse_overlay_and_approval_flow(skydive_app):
             )
             assert r_approve.status_code == 200
             assert r_approve.json()["data"]["status"] == "executed"
-            assert len(ax_calls) == 2
+            assert len(phys_calls) == 2
 
             # 6) 通过 WS 下发 stop 彻底停机
             ws.send_json({"cmd": "stop"})
@@ -222,7 +221,7 @@ async def test_e2e_dual_kv_memory_persistence_error_isolation_and_recall_api(sky
         KVScreenFrame(jpeg_bytes=_jpeg_bytes((30, 60, 90)), width=320, height=180, seq=1, ts=base_ts + 1.0, app="PyCharm"),
         label="step1",
     )
-    store.log_action(1, action="click", params={"x": 100, "y": 80}, reason="点击运行", ok=True, executor="accessibility_macos")
+    store.log_action(1, action="click", params={"x": 100, "y": 80}, reason="点击运行", ok=True, executor="physical")
     store.log_user_input("查看构建日志报错", source="dock", ts=base_ts + 60.0)
 
     # 2) 验证仅传 end 不再触发 AssertionError，且精准过滤晚于 end 的条目
@@ -271,12 +270,12 @@ async def test_e2e_dual_kv_memory_persistence_error_isolation_and_recall_api(sky
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 场景 3：mac_ax_only 暂停/恢复 + 无障碍键盘动作 + 运行中热改授权范围
+# 场景 3：真实键鼠 DRIVE 暂停/恢复 + 安全按键/白名单 hotkey + 运行中热改授权范围
 # ─────────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_e2e_mac_ax_only_keyboard_actions_pause_resume_and_hot_scope(skydive_app, monkeypatch):
+async def test_e2e_drive_pause_resume_hotkey_and_hot_scope(skydive_app):
     client = TestClient(skydive_app)
     r_start = client.post(
         "/stream/pet/skydive/v2/session/start",
@@ -285,29 +284,45 @@ async def test_e2e_mac_ax_only_keyboard_actions_pause_resume_and_hot_scope(skydi
     assert r_start.status_code == 200
     orch = get_session_manager().active_orchestrator
     assert orch is not None
-    orch.mac_ax_only = True
-    orch.takeover.stop()
+    stop_spy = MagicMock(wraps=orch.takeover.stop)
     start_spy = MagicMock(wraps=orch.takeover.start)
+    orch.takeover.stop = stop_spy
     orch.takeover.start = start_spy
 
-    # 1) 暂停并恢复会话：mac_ax_only=True 绝不启动物理键鼠接管监听
+    # 1) 暂停停止接管监听，恢复后真实键鼠模式重新开启接管监听
     assert client.post("/stream/pet/skydive/v2/session/pause", json={"reason": "e2e"}).status_code == 200
+    stop_spy.assert_called()
     assert client.post("/stream/pet/skydive/v2/session/resume").status_code == 200
-    start_spy.assert_not_called()
+    start_spy.assert_called()
 
-    # 2) AccessibilityExecutor 支持 press 与白名单 hotkey，拒绝危险快捷键（command+q）
-    fake_ic = MagicMock()
-    fake_ic.get_status.return_value = {"allowed": True, "reason": "ok"}
-    fake_ic.press_key.return_value = {"success": True}
-    fake_ic.hotkey.return_value = {"success": True}
-    monkeypatch.setattr("modules.desktop_pet.input_controller.input_controller", fake_ic)
-
-    ax = AccessibilityExecutor(platform_override="darwin")
-    res_press = await ax.execute(ScheduledAction(action="press", params={"key": "enter"}, generation=1))
-    assert res_press.ok is True and res_press.data["moved_physical_mouse"] is False
-    res_hk_ok = await ax.execute(ScheduledAction(action="hotkey", params={"keys": ["command", "c"]}, generation=1))
-    assert res_hk_ok.ok is True
-    res_hk_bad = await ax.execute(ScheduledAction(action="hotkey", params={"keys": ["command", "q"]}, generation=1))
+    # 2) PhysicalExecutor 支持 press 与白名单 hotkey，拒绝危险快捷键（command+q）
+    pressed: list[str] = []
+    hotkeys: list[tuple[str, ...]] = []
+    phys = PhysicalExecutor(
+        execute_fn=lambda f, dec, c: pressed.append(dec.key),
+        hotkey_fn=lambda keys, c: hotkeys.append(keys),
+    )
+    img = _solid_image((20, 20, 20), (640, 360))
+    res_press = await phys.execute(
+        ScheduledAction(action="press", params={"key": "enter"}, generation=1),
+        image=img,
+        window=("PyCharm", "Main"),
+        cancelled=lambda: False,
+    )
+    assert res_press.ok is True and pressed == ["enter"]
+    res_hk_ok = await phys.execute(
+        ScheduledAction(action="hotkey", params={"keys": ["command", "c"]}, generation=1),
+        image=img,
+        window=("PyCharm", "Main"),
+        cancelled=lambda: False,
+    )
+    assert res_hk_ok.ok is True and hotkeys == [("command", "c")]
+    res_hk_bad = await phys.execute(
+        ScheduledAction(action="hotkey", params={"keys": ["command", "q"]}, generation=1),
+        image=img,
+        window=("PyCharm", "Main"),
+        cancelled=lambda: False,
+    )
     assert res_hk_bad.ok is False
 
     # 3) 运行中热更新授权范围：PyCharm → Safari，旧令牌与帧缓冲立即清空

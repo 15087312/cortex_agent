@@ -31,8 +31,13 @@ DEFAULT_VOICE_PROFILE = {
 # 桌面控制触发词（无活跃会话时判断是否自动路由进 Skydive）
 _DESKTOP_INTENT_PATTERNS = (
     r"(?:帮我|请)?(?:打开|点击|点一下|双击|拖动|滚动|滚一下|输入|按下|关闭|切换|找到|指一下|指出|盯着|看着)",
-    r"(?:屏幕上|桌面上|窗口里|浏览器里|告诉我.*在哪里)",
+    r"(?:屏幕上|桌面上|窗口里|浏览器里|告诉我.*在哪(?:里)?)",
     r"^(?:停|停下|停止|别动|暂停|继续|算了|取消|别点)$",
+)
+
+_GENERAL_CHAT_RE = re.compile(
+    r"(?:天气|气温|几点|星期几|礼拜几|日期|笑话|讲个故事|你是谁|你叫什么|你好|早安|晚安|午安|陪我聊|聊天)",
+    re.IGNORECASE,
 )
 
 
@@ -42,6 +47,7 @@ class VoiceRouteDecision:
     reason: str
     is_partial: bool = False
     allow_execution: bool = False
+    record: bool = True      # 由 Skydive 模型决定本轮对话是否写入 pet_history
 
 
 class SkydiveVoiceBridge:
@@ -69,7 +75,55 @@ class SkydiveVoiceBridge:
         self._last_partial_ts: float = 0.0
         self._tts_epoch: int = 0
         self._tts_epoch_lock = __import__("threading").Lock()
+        self._local_play_proc: Any = None
         self.profile = dict(DEFAULT_VOICE_PROFILE)
+
+    def _stop_local_player(self) -> None:
+        with self._tts_epoch_lock:
+            proc = self._local_play_proc
+            self._local_play_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception as _exc:
+                    logger.debug("[_stop_local_player] 终止 afplay 失败: %s", _exc)
+
+    def _play_local_afplay(self, path: str, my_epoch: int) -> None:
+        """macOS 独立可打断本地播放兜底（PetEngine 未运行且无活跃 WS 时仍能出声）。"""
+        import os
+        import subprocess
+        import sys
+
+        if sys.platform != "darwin" or not path or not os.path.isfile(path):
+            return
+        with self._tts_epoch_lock:
+            if self._tts_epoch != my_epoch:
+                return
+        self._stop_local_player()
+        proc = None
+        try:
+            with self._tts_epoch_lock:
+                if self._tts_epoch != my_epoch:
+                    return
+                proc = subprocess.Popen(
+                    ["afplay", path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._local_play_proc = proc
+            proc.wait()
+        except Exception as exc:
+            logger.warning("[SkydiveVoiceBridge] afplay 本地播放失败: %s", exc)
+        finally:
+            if proc is not None:
+                with self._tts_epoch_lock:
+                    if self._local_play_proc is proc:
+                        self._local_play_proc = None
 
     def apply_low_latency_profile(self, pipeline: Any) -> None:
         """将低延迟参数注入现有 RealtimeVoicePipeline（StreamingASR + TurnManager），并备份原值以便恢复。"""
@@ -124,6 +178,16 @@ class SkydiveVoiceBridge:
 
         active = bool(self._is_skydive_active())
         matched_desktop = any(re.search(pat, clean) for pat in _DESKTOP_INTENT_PATTERNS)
+        matched_chat = bool(_GENERAL_CHAT_RE.search(clean)) and not matched_desktop
+
+        if matched_chat:
+            return VoiceRouteDecision(
+                target="pet_chat",
+                reason="general_chat",
+                is_partial=is_partial,
+                allow_execution=False,
+                record=True,
+            )
 
         if active or matched_desktop:
             return VoiceRouteDecision(
@@ -138,7 +202,85 @@ class SkydiveVoiceBridge:
             reason="general_chat",
             is_partial=is_partial,
             allow_execution=False,
+            record=True,
         )
+
+    async def route_with_model(
+        self,
+        text: str,
+        *,
+        owner_verified: bool = True,
+        dual_llm: Optional[Any] = None,
+    ) -> VoiceRouteDecision:
+        """使用 Skydive 模型（显式关闭思考模式）判定：
+        1) target: "skydive"（桌面操作/输入/点击/切换应用等）或 "pet_chat"（普通对话/问答/陪伴）
+        2) record: true/false（是否值得写入 pet_history 对话记录）
+        模型未配置或调用失败时回落本地规则 route_utterance()。
+        """
+        clean = (text or "").strip()
+        if not clean:
+            return VoiceRouteDecision(target="ignore", reason="empty", allow_execution=False, record=False)
+        if not owner_verified:
+            return VoiceRouteDecision(target="ignore", reason="not_owner", allow_execution=False, record=False)
+
+        active = bool(self._is_skydive_active())
+        llm = dual_llm
+        owns_llm = False
+        if llm is None:
+            try:
+                from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
+                llm = DualModeVisionLLM(action_max_tokens=160)
+                owns_llm = True
+            except Exception as _exc:
+                logger.debug("[route_with_model] 创建 DualModeVisionLLM 失败，回落本地规则: %s", _exc)
+                return self.route_utterance(clean, owner_verified=owner_verified, is_partial=False)
+
+        if not llm.is_openai_compatible():
+            if owns_llm:
+                await llm.aclose()
+            return self.route_utterance(clean, owner_verified=owner_verified, is_partial=False)
+
+        sys_prompt = (
+            "你是 Skydive 意图分流与记忆记录器。你必须关闭思考，只输出一行严格 JSON："
+            '{"target":"skydive"|"pet_chat","record":true|false,"reason":"简短中文原因"}。\n'
+            "- target: 需要操作电脑/屏幕/鼠标/键盘/输入框/浏览器/切换应用或当前正在控屏任务中继续指令时选 skydive；"
+            "纯聊天、问答、闲聊、情绪陪伴选 pet_chat。\n"
+            "- record: 有明确目标、重要信息、偏好、任务指令或值得保留的对话设为 true；"
+            "无意义的语气词、临时控制词（如“停”“继续”“嗯”“好的”“再试一次”）或重复琐碎指令设为 false。"
+        )
+        user_prompt = f"当前是否有活跃控屏会话: {'是' if active else '否'}\n用户输入: {clean}"
+        try:
+            res = await llm.call_fast_action([
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ])
+            raw = (res.content or "").strip()
+            if raw.startswith("```"):
+                raw = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", raw)
+                raw = re.sub(r"\s*```$", "", raw).strip()
+            m = re.search(r"\{.*\}", raw, re.S)
+            if m:
+                raw = m.group(0)
+            obj = __import__("json").loads(raw)
+            if isinstance(obj, dict):
+                target = str(obj.get("target") or "").strip().lower()
+                if target not in ("skydive", "pet_chat"):
+                    target = "skydive" if active else "pet_chat"
+                record_val = bool(obj.get("record", True))
+                reason_val = str(obj.get("reason") or ("model_skydive" if target == "skydive" else "model_pet_chat")).strip()[:120]
+                return VoiceRouteDecision(
+                    target=target,
+                    reason=reason_val,
+                    is_partial=False,
+                    allow_execution=(target == "skydive"),
+                    record=record_val,
+                )
+        except Exception as _exc:
+            logger.debug("[route_with_model] 模型分流失败，回落本地规则: %s", _exc)
+        finally:
+            if owns_llm:
+                await llm.aclose()
+        return self.route_utterance(clean, owner_verified=owner_verified, is_partial=False)
 
     def handle_partial(self, text: str, *, owner_verified: bool = True) -> VoiceRouteDecision:
         """处理增量中间转写（250-300ms 节奏），用于边说边观察与虚拟预指引。"""
@@ -168,6 +310,7 @@ class SkydiveVoiceBridge:
         """全链路语音打断：递增 TTS 代数废弃在途合成 + 停播放 + 通知 Skydive 立即取消推理/待确认动作/鼠标队列。"""
         with self._tts_epoch_lock:
             self._tts_epoch += 1
+        self._stop_local_player()
         if self._stop_tts_fn is not None:
             try:
                 self._stop_tts_fn()
@@ -213,8 +356,10 @@ class SkydiveVoiceBridge:
         if not self._enable_real_tts:
             return
 
-        # 仅在存在活跃实时语音连接或运行中的桌宠播放器时后台合成真实 TTS，避免阻塞事件循环
+        # 全双工 WS 活跃时走 WS 推 tts_url（防双播放）；否则优先用 PetEngine._player，无 PetEngine 时 macOS 自动用可打断 afplay 兜底
         try:
+            import os
+            import sys
             import threading
             from modules.desktop_pet.voice.pipeline import (
                 has_active_pipeline,
@@ -225,38 +370,41 @@ class SkydiveVoiceBridge:
 
             realtime_active = has_active_pipeline()
             player = getattr(eng, "_player", None) if eng is not None else None
-            if not realtime_active and player is None:
+            can_local_afplay = sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST")
+            if not realtime_active and player is None and not can_local_afplay:
                 return
 
             with self._tts_epoch_lock:
+                self._tts_epoch += 1
                 my_epoch = self._tts_epoch
 
             def _synth_and_play() -> None:
+                started_reply = False
                 try:
                     from modules.desktop_pet.voice import tts as pet_tts
 
-                    if realtime_active:
-                        # B1：推进 TurnManager 至 SPEAKING，使播报期间用户插话可触发 barge-in 打断
-                        notify_reply_started()
                     path = pet_tts.synthesize(clean)
                     with self._tts_epoch_lock:
                         stale = self._tts_epoch != my_epoch
-                    if stale:
-                        # 合成期间已被打断：丢弃陈旧音频，不再播报
-                        if realtime_active:
-                            notify_tts_finished()
-                        return
-                    if not path:
-                        if realtime_active:
-                            notify_tts_finished()
+                    if stale or not path:
                         return
                     if realtime_active:
+                        with self._tts_epoch_lock:
+                            if self._tts_epoch != my_epoch:
+                                return
+                        notify_reply_started()
+                        started_reply = True
                         notify_tts_ready(path)
                     elif player is not None:
+                        with self._tts_epoch_lock:
+                            if self._tts_epoch != my_epoch:
+                                return
                         player.play_async(path)
+                    elif can_local_afplay:
+                        self._play_local_afplay(path, my_epoch)
                 except Exception as exc:
-                    logger.debug(f"[SkydiveVoiceBridge] TTS 反馈失败: {exc}")
-                    if realtime_active:
+                    logger.warning(f"[SkydiveVoiceBridge] TTS 反馈失败: {exc}")
+                    if started_reply:
                         notify_tts_finished()
 
             threading.Thread(target=_synth_and_play, daemon=True, name="skydive-tts-feedback").start()

@@ -2767,10 +2767,12 @@ async def test_resume_delegation_default_return_to(monkeypatch):
     assert req.role == "ex"
     assert req.return_to_model_id == "large_primary"  # 默认原委托者
     assert req.task_id == "task_root"
-    # 委托链更新：标记 running + 新委托
+    # 委托链更新：旧委托标记 superseded（指向新委托），新委托已登记到黑板
     d = bb.get_delegation(did)
-    assert d["status"] == "running"
+    assert d["status"] == "superseded"
+    assert d["metadata"].get("resumed_by") == "probe_new"
     assert "probe_new" in d["progress"]
+    assert bb.get_delegation("probe_new") is not None
 
 
 async def test_resume_delegation_explicit_return_to(monkeypatch):

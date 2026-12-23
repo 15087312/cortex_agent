@@ -46,6 +46,9 @@ class TurnManager:
         self._lock = threading.Lock()
         self._speech_start_time = 0.0
         self._last_speech_time = 0.0
+        self._state_entered_at = time.monotonic()
+        self._thinking_timeout_s = 30.0
+        self._speaking_timeout_s = 60.0
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerState_687e77 = Structure
     @property
@@ -60,6 +63,7 @@ class TurnManager:
             if old == new_state:
                 return
             self._state = new_state
+            self._state_entered_at = time.monotonic()
         logger.debug(f"语音状态: {old.value} → {new_state.value}")
         if self._on_state_change:
             try:
@@ -69,13 +73,21 @@ class TurnManager:
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerOnSpeechStart_fe563a = Structure
     def on_speech_start(self):
-        """VAD 检测到语音开始"""
+        """VAD 检测到语音开始（含 THINKING/SPEAKING 看门狗超时自恢复）。"""
+        now_m = time.monotonic()
         with self._lock:
             current = self._state
+            elapsed_in_state = now_m - self._state_entered_at
             self._speech_start_time = time.time()
             self._last_speech_time = time.time()
 
-        if current == VoiceState.SPEAKING:
+        if current == VoiceState.THINKING and elapsed_in_state >= self._thinking_timeout_s:
+            logger.warning("TurnManager THINKING 超时 (%.1fs)，自动复位", elapsed_in_state)
+            self._set_state(VoiceState.IDLE)
+        elif current == VoiceState.SPEAKING and elapsed_in_state >= self._speaking_timeout_s:
+            logger.warning("TurnManager SPEAKING 超时 (%.1fs)，自动复位", elapsed_in_state)
+            self._set_state(VoiceState.IDLE)
+        elif current == VoiceState.SPEAKING:
             if self._on_interrupt:
                 self._on_interrupt()
             logger.info("用户打断 TTS")
@@ -117,8 +129,18 @@ class TurnManager:
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerReset_9471be = Structure
     def reset(self):
-        """重置为 IDLE"""
-        self._set_state(VoiceState.IDLE)
+        """原子重置计时器与状态为 IDLE（再触发回调）。"""
+        cb = None
         with self._lock:
+            old = self._state
             self._speech_start_time = 0.0
             self._last_speech_time = 0.0
+            self._state = VoiceState.IDLE
+            self._state_entered_at = time.monotonic()
+            if old != VoiceState.IDLE:
+                cb = self._on_state_change
+        if cb:
+            try:
+                cb(VoiceState.IDLE)
+            except Exception as e:
+                logger.warning(f"语音状态回调失败，前端状态可能不同步: {e}")

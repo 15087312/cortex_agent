@@ -171,6 +171,9 @@ def _check_imports_available(import_names: Sequence[str]) -> bool:
     return True
 
 
+_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+
+
 def _download_file_with_progress(
     url: str,
     dest_path: Path,
@@ -180,8 +183,9 @@ def _download_file_with_progress(
     pct_start: float = 5.0,
     pct_end: float = 90.0,
     expected_sha256: str = "",
+    max_bytes: int = _MAX_DOWNLOAD_BYTES,
 ) -> Path:
-    """真实 HTTP 流式分块下载，实时回报已下载字节、总字节、百分比与速度，支持中途取消。"""
+    """真实 HTTP 流式分块下载，实时回报已下载字节、总字节、百分比与速度，支持体积上限与中途取消。"""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "CortexAgent/0.2"})
@@ -196,6 +200,8 @@ def _download_file_with_progress(
         with urllib.request.urlopen(req, timeout=60) as resp:
             raw_len = resp.headers.get("Content-Length")
             total = int(raw_len) if raw_len and raw_len.isdigit() else 0
+            if max_bytes > 0 and total > max_bytes:
+                raise RuntimeError(f"{label} 声明体积 ({_fmt_bytes(total)}) 超过下载上限 ({_fmt_bytes(max_bytes)})，已中止")
             progress_cb(
                 percent=pct_start,
                 stage=f"正在下载 {label} ({_fmt_bytes(0)} / {_fmt_bytes(total)})" if total else f"正在下载 {label}…",
@@ -209,10 +215,12 @@ def _download_file_with_progress(
                     chunk = resp.read(65536)
                     if not chunk:
                         break
+                    downloaded += len(chunk)
+                    if max_bytes > 0 and downloaded > max_bytes:
+                        raise RuntimeError(f"{label} 下载体积超过上限 ({_fmt_bytes(max_bytes)})，已中止")
                     out.write(chunk)
                     if hasher is not None:
                         hasher.update(chunk)
-                    downloaded += len(chunk)
                     now = time.monotonic()
                     if now - last_emit >= 0.12 or (total > 0 and downloaded >= total):
                         elapsed = max(now - t0, 1e-3)
@@ -251,6 +259,49 @@ def _download_file_with_progress(
         raise
 
 
+_MAX_ZIP_SINGLE_FILE_BYTES = 300 * 1024 * 1024
+_MAX_ZIP_EXTRACT_BYTES = 512 * 1024 * 1024
+_ZIP_COPY_CHUNK_BYTES = 65536
+
+
+def _extract_member_limited(
+    src: Any,
+    dest_path: Path,
+    *,
+    max_file_bytes: int,
+    remaining_total_bytes: int,
+    cancel_event: Optional[threading.Event] = None,
+    label: str = "组件包",
+) -> int:
+    """分块解压单个 zip 成员到临时文件后原子替换，严格限制单文件与总解压字节数（防 Zip Bomb）。"""
+    fd, tmp_str = tempfile.mkstemp(prefix=".tmp_bin_", dir=str(dest_path.parent))
+    tmp_path = Path(tmp_str)
+    written = 0
+    try:
+        with os.fdopen(fd, "wb") as dst:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled("用户取消解压")
+                chunk = src.read(_ZIP_COPY_CHUNK_BYTES)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_file_bytes:
+                    raise RuntimeError(f"{label} 单文件解压体积超过上限 ({_fmt_bytes(max_file_bytes)})，已中止")
+                if written > remaining_total_bytes:
+                    raise RuntimeError(f"{label} 总解压体积超过上限 ({_fmt_bytes(_MAX_ZIP_EXTRACT_BYTES)})，已中止")
+                dst.write(chunk)
+        os.replace(tmp_path, dest_path)
+        return written
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError as _exc:
+            logger.debug("[_extract_member_limited] 清理临时文件失败: %s", _exc)
+        raise
+
+
 def _download_zip_binaries_with_progress(
     url: str,
     names: Sequence[str],
@@ -260,8 +311,18 @@ def _download_zip_binaries_with_progress(
     label: str = "组件包",
     pct_start: float = 5.0,
     pct_end: float = 90.0,
+    expected_sha256: str = "",
+    require_sha256: bool = True,
+    max_download_bytes: int = _MAX_DOWNLOAD_BYTES,
 ) -> None:
-    """带实时字节进度下载 zip 并只提取指定可执行文件名到 dest。"""
+    """带实时字节进度下载 zip，防 Zip Bomb 限额解压指定可执行文件名到 dest，默认强制 SHA256 校验（fail-closed）。"""
+    if require_sha256 and not expected_sha256:
+        raise RuntimeError(f"{label} 缺少校验摘要 (SHA256)，拒绝安装未校验的可执行文件")
+    if not expected_sha256:
+        logger.warning(
+            "[_download_zip_binaries_with_progress] %s 未配置 expected_sha256（已显式跳过哈希校验）",
+            label,
+        )
     dest.mkdir(parents=True, exist_ok=True)
     fd, tmp_str = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
@@ -271,18 +332,33 @@ def _download_zip_binaries_with_progress(
         _download_file_with_progress(
             url, tmp_zip, progress_cb, cancel_event=cancel_event,
             label=label, pct_start=pct_start, pct_end=dl_end,
+            expected_sha256=expected_sha256,
+            max_bytes=max_download_bytes,
         )
         progress_cb(percent=dl_end + 2.0, stage=f"正在解压 {label}…")
         target_set = set(names)
+        total_extracted = 0
         with zipfile.ZipFile(tmp_zip) as zf:
             for member in zf.namelist():
                 if cancel_event is not None and cancel_event.is_set():
                     raise DownloadCancelled("用户取消解压")
                 base = os.path.basename(member)
                 if base in target_set:
-                    with zf.open(member) as src, open(dest / base, "wb") as dst:
-                        shutil.copyfileobj(src, dst)
-                    os.chmod(dest / base, 0o755)
+                    remaining = _MAX_ZIP_EXTRACT_BYTES - total_extracted
+                    if remaining <= 0:
+                        raise RuntimeError(f"{label} 总解压体积超过上限 ({_fmt_bytes(_MAX_ZIP_EXTRACT_BYTES)})，已中止")
+                    target_path = dest / base
+                    with zf.open(member) as src:
+                        extracted = _extract_member_limited(
+                            src,
+                            target_path,
+                            max_file_bytes=_MAX_ZIP_SINGLE_FILE_BYTES,
+                            remaining_total_bytes=remaining,
+                            cancel_event=cancel_event,
+                            label=label,
+                        )
+                    total_extracted += extracted
+                    os.chmod(target_path, 0o755)
         progress_cb(percent=pct_end, stage=f"{label} 解压完成")
     finally:
         try:
@@ -513,6 +589,9 @@ def _install_ffmpeg_with_progress(
         return {"ok": True, "status": "already_installed", "detail": "ffmpeg 已可用"}
     system = platform.system()
     dest = _ffmpeg_install_dir()
+    allow_unverified = os.environ.get("CORTEX_ALLOW_UNVERIFIED_FFMPEG", "0") == "1"
+    ffmpeg_sha = os.environ.get("CORTEX_FFMPEG_ZIP_SHA256", "").strip().lower()
+    ffprobe_sha = os.environ.get("CORTEX_FFPROBE_ZIP_SHA256", "").strip().lower()
     if system == "Darwin":
         if shutil.which("brew"):
             ok, _ = _run_cmd_with_progress(["brew", "install", "ffmpeg"], "安装 ffmpeg", progress_cb, cancel_event=cancel_event)
@@ -522,20 +601,33 @@ def _install_ffmpeg_with_progress(
         _download_zip_binaries_with_progress(
             "https://evermeet.cx/ffmpeg/getrelease/zip", ["ffmpeg"], dest,
             progress_cb, cancel_event=cancel_event, label="ffmpeg", pct_start=5.0, pct_end=50.0,
+            expected_sha256=ffmpeg_sha, require_sha256=not allow_unverified,
         )
         _download_zip_binaries_with_progress(
             "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip", ["ffprobe"], dest,
             progress_cb, cancel_event=cancel_event, label="ffprobe", pct_start=52.0, pct_end=95.0,
+            expected_sha256=ffprobe_sha, require_sha256=not allow_unverified,
         )
         if _check_ffmpeg()["ok"]:
             progress_cb(percent=100.0, stage=f"ffmpeg 下载到 {dest}")
             return {"ok": True, "status": "installed", "detail": f"ffmpeg 下载到 {dest}"}
         return {"ok": False, "status": "install_failed", "detail": "下载完成但 ffmpeg 未被识别"}
     if system == "Windows":
+        if shutil.which("winget"):
+            ok, _ = _run_cmd_with_progress(
+                ["winget", "install", "Gyan.FFmpeg", "--accept-package-agreements", "--accept-source-agreements"],
+                "安装 ffmpeg",
+                progress_cb,
+                cancel_event=cancel_event,
+            )
+            if ok and _check_ffmpeg()["ok"]:
+                progress_cb(percent=100.0, stage="ffmpeg 安装完成")
+                return {"ok": True, "status": "installed", "detail": "ffmpeg 安装成功"}
         url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
         _download_zip_binaries_with_progress(
             url, ["ffmpeg.exe", "ffprobe.exe"], dest,
             progress_cb, cancel_event=cancel_event, label="ffmpeg", pct_start=5.0, pct_end=95.0,
+            expected_sha256=ffmpeg_sha, require_sha256=not allow_unverified,
         )
         if _check_ffmpeg()["ok"]:
             progress_cb(percent=100.0, stage=f"ffmpeg 下载到 {dest}")

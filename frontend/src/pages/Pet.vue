@@ -153,13 +153,23 @@ function playPetAudio(url, onEnded = null) {
   }
   try {
     stopPetAudio()
-    currentAudio = new Audio(url)
+    const audio = new Audio(url)
+    currentAudio = audio
     // 全双工链路：播放结束（或 autoplay 被拦截）都要回执 tts_done，后端状态机才能从 SPEAKING 回 IDLE
     if (onEnded) {
-      currentAudio.onended = done
-      currentAudio.onerror = done
+      audio.onended = () => { if (currentAudio === audio) done() }
+      audio.onerror = () => { if (currentAudio === audio) done() }
     }
-    currentAudio.play().catch(() => { done() })
+    audio.play().catch((err) => {
+      if (currentAudio !== audio) return
+      console.warn('[PetAudio] 播放失败:', err)
+      if (err && err.name === 'NotAllowedError') {
+        toast.show('浏览器阻止了语音自动播放，请点击页面任意处以允许声音', 'warning')
+      } else if (err && err.name !== 'AbortError') {
+        toast.show('语音播放失败，请检查音频服务', 'warning')
+      }
+      done()
+    })
   } catch { done() }
 }
 function stopPetAudio() {
@@ -182,6 +192,7 @@ const voiceFinal = ref('')
 const voiceWsState = ref('')
 let voiceClient = null
 let voiceConnecting = false
+let voiceFinalTimer = null
 
 async function startFullDuplexVoice() {
   if (voiceConnecting || voiceClient) return
@@ -209,7 +220,11 @@ async function startFullDuplexVoice() {
       voiceFinal.value = text
       voicePartial.value = ''
       // 后端异步完成语音回复后刷新对话列表，让语音消息与回复实时出现在聊天区
-      setTimeout(() => { if (!sending.value) loadHistory() }, 1200)
+      if (voiceFinalTimer) clearTimeout(voiceFinalTimer)
+      voiceFinalTimer = setTimeout(() => {
+        voiceFinalTimer = null
+        if (!unmounted && !sending.value) loadHistory()
+      }, 1200)
     }
     client.onTtsUrl = (url) => {
       if (!sending.value) loadHistory()
@@ -220,7 +235,15 @@ async function startFullDuplexVoice() {
     client.onClose = () => { voiceFullDuplex.value = false; voiceWsState.value = '' }
     client.onError = (e) => { toast.show(t('pet.voiceMicError', { err: formatMicError(e) }), 'error') }
     await client.connect()
+    if (unmounted) {
+      try { client.disconnect() } catch {}
+      return
+    }
     await client.startMic()
+    if (unmounted) {
+      try { client.disconnect() } catch {}
+      return
+    }
     voiceClient = client
     voiceFullDuplex.value = true
   } catch (e) {
@@ -531,6 +554,9 @@ function stopSend() {
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
   stopAuto = true // 停止按钮同时终止持续思考链
   stopPetAudio() // 同时停止语音播放
+  if (voiceClient && voiceFullDuplex.value) {
+    try { voiceClient.sendCommand('tts_done') } catch { /* */ }
+  }
   if (abortCtl.value) abortCtl.value.abort()
 }
 
@@ -929,6 +955,95 @@ async function activateEditingPersona() {
 const voiceStatus = ref({ running: false, state: 'idle', tts_backend: '', pending: 0, cooldown: 0, last_error: '' })
 let voicePollTimer = null
 let lastVoiceDispatchSeen = 0
+let petEventsAbort = null
+let petEventsRetry = null
+
+function applyIncomingMessage(msg) {
+  if (!msg || !msg.role || typeof msg.content !== 'string') return
+  const content = msg.content.trim()
+  if (!content) return
+  const mid = Number(msg.id || 0)
+  if (mid > 0) {
+    if (messages.value.some((m) => Number(m.id || 0) === mid)) return
+    if (mid > lastSeenHistoryId) lastSeenHistoryId = mid
+  }
+  if (msg.role === 'user') {
+    // 若本地 send() 刚插入了尚未拿到 id 的同文用户气泡，原位补齐 id，不重复显示
+    for (let i = messages.value.length - 1; i >= Math.max(0, messages.value.length - 4); i--) {
+      const m = messages.value[i]
+      if (m.role === 'user' && !m.id && m.content === content) {
+        if (mid > 0) m.id = mid
+        return
+      }
+    }
+    messages.value.push({ id: mid || undefined, role: 'user', content, source: msg.source || 'chat', thinking: '' })
+    scrollDown({ force: true })
+    return
+  }
+  if (msg.role === 'assistant') {
+    // 桌宠页自己正在流式吐字的用户手动回复不重复插入，避免闪烁
+    if (sending.value && !currentStreamIsAuto) return
+    popTrailingEmptyAssistants()
+    messages.value.push({ id: mid || undefined, role: 'assistant', content, source: msg.source || 'chat', thinking: '' })
+    scrollDown()
+  }
+}
+
+function stopPetEvents() {
+  if (petEventsRetry) { clearTimeout(petEventsRetry); petEventsRetry = null }
+  if (petEventsAbort) {
+    try { petEventsAbort.abort() } catch {}
+    petEventsAbort = null
+  }
+}
+
+function connectPetEvents() {
+  if (unmounted || petEventsAbort) return
+  const ctl = new AbortController()
+  petEventsAbort = ctl
+  const apiKey = getApiKey()
+  fetch('/api/stream/pet/events', {
+    method: 'GET',
+    headers: {
+      Accept: 'text/event-stream',
+      ...(apiKey ? { 'X-API-Key': apiKey } : {}),
+    },
+    signal: ctl.signal,
+  })
+    .then(async (res) => {
+      if (!res.ok || !res.body) throw new Error('HTTP ' + res.status)
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder('utf-8')
+      let buf = ''
+      let curEvent = ''
+      while (!unmounted && petEventsAbort === ctl) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+        const lines = buf.split('\n')
+        buf = lines.pop() || ''
+        for (const raw of lines) {
+          const line = raw.trim()
+          if (!line) { curEvent = ''; continue }
+          if (line.startsWith('event:')) {
+            curEvent = line.slice(6).trim()
+          } else if (line.startsWith('data:')) {
+            try {
+              const payload = JSON.parse(line.slice(5).trim())
+              if (curEvent === 'message') applyIncomingMessage(payload)
+            } catch {}
+          }
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (petEventsAbort === ctl) petEventsAbort = null
+      if (!unmounted) {
+        petEventsRetry = setTimeout(() => { petEventsRetry = null; connectPetEvents() }, 1500)
+      }
+    })
+}
 let lastVoiceRejectedSeen = 0
 const petPageLoadedAt = Date.now() / 1000
 
@@ -1037,14 +1152,16 @@ onMounted(async () => {
   const clearPolls = () => {
     if (windowPollTimer) { clearInterval(windowPollTimer); windowPollTimer = null }
     if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null }
+    stopPetEvents()
   }
   globalThis[_PET_SINGLETON_KEY] = {
     handover: () => {
-      // 新实例接棒：停掉旧实例的轮询与待触发续聊定时器，防止新旧实例并发双跑
+      // 新实例接棒：停掉旧实例的轮询、待触发续聊定时器与在途流，防止新旧实例并发双跑
       stopAuto = true
       clearPolls()
       if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
       if (autoStartTimer) { clearTimeout(autoStartTimer); autoStartTimer = null }
+      if (abortCtl.value) { try { abortCtl.value.abort() } catch {} }
     },
   }
   await loadConfig()
@@ -1064,6 +1181,8 @@ onMounted(async () => {
   windowPollTimer = setInterval(loadWindowStatus, 10000)
   // 实时监听状态轮询（2s）：是否在听 / 自动发送同步 / 声纹拦截提示
   voicePollTimer = setInterval(loadVoiceStatus, 2000)
+  // 实时消息/回复 SSE 推送（悬浮框输入毫秒级直达桌宠页，不阻塞在 sending.value 上）
+  connectPetEvents()
   // 总开关开启 → 启动/接管单实例自动思考循环
   if (masterEnabled.value) startAutoLoop()
 })
@@ -1073,6 +1192,7 @@ onUnmounted(() => {
   // 永久思考常驻设计：切到其他页面时不中止正在进行的自动思考流与续聊 autoTimer，
   // 仅清理未启动的 autoStartTimer、本页重复轮询定时器、录音轨与全双工麦克风连接。
   if (autoStartTimer) { clearTimeout(autoStartTimer); autoStartTimer = null }
+  if (voiceFinalTimer) { clearTimeout(voiceFinalTimer); voiceFinalTimer = null }
   if (petMediaRecorder && petMediaRecorder.state !== 'inactive') {
     try {
       petMediaRecorder.onstop = null
@@ -1087,6 +1207,7 @@ onUnmounted(() => {
   stopFullDuplexVoice()
   if (windowPollTimer) { clearInterval(windowPollTimer); windowPollTimer = null }
   if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null }
+  stopPetEvents()
 })
 </script>
 

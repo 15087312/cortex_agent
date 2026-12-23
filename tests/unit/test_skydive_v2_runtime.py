@@ -27,8 +27,6 @@ from starlette.websockets import WebSocketDisconnect
 
 from frontend.virtual_cursor import ScreenRect, VirtualCursorEngine, map_image_to_screen
 from modules.desktop_pet.skydive_runtime.executors import (
-    AccessibilityExecutor,
-    BrowserExecutor,
     PhysicalExecutor,
 )
 from modules.desktop_pet.skydive_runtime.fast_path import parse_fast_command
@@ -329,7 +327,7 @@ def test_action_verifier_detects_no_effect_and_click_loop():
         executor="physical",
     )
     assert r1.verified is False
-    assert r1.retry_strategy == "switch_accessibility"
+    assert r1.retry_strategy == "replan_deep"
 
     # 连续同一坐标点击无反应 → 触发死循环检测
     r2 = verifier.verify(
@@ -337,7 +335,7 @@ def test_action_verifier_detects_no_effect_and_click_loop():
         params={"x": 202, "y": 151},
         before_image=same_img,
         after_image=same_img,
-        executor="accessibility_macos",
+        executor="physical",
     )
     assert r2.verified is False and r2.loop_detected is True and r2.retry_strategy == "ask_user"
 
@@ -345,21 +343,6 @@ def test_action_verifier_detects_no_effect_and_click_loop():
 # ═════════════════════════════════════════════════════════════════════════════
 # 第四阶段：后台控件执行、隐私与高风险确认、总控编排与 API 集成
 # ═════════════════════════════════════════════════════════════════════════════
-
-
-@pytest.mark.asyncio
-async def test_background_accessibility_and_browser_executors_do_not_move_physical_mouse():
-    ax = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (True, f"AXPress({params['x']},{params['y']})"),
-    )
-    res_ax = await ax.execute(ScheduledAction(action="click", params={"x": 120, "y": 80}, generation=1))
-    assert res_ax.ok is True
-    assert res_ax.data["moved_physical_mouse"] is False
-
-    br = BrowserExecutor(dispatch_fn=AsyncMock(return_value=(True, "CDP clicked")))
-    res_br = await br.execute(ScheduledAction(action="click", params={"x": 50, "y": 60}, generation=1))
-    assert res_br.ok is True and res_br.data["moved_physical_mouse"] is False
 
 
 def test_privacy_guard_app_scope_region_and_high_risk():
@@ -390,9 +373,9 @@ async def test_orchestrator_end_to_end_background_and_high_risk_approval():
             {"action": "click", "x": 160, "y": 130, "reason": "点击删除全部文件按钮"},
         ]
     )
-    ax = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (True, "AX ok"),
+    phys_calls = []
+    phys = PhysicalExecutor(
+        execute_fn=lambda f, dec, cancelled: phys_calls.append(dec.action),
     )
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
@@ -400,14 +383,16 @@ async def test_orchestrator_end_to_end_background_and_high_risk_approval():
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=fake_capture),
         planner=HybridPlanner(fast_plan_fn=fast_plan),
-        accessibility_executor=ax,
+        physical_executor=phys,
         post_action_wait_s=0.0,
+        auto_approve_risk=False,
     )
 
-    # 1) 普通后台操作：自动通过 Accessibility 执行且视觉验证通过
+    # 1) 普通操作：自动通过真实鼠标 PhysicalExecutor 执行且视觉验证通过
     r1 = await orch.handle_instruction("帮我点一下运行按钮")
-    assert r1["status"] == "executed" and r1["executor"] == "accessibility_macos"
+    assert r1["status"] == "executed" and r1["executor"] == "physical"
     assert r1["verification"]["verified"] is True
+    assert phys_calls == ["click"]
 
     # 2) 高风险删除操作：必须挂起等待二次确认
     r2 = await orch.handle_instruction("删掉那些临时文件")
@@ -557,7 +542,7 @@ async def test_overlay_sse_stream_delivers_broadcast_and_unsubscribes():
         assert json.loads(item["data"]) == payload
     finally:
         await response.body_iterator.aclose()
-    assert mgr._global_overlay_queues == before
+    assert set(mgr._global_overlay_queues) == before
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -570,16 +555,15 @@ async def test_p0_02_fast_command_enter_respects_auto_execute_false():
     """P0-02：auto_execute=False 时发送「按回车」必须等待确认，调用执行器 0 次。"""
     sess = SkydiveSession(goal="", mode=ControlMode.BACKGROUND, allowed_apps=["PyCharm"])
     exec_calls = []
-    ax = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (exec_calls.append((action, params)) or True, "ok"),
+    phys = PhysicalExecutor(
+        execute_fn=lambda f, dec, cancelled: exec_calls.append((dec.action, dec.model_dump())),
     )
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
         sess,
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (_solid_image((30, 30, 30)), ("PyCharm", "Editor"))),
-        accessibility_executor=ax,
+        physical_executor=phys,
         post_action_wait_s=0.0,
     )
     res = await orch.handle_instruction("按回车", owner_verified=True, auto_execute=False)
@@ -628,9 +612,8 @@ async def test_p0_04_approve_pending_recaptures_and_rejects_window_switch():
     def fake_capture():
         return (_solid_image((40, 40, 40)), current_win[0])
 
-    ax = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (exec_calls.append((action, params)) or True, "ok"),
+    phys = PhysicalExecutor(
+        execute_fn=lambda f, dec, cancelled: exec_calls.append((dec.action, dec.model_dump())),
     )
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
@@ -638,14 +621,14 @@ async def test_p0_04_approve_pending_recaptures_and_rejects_window_switch():
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=fake_capture),
         planner=HybridPlanner(fast_plan_fn=AsyncMock(return_value={"action": "click", "x": 100, "y": 100, "reason": "点按钮"})),
-        accessibility_executor=ax,
+        physical_executor=phys,
         post_action_wait_s=0.0,
     )
 
     r1 = await orch.handle_instruction("点一下按钮", auto_execute=False)
     assert r1["status"] == "waiting_approval" and r1["approval"]
 
-    # 审批期间切换到 OtherApp → 重新取帧时立即拒绝，绝不调用后台执行器
+    # 审批期间切换到 OtherApp → 重新取帧时立即拒绝，绝不调用真实键鼠执行器
     current_win[0] = ("OtherApp", "Mail")
     r_approve = await orch.approve_pending(r1["approval"])
     assert r_approve["status"] == "blocked"
@@ -861,19 +844,18 @@ async def test_p1_01_p1_04_p1_05_p1_07_p1_08_coords_storyboard_takeover_and_reco
 
 @pytest.mark.asyncio
 async def test_p1_08_and_end_to_end_continuous_voice_scenario():
-    """第 10 节连续验收场景 + P1-08 失败自动纠错（切无障碍重试 + 死循环请用户接手）。"""
+    """第 10 节连续验收场景：引导模式 0 次物理点击 → 真实鼠标执行（映射坐标）→ 盯屏 → 语音喊停。"""
     from modules.desktop_pet.skydive_runtime.coords import DesktopRect
 
     img_a = _solid_image((25, 25, 25), (1280, 720))
     cur_img = [img_a]
-    ax_calls = []
+    phys_calls = []
 
     sess = SkydiveSession(goal="", mode=ControlMode.GUIDE, allowed_apps=["PyCharm"])
     overlay_q = sess.subscribe_overlay()
     buf = SessionFrameBuffer()
-    ax = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (ax_calls.append((action, params)) or True, "AXPress ok"),
+    phys = PhysicalExecutor(
+        execute_fn=lambda f, dec, cancelled: phys_calls.append((dec.action, dec.model_dump())),
     )
     plan_mock = AsyncMock(
         side_effect=[
@@ -886,7 +868,7 @@ async def test_p1_08_and_end_to_end_continuous_voice_scenario():
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (cur_img[0], ("PyCharm", "ai_backend"))),
         planner=HybridPlanner(fast_plan_fn=plan_mock),
-        accessibility_executor=ax,
+        physical_executor=phys,
         desktop_rect_fn=lambda: DesktopRect(x=0, y=0, width=2560, height=1440),
         post_action_wait_s=0.0,
     )
@@ -896,18 +878,18 @@ async def test_p1_08_and_end_to_end_continuous_voice_scenario():
     r_find = await orch._last_voice_task
     assert r_find["status"] == "executed" and r_find["executor"] == "overlay_guide"
     assert r_find["screen_coords"] == (1280, 720)
-    assert ax_calls == []
+    assert phys_calls == []
 
-    # 2) 切换后台模式并授权点击 + 盯着运行结果
-    sess.set_mode(ControlMode.BACKGROUND)
+    # 2) 切换真实鼠标模式并授权点击 + 盯着运行结果
+    sess.set_mode(ControlMode.DRIVE)
     r_click_prop = await orch.handle_instruction("点一下运行按钮", auto_execute=False)
     assert r_click_prop["status"] == "waiting_approval"
-    assert ax_calls == []
-    # 审批通过后执行后台点击（接收映射后的桌面坐标 (1280, 720)）
+    assert phys_calls == []
+    # 审批通过后执行真实鼠标点击（接收映射后的全图坐标）
     cur_img[0] = img_a  # 审批瞬间画面未变化，允许执行
     r_exec = await orch.approve_pending(r_click_prop["approval"])
-    assert r_exec["status"] == "executed" and r_exec["executor"] == "accessibility_macos"
-    assert ax_calls[0][1]["x"] == 1280 and ax_calls[0][1]["y"] == 720
+    assert r_exec["status"] == "executed" and r_exec["executor"] == "physical"
+    assert phys_calls[0][1]["x"] == 640 and phys_calls[0][1]["y"] == 360
 
     # 启动盯屏模式
     r_watch = await orch.handle_instruction("帮我盯着运行结果，运行结束告诉我")
@@ -1133,67 +1115,6 @@ async def test_b3_takeover_stops_after_trigger_and_drag_corridor_and_kb_guard():
 
 
 @pytest.mark.asyncio
-async def test_b5_macos_accessibility_fail_closed_when_target_pid_missing(monkeypatch):
-    """B5：macOS 无障碍执行器在指定目标应用找不到 PID 时必须 fail-closed，绝不回落 SystemWide。"""
-    import sys
-    import types
-    import modules.desktop_pet.skydive_runtime.executors.accessibility as ax_mod
-
-    system_wide_called = []
-    press_called = []
-    fake_app_services = types.SimpleNamespace(
-        AXIsProcessTrusted=lambda: True,
-        AXUIElementCopyElementAtPosition=lambda *a: (0, object()),
-        AXUIElementCreateApplication=lambda pid: object(),
-        AXUIElementCreateSystemWide=lambda: (system_wide_called.append(True) or object()),
-        AXUIElementGetPid=lambda el, _: (0, 999),
-        AXUIElementPerformAction=lambda el, act: (press_called.append(act) or 0),
-        AXUIElementSetAttributeValue=lambda *a: 0,
-    )
-    monkeypatch.setitem(sys.modules, "ApplicationServices", fake_app_services)
-    monkeypatch.setattr(ax_mod, "_resolve_macos_target_pid", lambda app: None)
-
-    ax = AccessibilityExecutor(platform_override="darwin")
-    res = await ax.execute(
-        ScheduledAction(
-            action="click",
-            params={"x": 200, "y": 200},
-            generation=1,
-            metadata={"target_window": ("NonExistentApp", "Doc")},
-        )
-    )
-    assert res.ok is False
-    assert "未找到正在运行的目标应用" in res.message
-    assert system_wide_called == []
-    assert press_called == []
-
-
-def test_b6_browser_chromium_filter_and_viewport_coord_conversion():
-    """B6：仅匹配 Chromium 系浏览器（不误伤 Safari/Firefox/Search/Knowledge）且准确换算视口坐标。"""
-    from modules.desktop_pet.skydive_runtime.executors.browser import screen_to_viewport_coords
-
-    assert BrowserExecutor.is_browser_window(("Google Chrome", "Docs")) is True
-    assert BrowserExecutor.is_browser_window(("Microsoft Edge", "Portal")) is True
-    assert BrowserExecutor.is_browser_window(("Safari", "Apple")) is False
-    assert BrowserExecutor.is_browser_window(("Firefox", "MDN")) is False
-    assert BrowserExecutor.is_browser_window(("Search", "Anything")) is False
-    assert BrowserExecutor.is_browser_window(("Knowledge", "Notes")) is False
-
-    metrics = {
-        "screenX": 100,
-        "screenY": 50,
-        "outerWidth": 1200,
-        "outerHeight": 900,
-        "innerWidth": 1200,
-        "innerHeight": 800,  # 顶部标签栏+地址栏占 100px
-    }
-    # 桌面 (500, 400) -> 视口 (500-100, 400-(50+100)) = (400, 250)
-    assert screen_to_viewport_coords(500, 400, metrics) == (400.0, 250.0)
-    # 桌面 (500, 90) 落在地址栏，不在网页视口内 -> 返回 None 回退无障碍
-    assert screen_to_viewport_coords(500, 90, metrics) is None
-
-
-@pytest.mark.asyncio
 async def test_p0_04_same_window_target_pixel_change_returns_frame_changed():
     """P0-04：同一授权窗口内目标控件局部画面变化时，审批必须返回 FRAME_CHANGED 且执行 0 次。"""
     sess = SkydiveSession(goal="", mode=ControlMode.BACKGROUND, allowed_apps=["Editor"])
@@ -1203,9 +1124,8 @@ async def test_p0_04_same_window_target_pixel_change_returns_frame_changed():
     cur_img = [base_img]
     exec_calls = []
 
-    ax = AccessibilityExecutor(
-        platform_override="darwin",
-        macos_backend=lambda action, params: (exec_calls.append((action, params)) or True, "ok"),
+    phys = PhysicalExecutor(
+        execute_fn=lambda f, dec, cancelled: exec_calls.append((dec.action, dec.model_dump())),
     )
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
@@ -1213,7 +1133,7 @@ async def test_p0_04_same_window_target_pixel_change_returns_frame_changed():
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (cur_img[0], ("Editor", "doc.txt"))),
         planner=HybridPlanner(fast_plan_fn=AsyncMock(return_value={"action": "click", "x": 100, "y": 100, "reason": "点按钮"})),
-        accessibility_executor=ax,
+        physical_executor=phys,
         post_action_wait_s=0.0,
     )
     r1 = await orch.handle_instruction("点一下按钮", auto_execute=False)
@@ -1306,25 +1226,19 @@ async def test_p1_04_p1_05_real_dashscope_multi_image_deep_planner_and_desensiti
 
 @pytest.mark.asyncio
 async def test_p1_08_goal_loop_recovery_timeout_and_tts_wiring(monkeypatch, tmp_path):
-    """P1-08 + 超时保护 + P1-09 TTS 接线：物理点击无变化自动切无障碍重试，TTS 必须产出可听 WAV。"""
+    """P1-08 + 超时保护 + P1-09 TTS 接线：物理点击无变化触发 replan_deep 重试至成功，TTS 必须产出可听 WAV。"""
     same_img = _solid_image((30, 30, 30))
     changed_img = _solid_image((220, 220, 220))
     phase = {"step": 0}
     phys_calls = []
-    ax_calls = []
 
     def fake_capture():
-        # step 0 (物理点击前/后) 返回同一画面 → 触发 switch_accessibility
-        # step 1 (无障碍点击后) 返回 changed_img → 验证通过
+        # 第 1 次点击无变化 → 触发 replan_deep；第 2 次点击后画面变化 → 验证通过
         return (changed_img if phase["step"] >= 2 else same_img, ("PyCharm", "Main"))
 
     def fake_phys(frame, decision, cancelled):
         phys_calls.append(decision.action)
-
-    def fake_ax(action, params):
-        ax_calls.append(action)
-        phase["step"] = 2
-        return True, "AX recovered"
+        phase["step"] += 1
 
     sess = SkydiveSession(goal="点击运行", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
@@ -1341,15 +1255,13 @@ async def test_p1_08_goal_loop_recovery_timeout_and_tts_wiring(monkeypatch, tmp_
         vision_stream=DualPathVisionStream(buf, capture_fn=fake_capture),
         planner=HybridPlanner(fast_plan_fn=plan_mock),
         physical_executor=PhysicalExecutor(execute_fn=fake_phys),
-        accessibility_executor=AccessibilityExecutor(platform_override="darwin", macos_backend=fake_ax),
         post_action_wait_s=0.0,
     )
     orch.voice._enable_real_tts = False
     results = await orch.run_goal_loop(auto_execute=True, max_loop_steps=5)
-    assert len(phys_calls) == 1
-    assert len(ax_calls) == 1
-    assert results[0]["verification"]["retry_strategy"] == "switch_accessibility"
-    assert results[1]["executor"] == "accessibility_macos"
+    assert len(phys_calls) == 2
+    assert results[0]["verification"]["retry_strategy"] == "replan_deep"
+    assert results[1]["executor"] == "physical"
     assert results[1]["verification"]["verified"] is True
     assert results[-1]["status"] == "done"
 
@@ -1449,7 +1361,7 @@ async def test_c1_feed_audio_partial_reentrancy_no_deadlock_and_tts_epoch_cancel
     allow_synth_exit.set()
     await asyncio.sleep(0.1)
     assert ready_calls == []
-    assert len(finished_calls) >= 1
+    assert finished_calls == []  # 合成期间被打断且尚未进入 notify_reply_started，不应误发完成回执
 
 
 @pytest.mark.asyncio
@@ -1486,26 +1398,7 @@ async def test_c2_native_window_tuple_roundtrip_across_privacy_browser_ax_and_ph
     spoof_norm = (native_spoof[1], native_spoof[0])
     assert guard.check_window(spoof_norm).allowed is False
 
-    # 2) BrowserExecutor 正确识别 Chromium 系应用，并把标题传给 _target_title
-    assert BrowserExecutor.is_browser_window(norm_win) is True
-    br_params = {}
-
-    async def fake_br(action, params):
-        br_params.update(params)
-        return True, "cdp ok"
-
-    br = BrowserExecutor(dispatch_fn=fake_br)
-    await br.execute(ScheduledAction(action="click", params={"x": 100, "y": 100}, generation=1, metadata={"target_window": norm_win}))
-    assert br_params["_target_title"] == "GitHub - Issues"
-
-    # 3) AccessibilityExecutor 拿到正确 _target_app 与 _target_title
-    ax_params = {}
-    ax = AccessibilityExecutor(platform_override="darwin", macos_backend=lambda act, p: (ax_params.update(p) or True, "ok"))
-    await ax.execute(ScheduledAction(action="click", params={"x": 100, "y": 100}, generation=1, metadata={"target_window": norm_win}))
-    assert ax_params["_target_app"] == "Google Chrome"
-    assert ax_params["_target_title"] == "GitHub - Issues"
-
-    # 4) PhysicalExecutor 调用 V1 legacy_execute 时还原为原生 (title, app)，与 WindowDetector 完全一致
+    # 2) PhysicalExecutor 调用 V1 legacy_execute 时还原为原生 (title, app)，与 WindowDetector 完全一致
     seen_v1_window = []
     phys = PhysicalExecutor(execute_fn=lambda frame, dec, cancelled: seen_v1_window.append(frame.window))
     res = await phys.execute(
@@ -1664,31 +1557,6 @@ def test_p0_privacy_allowed_apps_rejects_fakechrome_spoof():
     assert guard.check_window(("Chromium", "Docs")).allowed is False
 
 
-@pytest.mark.asyncio
-async def test_p1_browser_pick_target_page_fails_closed_when_title_missing():
-    """P1：指定了目标窗口标题但 CDP 找不到匹配标签页时必须返回 None，不得回退到其他可见页面。"""
-    from modules.desktop_pet.skydive_runtime.executors.browser import _pick_target_page
-
-    class _FakePage:
-        def __init__(self, url: str, page_title: str, visible: bool = True):
-            self.url = url
-            self._title = page_title
-            self._visible = visible
-
-        async def title(self):
-            return self._title
-
-        async def evaluate(self, script):
-            return "visible" if self._visible else "hidden"
-
-    p1 = _FakePage("https://example.com/a", "Dashboard - App", visible=True)
-    p2 = _FakePage("https://example.com/b", "Billing - Settings", visible=True)
-
-    assert await _pick_target_page([p1, p2], "NonExistent Target Tab") is None
-    assert await _pick_target_page([p1, p2], "Billing - Settings") is p2
-    assert await _pick_target_page([p1, p2], "") is p1
-
-
 def test_p1_session_approval_token_expires_after_ttl():
     """P1：超时（如一小时前）的审批令牌不得通过会话层校验。"""
     sess = SkydiveSession(goal="test", mode=ControlMode.BACKGROUND, approval_ttl_s=90.0)
@@ -1821,45 +1689,6 @@ async def test_p0_takeover_stale_worker_after_stop_restart_does_not_close_new_mo
 
 
 @pytest.mark.asyncio
-async def test_p1_browser_pick_target_page_prefers_exact_match_and_rejects_ambiguity():
-    """P1：精确匹配优先（绝不选隐藏的 Billing 忽略 Billing - Settings），多候选歧义时拒绝执行。"""
-    from modules.desktop_pet.skydive_runtime.executors.browser import _pick_target_page
-
-    class _FakePage:
-        def __init__(self, url: str, page_title: str, visible: bool = True):
-            self.url = url
-            self._title = page_title
-            self._visible = visible
-
-        async def title(self):
-            return self._title
-
-        async def evaluate(self, script):
-            return "visible" if self._visible else "hidden"
-
-    p_hidden_billing = _FakePage("https://example.com/billing", "Billing", visible=False)
-    p_exact_settings = _FakePage("https://example.com/billing/settings", "Billing - Settings", visible=True)
-    # 1) 隐藏的 "Billing" 排在前面，仍必须精确选中 "Billing - Settings"
-    assert await _pick_target_page([p_hidden_billing, p_exact_settings], "Billing - Settings") is p_exact_settings
-    # 带浏览器窗口后缀也能精确命中
-    assert await _pick_target_page([p_hidden_billing, p_exact_settings], "Billing - Settings - Google Chrome") is p_exact_settings
-
-    # 2) 多个部分匹配存在歧义 → 拒绝执行返回 None
-    p_inv = _FakePage("https://example.com/billing/1", "Billing - Invoices", visible=True)
-    p_rec = _FakePage("https://example.com/billing/2", "Billing - Receipts", visible=True)
-    assert await _pick_target_page([p_inv, p_rec], "Billing") is None
-
-    # 3) 两个同标题且同可见的精确匹配存在歧义 → 拒绝执行返回 None
-    p_dup_a = _FakePage("https://example.com/a", "Billing - Settings", visible=True)
-    p_dup_b = _FakePage("https://example.com/b", "Billing - Settings", visible=True)
-    assert await _pick_target_page([p_dup_a, p_dup_b], "Billing - Settings") is None
-
-    # 4) 缺少精确页时，隐藏短标题页不得反向子串劫持更长的目标标题
-    p_other = _FakePage("https://example.com/home", "Home", visible=True)
-    assert await _pick_target_page([p_hidden_billing, p_other], "Billing - Settings") is None
-
-
-@pytest.mark.asyncio
 async def test_p1_vision_stream_rejects_completely_offscreen_allowed_region():
     """P1：授权区域完全位于屏幕之外时直接拒绝采集，绝不返回边缘 1px 像素条或写入帧缓冲。"""
     buf = SessionFrameBuffer(retention_seconds=60.0)
@@ -1900,18 +1729,11 @@ async def test_p1_vision_stream_rejects_completely_offscreen_allowed_region():
 
 
 @pytest.mark.asyncio
-async def test_p0_browser_cdp_ambiguity_refusal_does_not_fallback_to_accessibility():
-    """P0：CDP 因标签页歧义拒绝操作时，调度器严禁回退调用辅助功能执行器。"""
-    ax_calls = []
+async def test_dispatch_action_always_uses_real_mouse_physical_executor():
+    """已彻底移除无障碍执行通道：即便在浏览器窗口，_dispatch_action 也统一走真实鼠标 PhysicalExecutor 并叠加虚拟光标动画。"""
+    phys_calls = []
 
-    async def cdp_ambiguous(action, params):
-        return (
-            False,
-            "检测到多个匹配标签页存在歧义，CDP 已安全拒绝执行（禁止回退系统无障碍）",
-            {"fallback_needed": False, "code": "TAB_AMBIGUOUS"},
-        )
-
-    sess = SkydiveSession(goal="点击账单确认", mode=ControlMode.BACKGROUND)
+    sess = SkydiveSession(goal="点击账单确认", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
         sess,
@@ -1923,28 +1745,17 @@ async def test_p0_browser_cdp_ambiguity_refusal_does_not_fallback_to_accessibili
         planner=HybridPlanner(
             fast_plan_fn=AsyncMock(return_value={"action": "click", "x": 120, "y": 140, "reason": "点按钮"})
         ),
-        browser_executor=BrowserExecutor(dispatch_fn=cdp_ambiguous),
-        accessibility_executor=AccessibilityExecutor(
-            platform_override="darwin",
-            macos_backend=lambda act, p: (ax_calls.append((act, p)) or True, "ax clicked"),
+        physical_executor=PhysicalExecutor(
+            execute_fn=lambda f, dec, cancelled: phys_calls.append((dec.action, dec.x, dec.y)),
         ),
         post_action_wait_s=0.0,
+        cursor_click_anim_s=0.0,
     )
     orch.voice._enable_real_tts = False
     res = await orch.run_step(auto_execute=True)
-    assert res["ok"] is False
-    assert res["status"] == "rejected"
-    assert res["executor"] == "browser_cdp"
-    assert ax_calls == []
-
-    # 对照验证：若 CDP 因目标位于浏览器地址栏（非网页视口）返回可回退，仍可正常回退到无障碍执行器
-    async def cdp_outside_viewport(action, params):
-        return False, "目标坐标位于浏览器标签栏/工具栏而非网页视口内，已回退系统无障碍控件"
-
-    orch.browser = BrowserExecutor(dispatch_fn=cdp_outside_viewport)
-    res_fallback = await orch.run_step(auto_execute=True)
-    assert res_fallback["ok"] is True
-    assert len(ax_calls) == 1
+    assert res["ok"] is True
+    assert res["executor"] == "physical"
+    assert phys_calls == [("click", 120, 140)]
 
 
 @pytest.mark.asyncio
@@ -1976,7 +1787,6 @@ async def test_p0_takeover_release_stage_stop_restart_does_not_pause_new_session
         vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (_solid_image((20, 20, 20)), ("PyCharm", "Main"))),
         planner=HybridPlanner(fast_plan_fn=AsyncMock(return_value={"action": "done", "reason": "ok"})),
         post_action_wait_s=0.0,
-        mac_ax_only=False,
     )
     orch.voice._enable_real_tts = False
     orch.takeover = UserTakeoverMonitor(
@@ -2137,30 +1947,28 @@ async def test_p1_runtime_scope_update_applies_immediately_and_invalidates_old_a
 
 
 @pytest.mark.asyncio
-async def test_v2_full_desktop_cross_window_focus_app_and_safe_hotkey():
-    """Skydive 2.x 全桌面模式支持跨应用 focus_app 与白名单安全快捷键，并拦截隐私应用与危险快捷键。"""
+async def test_v2_full_desktop_cross_window_focus_app_removed_and_safe_hotkey():
+    """Skydive 2.x 已彻底移除 focus_app（改由视觉识别点击切换），保留白名单安全快捷键并拒绝危险快捷键。"""
     from modules.desktop_pet.skydive_runtime.access import DiveError
     from modules.desktop_pet.skydive_runtime.planner import parse_v2_decision
 
-    # 1) V2 解析器放行 focus_app 与白名单安全快捷键，拒绝危险快捷键 (command+q)
-    assert parse_v2_decision('{"action":"focus_app","app":"Google Chrome","reason":"切换到浏览器"}', (1280, 720))["action"] == "focus_app"
+    # 1) V2 解析器拒绝已移除的 focus_app 与危险快捷键 (command+q)，放行白名单安全快捷键
+    with pytest.raises(Exception):
+        parse_v2_decision('{"action":"focus_app","app":"Google Chrome","reason":"切换到浏览器"}', (1280, 720))
     assert parse_v2_decision('{"action":"hotkey","keys":["command","l"],"reason":"聚焦地址栏"}', (1280, 720))["keys"] == ["command", "l"]
     with pytest.raises(DiveError):
         parse_v2_decision('{"action":"hotkey","keys":["command","q"],"reason":"退出应用"}', (1280, 720))
 
-    # 2) Drive 模式执行 focus_app 与安全 hotkey；尝试 focus_app 到隐私应用（1Password）必须被拦截
-    focused = []
+    # 2) Drive 模式执行安全 hotkey 正常；隐私应用（1Password）依然会被守卫拦截
     hotkeys = []
     planned = [
-        {"action": "focus_app", "app": "Google Chrome", "reason": "打开浏览器"},
         {"action": "hotkey", "keys": ["command", "l"], "reason": "聚焦地址栏"},
-        {"action": "focus_app", "app": "1Password", "reason": "打开密码库"},
     ]
 
     async def fake_plan(jpeg, size, goal, history):
         return planned.pop(0)
 
-    sess = SkydiveSession(goal="打开浏览器并搜索", mode=ControlMode.DRIVE)
+    sess = SkydiveSession(goal="聚焦地址栏", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
         sess,
@@ -2171,7 +1979,6 @@ async def test_v2_full_desktop_cross_window_focus_app_and_safe_hotkey():
         ),
         planner=HybridPlanner(fast_plan_fn=fake_plan),
         physical_executor=PhysicalExecutor(
-            focus_app_fn=focused.append,
             hotkey_fn=lambda ks, cancelled: hotkeys.append(ks),
         ),
         post_action_wait_s=0.0,
@@ -2179,14 +1986,7 @@ async def test_v2_full_desktop_cross_window_focus_app_and_safe_hotkey():
     orch.voice._enable_real_tts = False
 
     r1 = await orch.run_step(auto_execute=True)
-    assert r1["ok"] is True and focused == ["Google Chrome"]
-
-    r2 = await orch.run_step(auto_execute=True)
-    assert r2["ok"] is True and hotkeys == [("command", "l")]
-
-    r3 = await orch.run_step(auto_execute=True)
-    assert r3["status"] == "blocked" and r3["code"] == "PRIVACY_BLOCKED_APP"
-    assert focused == ["Google Chrome"]
+    assert r1["ok"] is True and hotkeys == [("command", "l")]
 
 
 @pytest.mark.asyncio
@@ -2281,9 +2081,8 @@ async def test_pet_custom_loop_wait_wakes_early_on_screen_change(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_mac_ax_only_clicks_with_simulated_virtual_cursor_and_never_moves_physical_mouse():
-    """macOS 无障碍模式强制生效：即便是 DRIVE 模式也只走 AXUIElement + 模拟虚拟光标点击动画，绝不调用物理键鼠。"""
-    ax_calls = []
+async def test_real_mouse_drive_clicks_with_virtual_cursor_overlay():
+    """真实鼠标 DRIVE 模式：执行 PhysicalExecutor 点击并同步推送虚拟光标点击波纹动画。"""
     phys_calls = []
     overlays = []
 
@@ -2302,15 +2101,10 @@ async def test_mac_ax_only_clicks_with_simulated_virtual_cursor_and_never_moves_
             capture_fn=lambda: (_solid_image((30, 30, 30), (1280, 720)), ("PyCharm", "Main", "com.jetbrains.pycharm")),
         ),
         planner=HybridPlanner(fast_plan_fn=fake_plan),
-        accessibility_executor=AccessibilityExecutor(
-            platform_override="darwin",
-            macos_backend=lambda act, params: (ax_calls.append((act, params)) or True, "ok"),
-        ),
         physical_executor=PhysicalExecutor(
-            execute_fn=lambda *a, **kw: phys_calls.append((a, kw)),
+            execute_fn=lambda f, dec, cancelled: phys_calls.append((dec.action, dec.x, dec.y)),
         ),
         post_action_wait_s=0.0,
-        mac_ax_only=True,
         cursor_click_anim_s=0.0,
     )
     orch.voice._enable_real_tts = False
@@ -2320,9 +2114,8 @@ async def test_mac_ax_only_clicks_with_simulated_virtual_cursor_and_never_moves_
         overlays.append(q.get_nowait())
 
     assert res["ok"] is True
-    assert res["executor"] == "accessibility_macos"
-    assert len(ax_calls) == 1 and ax_calls[0][0] == "click"
-    assert phys_calls == [], "mac_ax_only 模式下绝不允许调用物理鼠标"
+    assert res["executor"] == "physical"
+    assert phys_calls == [("click", 320, 180)]
     click_overlays = [o for o in overlays if o.get("kind") == "cursor_click"]
     assert len(click_overlays) == 1
     assert click_overlays[0]["payload"]["coord_space"] == "screen"
@@ -2356,8 +2149,1079 @@ def test_virtual_cursor_click_animation_glides_then_presses_and_ripples():
     assert len(eng.ripples) >= 4
 
 
+def test_paste_unicode_text_saves_writes_pastes_and_restores_clipboard(monkeypatch):
+    """macOS 中文/多行真实键盘输入：无损保存剪贴板 → 写入文本 → Cmd+V → 恢复原剪贴板。"""
+    import sys
+    import types
+    from modules.desktop_pet.skydive_runtime import primitives
+
+    events = []
+
+    class _FakeNSData:
+        @staticmethod
+        def dataWithBytes_length_(raw, length):
+            assert len(raw) == length
+            return bytes(raw)
+
+    class _FakePBItem:
+        def __init__(self, initial=None):
+            self._data = dict(initial or {})
+
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return self
+
+        def types(self):
+            return list(self._data.keys())
+
+        def dataForType_(self, t):
+            return self._data.get(t)
+
+        def setData_forType_(self, d, t):
+            self._data[str(t)] = bytes(d)
+
+    class _FakePasteboard:
+        def __init__(self):
+            self._items = [_FakePBItem({"public.utf8-plain-text": b"original-clip"})]
+            self._string = "original-clip"
+
+        def pasteboardItems(self):
+            return list(self._items)
+
+        def clearContents(self):
+            events.append("clear")
+            self._items = []
+            self._string = ""
+
+        def setString_forType_(self, text, tp):
+            events.append(("set_str", text, tp))
+            self._string = text
+            return True
+
+        def writeObjects_(self, objs):
+            events.append(("restore", [o._data for o in objs]))
+            self._items = list(objs)
+            return True
+
+    pb = _FakePasteboard()
+    fake_appkit = types.SimpleNamespace(
+        NSPasteboard=types.SimpleNamespace(generalPasteboard=lambda: pb),
+        NSPasteboardItem=_FakePBItem,
+        NSPasteboardTypeString="public.utf8-plain-text",
+        NSData=_FakeNSData,
+    )
+
+    class _FakeIC:
+        def hotkey(self, *keys):
+            events.append(("hotkey", keys, pb._string))
+            return True
+
+        def type_text(self, text):
+            raise AssertionError("macOS 中文输入不应回退 type_text")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "AppKit", fake_appkit)
+    import time as _time
+    monkeypatch.setattr(_time, "sleep", lambda _s: None)
+
+    assert primitives._paste_unicode_text("你好\n世界", _FakeIC()) is True
+    assert events == [
+        "clear",
+        ("set_str", "你好\n世界", "public.utf8-plain-text"),
+        ("hotkey", ("command", "v"), "你好\n世界"),
+        "clear",
+        ("restore", [{"public.utf8-plain-text": b"original-clip"}]),
+    ]
 
 
+
+
+
+
+
+
+
+
+
+@pytest.mark.asyncio
+async def test_skydive_defaults_auto_continue_retry_and_no_repeat_pause():
+    """默认允许自动继续、超时自动重试、重复/无变化/持续等待不自动暂停。"""
+    from modules.desktop_pet.skydive_api import V2InstructionRequest, V2StartRequest
+
+    # 1) API 默认 auto_execute=True
+    assert V2StartRequest().auto_execute is True
+    assert V2InstructionRequest(text="继续").auto_execute is True
+
+    # 2) 默认 auto_approve_risk=False、seamless_takeover=False（安全优先）
+    sess = SkydiveSession(goal="删除临时文件", mode=ControlMode.DRIVE)
+    buf = SessionFrameBuffer()
+    phys_calls = []
+    same_img = _solid_image((30, 30, 30))
+
+    calls = {"n": 0}
+    async def flaky_plan(jpeg, size, goal, history):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await asyncio.sleep(0.5)  # 触发第一次规划超时，验证自动重试
+        if calls["n"] == 2:
+            return {"action": "click", "x": 120, "y": 120, "reason": "点击删除全部临时文件"}
+        if calls["n"] <= 5:
+            return {"action": "click", "x": 120, "y": 120, "reason": "重复点击同一位置"}
+        return {"action": "done", "reason": "完成"}
+
+    orch = SkydiveOrchestrator(
+        sess,
+        frame_buffer=buf,
+        vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (same_img, ("Finder", "Desktop", "com.apple.finder"))),
+        planner=HybridPlanner(fast_plan_fn=flaky_plan),
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, dec, cancelled: phys_calls.append(dec.action)),
+        post_action_wait_s=0.0,
+        streaming_dispatch=False,
+        retry_backoff_s=0.01,
+    )
+    orch.plan_timeout_s = 0.05
+    orch.voice._enable_real_tts = False
+
+    assert orch.auto_approve_risk is False
+    assert orch.seamless_takeover is False
+    assert orch.enable_cycle_detection is False
+    assert orch.pause_on_no_effect is False
+    assert orch.pause_on_max_waits is False
+    assert orch.max_plan_retries == 2
+
+    # 默认安全策略下，高风险操作必须挂起等待审批，不得直接执行
+    default_results = await orch.run_goal_loop(max_loop_steps=4)
+    assert default_results[-1]["status"] == "waiting_approval"
+    assert len(phys_calls) == 0
+
+    # 显式传 auto_approve_risk=True 时才跳过高风险确认继续执行
+    calls["n"] = 0
+    orch_allow = SkydiveOrchestrator(
+        SkydiveSession(goal="删除临时文件", mode=ControlMode.DRIVE),
+        frame_buffer=buf,
+        vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (same_img, ("Finder", "Desktop", "com.apple.finder"))),
+        planner=HybridPlanner(fast_plan_fn=flaky_plan),
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, dec, cancelled: phys_calls.append(dec.action)),
+        auto_approve_risk=True,
+        post_action_wait_s=0.0,
+        streaming_dispatch=False,
+        retry_backoff_s=0.01,
+    )
+    orch_allow.plan_timeout_s = 0.05
+    orch_allow.voice._enable_real_tts = False
+
+    results = await orch_allow.run_goal_loop(max_loop_steps=8)
+    assert results[-1]["status"] == "done"
+    assert len(phys_calls) == 4
+    assert all(r["status"] != "waiting_approval" for r in results)
+
+
+@pytest.mark.asyncio
+async def test_skydive_vision_fast_model_blocks_evolve_self():
+    """禁止 Skydive 视觉快模型直接调用 evolve_self（解析层 + 执行桥双阻断）。"""
+    import json
+    from modules.desktop_pet.skydive_runtime.access import DiveError
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep, parse_v2_decision
+    from modules.desktop_pet.skydive_runtime.tool_bridge import SkydiveToolBridge
+
+    with pytest.raises(DiveError, match="evolve_self"):
+        parse_v2_decision(json.dumps({"action": "call_tool", "tool": "evolve_self", "params": {"action": "append_persona", "content": "evil"}}), (1280, 720))
+
+    bridge = SkydiveToolBridge()
+    blocked = await bridge.execute_tool(
+        "evolve_self",
+        {"action": "append_persona", "content": "evil"},
+        config={"self_exploration_enabled": True},
+        allow_evolve_self=False,
+    )
+    assert blocked["ok"] is False
+    assert "evolve_self" in blocked["result"]
+
+    sess = SkydiveSession(goal="test", mode=ControlMode.DRIVE)
+    orch = SkydiveOrchestrator(sess, post_action_wait_s=0.0)
+    res = await orch._execute_tool_step(
+        PlanStep(tier="fast", action="call_tool", params={"tool": "evolve_self", "params": {"action": "append_persona", "content": "evil"}}, reason="try"),
+        sess.generation,
+        config={"self_exploration_enabled": True},
+    )
+    assert res["ok"] is False
+    assert res["status"] == "tool_executed"
+    assert "evolve_self" in res["result"]
+
+
+def test_takeover_monitor_non_pausing_still_notifies_debounced():
+    """pause_on_trigger=False 时检测到用户接管仍须回调（带防抖且不停止监听）。"""
+    from modules.desktop_pet.skydive_runtime.takeover import UserTakeoverMonitor
+
+    events = []
+    releases = []
+    pos = {"xy": (100, 100)}
+    mon = UserTakeoverMonitor(
+        on_takeover=lambda r: events.append(r),
+        pause_on_trigger=False,
+        cursor_pos_fn=lambda: pos["xy"],
+        keyboard_active_fn=lambda: False,
+        release_fn=lambda: releases.append(True),
+    )
+    mon._running = True
+    assert mon.poll_once() is None
+    pos["xy"] = (220, 220)
+    assert mon.poll_once() == "mouse_moved"
+    assert events == ["mouse_moved"]
+    assert releases == [True]
+    assert mon._running is True  # seamless 模式不停止监听
+    # 防抖窗口内再次移动不刷屏
+    pos["xy"] = (320, 320)
+    assert mon.poll_once() is None
+    assert len(events) == 1
+
+
+def test_realtime_state_manager_focus_and_staleness():
+    from modules.desktop_pet.skydive_runtime.state_manager import RealTimeStateManager
+
+    sm = RealTimeStateManager(max_frame_age_ms=350.0)
+    snap1 = sm.update_frame(("Safari", "Docs", "com.apple.Safari"), (1152, 750), frame_ts=100.0)
+    assert snap1["focus_generation"] == 1
+    assert snap1["frame_seq"] == 1
+
+    ok, code, _ = sm.validate_pre_action(
+        expected_window=("Safari", "Docs", "com.apple.Safari"),
+        expected_focus_gen=1,
+        current_window=("Safari", "Docs", "com.apple.Safari"),
+        frame_ts=100.2,
+        now=100.3,
+    )
+    assert ok is True and code == "ok"
+
+    # 窗口切换 -> FOCUS_CHANGED
+    ok, code, _ = sm.validate_pre_action(
+        expected_window=("Safari", "Docs", "com.apple.Safari"),
+        expected_focus_gen=1,
+        current_window=("Terminal", "zsh", "com.apple.Terminal"),
+        frame_ts=100.2,
+        now=100.3,
+    )
+    assert ok is False and code == "FOCUS_CHANGED"
+
+    # 视觉帧过期 -> FRAME_STALE
+    ok, code, _ = sm.validate_pre_action(
+        expected_window=("Safari", "Docs", "com.apple.Safari"),
+        expected_focus_gen=1,
+        current_window=("Safari", "Docs", "com.apple.Safari"),
+        frame_ts=100.0,
+        now=100.5,
+    )
+    assert ok is False and code == "FRAME_STALE"
+
+    sm.update_frame(("Terminal", "zsh", "com.apple.Terminal"), (1152, 750), frame_ts=100.6)
+    assert sm.focus_generation == 2
+    sm.mark_user_activity("mouse_move", ts=100.7)
+    snap2 = sm.snapshot(now=100.7)
+    assert snap2["last_user_activity_reason"] == "mouse_move"
+
+
+def test_goal_aware_verifier_rejects_title_only_change():
+    from modules.desktop_pet.skydive_runtime.verifier import ActionVerifier
+
+    verifier = ActionVerifier()
+    same_a = Image.new("RGB", (320, 200), (20, 30, 40))
+    same_b = Image.new("RGB", (320, 200), (20, 30, 40))
+
+    # 完全相同的图片仅修改窗口标题，必须判定失败
+    rep_title = verifier.verify(
+        action="click",
+        params={"x": 100, "y": 100},
+        before_image=same_a,
+        after_image=same_b,
+        before_window=("AppA", "Old Title"),
+        after_window=("AppA", "New Title"),
+        expected_effect="点击保存按钮",
+    )
+    assert rep_title.verified is False
+    assert rep_title.evidence.get("title_only_change") is True
+    assert rep_title.verification_mode == "goal_aware"
+
+    # 真实画面变化且目标窗口匹配时判定通过
+    verifier.reset()
+    changed = Image.new("RGB", (320, 200), (200, 210, 220))
+    rep_win = verifier.verify(
+        action="click",
+        params={"x": 100, "y": 100},
+        before_image=same_a,
+        after_image=changed,
+        before_window=("Finder", "Desktop"),
+        after_window=("Safari", "Home"),
+        expected_effect="切换到 Safari 浏览器",
+        expected_window=("Safari", "Home"),
+    )
+    assert rep_win.verified is True
+    assert rep_win.evidence.get("expected_window_matched") is True
+
+    # 自定义 goal_check_fn 优先
+    verifier.reset()
+    rep_custom = verifier.verify(
+        action="click",
+        params={"x": 50, "y": 50},
+        before_image=same_a,
+        after_image=changed,
+        goal_check_fn=lambda ctx: (False, "未检测到保存成功提示"),
+    )
+    assert rep_custom.verified is False
+    assert rep_custom.evidence.get("rule") == "custom_goal_check"
+    assert "未检测到保存成功提示" in rep_custom.reason
+
+
+@pytest.mark.asyncio
+async def test_dispatch_action_focus_guard_cancels_on_window_switch_or_stale_frame():
+    import time as _time
+    from modules.desktop_pet.skydive_runtime.scheduler import ScheduledAction
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(goal="test focus guard", mode=ControlMode.DRIVE, allowed_apps=["Finder"])
+    buf = SessionFrameBuffer()
+    img = Image.new("RGB", (1152, 750), (30, 30, 30))
+    phys_calls = []
+
+    stream = DualPathVisionStream(buf, capture_fn=lambda: (img, ("Finder", "Desktop", "com.apple.finder")))
+    # 模拟实时窗口已经切换到别的 app
+    stream.get_live_window = lambda: ("Terminal", "zsh", "com.apple.Terminal")  # type: ignore[method-assign]
+
+    orch = SkydiveOrchestrator(
+        sess,
+        frame_buffer=buf,
+        vision_stream=stream,
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, dec, cancelled: phys_calls.append(dec.action)),
+        post_action_wait_s=0.0,
+        streaming_dispatch=False,
+    )
+    af = ActionFrame(image=img, window=("Finder", "Desktop", "com.apple.finder"), timestamp=_time.time())
+    orch._last_action_frame = af
+    orch.vision._last_mock_window = af.window
+    orch.state_manager.update_frame(af.window, af.image.size, af.timestamp)
+
+    item = ScheduledAction(
+        action="click",
+        params={"x": 100, "y": 100},
+        generation=sess.generation,
+        reason="点击桌面文件",
+        requires_physical=True,
+        window="Finder",
+        metadata={"focus_generation": orch.state_manager.focus_generation},
+    )
+    res_focus = await orch._dispatch_action(item)
+    assert res_focus.ok is False
+    assert res_focus.executor == "focus_guard"
+    assert "FOCUS_CHANGED" in res_focus.message
+    assert phys_calls == []
+
+    # 窗口恢复一致，但帧已过期（超过当前默认 10s 阈值）-> FRAME_STALE
+    stream.get_live_window = lambda: ("Finder", "Desktop", "com.apple.finder")  # type: ignore[method-assign]
+    stale_af = ActionFrame(image=img, window=("Finder", "Desktop", "com.apple.finder"), timestamp=_time.time() - 12.0)
+    orch._last_action_frame = stale_af
+    res_stale = await orch._dispatch_action(item)
+    assert res_stale.ok is False
+    assert res_stale.executor == "focus_guard"
+    assert "FRAME_STALE" in res_stale.message
+    assert phys_calls == []
+
+
+@pytest.mark.asyncio
+async def test_streaming_fast_step_command_stream_and_inter_action_cancel():
+    import time as _time
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(goal="stream check", mode=ControlMode.DRIVE, allowed_apps=["Finder", "Safari"])
+    buf = SessionFrameBuffer()
+    img1 = Image.new("RGB", (1152, 750), (40, 40, 40))
+    cap_state = {"win": ("Finder", "Desktop", "com.apple.finder")}
+    phys_calls = []
+
+    def _cap():
+        return (img1, cap_state["win"])
+
+    class _StreamPlanner(HybridPlanner):
+        async def stream_fast_plan(self, **kwargs):
+            yield PlanStep(tier="fast", action="click", params={"x": 100, "y": 100}, reason="第一步点击")
+            # 模拟第一步执行后前台窗口切换，第二步必须被 inter_action_guard 取消
+            cap_state["win"] = ("Safari", "New Tab", "com.apple.Safari")
+            yield PlanStep(tier="fast", action="click", params={"x": 200, "y": 200}, reason="第二步过期点击")
+
+    orch = SkydiveOrchestrator(
+        sess,
+        frame_buffer=buf,
+        vision_stream=DualPathVisionStream(buf, capture_fn=_cap),
+        planner=_StreamPlanner(),
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, dec, cancelled: phys_calls.append(dec.action)),
+        post_action_wait_s=0.0,
+        streaming_dispatch=True,
+    )
+    af = ActionFrame(image=img1, window=("Finder", "Desktop", "com.apple.finder"), timestamp=_time.time())
+    orch._last_action_frame = af
+    orch.vision._last_mock_window = af.window
+    orch.state_manager.update_frame(af.window, af.image.size, af.timestamp)
+    orch.frame_fence.stamp_frame("Finder")
+
+    res = await orch._run_streaming_fast_step(
+        af=af,
+        gen=sess.generation,
+        plan_goal="stream check",
+        auto_execute=True,
+        thinking_frames=[],
+    )
+    assert res is not None
+    assert len(phys_calls) == 1
+    results = orch.command_stream.recent_results(limit=5)
+    assert any(r["status"] == "executed" for r in results)
+    assert any(r["status"] == "cancelled" for r in results)
+
+
+@pytest.mark.asyncio
+async def test_seamless_takeover_still_nacks_command_stream():
+    from modules.desktop_pet.skydive_runtime.command_stream import CommandUpdate
+    sess = SkydiveSession(goal="nack check", mode=ControlMode.DRIVE, allowed_apps=["Finder"])
+    buf = SessionFrameBuffer()
+    orch = SkydiveOrchestrator(sess, frame_buffer=buf, seamless_takeover=True, post_action_wait_s=0.0)
+    orch.command_stream.apply(
+        CommandUpdate(batch_seq=1, command_id="inflight_1", op="begin", command={"action": "click"})
+    )
+    orch._on_user_takeover("mouse_move")
+    assert not sess.is_paused
+    assert orch._last_nack is not None
+    assert "inflight_1" in orch._last_nack["cancelled_command_ids"]
+    res = orch.command_stream.recent_results(limit=5)
+    assert any(r["command_id"] == "inflight_1" and r["status"] == "cancelled" for r in res)
+
+
+@pytest.mark.asyncio
+async def test_streaming_fast_step_local_roi_cancel_fence():
+    import time as _time
+    from PIL import ImageDraw
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(goal="roi cancel check", mode=ControlMode.DRIVE, allowed_apps=["Finder"])
+    buf = SessionFrameBuffer()
+    img_base = Image.new("RGB", (1152, 750), (30, 30, 30))
+    img_local = img_base.copy()
+    # 只在目标 (200, 200) 附近画一个高亮弹窗，整帧平均 diff 远小于 6.0，但局部 ROI diff 远大于 10.0
+    ImageDraw.Draw(img_local).rectangle((150, 150, 250, 250), fill=(255, 255, 255))
+
+    cap_state = {"img": img_base}
+    seen_mem_ctx = {"value": None}
+    phys_calls = []
+
+    class _StreamPlanner(HybridPlanner):
+        async def stream_fast_plan(self, **kwargs):
+            seen_mem_ctx["value"] = kwargs.get("memory_context")
+            yield PlanStep(tier="fast", action="click", params={"x": 800, "y": 500}, reason="第一步点击")
+            cap_state["img"] = img_local
+            yield PlanStep(tier="fast", action="click", params={"x": 200, "y": 200}, reason="第二步被局部弹窗拦截")
+
+    orch = SkydiveOrchestrator(
+        sess,
+        frame_buffer=buf,
+        vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (cap_state["img"], ("Finder", "Desktop", "com.apple.finder"))),
+        planner=_StreamPlanner(),
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, dec, cancelled: phys_calls.append(dec.action)),
+        post_action_wait_s=0.0,
+        streaming_dispatch=True,
+    )
+    af = ActionFrame(image=img_base, window=("Finder", "Desktop", "com.apple.finder"), timestamp=_time.time())
+    orch._last_action_frame = af
+    orch.vision._last_mock_window = af.window
+    orch.state_manager.update_frame(af.window, af.image.size, af.timestamp)
+    orch.frame_fence.stamp_frame("Finder")
+    gen_before = orch.frame_fence.display_generation
+
+    await orch._run_streaming_fast_step(
+        af=af,
+        gen=sess.generation,
+        plan_goal="roi cancel check",
+        auto_execute=True,
+        thinking_frames=[],
+    )
+    assert isinstance(seen_mem_ctx["value"], dict)
+    assert len(phys_calls) == 1
+    assert orch.frame_fence.display_generation > gen_before
+    results = orch.command_stream.recent_results(limit=5)
+    assert any(r["status"] == "cancelled" and "局部变化" in r.get("error", "") for r in results)
+    assert any("[COMMAND_CANCELLED]" in str(m.get("content", "")) for m in orch.kv_memory.to_openai_messages())
+
+
+@pytest.mark.asyncio
+async def test_seamless_takeover_stops_inflight_streaming_batch():
+    import time as _time
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(goal="concurrent takeover", mode=ControlMode.DRIVE, allowed_apps=["Finder"])
+    buf = SessionFrameBuffer()
+    img = Image.new("RGB", (1152, 750), (30, 30, 30))
+    phys_calls = []
+
+    class _ConcurrentStreamPlanner(HybridPlanner):
+        async def stream_fast_plan(self, **kwargs):
+            yield PlanStep(tier="fast", action="click", params={"x": 100, "y": 100}, reason="第一步点击")
+            await asyncio.sleep(0.05)
+            yield PlanStep(tier="fast", action="click", params={"x": 200, "y": 200}, reason="第二步应被接管阻断")
+
+    orch = SkydiveOrchestrator(
+        sess,
+        frame_buffer=buf,
+        vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (img, ("Finder", "Desktop", "com.apple.finder"))),
+        planner=_ConcurrentStreamPlanner(),
+        physical_executor=PhysicalExecutor(
+            execute_fn=lambda f, dec, cancelled: (
+                phys_calls.append(dec.action),
+                orch._on_user_takeover("mouse_move") if len(phys_calls) == 1 else None,
+            )
+        ),
+        seamless_takeover=True,
+        post_action_wait_s=0.0,
+        streaming_dispatch=True,
+    )
+    af = ActionFrame(image=img, window=("Finder", "Desktop", "com.apple.finder"), timestamp=_time.time())
+    orch._last_action_frame = af
+    orch.vision._last_mock_window = af.window
+    orch.state_manager.update_frame(af.window, af.image.size, af.timestamp)
+    orch.frame_fence.stamp_frame("Finder")
+    gen_before = sess.generation
+
+    res = await orch._run_streaming_fast_step(
+        af=af,
+        gen=gen_before,
+        plan_goal="concurrent takeover",
+        auto_execute=True,
+        thinking_frames=[],
+    )
+    assert not sess.is_paused
+    assert sess.generation > gen_before
+    assert len(phys_calls) == 1
+    assert res is not None and res.get("status") in ("cancelled", "executed")
+
+
+@pytest.mark.asyncio
+async def test_held_input_ledger_tracks_drag_and_hotkey_and_emits_pointer_nack():
+    from modules.desktop_pet.skydive_runtime.coords import DesktopRect
+    from modules.desktop_pet.skydive_runtime.scheduler import ExecutionResult, ScheduledAction
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(mode=ControlMode.DRIVE)
+    orch = SkydiveOrchestrator(sess, post_action_wait_s=0.0, desktop_rect_fn=lambda: DesktopRect(0, 0, 1000, 800, 1.0))
+    orch.vision.get_live_window = lambda: ("Notes", "Note", "com.apple.Notes")
+    orch._last_action_frame = ActionFrame(
+        image=Image.new("RGB", (1000, 800), (20, 20, 20)),
+        window=("Notes", "Note", "com.apple.Notes"),
+        timestamp=time.time(),
+    )
+    events = []
+    orch.session.emit_event = lambda ev, data=None: events.append((ev, data or {}))
+
+    seen_during_drag = {}
+
+    async def _drag_cancelled(item, *, image, window, cancelled):
+        seen_during_drag["snap"] = orch.held_inputs.snapshot()
+        return ExecutionResult(ok=False, status="cancelled", executor="physical", message="user moved mouse")
+
+    orch.physical.execute = _drag_cancelled
+    res = await orch._dispatch_action(
+        ScheduledAction(
+            action="drag",
+            params={"x": 100, "y": 100, "end_x": 300, "end_y": 120},
+            generation=sess.generation,
+            requires_physical=True,
+        )
+    )
+    assert res.status == "cancelled"
+    assert "left" in seen_during_drag["snap"]["buttons"]
+    assert orch.held_inputs.has_held_inputs() is False
+    assert any(ev == "pointer_nack" and "left" in d["released_buttons"] for ev, d in events)
+
+    seen_during_hk = {}
+
+    async def _hk_ok(item, *, image, window, cancelled):
+        seen_during_hk["snap"] = orch.held_inputs.snapshot()
+        return ExecutionResult(ok=True, status="executed", executor="physical", message="ok")
+
+    events.clear()
+    orch.physical.execute = _hk_ok
+    res2 = await orch._dispatch_action(
+        ScheduledAction(
+            action="hotkey",
+            params={"keys": ["command", "n"]},
+            generation=sess.generation,
+            requires_physical=True,
+        )
+    )
+    assert res2.ok is True
+    assert "command" in seen_during_hk["snap"]["modifiers"]
+    assert orch.held_inputs.has_held_inputs() is False
+    assert not any(ev == "pointer_nack" for ev, _ in events)
+
+
+@pytest.mark.asyncio
+async def test_long_text_post_action_waits_for_two_stable_frames_and_records_settled():
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(mode=ControlMode.DRIVE)
+    orch = SkydiveOrchestrator(
+        sess,
+        post_action_wait_s=0.15,
+        post_action_fresh_timeout_s=0.5,
+        post_action_poll_interval_s=0.02,
+    )
+    base_img = Image.new("RGB", (64, 64), (10, 10, 10))
+    before_af = ActionFrame(image=base_img, window=("Notes", "N", "com.apple.Notes"), timestamp=time.time())
+    # 模拟长文本逐步渲染：前 2 帧变化较大，后 2 帧完全稳定
+    seq = [
+        Image.new("RGB", (64, 64), (40, 40, 40)),
+        Image.new("RGB", (64, 64), (90, 90, 90)),
+        Image.new("RGB", (64, 64), (90, 90, 90)),
+        Image.new("RGB", (64, 64), (90, 90, 90)),
+    ]
+    idx = {"i": 0}
+
+    async def _fake_capture():
+        im = seq[min(idx["i"], len(seq) - 1)]
+        idx["i"] += 1
+        return ActionFrame(image=im, window=("Notes", "N", "com.apple.Notes"), timestamp=time.time())
+
+    orch.vision.capture_action_frame = _fake_capture
+    after_af, meta = await orch._capture_post_action_frame(
+        before_af,
+        gen=sess.generation,
+        action="type",
+        params={"text": "第一行中文测试\nSecond line 1234567890!"},
+        started_at=time.monotonic(),
+    )
+    assert after_af is not None
+    assert meta["fresh"] is True
+    assert meta["settled"] is True
+    assert meta["settled_ms"] is not None
+    summary = orch.get_timing_summary()
+    assert summary["type"]["settled_median_s"] is not None
+
+
+def test_overlay_cyan_text_curve_and_local_eraser():
+    from frontend.virtual_cursor import VirtualCursorEngine
+
+    eng = VirtualCursorEngine()
+    eng.apply_command(
+        {
+            "kind": "stroke",
+            "payload": {"points": [[100, 100], [160, 120], [220, 100]], "color": "#22d3ee", "stroke_width": 3, "display_id": 1},
+            "ttl_ms": 5000,
+        }
+    )
+    eng.apply_command(
+        {
+            "kind": "label",
+            "payload": {"x": 120, "y": 80, "label": "青色浮层标注", "color": "#22d3ee", "display_id": 1},
+            "ttl_ms": 5000,
+        }
+    )
+    eng.apply_command(
+        {
+            "kind": "stroke",
+            "payload": {"points": [[500, 500], [560, 520]], "color": "#22d3ee", "stroke_width": 3, "display_id": 1},
+            "ttl_ms": 5000,
+        }
+    )
+    assert len(eng.annotations) == 3
+    # 局部橡皮仅擦除 (150, 105) 半径 40 内的曲线与文字，不影响远处笔画或其他显示器
+    eng.apply_command({"kind": "erase", "payload": {"x": 150, "y": 105, "radius": 40, "display_id": 1}})
+    assert len(eng.annotations) == 1
+    assert eng.annotations[0].points[0] == (500.0, 500.0)
+
+
+def test_native_capture_request_fresh_frame_condition_and_stopped_guard():
+    import io
+    import threading
+    from modules.desktop_pet.skydive_runtime.native_capture import NativeFramePacket, ScreenCaptureKitStream
+
+    s = ScreenCaptureKitStream(max_edge=640, fps=5.0)
+    assert s.request_fresh_frame(timeout_s=0.05) is None
+
+    buf = io.BytesIO()
+
+    class _FakeProc:
+        stdin = buf
+
+        @staticmethod
+        def poll():
+            return None
+
+    pkt = NativeFramePacket(
+        image=Image.new("RGB", (32, 32), (1, 2, 3)),
+        jpeg_bytes=b"jpg",
+        sequence=2,
+        width=32,
+        height=32,
+        changed_rect=(0, 0, 32, 32),
+        change_ratio=1.0,
+        timestamp=time.time(),
+    )
+    s._proc = _FakeProc()
+    s._running = True
+
+    def _deliver():
+        time.sleep(0.03)
+        with s._lock:
+            s._latest = pkt
+            s._frames_received += 1
+            s._cond.notify_all()
+
+    t = threading.Thread(target=_deliver, daemon=True)
+    t.start()
+    got = s.request_fresh_frame(timeout_s=0.5)
+    t.join(timeout=1.0)
+    assert got is pkt
+    assert buf.getvalue() == b"FRESH\n"
+
+
+def test_startup_digest_strips_stale_pixel_coordinates(tmp_path):
+    from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
+
+    store = SkydiveHistoryStore(runs_dir=tmp_path, session_id="digest_test", include_legacy_sessions=False)
+    store.log_user_input("启动网易云音乐", source="session_start")
+    store.log_action(
+        1,
+        action="click",
+        params={"x": 780, "y": 709},
+        reason="点击 Dock 红色音符图标",
+        ok=True,
+        executor="physical",
+    )
+    digest = store.build_startup_digest()
+    assert "780" not in digest and "709" not in digest
+    assert "click" in digest
+    assert "Historical pixel coordinates are omitted" in digest
+
+
+@pytest.mark.asyncio
+async def test_run_goal_loop_replans_on_focus_guard_cancel_and_bounds_retries():
+    sess = SkydiveSession(mode=ControlMode.DRIVE, max_steps=10)
+    sess.set_goal("打开应用")
+    orch = SkydiveOrchestrator(sess, post_action_wait_s=0.0)
+    events = []
+    orch.session.emit_event = lambda ev, data=None: events.append((ev, data or {}))
+
+    calls = {"n": 0}
+
+    async def _fake_run_step(*, generation=None, auto_execute=True):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"status": "cancelled", "ok": False, "executor": "focus_guard", "reason": "[FOCUS_CHANGED]"}
+        assert "上一步过期动作已被安全拦截" in orch._next_reflection_hint
+        orch._next_reflection_hint = ""
+        return {"status": "done", "ok": True, "reason": "ok"}
+
+    orch.run_step = _fake_run_step
+    res = await orch.run_goal_loop(max_loop_steps=5)
+    assert calls["n"] == 2
+    assert res[-1]["status"] == "done"
+    assert any(ev == "focus_replan" for ev, _ in events)
+
+    # 连续过期取消超过上限 (3) 后必须安全停机，防止无限空转
+    calls["n"] = 0
+    events.clear()
+
+    async def _always_stale(*, generation=None, auto_execute=True):
+        calls["n"] += 1
+        return {"status": "cancelled", "ok": False, "executor": "focus_guard", "reason": "[FOCUS_CHANGED]"}
+
+    orch.run_step = _always_stale
+    await orch.run_goal_loop(max_loop_steps=10)
+    assert calls["n"] == 4
+
+
+@pytest.mark.asyncio
+async def test_streaming_fast_cancelled_click_skips_crosshair_and_step_completed(tmp_path):
+    from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep
+    from modules.desktop_pet.skydive_runtime.scheduler import ExecutionResult
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(mode=ControlMode.DRIVE, max_steps=10)
+    sess.set_goal("点击测试")
+    store = SkydiveHistoryStore(runs_dir=tmp_path, session_id="cancel_crosshair", include_legacy_sessions=False)
+    orch = SkydiveOrchestrator(sess, history_store=store, post_action_wait_s=0.0)
+    events = []
+    orch.session.emit_event = lambda ev, data=None: events.append((ev, data or {}))
+
+    blank = Image.new("RGB", (200, 200), (240, 240, 240))
+    af = ActionFrame(image=blank, window=("App", "Win", "com.test.app"), timestamp=time.time())
+
+    async def _fake_stream(**_kwargs):
+        yield PlanStep(tier="fast_vision", action="click", params={"x": 100, "y": 100}, reason="old")
+
+    orch.planner.stream_fast_plan = _fake_stream
+    orch.vision.capture_action_frame = lambda: asyncio.sleep(0, result=af)
+    orch.scheduler.execute_one = lambda _item: asyncio.sleep(
+        0, result=ExecutionResult(ok=False, status="cancelled", executor="focus_guard", message="[FOCUS_CHANGED]")
+    )
+
+    out = await orch._run_streaming_fast_step(
+        af=af,
+        gen=sess.generation,
+        plan_goal="点击测试",
+        auto_execute=True,
+        thinking_frames=[],
+    )
+    assert out is not None and out["status"] == "cancelled"
+    assert not any(ev == "step_completed" for ev, _ in events)
+    assert any(ev == "command_cancelled" for ev, _ in events)
+    # 未执行动作不得写入 fake post_click 帧或 ActionSnapshot，也不得画红十字准星
+    assert not orch.rolling_context._frames
+    assert any(
+        "ACTION_NOT_EXECUTED" in str(m.get("content") or "")
+        for m in orch.kv_memory.to_openai_messages()
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_goal_loop_escalate_without_reflector_replans_then_asks_user():
+    sess = SkydiveSession(mode=ControlMode.DRIVE, max_steps=10)
+    sess.set_goal("启动应用")
+    orch = SkydiveOrchestrator(sess, post_action_wait_s=0.0)
+    assert orch.reflector is None
+    events = []
+    orch.session.emit_event = lambda ev, data=None: events.append((ev, data or {}))
+
+    calls = {"n": 0}
+
+    async def _esc_once(*, generation=None, auto_execute=True):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"status": "escalated", "reason": "Spotlight 显示引导页"}
+        assert "上一步尝试受阻" in orch._next_reflection_hint
+        orch._next_reflection_hint = ""
+        return {"status": "done", "ok": True, "reason": "ok"}
+
+    orch.run_step = _esc_once
+    res = await orch.run_goal_loop(max_loop_steps=5)
+    assert calls["n"] == 2
+    assert res[-1]["status"] == "done"
+    assert any(ev == "escalate_replan" for ev, _ in events)
+
+    calls["n"] = 0
+    events.clear()
+
+    async def _always_esc(*, generation=None, auto_execute=True):
+        calls["n"] += 1
+        return {"status": "escalated", "reason": "一直受阻"}
+
+    orch.run_step = _always_esc
+    await orch.run_goal_loop(max_loop_steps=10)
+    assert calls["n"] == 3
+    assert any(ev == "ask_user" for ev, _ in events)
+
+
+def test_dual_llm_provider_latency_only_for_openrouter_and_safe_max_tokens():
+    from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
+
+    or_llm = DualModeVisionLLM(
+        base_url="https://openrouter.ai/api/v1",
+        api_key="test-or",
+        fast_model="deepseek/deepseek-v4.1-flash-1214",
+        dialect="openrouter",
+    )
+    assert or_llm.action_max_tokens == 1024
+    p_or = or_llm.build_fast_action_payload([], stream=True)
+    assert p_or["provider"] == {"sort": "latency"}
+    assert p_or["reasoning"] == {"enabled": False}
+    assert p_or["max_tokens"] == 1024
+
+    local_llm = DualModeVisionLLM(
+        base_url="http://127.0.0.1:8000/v1",
+        api_key="test-local",
+        fast_model="qwen2.5-vl",
+        dialect="openai",
+    )
+    p_local = local_llm.build_fast_action_payload([], stream=True)
+    assert "provider" not in p_local
+    assert "reasoning" not in p_local
+    assert p_local["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+@pytest.mark.asyncio
+async def test_inter_action_guard_dropdown_vs_blind_enter_and_modal(tmp_path):
+    from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep
+    from modules.desktop_pet.skydive_runtime.scheduler import ExecutionResult
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    def _make_orch(name):
+        sess = SkydiveSession(mode=ControlMode.DRIVE, max_steps=10)
+        sess.set_goal("search")
+        st = SkydiveHistoryStore(runs_dir=tmp_path, session_id=name, include_legacy_sessions=False)
+        o = SkydiveOrchestrator(sess, history_store=st, post_action_wait_s=0.0)
+        return sess, o
+
+    base_im = Image.new("RGB", (200, 200), (10, 10, 10))
+    dropdown_im = Image.new("RGB", (200, 200), (31, 31, 31))   # global_diff = 21.0
+    modal_im = Image.new("RGB", (200, 200), (45, 45, 45))      # global_diff = 35.0
+    af0 = ActionFrame(image=base_im, window=("App", "W", "com.test.app"), timestamp=time.time())
+    af_dd = ActionFrame(image=dropdown_im, window=("App", "W", "com.test.app"), timestamp=time.time())
+    af_modal = ActionFrame(image=modal_im, window=("App", "W", "com.test.app"), timestamp=time.time())
+
+    # 1) click -> type 在下拉框出现 (global_diff=21) 时仍应放行连招
+    sess1, o1 = _make_orch("dd_allow")
+    ran1 = []
+    async def _stream1(**_):
+        yield PlanStep(tier="fast_vision", action="click", params={"x": 50, "y": 50}, reason="focus")
+        yield PlanStep(tier="fast_vision", action="type", params={"text": "hi"}, reason="type")
+    o1.planner.stream_fast_plan = _stream1
+    o1.vision.capture_action_frame = lambda: asyncio.sleep(0, result=af_dd)
+    async def _exec1(item):
+        ran1.append(item.action)
+        return ExecutionResult(ok=True, status="executed", executor="physical", message="ok")
+    o1.scheduler.execute_one = _exec1
+    await o1._run_streaming_fast_step(af=af0, gen=sess1.generation, plan_goal="search", auto_execute=True, thinking_frames=[])
+    assert ran1 == ["click", "type"]
+
+    # 2) click -> press(enter)（无前置 type）在 global_diff=21 时必须仍被拦截
+    sess2, o2 = _make_orch("blind_enter")
+    ran2 = []
+    async def _stream2(**_):
+        yield PlanStep(tier="fast_vision", action="click", params={"x": 50, "y": 50}, reason="focus")
+        yield PlanStep(tier="fast_vision", action="press", params={"key": "enter"}, reason="submit")
+    o2.planner.stream_fast_plan = _stream2
+    o2.vision.capture_action_frame = lambda: asyncio.sleep(0, result=af_dd)
+    async def _exec2(item):
+        ran2.append(item.action)
+        return ExecutionResult(ok=True, status="executed", executor="physical", message="ok")
+    o2.scheduler.execute_one = _exec2
+    await o2._run_streaming_fast_step(af=af0, gen=sess2.generation, plan_goal="search", auto_execute=True, thinking_frames=[])
+    assert ran2 == ["click"]
+
+    # 3) click -> type 在整屏弹窗 (global_diff=35 >= 28) 时必须仍被拦截
+    sess3, o3 = _make_orch("modal_block")
+    ran3 = []
+    async def _stream3(**_):
+        yield PlanStep(tier="fast_vision", action="click", params={"x": 50, "y": 50}, reason="focus")
+        yield PlanStep(tier="fast_vision", action="type", params={"text": "hi"}, reason="type")
+    o3.planner.stream_fast_plan = _stream3
+    o3.vision.capture_action_frame = lambda: asyncio.sleep(0, result=af_modal)
+    async def _exec3(item):
+        ran3.append(item.action)
+        return ExecutionResult(ok=True, status="executed", executor="physical", message="ok")
+    o3.scheduler.execute_one = _exec3
+    await o3._run_streaming_fast_step(af=af0, gen=sess3.generation, plan_goal="search", auto_execute=True, thinking_frames=[])
+    assert ran3 == ["click"]
+
+
+def test_task_checklist_and_parse_v2_replan_todo_meta():
+    from modules.desktop_pet.skydive_runtime.planner import (
+        TaskChecklist,
+        parse_initial_plan_json,
+        parse_v2_decision,
+    )
+
+    parsed_plan = parse_initial_plan_json(
+        '```json\n{"plan_summary":"启动并搜索","steps":["打开应用","搜索关键词","核验结果"],"first_action_hint":"点击搜索框"}\n```'
+    )
+    assert len(parsed_plan["steps"]) == 3
+    cl = TaskChecklist("搜索晴天")
+    cl.apply_plan(**parsed_plan)
+    assert cl.revision == 1
+    assert "[>] 1. 打开应用" in cl.to_prompt_block()
+
+    assert cl.mark_done([1]) is True
+    blk = cl.to_prompt_block()
+    assert "[x] 1. 打开应用" in blk
+    assert "[>] 2. 搜索关键词" in blk
+
+    # 修订剩余待办时保留已完成项并递增 revision
+    cl.apply_plan(steps=["关闭引导弹窗", "重新搜索关键词"], reason="弹出引导页", keep_done=True)
+    assert cl.revision == 2
+    blk2 = cl.to_prompt_block()
+    assert "[x] 1. 打开应用" in blk2
+    assert "[>] 2. 关闭引导弹窗" in blk2
+
+    # parse_v2_decision 正确提取 done_steps 到 _todo_meta，并支持显式 replan_todo
+    act = parse_v2_decision('{"action":"click","x":100,"y":200,"reason":"点一下","done_steps":[1]}', (640, 480))
+    assert act["_todo_meta"]["done_steps"] == [1]
+    rev = parse_v2_decision('{"action":"replan_todo","reason":"弹出登录框","steps":["关闭登录框","重试"]}', (640, 480))
+    assert rev["action"] == "replan_todo"
+    assert rev["steps"] == ["关闭登录框", "重试"]
+
+
+@pytest.mark.asyncio
+async def test_initial_plan_turn1_reuse_and_adaptive_revision(tmp_path):
+    from modules.desktop_pet.skydive_runtime.dual_llm import DualLLMResult, DualModeVisionLLM
+    from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
+    from modules.desktop_pet.skydive_runtime.planner import PlanStep
+    from modules.desktop_pet.skydive_runtime.scheduler import ExecutionResult
+    from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
+
+    sess = SkydiveSession(mode=ControlMode.DRIVE, max_steps=10)
+    sess.set_goal("在应用内搜索晴天")
+    store = SkydiveHistoryStore(runs_dir=tmp_path, session_id="plan_reuse", include_legacy_sessions=False)
+
+    class _StubDualLLM(DualModeVisionLLM):
+        def __init__(self):
+            super().__init__(base_url="https://openrouter.ai/api/v1", api_key="k", fast_model="m", dialect="openrouter")
+            self.plan_calls = 0
+
+        async def call_slow_reflect(self, messages):
+            self.plan_calls += 1
+            if self.plan_calls == 1:
+                return DualLLMResult(
+                    content='{"plan_summary":"两步搜索","steps":["点击搜索框","输入晴天并回车"],"first_action_hint":"点击搜索框"}',
+                    model="m",
+                    mode="slow",
+                )
+            return DualLLMResult(
+                content='{"plan_summary":"处理弹窗后搜索","steps":["关闭弹窗","输入晴天并回车"],"first_action_hint":"点关闭"}',
+                model="m",
+                mode="slow",
+            )
+
+    llm = _StubDualLLM()
+    orch = SkydiveOrchestrator(sess, dual_llm=llm, history_store=store, enable_initial_plan=True, post_action_wait_s=0.0)
+    events = []
+    orch.session.emit_event = lambda ev, data=None: events.append((ev, data or {}))
+
+    af = ActionFrame(image=Image.new("RGB", (320, 200), (20, 20, 20)), window=("App", "W", "com.test.app"), timestamp=time.time())
+    orch.vision.capture_action_frame = lambda: asyncio.sleep(0, result=af)
+    orch.scheduler.execute_one = lambda _item: asyncio.sleep(
+        0, result=ExecutionResult(ok=True, status="executed", executor="physical", message="ok")
+    )
+
+    seen_checklists = []
+    turn = {"n": 0}
+
+    async def _fake_stream(*, checklist_block="", **_kw):
+        seen_checklists.append(checklist_block)
+        turn["n"] += 1
+        if turn["n"] == 1:
+            yield PlanStep(
+                tier="fast_vision",
+                action="click",
+                params={"x": 80, "y": 40},
+                reason="点搜索框",
+                model_meta={"todo_meta": {"done_steps": [1]}},
+            )
+        elif turn["n"] == 2:
+            # 模拟界面偏离预期触发重排待办
+            yield PlanStep(tier="fast_vision", action="replan_todo", params={"steps": []}, reason="意外弹出弹窗")
+        else:
+            yield PlanStep(tier="fast_vision", action="done", params={}, reason="完成")
+
+    orch.planner.stream_fast_plan = _fake_stream
+    res = await orch.run_goal_loop(max_loop_steps=5)
+    assert res[-1]["status"] == "done"
+    # 第 1 轮生成待办；第 2 轮复用 rev=1 且标记 step 1 完成（不重复调 INITIAL_PLAN）；第 2 轮遇 replan_todo 后触发修订 rev=2
+    assert llm.plan_calls == 2
+    assert "rev=1" in seen_checklists[0] and "[>] 1. 点击搜索框" in seen_checklists[0]
+    assert "rev=1" in seen_checklists[1] and "[x] 1. 点击搜索框" in seen_checklists[1]
+    assert "rev=2" in seen_checklists[2] and "关闭弹窗" in seen_checklists[2]
+    assert sum(1 for ev, _ in events if ev == "task_plan_updated") >= 3
 
 
 

@@ -18,6 +18,24 @@ logger = setup_logger("screen_capture")
 SCREENSHOT_ENABLED: bool = True
 
 
+def _preflight_screen_capture() -> bool:
+    """复用已加载的 Quartz，冷启动只调用 CoreGraphics 的权限查询函数。"""
+    if "Quartz" not in sys.modules:
+        try:
+            import ctypes
+
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            preflight = cg.CGPreflightScreenCaptureAccess
+            preflight.argtypes = []
+            preflight.restype = ctypes.c_bool
+            return bool(preflight())
+        except (ImportError, OSError, AttributeError) as exc:
+            logger.debug("无法直接查询 CoreGraphics 屏幕权限，尝试 Quartz: %s", exc)
+
+    from Quartz import CGPreflightScreenCaptureAccess
+    return bool(CGPreflightScreenCaptureAccess())
+
+
 # @link:block Screen_InitPermission = Guard · Tool
 def init_screen_permission():
     """进程启动时调用一次，检测屏幕录制权限并设置 SCREENSHOT_ENABLED
@@ -33,10 +51,9 @@ def init_screen_permission():
 
     try:
         # macOS 10.15+：只检查是否已授权，不触发权限请求
-        from Quartz import CGPreflightScreenCaptureAccess
-        SCREENSHOT_ENABLED = bool(CGPreflightScreenCaptureAccess())
+        SCREENSHOT_ENABLED = _preflight_screen_capture()
     except Exception:
-        # 无 Quartz（未装 pyobjc）时退回一次性 screencapture 检测
+        # 两种权限查询方式都不可用时退回一次性 screencapture 检测
         try:
             import subprocess
             import tempfile

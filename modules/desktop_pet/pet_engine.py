@@ -42,15 +42,73 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         # 同 API 多模态截图短缓存（仅在视觉 API == 桌宠文本 API 时按需附原图，不做视觉文本注入）
         self._screen_img_cache: Dict[str, Any] = {"time": 0.0, "dataurl": ""}
         # 实时语音：转写文字先进缓冲，短防抖合句后自动发送（不再卡在 30s 自主思考间隔）
-        self._loop_async = None
+        self._loop_async: Optional[asyncio.AbstractEventLoop] = None
         self._pending_voice: list = []
-        self._wake_task = None
+        self._wake_task: Optional[asyncio.Task[Any]] = None
         self._mic = None
         self._last_rejected_reason: str = ""
         self._voice_channel: str = "chat"
         self._voice_auto_execute: bool = True
         self._last_voice_dispatch: Optional[Dict[str, Any]] = None
         self._player = _AudioPlayer()
+        self._event_listeners: set = set()
+        self._event_listeners_lock = threading.Lock()
+        self.last_submitted_history_id: int = 0
+
+    def subscribe_events(self, maxsize: int = 64):
+        """订阅桌宠实时消息/回复事件（返回 (loop, queue) 句柄，供 SSE /stream/pet/events 使用）。"""
+        lock = getattr(self, "_event_listeners_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._event_listeners_lock = lock
+        listeners = getattr(self, "_event_listeners", None)
+        if listeners is None:
+            listeners = set()
+            self._event_listeners = listeners
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+        handle = (loop, q)
+        with lock:
+            listeners.add(handle)
+        return handle
+
+    def unsubscribe_events(self, handle) -> None:
+        lock = getattr(self, "_event_listeners_lock", None)
+        listeners = getattr(self, "_event_listeners", None)
+        if lock is None or listeners is None:
+            return
+        with lock:
+            listeners.discard(handle)
+
+    def _emit_pet_event(self, event: str, data: dict) -> None:
+        """向所有已连接的桌宠页面/悬浮窗 SSE 订阅者实时广播事件（线程安全，非阻塞）。"""
+        lock = getattr(self, "_event_listeners_lock", None)
+        listeners_ref = getattr(self, "_event_listeners", None)
+        if lock is None or listeners_ref is None:
+            return
+        payload = {"event": str(event), "data": dict(data or {})}
+        with lock:
+            listeners = list(listeners_ref)
+        for loop, q in listeners:
+            if loop.is_closed():
+                self.unsubscribe_events((loop, q))
+                continue
+
+            def _push(target_q=q, item=payload):
+                try:
+                    if target_q.full():
+                        try:
+                            target_q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    target_q.put_nowait(item)
+                except Exception:
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(_push)
+            except RuntimeError:
+                self.unsubscribe_events((loop, q))
 
 # @link:block FnModulesDesktopPetPetEngineGetInstance_6ca107 = Structure
     @classmethod
@@ -150,6 +208,13 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 player.stop()
             except (OSError, RuntimeError) as _exc:
                 logger.debug("[stop] 停止播放器失败: %s", _exc)
+        sck = getattr(self, "_sck_stream", None)
+        if sck is not None:
+            try:
+                sck.stop()
+            except Exception as _sck_err:
+                logger.debug("[stop] 停止 ScreenCaptureKit 失败: %s", _sck_err)
+            self._sck_stream = None
         if self._event_bus and self._sub_id:
             try:
                 self._event_bus.unsubscribe(self._sub_id)
@@ -249,25 +314,70 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
 
     # @link:block PetChat
     async def chat(self, text: str) -> str:
-        """非流式对话：入队 → worker 串行执行 ReAct 循环 → 回复文本
+        """非流式对话：入队 → worker 串行执行单轮 ReAct → 回复文本
 
-        语音/按键等触发与页面聊天共用同一队列，保证同一时间桌宠只跑一个模型任务。
+        语音/悬浮窗/按键等触发与页面聊天共用同一队列，保证同一时间桌宠只跑一个模型任务。
+        非流式接口必须单轮结束（max_rounds=1），避免在 CustomLoop(max_loop_rounds=0) 下无限循环卡死。
         """
         if not self.enabled:
             return ""
+        self.last_chat_error = ""
         fut = None
+
+        async def _run_chat_once():
+            import inspect
+
+            loop = self.loop
+            try:
+                accepts_max_rounds = "max_rounds" in inspect.signature(loop.run).parameters
+            except Exception:
+                accepts_max_rounds = False
+            run_kwargs = {"max_rounds": 1} if accepts_max_rounds else {}
+            try:
+                return await loop.run(self, text, **run_kwargs)
+            except Exception as e:
+                if self._has_independent_api() and self._is_auth_or_balance_error(e):
+                    logger.warning(f"[Pet] chat 独立 API 不可用，临时回退主模型: {e}")
+                    override = self._build_client({})
+                    self._client_override = override
+                    try:
+                        return await loop.run(self, text, **run_kwargs)
+                    finally:
+                        self._client_override = None
+                        try:
+                            from infra.model.config_fingerprint import close_client_session
+                            close_client_session(override)
+                        except Exception as _swallowed_err:
+                            logger.debug(f"[chat] close fallback client: {_swallowed_err}")
+                raise
+
         try:
             # @link:block Pet_Think = Think · Write
-            fut = await self.task_queue.submit("chat", lambda: self.loop.run(self, text))
+            fut = await self.task_queue.submit("chat", _run_chat_once)
             if fut is None:
                 return ""
             reply = await fut
             if reply:
                 from modules.desktop_pet.speech import split_speech
                 visible, _ = split_speech(reply)
-                self.save_pair(text, visible or reply)
+                clean = (visible or reply).strip()
+                self.save_pair(text, clean or reply)
+                if clean:
+                    self.last_reply = {"time": time.time(), "text": clean}
+                if self.config.get("memory_enabled", True):
+                    try:
+                        from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+                        from modules.desktop_pet.store import PetStore
+
+                        pid = PetStore.get_instance().get_active_persona_id()
+                        sm = SkydivePetMemory.get_instance()
+                        sm.log_turn(pid, "user", text, source="chat")
+                        sm.log_turn(pid, "assistant", clean or reply, source="chat")
+                    except Exception as _mem_err:
+                        logger.warning(f"[Pet] chat Skydive 记忆写入失败: {_mem_err}")
             return reply or ""
         except Exception as e:
+            self.last_chat_error = str(e)
             logger.error(f"[Pet] 对话失败: {e}")
             return ""
         finally:
@@ -276,6 +386,185 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 pt = getattr(fut, "_pet_task", None)
                 if pt is not None:
                     pt.cancel()
+
+    async def send_and_continue(self, text: str, *, wait_for_reply: bool = True) -> str:
+        """悬浮窗统一发送入口：保留无限循环（CustomLoop），并做到用户输入毫秒级落库与实时推送。
+
+        - 入口即刻写入 pet_history(role='user') 并通过 SSE 广播给桌宠页，不再等待模型跑完第 1 轮；
+        - 新消息到达时通过 PetTaskQueue(kind='chat_loop') 立即中断/抢占正在运行的旧无限循环；
+        - wait_for_reply=False 时立即返回，由后台任务完成回复并推送 SSE；
+        - 后台任务保持完整无限循环继续运行，直到下一次用户输入新文本将其平滑打断。
+        """
+        if not self.enabled:
+            return ""
+        self.last_chat_error = ""
+        first_done = asyncio.Event()
+        first_reply_holder: Dict[str, str] = {"reply": "", "error": ""}
+        user_saved = False
+        memory_scheduled = False
+        clean_user = (text or "").strip()
+
+        if clean_user:
+            try:
+                from modules.desktop_pet.store import PetStore
+
+                uid = PetStore.get_instance().add_history("user", clean_user)
+                user_saved = True
+                self.last_submitted_history_id = int(uid or 0)
+                self._emit_pet_event(
+                    "message",
+                    {
+                        "id": int(uid or 0),
+                        "role": "user",
+                        "content": clean_user,
+                        "source": "chat",
+                        "created_at": time.time(),
+                    },
+                )
+            except Exception as ex:
+                logger.error(f"[Pet] 用户消息即时落库失败: {ex}")
+
+        def _on_message(m: str, is_tool: bool = False) -> None:
+            nonlocal user_saved, memory_scheduled
+            try:
+                from modules.desktop_pet.store import PetStore
+                from modules.desktop_pet.speech import split_speech
+
+                store = PetStore.get_instance()
+                if not user_saved and clean_user:
+                    uid = store.add_history("user", clean_user)
+                    user_saved = True
+                    self.last_submitted_history_id = int(uid or 0)
+                    self._emit_pet_event(
+                        "message",
+                        {
+                            "id": int(uid or 0),
+                            "role": "user",
+                            "content": clean_user,
+                            "source": "chat",
+                            "created_at": time.time(),
+                        },
+                    )
+                if is_tool:
+                    return
+                visible, _ = split_speech(m)
+                clean = (visible or m).strip()
+                if not clean:
+                    return
+                now_ts = time.time()
+                aid = store.add_history("assistant", clean)
+                self.last_reply = {"time": now_ts, "text": clean}
+                self._emit_pet_event(
+                    "message",
+                    {
+                        "id": int(aid or 0),
+                        "role": "assistant",
+                        "content": clean,
+                        "source": "chat",
+                        "created_at": now_ts,
+                    },
+                )
+                self._emit_pet_event("reply", {"time": now_ts, "text": clean})
+                if not first_reply_holder["reply"]:
+                    first_reply_holder["reply"] = clean
+                if not memory_scheduled and clean_user and self.config.get("memory_enabled", True):
+                    try:
+                        from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
+
+                        pid = store.get_active_persona_id()
+                        sm = SkydivePetMemory.get_instance()
+                        sm.log_turn(pid, "user", clean_user, source="chat")
+                        sm.log_turn(pid, "assistant", clean, source="chat")
+                        memory_scheduled = True
+                    except Exception as _mem_err:
+                        logger.warning(f"[Pet] Skydive 记忆写入失败: {_mem_err}")
+            except Exception as ex:
+                logger.error(f"[Pet] 持续循环持久化失败: {ex}")
+
+        def _on_cycle_done(cycle_idx: int, answer: str) -> None:
+            if answer and not first_reply_holder["reply"]:
+                first_reply_holder["reply"] = answer
+            if cycle_idx >= 1 and not first_done.is_set():
+                first_done.set()
+
+        async def _run_background_loop() -> str:
+            import inspect
+
+            loop = self.loop
+            try:
+                sig = inspect.signature(loop.run).parameters
+            except Exception:
+                sig = {}
+            run_kwargs: Dict[str, Any] = {}
+            if "on_message" in sig:
+                run_kwargs["on_message"] = _on_message
+            if "skip_initial_wait" in sig:
+                run_kwargs["skip_initial_wait"] = True
+            if "on_cycle_done" in sig:
+                run_kwargs["on_cycle_done"] = _on_cycle_done
+
+            try:
+                try:
+                    res = await loop.run(self, text, **run_kwargs)
+                except Exception as e:
+                    if (not first_done.is_set() and self._has_independent_api()
+                            and self._is_auth_or_balance_error(e)):
+                        logger.warning(f"[Pet] send_and_continue 独立 API 不可用，临时回退主模型: {e}")
+                        override = self._build_client({})
+                        self._client_override = override
+                        try:
+                            res = await loop.run(self, text, **run_kwargs)
+                        finally:
+                            self._client_override = None
+                            try:
+                                from infra.model.config_fingerprint import close_client_session
+                                close_client_session(override)
+                            except Exception as _swallowed_err:
+                                logger.debug(f"[send_and_continue] close fallback client: {_swallowed_err}")
+                    else:
+                        raise
+                # 兼容不支持 on_cycle_done 的 DirectLoop / 自定义桩循环：结束后补写与唤醒
+                if res and not first_reply_holder["reply"]:
+                    if "on_message" not in sig:
+                        _on_message(res)
+                    else:
+                        first_reply_holder["reply"] = res
+                return res or ""
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if not first_done.is_set():
+                    first_reply_holder["error"] = str(e)
+                    self.last_chat_error = str(e)
+                logger.error(f"[Pet] 后台持续循环失败: {e}")
+                return ""
+            finally:
+                if not first_done.is_set():
+                    first_done.set()
+
+        fut = await self.task_queue.submit("chat_loop", _run_background_loop)
+        if fut is None:
+            return ""
+
+        def _consume_bg_future(f: asyncio.Future) -> None:
+            if f.cancelled():
+                if not first_done.is_set():
+                    first_done.set()
+                return
+            exc = f.exception()
+            if exc is not None:
+                logger.debug(f"[Pet] 后台持续循环结束异常: {exc}")
+            if not first_done.is_set():
+                first_done.set()
+
+        fut.add_done_callback(_consume_bg_future)
+        if not wait_for_reply:
+            return ""
+        await first_done.wait()
+        if first_reply_holder["error"] and not first_reply_holder["reply"]:
+            self.last_chat_error = first_reply_holder["error"]
+            return ""
+        return first_reply_holder["reply"]
 
 # @link:block FnModulesDesktopPetPetEngineStreamChat_3b7d61 = Structure
     async def stream_chat(self, text: str, extra_system: str = "", on_reasoning: Optional[Callable[[str], None]] = None):
@@ -390,6 +679,26 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         memory_scheduled = False
         self._client_override = None
         self.last_fallback_reason = ""
+        clean_user = (text or "").strip()
+        if clean_user:
+            try:
+                from modules.desktop_pet.store import PetStore
+
+                uid = PetStore.get_instance().add_history("user", clean_user)
+                user_saved = True
+                self.last_submitted_history_id = int(uid or 0)
+                self._emit_pet_event(
+                    "message",
+                    {
+                        "id": int(uid or 0),
+                        "role": "user",
+                        "content": clean_user,
+                        "source": "chat",
+                        "created_at": time.time(),
+                    },
+                )
+            except Exception as ex:
+                logger.error(f"[Pet] 流式用户消息即时落库失败: {ex}")
 
 # @link:block FnModulesDesktopPetPetEngineOnToken_ae583f = Structure
         def _on_token(t: str) -> None:
@@ -406,9 +715,20 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 from modules.desktop_pet.store import PetStore
                 store = PetStore.get_instance()
                 # 主动思考模式（text 为空）不存 user 历史，只存 assistant 自言自语
-                if not user_saved and text and text.strip():
-                    store.add_history("user", text)
+                if not user_saved and clean_user:
+                    uid = store.add_history("user", clean_user)
                     user_saved = True
+                    self.last_submitted_history_id = int(uid or 0)
+                    self._emit_pet_event(
+                        "message",
+                        {
+                            "id": int(uid or 0),
+                            "role": "user",
+                            "content": clean_user,
+                            "source": "chat",
+                            "created_at": time.time(),
+                        },
+                    )
                 # 工具观察结果（[tool_name 结果] {...}）仅作为模型内部 ReAct 上下文与 ToolCard 事件，
                 # 严禁作为 assistant 对话文本写入面向前端展示的 pet_history / last_reply 或误发 ROUND_DONE
                 if is_tool:
@@ -420,15 +740,27 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 from modules.desktop_pet.speech import split_speech
                 visible, _ = split_speech(m)
                 m = visible or m
-                if not text.strip():
+                if not clean_user:
                     if PetEngine._last_assistant_same_as(None, m, store):
                         logger.info("[Pet] 主动思考产出与上一条重复，跳过落库")
                         # 跳过 assistant 落库，但任由用户历史（如有）不受影响
                         return
-                store.add_history("assistant", m)
+                now_ts = time.time()
+                aid = store.add_history("assistant", m)
                 persisted = True
-                self.last_reply = {"time": time.time(), "text": m}
-                logger.info(f"[Pet] 思考产出: {m[:40]}")
+                self.last_reply = {"time": now_ts, "text": m}
+                self._emit_pet_event(
+                    "message",
+                    {
+                        "id": int(aid or 0),
+                        "role": "assistant",
+                        "content": m,
+                        "source": "chat",
+                        "created_at": now_ts,
+                    },
+                )
+                self._emit_pet_event("reply", {"time": now_ts, "text": m})
+                logger.info(f"[Pet] 思考产出 (len={len(m)})")
                 # 桌宠记忆统一写入 Skydive 持久化双格式记忆库（history.txt + events.jsonl）
                 if (not is_tool and not memory_scheduled and text.strip()
                         and self.config.get("memory_enabled", True)):
@@ -488,7 +820,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 else:
                     raise
             if reply:
-                logger.info(f"[Pet] 流式对话完成: {text[:30]} → {reply[:60]}")
+                logger.info(f"[Pet] 流式对话完成 (input_len={len(text)}, reply_len={len(reply)})")
         except asyncio.CancelledError:
             raise
         except Exception as e:

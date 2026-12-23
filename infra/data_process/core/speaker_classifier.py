@@ -1,6 +1,6 @@
 """
-声纹识别与说话人分类 - 优先 Resemblyzer (d-vector)，其次内置 CAM++ ONNX (3D-Speaker 200k 中英文本无关 192 维)，
-均不可用时自动回退内置纯 numpy 声学声纹编码器。
+声纹识别与说话人分类 - 优先 Resemblyzer (d-vector)，其次内置 CAM++ ONNX (3D-Speaker 200k 中英文本无关 192 维)；
+均不可用时保持未就绪（fail-closed）。
 支持：全格式音频解码（WAV/FLAC/OGG + ffmpeg 转码 WebM/M4A/MP3）、声纹特征提取、说话人注册/识别/管理。
 """
 import asyncio
@@ -25,11 +25,11 @@ DEFAULT_OWNER_MIN_SAMPLES = 3
 DEFAULT_OWNER_MIN_DURATION = 1.0
 DEFAULT_OWNER_MIN_SPEECH_RATIO = 0.15
 DEFAULT_OWNER_MAX_CLIPPING_RATIO = 0.05
-DEFAULT_OWNER_MIN_PAIRWISE_SIMILARITY = 0.65
+DEFAULT_OWNER_MIN_PAIRWISE_SIMILARITY = 0.40
 DEFAULT_CAMPPLUS_MODEL_REL_PATH = os.path.join(
     "data", "models", "speaker", "campplus_cn_en_common_200k.onnx"
 )
-_KNOWN_REAL_BACKENDS = frozenset({"resemblyzer", "campplus_onnx", "acoustic_mfcc"})
+_KNOWN_REAL_BACKENDS = frozenset({"resemblyzer", "campplus_onnx"})
 
 
 def resolve_campplus_model_path() -> str:
@@ -143,103 +143,6 @@ def _resample_linear(wav: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarra
     return np.interp(x_new, x_old, wav).astype(np.float32)
 
 
-class _AcousticSpeakerEncoder:
-    """零第三方深度学习依赖的纯 numpy 声学声纹编码器（Resemblyzer 缺失时的真实回退）。
-
-    基于活跃语音帧（能量 VAD）提取：
-    - 去除线性谱倾斜后的 40 频带 Mel 频谱共振峰轮廓
-    - 高阶共振峰倒谱（MFCC c2..c24，屏蔽音量与粗略信道倾斜）
-    - 自相关基频 F0 统计分布（对数均值与四分位数）
-    """
-
-    def embed_utterance(self, wav: np.ndarray, sr: int = 16000) -> Optional[np.ndarray]:
-        arr = np.asarray(wav, dtype=np.float32)
-        if arr.ndim > 1:
-            arr = arr.mean(axis=1)
-        if len(arr) < int(sr * 0.3):
-            return None
-
-        mx = float(np.max(np.abs(arr)))
-        if mx <= 1e-6:
-            return None
-        arr = arr / mx
-        arr = np.append(arr[0], arr[1:] - 0.97 * arr[:-1])
-
-        win = int(sr * 0.025)
-        hop = int(sr * 0.010)
-        n_fft = 512
-        if len(arr) < win:
-            return None
-        n_frames = 1 + (len(arr) - win) // hop
-        idx = np.arange(win)[None, :] + (np.arange(n_frames) * hop)[:, None]
-        frames = arr[idx] * np.hamming(win)[None, :]
-
-        rms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-12)
-        thr = float(np.percentile(rms, 90)) * 0.15
-        active = frames[rms >= max(thr, 1e-4)]
-        if len(active) < 8:
-            return None
-
-        spec = np.abs(np.fft.rfft(active, n=n_fft)) ** 2
-        n_mels = 40
-
-        def hz2mel(f: float) -> float:
-            return 2595.0 * float(np.log10(1.0 + f / 700.0))
-
-        def mel2hz(m: np.ndarray) -> np.ndarray:
-            return 700.0 * (10.0 ** (m / 2595.0) - 1.0)
-
-        mels = np.linspace(hz2mel(80.0), hz2mel(min(7600.0, sr / 2.0)), n_mels + 2)
-        bins = np.floor((n_fft + 1) * mel2hz(mels) / sr).astype(int)
-        fb: Any = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float32)
-        for m in range(1, n_mels + 1):
-            left, center, right = bins[m - 1], bins[m], bins[m + 1]
-            if center > left:
-                fb[m - 1, left:center] = (np.arange(left, center) - left) / (center - left)
-            if right > center:
-                fb[m - 1, center:right] = (right - np.arange(center, right)) / (right - center)
-
-        mel_e = np.log(np.maximum(spec @ fb.T, 1e-10))
-        x = np.linspace(-1.0, 1.0, n_mels, dtype=np.float32)
-        slope = (mel_e @ x) / (x @ x)
-        mel_detilt = mel_e - mel_e.mean(axis=1, keepdims=True) - slope[:, None] * x[None, :]
-
-        n_mfcc = 25
-        k = np.arange(n_mfcc)[:, None]
-        n = np.arange(n_mels)[None, :]
-        dct = np.cos(np.pi * k * (n + 0.5) / n_mels).astype(np.float32)
-        mfcc = mel_e @ dct.T
-        c_formant = mfcc[:, 2:]
-        lifter = 1.0 + 0.5 * np.sin(np.pi * np.arange(2, n_mfcc) / 22.0)
-        c_w = (c_formant * lifter[None, :]).mean(axis=0)
-
-        min_lag, max_lag = int(sr / 400), int(sr / 65)
-        f0_vals: List[float] = []
-        for fr in active[::2]:
-            ac = np.correlate(fr, fr, mode="full")[len(fr) - 1:]
-            if ac[0] > 1e-8 and max_lag < len(ac):
-                seg = ac[min_lag:max_lag]
-                peak = int(np.argmax(seg))
-                if seg[peak] / ac[0] > 0.25:
-                    f0_vals.append(float(sr) / float(min_lag + peak))
-        f0_arr = np.array(f0_vals, dtype=np.float32) if f0_vals else np.array([150.0], dtype=np.float32)
-        f0_log = np.log(np.clip(f0_arr, 50.0, 500.0)) - float(np.log(160.0))
-
-        feat = np.concatenate([
-            c_w * 0.6,
-            mel_detilt.mean(axis=0) * 3.0,
-            np.array(
-                [
-                    float(f0_log.mean()) * 14.0,
-                    float(np.percentile(f0_log, 25)) * 10.0,
-                    float(np.percentile(f0_log, 75)) * 10.0,
-                ],
-                dtype=np.float32,
-            ),
-        ])
-        norm = float(np.linalg.norm(feat)) + 1e-8
-        return (feat / norm).astype(np.float32)
-
 
 def _kaldi_fbank_80(wav: np.ndarray, sr: int = 16000) -> np.ndarray:
     """纯 numpy 实现的 Kaldi 兼容 80 维 log-Mel Fbank（供 3D-Speaker CAM++ ONNX 使用）。
@@ -336,6 +239,22 @@ class _CampPlusOnnxEncoder:
         return (emb / norm).astype(np.float32)
 
 
+def _find_ffmpeg_bin() -> str:
+    import shutil
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    repo_root = Path(__file__).resolve().parents[3]
+    for cand in (
+        repo_root / "vendor" / "ffmpeg" / "ffmpeg",
+        Path("/opt/homebrew/bin/ffmpeg"),
+        Path("/usr/local/bin/ffmpeg"),
+    ):
+        if cand.is_file():
+            return str(cand)
+    return "ffmpeg"
+
+
 def _decode_with_ffmpeg(audio_bytes: bytes, target_sr: int = 16000) -> Optional[tuple]:
     """用 ffmpeg 将任意浏览器/上传音频（webm/opus/m4a/mp3/mp4）转码为 16kHz 单声道 WAV。"""
     import soundfile as sf
@@ -343,7 +262,7 @@ def _decode_with_ffmpeg(audio_bytes: bytes, target_sr: int = 16000) -> Optional[
     try:
         proc = subprocess.run(
             [
-                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                _find_ffmpeg_bin(), "-hide_banner", "-loglevel", "error",
                 "-i", "pipe:0",
                 "-ac", "1", "-ar", str(target_sr),
                 "-f", "wav", "pipe:1",
@@ -405,11 +324,11 @@ class SpeakerClassifier:
             except Exception as e:
                 logger.warning(f"CAM++ ONNX 声纹编码器加载失败，尝试回退: {e}")
 
-        self.encoder = _AcousticSpeakerEncoder()
-        self.backend = "acoustic_mfcc"
-        logger.warning(
-            "Resemblyzer 与 CAM++ ONNX 均不可用，已回退到内置声学编码器 (acoustic_mfcc)；"
-            "该回退对说话内容与音高敏感，不推荐用于常开麦克风主人门控"
+        self.encoder = None
+        self.backend = "unavailable"
+        logger.error(
+            "Resemblyzer 与 CAM++ ONNX 均不可用，声纹编码器未就绪（fail-closed）；"
+            "请确保 data/models/speaker/campplus_cn_en_common_200k.onnx 及 onnxruntime 可用"
         )
 
 # @link:block FnInfraDataProcessCoreSpeakerClassifierProfilesPath_93c88d = Structure
@@ -506,7 +425,9 @@ class SpeakerClassifier:
                 os.unlink(tmp_path)
 
     def _embed_wav(self, wav: np.ndarray, sample_rate: int = 16000) -> Optional[np.ndarray]:
-        if isinstance(self.encoder, (_AcousticSpeakerEncoder, _CampPlusOnnxEncoder)):
+        if self.encoder is None:
+            return None
+        if isinstance(self.encoder, _CampPlusOnnxEncoder) or getattr(self.encoder, "accepts_raw_wav", False):
             if len(wav) < sample_rate * 0.3:
                 logger.warning("音频太短（<0.3s），无法提取有效声纹")
                 return None
@@ -813,7 +734,8 @@ class SpeakerClassifier:
             }
 
         if (
-            owner_backend in _KNOWN_REAL_BACKENDS
+            owner_backend
+            and owner_backend != "uninitialized"
             and self.backend in _KNOWN_REAL_BACKENDS
             and owner_backend != self.backend
         ):
@@ -860,7 +782,7 @@ class SpeakerClassifier:
             np.linalg.norm(embedding) * np.linalg.norm(owner_emb) + 1e-8
         ))
         sim_rounded = round(max(0.0, sim), 4)
-        matched = sim >= threshold
+        matched = (threshold <= 0.0) or (sim >= threshold)
         return {
             "matched": matched,
             "is_owner": matched,
@@ -916,7 +838,8 @@ class SpeakerClassifier:
                     continue
                 stored_backend = str((self._speaker_meta.get(name) or {}).get("backend") or "")
                 if (
-                    stored_backend in _KNOWN_REAL_BACKENDS
+                    stored_backend
+                    and stored_backend != "uninitialized"
                     and self.backend in _KNOWN_REAL_BACKENDS
                     and stored_backend != self.backend
                 ):
@@ -928,7 +851,7 @@ class SpeakerClassifier:
                     best_sim = sim
                     best_name = name
 
-            identified = best_name is not None and best_sim >= threshold
+            identified = best_name is not None and (threshold <= 0.0 or best_sim >= threshold)
             meta = self._speaker_meta.get(best_name, {}) if (identified and best_name) else {}
             role = meta.get("role", "member") if identified else None
             is_owner = bool(meta.get("is_owner") or role == "owner") if identified else False

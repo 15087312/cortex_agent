@@ -1,10 +1,24 @@
-"""动作执行结果视觉验证、重复操作/死循环检测与失败纠错建议（Verifier）。"""
+"""动作执行结果视觉验证、基于目标的结果校验、重复操作/死循环检测与失败纠错建议（Verifier）。"""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageStat
+
+_WINDOW_GOAL_RE = re.compile(
+    r"(?:切换|打开|激活|关闭|最小化|退出|\b(?:switch|open|close|focus|activate)\b)",
+    re.IGNORECASE,
+)
+_TYPE_GOAL_RE = re.compile(
+    r"(?:输入|写入|填写|键入|\b(?:type|enter|input)\b)",
+    re.IGNORECASE,
+)
+_SCROLL_GOAL_RE = re.compile(
+    r"(?:滚动|上滑|下滑|翻页|\bscroll\b)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -14,9 +28,11 @@ class VerificationReport:
     local_diff: float
     window_changed: bool
     loop_detected: bool
-    retry_strategy: str          # "none" | "switch_accessibility" | "replan_deep" | "ask_user"
+    retry_strategy: str          # "none" | "replan_deep" | "ask_user"
     reason: str
     suggestions: List[str] = field(default_factory=list)
+    verification_mode: str = "goal_aware"
+    evidence: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -28,6 +44,8 @@ class VerificationReport:
             "retry_strategy": self.retry_strategy,
             "reason": self.reason,
             "suggestions": list(self.suggestions),
+            "verification_mode": self.verification_mode,
+            "evidence": dict(self.evidence),
         }
 
 
@@ -44,14 +62,28 @@ class ActionVerifier:
         self._recent_signatures.clear()
         self._no_effect_streak = 0
 
+    @property
+    def no_effect_streak(self) -> int:
+        return self._no_effect_streak
+
     @staticmethod
     def _signature(action: str, params: Dict[str, Any]) -> str:
-        x = params.get("x")
-        y = params.get("y")
-        # 坐标 16px 量化，避免微抖动逃过重复检测
-        qx = (int(x) // 16) * 16 if x is not None else None
-        qy = (int(y) // 16) * 16 if y is not None else None
-        return f"{action}:{qx}:{qy}:{params.get('key', '')}:{params.get('clicks', '')}"
+        def _q(val: Any) -> Optional[int]:
+            if val is None or isinstance(val, bool):
+                return None
+            try:
+                return (int(val) // 16) * 16
+            except (TypeError, ValueError):
+                return None
+
+        qx = _q(params.get("x"))
+        qy = _q(params.get("y"))
+        qex = _q(params.get("end_x"))
+        qey = _q(params.get("end_y"))
+        keys_raw = params.get("keys")
+        keys_sig = "+".join(sorted(str(k).strip().lower() for k in keys_raw)) if isinstance(keys_raw, (list, tuple)) else ""
+        text_sig = str(params.get("text") or "")[:40]
+        return f"{action}:{qx}:{qy}:{qex}:{qey}:{params.get('key', '')}:{keys_sig}:{params.get('clicks', '')}:{text_sig}"
 
     @staticmethod
     def _diff_metrics(
@@ -83,10 +115,12 @@ class ActionVerifier:
         params: Dict[str, Any],
         before_image: Image.Image,
         after_image: Image.Image,
-        before_window: Tuple[Optional[str], Optional[str]] = (None, None),
-        after_window: Tuple[Optional[str], Optional[str]] = (None, None),
+        before_window: Tuple[Optional[str], ...] = (None, None),
+        after_window: Tuple[Optional[str], ...] = (None, None),
         executor: str = "physical",
         expected_effect: str = "",
+        expected_window: Optional[Tuple[Optional[str], ...]] = None,
+        goal_check_fn: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
     ) -> VerificationReport:
         sig = self._signature(action, params)
         self._recent_signatures.append(sig)
@@ -94,17 +128,110 @@ class ActionVerifier:
             self._recent_signatures = self._recent_signatures[-12:]
 
         point = None
-        if "x" in params and "y" in params:
-            point = (int(params["x"]), int(params["y"]))
+        if "x" in params and "y" in params and params["x"] is not None and params["y"] is not None:
+            import math as _math
+            rx, ry = params["x"], params["y"]
+            if not (isinstance(rx, bool) or isinstance(ry, bool)):
+                try:
+                    fx, fy = float(rx), float(ry)
+                    if _math.isfinite(fx) and _math.isfinite(fy):
+                        point = (int(round(fx)), int(round(fy)))
+                except (TypeError, ValueError, OverflowError):
+                    point = None
 
         global_diff, local_diff = self._diff_metrics(before_image, after_image, point=point)
-        window_changed = (before_window != after_window) and bool(after_window[0] or after_window[1])
+        has_after_win = bool(
+            after_window and ((len(after_window) >= 1 and after_window[0]) or (len(after_window) >= 2 and after_window[1]))
+        )
+        window_changed = (before_window != after_window) and has_after_win
+        if point is not None:
+            # 含目标坐标时提高无关全局抖动阈值，避免角落时钟/角标跳变伪造操作成功
+            pixel_changed = (local_diff >= 4.0) or (global_diff >= 2.5)
+        else:
+            pixel_changed = (global_diff >= 1.5) or (local_diff >= 4.0)
+        title_only_change = window_changed and (global_diff < 1.5) and (local_diff < 1.5)
 
-        # move 仅移动光标，只要执行成功即视为生效；点击/输入/滚动/按键需要观察到视觉或窗口变化
+        evidence: Dict[str, Any] = {
+            "global_diff": round(global_diff, 3),
+            "local_diff": round(local_diff, 3),
+            "window_changed": window_changed,
+            "pixel_changed": pixel_changed,
+            "title_only_change": title_only_change,
+            "expected_effect": expected_effect,
+        }
+        ver_reason = ""
+
+        # 基于目标的结果校验：避免仅因窗口标题变化就误判成功
         if action in ("move", "done", "ask"):
             effect_observed = True
+            evidence["rule"] = "non_mutating_or_terminal"
+            ver_reason = "动作执行后状态符合预期"
+        elif goal_check_fn is not None:
+            ctx = {
+                "action": action,
+                "params": params,
+                "before_image": before_image,
+                "after_image": after_image,
+                "before_window": before_window,
+                "after_window": after_window,
+                "global_diff": global_diff,
+                "local_diff": local_diff,
+                "window_changed": window_changed,
+                "expected_effect": expected_effect,
+            }
+            ok, note = goal_check_fn(ctx)
+            effect_observed = bool(ok)
+            evidence["rule"] = "custom_goal_check"
+            evidence["goal_check"] = note
+            ver_reason = note or ("目标校验通过" if effect_observed else "目标校验未通过")
+        elif title_only_change:
+            effect_observed = False
+            evidence["rule"] = "reject_title_only_change"
+            ver_reason = "仅窗口标题变化，画面内容未变化，无法确认操作已达成目标"
+        elif expected_effect and _WINDOW_GOAL_RE.search(expected_effect):
+            if expected_window is not None and has_after_win:
+                exp_len = len(expected_window)
+                win_ok = tuple(after_window[:exp_len]) == tuple(expected_window)
+                effect_observed = win_ok and pixel_changed
+                evidence["rule"] = "goal_window_match"
+                evidence["expected_window_matched"] = win_ok
+                ver_reason = (
+                    "已切换到目标窗口且画面已更新"
+                    if effect_observed
+                    else "未满足目标窗口切换与画面更新条件"
+                )
+            else:
+                effect_observed = (window_changed and pixel_changed) or (global_diff >= 4.0)
+                evidence["rule"] = "goal_window_transition"
+                ver_reason = (
+                    "检测到窗口切换及画面内容变化"
+                    if effect_observed
+                    else "未检测到窗口切换所需的画面变化"
+                )
+        elif expected_effect and _TYPE_GOAL_RE.search(expected_effect):
+            effect_observed = (local_diff >= 1.5) or (global_diff >= 1.0)
+            evidence["rule"] = "goal_typing_change"
+            ver_reason = (
+                "检测到输入区域的画面变化"
+                if effect_observed
+                else "未检测到输入后的文字或画面变化"
+            )
+        elif action == "scroll" or (expected_effect and _SCROLL_GOAL_RE.search(expected_effect)):
+            effect_observed = global_diff >= 1.5
+            evidence["rule"] = "goal_scroll_change"
+            ver_reason = (
+                "检测到滚动后的画面内容位移"
+                if effect_observed
+                else "未检测到滚动所需的全局画面变化"
+            )
         else:
-            effect_observed = window_changed or global_diff >= 1.5 or local_diff >= 4.0
+            effect_observed = pixel_changed
+            evidence["rule"] = "pixel_change"
+            ver_reason = (
+                "动作执行后检测到预期画面变化"
+                if effect_observed
+                else (expected_effect or "未观察到预期执行变化，已触发纠错策略")
+            )
 
         if effect_observed:
             self._no_effect_streak = 0
@@ -124,23 +251,27 @@ class ActionVerifier:
                 window_changed=window_changed,
                 loop_detected=False,
                 retry_strategy="none",
-                reason="动作执行后检测到预期画面或窗口变化",
+                reason=ver_reason,
+                verification_mode="goal_aware",
+                evidence=evidence,
             )
 
         suggestions: List[str] = []
         if repeated_same:
             suggestions.append(f"检测到连续重复操作 {sig}，禁止再次尝试同一坐标")
-        if not effect_observed:
+        if title_only_change:
+            suggestions.append("仅窗口标题变化而像素未变，请重新采集画面并确认目标状态")
+        elif not effect_observed:
             suggestions.append(
                 f"执行 {action} 后画面几乎无变化 (global={global_diff:.2f}, local={local_diff:.2f})"
             )
 
-        if executor == "physical" and action in ("click", "double"):
-            strategy = "switch_accessibility"
-            suggestions.append("建议切换后台 Accessibility 控件操作或重新深度规划目标控件")
-        elif loop_detected:
+        if loop_detected:
             strategy = "ask_user"
             suggestions.append("多次尝试未生效，建议停止自动重试并请用户接手或换思路")
+        elif executor == "physical" and action in ("click", "double"):
+            strategy = "replan_deep"
+            suggestions.append("建议重新深度规划目标控件位置或确认目标窗口已激活")
         else:
             strategy = "replan_deep"
             suggestions.append("建议交给深度规划模型结合屏幕短期记忆重新定位")
@@ -152,6 +283,8 @@ class ActionVerifier:
             window_changed=window_changed,
             loop_detected=loop_detected,
             retry_strategy=strategy,
-            reason=expected_effect or "未观察到预期执行变化，已触发纠错策略",
+            reason=ver_reason or expected_effect or "未观察到预期执行变化，已触发纠错策略",
             suggestions=suggestions,
+            verification_mode="goal_aware",
+            evidence=evidence,
         )

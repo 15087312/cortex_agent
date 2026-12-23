@@ -34,13 +34,27 @@ function statusBadge(st) {
   const [color, label] = map[st] || ['#8b949e', st]
   return { color, label }
 }
+function hydrateTaskFields(task) {
+  task.type = taskType(task)
+  const s = task.schedule
+  if (task.type === 'daily' && !task.time && typeof s === 'string' && s.includes(':')) {
+    task.time = s
+  } else if (task.type === 'interval' && task.every_minutes == null && s && typeof s === 'object' && s.every_minutes != null) {
+    task.every_minutes = Number(s.every_minutes)
+  } else if (task.type === 'once' && !task.at && s && typeof s === 'object' && s.at) {
+    task.at = s.at
+  } else if (task.type === 'cron' && !task.expr && s && typeof s === 'object' && s.expr) {
+    task.expr = s.expr
+  }
+}
 function scheduleOf(task) {
   const t = taskType(task)
-  if (t === 'daily') return task.time || '09:00'
-  if (t === 'interval') return { kind: 'interval', every_minutes: Number(task.every_minutes || 30) }
-  if (t === 'once') return { kind: 'once', at: task.at || '09:00' }
-  if (t === 'cron') return { kind: 'cron', expr: task.expr || '* * * * *' }
-  return task.time || '09:00'
+  const s = task.schedule
+  if (t === 'daily') return task.time || (typeof s === 'string' && s.includes(':') ? s : '') || '09:00'
+  if (t === 'interval') return { kind: 'interval', every_minutes: Number(task.every_minutes ?? (s && typeof s === 'object' ? s.every_minutes : null) ?? 30) }
+  if (t === 'once') return { kind: 'once', at: task.at || (s && typeof s === 'object' ? s.at : '') || '09:00' }
+  if (t === 'cron') return { kind: 'cron', expr: task.expr || (s && typeof s === 'object' ? s.expr : '') || '* * * * *' }
+  return task.time || (typeof s === 'string' && s.includes(':') ? s : '') || '09:00'
 }
 
 async function loadSessions() {
@@ -62,7 +76,7 @@ async function loadTasks() {
     const r = await fetch('/api/stream/session/' + encodeURIComponent(selected.value) + '/tasks', { headers: { Accept: 'application/json' } })
     const d = await r.json()
     tasks.value = (d?.data?.tasks?.tasks) || []
-    tasks.value.forEach((t) => { t.type = taskType(t) })
+    tasks.value.forEach(hydrateTaskFields)
   } catch { tasks.value = [] }
 }
 

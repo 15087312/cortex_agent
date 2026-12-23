@@ -51,6 +51,28 @@ def test_init_permission_non_darwin(monkeypatch):
     assert sc.SCREENSHOT_ENABLED is True
 
 
+@pytest.mark.parametrize("granted", [True, False])
+def test_init_permission_without_importing_quartz(monkeypatch, granted):
+    import ctypes
+
+    monkeypatch.setattr(sc.sys, "platform", "darwin")
+    monkeypatch.delitem(sys.modules, "Quartz", raising=False)
+    preflight = MagicMock(return_value=granted)
+    cg = SimpleNamespace(CGPreflightScreenCaptureAccess=preflight)
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: cg)
+    start = MagicMock()
+    monkeypatch.setattr(sc, "_ensure_daemon_running", start)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("不应尝试截图"))
+
+    sc.init_screen_permission()
+
+    preflight.assert_called_once_with()
+    assert preflight.restype is ctypes.c_bool
+    assert sc.SCREENSHOT_ENABLED is granted
+    assert start.call_count == int(granted)
+    assert "Quartz" not in sys.modules
+
+
 def test_init_permission_quartz_granted(monkeypatch):
     monkeypatch.setattr(sc.sys, "platform", "darwin")
     called = []

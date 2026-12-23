@@ -1,10 +1,9 @@
 """cortex/main.py — CLI 入口测试（mock 网络/子进程/execvp，绝不真实启动）"""
-import os
 import socket
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -26,9 +25,9 @@ def test_wait_for_server_success(monkeypatch):
 
     fake_urlopen = MagicMock(return_value=_FakeResp())
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    monkeypatch.setattr(cm.time, "time", lambda: 1000.0)
     assert cm._wait_for_server("http://x:1", timeout=5) is True
     fake_urlopen.assert_called_once()
+    assert fake_urlopen.call_args.args[0].full_url == "http://x:1/health"
 
 
 def test_wait_for_server_error_then_success(monkeypatch):
@@ -52,10 +51,10 @@ def test_wait_for_server_error_then_success(monkeypatch):
         return _FakeResp()
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    times = iter([1000.0, 1000.5, 1001.0])
-    monkeypatch.setattr(cm.time, "time", lambda: next(times))
-    monkeypatch.setattr(cm.time, "sleep", lambda *a: None)
+    sleeps = []
+    monkeypatch.setattr(cm.time, "sleep", sleeps.append)
     assert cm._wait_for_server("http://x:1", timeout=5) is True
+    assert sleeps == [0.05]
 
 
 def test_wait_for_server_timeout(monkeypatch):
@@ -65,15 +64,13 @@ def test_wait_for_server_timeout(monkeypatch):
         raise urllib.error.URLError("down")
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    cur = [2000.0]
-
-    def fake_time():
-        cur[0] += 0.5
-        return cur[0]
-
-    monkeypatch.setattr(cm.time, "time", fake_time)
-    monkeypatch.setattr(cm.time, "sleep", lambda *a: None)
-    assert cm._wait_for_server("http://x:1", timeout=5) is False
+    sleeps = []
+    monkeypatch.setattr(cm.time, "monotonic", lambda: sum(sleeps))
+    monkeypatch.setattr(cm.time, "sleep", sleeps.append)
+    assert cm._wait_for_server("http://x:1", timeout=6) is False
+    assert sleeps[0] == 0.05
+    assert 0.5 in sleeps
+    assert sum(sleeps) == pytest.approx(6)
 
 
 # ── _port_in_use ──
@@ -211,7 +208,7 @@ def test_main_start_backend_no_tui(monkeypatch):
     monkeypatch.setattr(cm, "_port_in_use", lambda port: False)
     monkeypatch.setattr(cm, "_wait_for_server", lambda *a, **k: True)
     proc = MagicMock()
-    proc.stderr = None  # 关闭 stderr 读取线程
+    proc.stderr = []  # 模拟已读完的 stderr 管道
     monkeypatch.setattr(cm, "start_backend", lambda a: proc)
     launch = MagicMock()
     monkeypatch.setattr(cm, "launch_tui", launch)
@@ -263,7 +260,7 @@ def test_main_connect_no_tui_sleep_interrupt(monkeypatch):
     cm.main()  # 不应抛异常
 
 
-def test_main_port_in_use_posix_kill(monkeypatch):
+def test_main_port_in_use_refuses_to_kill(monkeypatch):
     args = MagicMock()
     args.api_url = None
     args.api_key = None
@@ -277,18 +274,17 @@ def test_main_port_in_use_posix_kill(monkeypatch):
     monkeypatch.setattr(cm, "_get_project_root", lambda: Path("/tmp"))
     monkeypatch.setattr(cm.sys, "platform", "darwin")
     monkeypatch.setattr(cm, "_port_in_use", lambda port: True)
-    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: b"999\n")
-    proc = MagicMock()
-    proc.stderr = []
-    monkeypatch.setattr(cm, "start_backend", lambda a: proc)
-    monkeypatch.setattr(cm, "_wait_for_server", lambda *a, **k: True)
-    monkeypatch.setattr("utils.port_discovery.save_backend_port", lambda _: None)
     killed = []
     monkeypatch.setattr(cm.os, "kill", lambda pid, sig: killed.append((pid, sig)))
-    monkeypatch.setattr(cm.os, "getpid", lambda: 123)
-    monkeypatch.setattr(cm.time, "sleep", lambda *a: None)
-    cm.main()
-    assert killed and killed[0][0] == 999
+    exited = []
+    monkeypatch.setattr(
+        cm.sys, "exit",
+        lambda code: exited.append(code) or (_ for _ in ()).throw(SystemExit(code)),
+    )
+    with pytest.raises(SystemExit):
+        cm.main()
+    assert exited == [1]
+    assert killed == []
 
 
 def test_main_wait_timeout_exit(monkeypatch):
@@ -305,7 +301,7 @@ def test_main_wait_timeout_exit(monkeypatch):
     monkeypatch.setattr(cm, "_port_in_use", lambda port: False)
     monkeypatch.setattr(cm, "_wait_for_server", lambda *a, **k: False)
     proc = MagicMock()
-    proc.stderr = None
+    proc.stderr = []
     monkeypatch.setattr(cm, "start_backend", lambda a: proc)
     exited = []
     monkeypatch.setattr(cm.sys, "exit", lambda code: exited.append(code) or (_ for _ in ()).throw(SystemExit(code)))
@@ -384,7 +380,7 @@ def test_cleanup_kill_on_timeout(monkeypatch):
     monkeypatch.setattr(cm, "_port_in_use", lambda port: False)
     monkeypatch.setattr(cm, "_wait_for_server", lambda *a, **k: True)
     proc = MagicMock()
-    proc.stderr = None
+    proc.stderr = []
     proc.terminate = MagicMock()
     # no_tui 分支的 backend_proc.wait() 抛 KeyboardInterrupt → cleanup()
     # cleanup 内 proc.wait(timeout=5) 抛 TimeoutExpired → 走 kill() 分支

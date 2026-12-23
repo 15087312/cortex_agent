@@ -134,6 +134,8 @@ async def web_fetch(
                     current_data = None
                 continue
             break
+        else:
+            return {"error": "重定向次数过多"}
 
         try:
             max_bytes = MAX_CONTENT_LENGTH * 4

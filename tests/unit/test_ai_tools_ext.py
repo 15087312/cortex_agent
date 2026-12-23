@@ -114,7 +114,7 @@ def test_validate_whitespace_code():
 def test_create_and_register_compile_error():
     r = at._create_and_register("bad_tool", "d", "def bad_tool(:\n")
     assert r["success"] is False
-    assert "代码执行失败" in r["error"]
+    assert "代码编译失败" in r["error"]
 
 
 def test_create_and_register_missing_func():
@@ -127,7 +127,7 @@ def test_create_and_register_not_callable():
     code = "missing_tool = 42\n"
     r = at._create_and_register("missing_tool", "d", code)
     assert r["success"] is False
-    assert "不是可调用的函数" in r["error"]
+    assert "未找到函数定义" in r["error"]
 
 
 def test_create_and_register_register_exception(monkeypatch):

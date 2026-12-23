@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n/init.js'
 const CORTEX_DEPENDENT_PATHS = [
   '/dashboard',
   '/pet',
+  '/skydive',
   '/modules',
   '/memory',
   '/causal',
@@ -20,6 +21,7 @@ const routes = [
   { path: '/', redirect: '/chat' },
   { path: '/chat', name: 'Chat', component: () => import('@/pages/Chat.vue') },
   { path: '/pet', name: 'Pet', component: () => import('@/pages/Pet.vue') },
+  { path: '/skydive', name: 'Skydive', component: () => import('@/pages/Skydive.vue') },
   { path: '/dashboard', name: 'Dashboard', component: () => import('@/pages/Dashboard.vue') },
   { path: '/modules', name: 'Modules', component: () => import('@/pages/Modules.vue') },
   { path: '/memory', name: 'Memory', component: () => import('@/pages/Memory.vue') },

@@ -166,12 +166,12 @@ def parse_recall_directive(plan: str) -> Optional[Dict[str, Any]]:
         if m_rng:
             a, b = int(m_rng.group(1)), int(m_rng.group(2))
             return {**base_res, "range_kind": rk, "range_start": min(a, b), "range_end": max(a, b), "keyword": " ".join(tokens[2:]).strip()}
-        if tokens[1].isdigit():
+        if tokens[1].isascii() and tokens[1].isdigit():
             a = int(tokens[1])
             idx_next = 2
             if idx_next < len(tokens) and tokens[idx_next].lower() in ("to", "~", "-", ".."):
                 idx_next += 1
-            if idx_next < len(tokens) and tokens[idx_next].isdigit():
+            if idx_next < len(tokens) and tokens[idx_next].isascii() and tokens[idx_next].isdigit():
                 b = int(tokens[idx_next])
                 return {**base_res, "range_kind": rk, "range_start": min(a, b), "range_end": max(a, b), "keyword": " ".join(tokens[idx_next + 1 :]).strip()}
             return {**base_res, "range_kind": rk, "range_start": a, "range_end": a, "keyword": " ".join(tokens[2:]).strip()}
@@ -248,24 +248,74 @@ class SkydiveHistoryStore:
         session_id: Optional[str] = None,
         *,
         include_legacy_sessions: bool = True,
+        read_only: bool = False,
+        max_frames: int = 300,
     ):
-        self.session_id = session_id or "desktop_main"
+        import threading as _threading
+
+        raw_sid = (session_id or "desktop_main").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_sid):
+            raise ValueError(f"非法的 session_id: {raw_sid!r}")
+        self.session_id = raw_sid
         self.include_legacy_sessions = include_legacy_sessions
-        base_runs = Path(runs_dir).expanduser() if runs_dir is not None else default_skydive_memory_dir()
+        self.read_only = bool(read_only)
+        self.max_frames = max(10, int(max_frames))
+        self._io_lock = _threading.RLock()
+        base_runs = (Path(runs_dir).expanduser() if runs_dir is not None else default_skydive_memory_dir()).resolve()
         self.runs_root = base_runs
-        self.session_dir = base_runs / self.session_id
+        self.session_dir = (base_runs / self.session_id).resolve()
+        if self.session_dir != base_runs:
+            self.session_dir.relative_to(base_runs)
         self.frames_dir = self.session_dir / "frames"
-        self.frames_dir.mkdir(parents=True, exist_ok=True)
         self.history_path = self.session_dir / "history.txt"
         self.events_path = self.session_dir / "events.jsonl"
         self._event_seq = 0
         self._entry_cache: Dict[str, Tuple[int, int, List[Tuple[datetime, List[str], Path]]]] = {}
         self.last_frame_seq: int = 0
-        if not self.history_path.exists():
-            self._append_line(f"=== SKYDIVE-MEMORY SESSION {self.session_id} STARTED AT {_full_ts()} ===")
-        else:
+        if not self.read_only:
+            self.frames_dir.mkdir(parents=True, exist_ok=True)
+            for _d in (self.runs_root, self.session_dir, self.frames_dir):
+                try:
+                    os.chmod(_d, 0o700)
+                except OSError:
+                    pass
+            if not self.history_path.exists():
+                self._append_line(f"=== SKYDIVE-MEMORY SESSION {self.session_id} STARTED AT {_full_ts()} ===")
+            else:
+                self.last_frame_seq = self._scan_max_frame_seq(self.history_path)
+                self._event_seq = self._scan_max_event_idx(self.events_path)
+                self._append_line(f"=== SKYDIVE-MEMORY SESSION {self.session_id} RESUMED AT {_full_ts()} ===")
+        elif self.history_path.exists():
             self.last_frame_seq = self._scan_max_frame_seq(self.history_path)
-            self._append_line(f"=== SKYDIVE-MEMORY SESSION {self.session_id} RESUMED AT {_full_ts()} ===")
+            self._event_seq = self._scan_max_event_idx(self.events_path)
+
+    @staticmethod
+    def _scan_max_event_idx(path: Path) -> int:
+        if not path.is_file():
+            return 0
+        max_idx = 0
+        try:
+            with path.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - 16384), os.SEEK_SET)
+                tail = fh.read().decode("utf-8", errors="replace").splitlines()
+            for ln in reversed(tail):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    rec = json.loads(ln)
+                    if isinstance(rec, dict):
+                        val = int(rec.get("idx") or 0)
+                        if val > max_idx:
+                            max_idx = val
+                            break
+                except (ValueError, TypeError):
+                    continue
+        except OSError:
+            pass
+        return max_idx
 
     @staticmethod
     def _scan_max_frame_seq(path: Path) -> int:
@@ -281,52 +331,91 @@ class SkydiveHistoryStore:
             import logging as _logging; _logging.getLogger(__name__).debug("[_scan_max_frame_seq] 忽略 OSError: %s", _exc)
         return max_seq
 
+    def _chmod_private(self, path: Path) -> None:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    def _prune_old_frames_locked(self) -> None:
+        try:
+            files = sorted(
+                (p for p in self.frames_dir.iterdir() if p.is_file() and p.name.startswith("seq_")),
+                key=lambda p: p.name,
+            )
+            excess = len(files) - self.max_frames
+            if excess > 0:
+                for p in files[:excess]:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
     def _append_line(self, line: str) -> None:
-        with self.history_path.open("a", encoding="utf-8") as fh:
-            fh.write(line.rstrip("\n") + "\n")
+        if self.read_only:
+            return
+        with self._io_lock:
+            is_new = not self.history_path.exists()
+            with self.history_path.open("a", encoding="utf-8") as fh:
+                fh.write(line.rstrip("\n") + "\n")
+            if is_new:
+                self._chmod_private(self.history_path)
 
     def _append_event(self, kind: str, *, ts: Optional[float] = None, **fields: Any) -> None:
-        self._event_seq += 1
-        t = ts if ts is not None else time.time()
-        rec = {
-            "idx": self._event_seq,
-            "ts": round(t, 3),
-            "ts_str": _full_ts(t),
-            "kind": kind,
-            **fields,
-        }
-        with self.events_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if self.read_only:
+            return
+        with self._io_lock:
+            self._event_seq += 1
+            t = ts if ts is not None else time.time()
+            rec = {
+                "idx": self._event_seq,
+                "ts": round(t, 3),
+                "ts_str": _full_ts(t),
+                "kind": kind,
+                **fields,
+            }
+            is_new = not self.events_path.exists()
+            with self.events_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if is_new:
+                self._chmod_private(self.events_path)
 
     def save_frame(self, frame: KVScreenFrame, *, label: str = "frame") -> KVScreenFrame:
-        if not frame.jpeg_bytes:
+        if self.read_only or not frame.jpeg_bytes:
             return frame
-        if frame.seq <= self.last_frame_seq:
-            seq = self.last_frame_seq + 1
-        else:
-            seq = frame.seq
-        self.last_frame_seq = seq
-        stamp = datetime.fromtimestamp(frame.ts).strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        ext = "png" if "png" in frame.mime_type.lower() else "jpg"
-        safe_label = re.sub(r"[^a-zA-Z0-9_-]", "_", label)[:32] or "frame"
-        fname = f"seq_{seq:04d}_{safe_label}_{stamp}.{ext}"
-        fpath = self.frames_dir / fname
-        fpath.write_bytes(frame.jpeg_bytes)
-        rel = f"frames/{fname}"
-        self._append_line(
-            f"[{_full_ts(frame.ts)}] [SCREENSHOT:{safe_label}] seq={seq} size={frame.width}x{frame.height} file={rel}"
-        )
-        self._append_event(
-            "screenshot",
-            ts=frame.ts,
-            label=safe_label,
-            seq=seq,
-            width=frame.width,
-            height=frame.height,
-            app=frame.app,
-            title=frame.title,
-            file=rel,
-        )
+        with self._io_lock:
+            if frame.seq <= self.last_frame_seq:
+                seq = self.last_frame_seq + 1
+            else:
+                seq = frame.seq
+            self.last_frame_seq = seq
+            stamp = datetime.fromtimestamp(frame.ts).strftime("%Y%m%d_%H%M%S_%f")[:-3]
+            ext = "png" if "png" in frame.mime_type.lower() else "jpg"
+            safe_label = re.sub(r"[^a-zA-Z0-9_-]", "_", label)[:32] or "frame"
+            fname = f"seq_{seq:04d}_{safe_label}_{stamp}.{ext}"
+            fpath = self.frames_dir / fname
+            tmp_path = self.frames_dir / f".{fname}.tmp.{os.getpid()}"
+            tmp_path.write_bytes(frame.jpeg_bytes)
+            self._chmod_private(tmp_path)
+            os.replace(tmp_path, fpath)
+            self._prune_old_frames_locked()
+            rel = f"frames/{fname}"
+            self._append_line(
+                f"[{_full_ts(frame.ts)}] [SCREENSHOT:{safe_label}] seq={seq} size={frame.width}x{frame.height} file={rel}"
+            )
+            self._append_event(
+                "screenshot",
+                ts=frame.ts,
+                label=safe_label,
+                seq=seq,
+                width=frame.width,
+                height=frame.height,
+                app=frame.app,
+                title=frame.title,
+                file=rel,
+            )
         return KVScreenFrame(
             jpeg_bytes=frame.jpeg_bytes,
             width=frame.width,
@@ -345,6 +434,13 @@ class SkydiveHistoryStore:
         self._append_line(f"[{_full_ts(ts)}] [USER:{source}] {clean}")
         self._append_event("user_input", ts=ts, source=source, text=clean)
 
+    @staticmethod
+    def _sanitize_params_for_log(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        safe = dict(params or {})
+        if action.strip().lower() == "type" and isinstance(safe.get("text"), str):
+            safe["text"] = f"[REDACTED len={len(safe['text'])}]"
+        return safe
+
     def log_action(
         self,
         step: int,
@@ -360,23 +456,28 @@ class SkydiveHistoryStore:
     ) -> None:
         ttft = f" ttft={ttft_ms:.1f}ms" if ttft_ms is not None else ""
         status = "OK" if ok else "ERR"
-        detail_suffix = f" | {detail[:140]}" if detail else ""
-        self._append_line(f"[{_full_ts()}] [FAST_ACTION step={step}{ttft}]")
-        self._append_line(
-            f"  - [{format_ts()}] {action} {json.dumps(params, ensure_ascii=False)} ({reason}) -> {status} [{executor}] ({elapsed_ms:.1f}ms){detail_suffix}"
+        safe_params = self._sanitize_params_for_log(action, params)
+        safe_reason = (reason or "").replace("\r", " ").replace("\n", " ")
+        safe_detail = (detail or "").replace("\r", " ").replace("\n", " ")[:140]
+        detail_suffix = f" | {safe_detail}" if safe_detail else ""
+        combined = (
+            f"[{_full_ts()}] [FAST_ACTION step={step}{ttft}]\n"
+            f"  - [{format_ts()}] {action} {json.dumps(safe_params, ensure_ascii=False)} ({safe_reason}) -> {status} [{executor}] ({elapsed_ms:.1f}ms){detail_suffix}"
         )
-        self._append_event(
-            "fast_action",
-            step=step,
-            action=action,
-            params=params,
-            reason=reason,
-            ok=ok,
-            executor=executor,
-            elapsed_ms=round(elapsed_ms, 1),
-            ttft_ms=round(ttft_ms, 1) if ttft_ms is not None else None,
-            detail=detail[:200],
-        )
+        with self._io_lock:
+            self._append_line(combined)
+            self._append_event(
+                "fast_action",
+                step=step,
+                action=action,
+                params=safe_params,
+                reason=safe_reason,
+                ok=ok,
+                executor=executor,
+                elapsed_ms=round(elapsed_ms, 1),
+                ttft_ms=round(ttft_ms, 1) if ttft_ms is not None else None,
+                detail=safe_detail[:200],
+            )
 
     def log_reflection(
         self,
@@ -491,12 +592,24 @@ class SkydiveHistoryStore:
             if "[USER:voice_partial]" in head:
                 continue
             if "[USER:" in head:
-                goal_txt = head.split("]", 2)[-1].strip()[:110]
+                goal_txt = head.split("]", 2)[-1].replace("\r", " ").replace("\n", " ").strip()
+                goal_txt = re.sub(r"\[(?:MODE:|TASK CHECKLIST|PERSISTENT COMPUTER MEMORY)", "(", goal_txt)[:110]
                 if goal_txt:
                     snippets.append(f"- [{ts_short}] User: {goal_txt}")
                     last_user_idx = len(snippets) - 1
             elif "[FAST_ACTION" in head and last_user_idx >= 0 and " -> " not in snippets[last_user_idx]:
-                acts = [sub.split("]", 1)[-1].split("->")[0].strip()[:60] for sub in blk[1:] if "-> OK" in sub]
+                acts = []
+                for sub in blk[1:]:
+                    if "-> OK" not in sub:
+                        continue
+                    raw_act = sub.split("]", 1)[-1].rsplit("-> OK", 1)[0].strip()
+                    # 彻底剔除跨会话已过期的历史像素坐标（含嵌套 JSON 与纯文本 (x, y) 形式）
+                    sanitized = re.sub(r"\{.*\}", "", raw_act)
+                    sanitized = re.sub(r"\(\s*\d+\s*,\s*\d+\s*\)", "", sanitized)
+                    sanitized = re.sub(r"\[(?:MODE:|TASK CHECKLIST|PERSISTENT COMPUTER MEMORY)", "(", sanitized)
+                    sanitized = re.sub(r"\s+", " ", sanitized).strip()[:60]
+                    if sanitized:
+                        acts.append(sanitized)
                 if acts:
                     snippets[last_user_idx] += f" -> Actions: {', '.join(acts[:2])}"
         if not snippets:
@@ -506,7 +619,10 @@ class SkydiveHistoryStore:
             f"Archived timeline: {start_s} .. {end_s} (entries={len(entries)}, screenshots={n_frames})\n"
             f"Recent desktop interactions:"
         )
-        footer = "(Use `recall_history` with time ranges, turns, seq, or keywords to inspect archived logs and screenshots.)"
+        footer = (
+            "(Historical pixel coordinates are omitted because Dock/window layout may change; "
+            "always localize from the current screenshot. Use `recall_history` for archived logs.)"
+        )
         out = [header]
         used = len(header) + len(footer) + 2
         kept: List[str] = []
@@ -550,7 +666,10 @@ class SkydiveHistoryStore:
             return None
         if not fpath.is_file():
             return None
-        raw = fpath.read_bytes()
+        try:
+            raw = fpath.read_bytes()
+        except OSError:
+            return None
         mime = "image/png" if fpath.suffix.lower() == ".png" else "image/jpeg"
         return KVScreenFrame(jpeg_bytes=raw, width=w, height=h, seq=seq, ts=dt.timestamp(), mime_type=mime)
 
@@ -597,9 +716,14 @@ class SkydiveHistoryStore:
             ref_date = entries[-1][0]
             start_dt = None
             end_dt = None
-            if last_seconds is not None and last_seconds > 0:
-                end_dt = entries[-1][0]
-                start_dt = end_dt - timedelta(seconds=last_seconds)
+            if last_seconds is not None:
+                if last_seconds <= 0:
+                    start_dt, end_dt = entries[-1][0], entries[-1][0]
+                    in_window = []
+                else:
+                    end_dt = entries[-1][0]
+                    start_dt = end_dt - timedelta(seconds=last_seconds)
+                    in_window = [(dt, blk, o) for dt, blk, o in entries if start_dt <= dt <= end_dt]
             else:
                 if start:
                     start_dt = _parse_ts_str(start, default_date=ref_date)
@@ -612,16 +736,29 @@ class SkydiveHistoryStore:
                             end_dt = end_dt + timedelta(seconds=59, microseconds=999999)
                         else:
                             end_dt = end_dt + timedelta(microseconds=999999)
+                if (start and start_dt is None) or (end and end_dt is None):
+                    return HistoryRecallResult(start_ts_str=start or "", end_ts_str=end or "", keyword=keyword, range_desc="invalid_time_range")
                 if start_dt is not None and end_dt is None:
                     end_dt = entries[-1][0]
                 if start_dt is None and end_dt is not None:
                     start_dt = entries[0][0]
                 if start_dt is None and end_dt is None:
                     start_dt, end_dt = entries[0][0], entries[-1][0]
-                if start_dt is not None and end_dt is not None and start_dt > end_dt:
+                # 支持跨午夜纯时间窗（如 23:55 00:05）：把 end_dt 顺延 1 天
+                if (
+                    start_dt is not None
+                    and end_dt is not None
+                    and start_dt > end_dt
+                    and start
+                    and end
+                    and _TIME_ONLY_RE.match(start.strip())
+                    and _TIME_ONLY_RE.match(end.strip())
+                ):
+                    end_dt = end_dt + timedelta(days=1)
+                elif start_dt is not None and end_dt is not None and start_dt > end_dt:
                     start_dt, end_dt = end_dt, start_dt
-            assert start_dt is not None and end_dt is not None
-            in_window = [(dt, blk, o) for dt, blk, o in entries if start_dt <= dt <= end_dt]
+                assert start_dt is not None and end_dt is not None
+                in_window = [(dt, blk, o) for dt, blk, o in entries if start_dt <= dt <= end_dt]
 
         kw = keyword.strip().lower()
         kw_tokens = [tok for tok in kw.split() if tok] if kw else []

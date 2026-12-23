@@ -1,7 +1,9 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { endpoints } from '@/api.js'
+import { renderMarkdown } from '@/utils/markdown.js'
+import { sanitizeHtml } from '@/utils/sanitize.js'
 import { useThemeStore } from '@/stores/theme.js'
 import { useConfigStore } from '@/stores/config.js'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
@@ -101,6 +103,9 @@ function onKeydown(e) {
 const LEGAL_ACCEPT_KEY = 'cortex_legal_accepted_v1'
 const showLegalConsent = ref(false)
 const legalConsentContent = ref('')
+const legalConsentHtml = computed(() =>
+  sanitizeHtml(renderMarkdown(legalConsentContent.value || t('settings.general.legalFallback')))
+)
 
 function _shouldShowLegalConsent() {
   if (import.meta.env?.MODE === 'test') return false
@@ -113,13 +118,13 @@ function _shouldShowLegalConsent() {
 
 async function openLegalConsentIfNeeded() {
   if (!_shouldShowLegalConsent()) return
-  showLegalConsent.value = true
   try {
     const r = await endpoints.legal()
     legalConsentContent.value = r?.data?.content || t('settings.general.legalFallback')
   } catch {
     legalConsentContent.value = t('settings.general.legalFallback')
   }
+  showLegalConsent.value = true
 }
 
 function acceptLegalConsent() {
@@ -167,16 +172,87 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   <DialogHost />
   <SensitiveSetupWizard />
   <div v-if="showLegalConsent" class="modal-overlay">
-    <div class="modal" style="max-width: 640px; width: 92vw;">
+    <div class="modal legal-consent-modal">
       <div class="modal-header">
         <span>{{ $t('settings.general.legalTitle') }}</span>
       </div>
-      <div class="modal-body" style="max-height: 62vh; overflow-y: auto;">
-        <pre style="white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 13px; line-height: 1.7; margin: 0;">{{ legalConsentContent || $t('settings.general.legalFallback') }}</pre>
+      <div class="modal-body">
+        <div class="legal-markdown" v-html="legalConsentHtml"></div>
       </div>
-      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px;">
+      <div class="modal-footer">
         <button class="btn btn-primary" @click="acceptLegalConsent">{{ $t('settings.general.legalAccept') }}</button>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.legal-consent-modal {
+  max-width: 640px;
+  width: 92vw;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.legal-consent-modal .modal-header,
+.legal-consent-modal .modal-footer {
+  flex-shrink: 0;
+}
+.legal-consent-modal .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.legal-markdown {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.legal-markdown :deep(h1) {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 0 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-primary);
+}
+.legal-markdown :deep(h2) {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 16px 0 8px;
+  color: var(--text-primary);
+}
+.legal-markdown :deep(h3) {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 12px 0 6px;
+  color: var(--text-primary);
+}
+.legal-markdown :deep(p) {
+  margin: 0 0 8px;
+}
+.legal-markdown :deep(ul),
+.legal-markdown :deep(ol) {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.legal-markdown :deep(li) {
+  margin: 3px 0;
+}
+.legal-markdown :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+.legal-markdown :deep(blockquote) {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--border);
+  color: var(--text-secondary);
+}
+.legal-markdown :deep(strong) {
+  font-weight: 600;
+}
+</style>

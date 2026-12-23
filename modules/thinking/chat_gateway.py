@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 
 from config.settings import settings
+from infra.sql_utils import quote_sqlite_ident
 from utils.logger import setup_logger
 
 logger = setup_logger("chat_gateway")
@@ -105,7 +106,8 @@ def ensure_shared_schema() -> None:
 
 # @link:block FnModulesThinkingChatGatewayColumns_25a3ca = Structure
                 def _columns(table):
-                    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+                    safe_table = quote_sqlite_ident(table)
+                    rows = conn.execute(f"PRAGMA table_info({safe_table})").fetchall()
                     return {r[1] for r in rows}
 
                 sessions = _columns("chat_sessions")
@@ -114,7 +116,7 @@ def ensure_shared_schema() -> None:
                     ("metadata_json", "TEXT DEFAULT '{}'"),
                 ):
                     if col not in sessions:
-                        conn.execute(f"ALTER TABLE chat_sessions ADD COLUMN {col} {ddl}")
+                        conn.execute(f"ALTER TABLE chat_sessions ADD COLUMN {quote_sqlite_ident(col)} {ddl}")
 
                 messages = _columns("chat_messages")
                 for col, ddl in (
@@ -122,7 +124,7 @@ def ensure_shared_schema() -> None:
                     ("metadata_json", "TEXT DEFAULT '{}'"),
                 ):
                     if col not in messages:
-                        conn.execute(f"ALTER TABLE chat_messages ADD COLUMN {col} {ddl}")
+                        conn.execute(f"ALTER TABLE chat_messages ADD COLUMN {quote_sqlite_ident(col)} {ddl}")
                 conn.commit()
                 logger.info("[ChatGateway] 共享记忆库 schema 已对齐")
                 _schema_checked = True  # 迁移成功后才标记完成
@@ -376,7 +378,7 @@ async def _consume_turn(
                                       "tier": tok.get("tier", "large")},
                         )
                     except Exception as _swallowed_err:
-                        logger.debug(f"[_consume_turn] ignored Exception: {_swallowed_err}")
+                        logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
                     try:
                         from modules.database.session_events import get_session_event_repo
                         get_session_event_repo().append(
@@ -390,7 +392,7 @@ async def _consume_turn(
                                   "tier": tok.get("tier", "large")},
                         )
                     except Exception as _swallowed_err:
-                        logger.debug(f"[_consume_turn] ignored Exception: {_swallowed_err}")
+                        logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
                 if not await _safe_ws_send(websocket, _envelope(
                     session_id, "thinking", "thinking_step",
                     _thought, "thinking",
@@ -407,7 +409,7 @@ async def _consume_turn(
                     try:
                         repo.save_message(session_id, "mental", _mental)
                     except Exception as _swallowed_err:
-                        logger.debug(f"[_consume_turn] ignored Exception: {_swallowed_err}")
+                        logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
                     try:
                         from modules.database.session_events import get_session_event_repo
                         get_session_event_repo().append(
@@ -419,7 +421,7 @@ async def _consume_turn(
                             data={"label": "心理活动"},
                         )
                     except Exception as _swallowed_err:
-                        logger.debug(f"[_consume_turn] ignored Exception: {_swallowed_err}")
+                        logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
                 if not await _safe_ws_send(websocket, _envelope(
                     session_id, "mental", "mental",
                     _mental, "system",
@@ -491,7 +493,7 @@ async def _consume_turn(
                 data={},
             )
         except Exception as _swallowed_err:
-            logger.debug(f"[_consume_turn] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
 
 
 # @link:block ChatOnly_WS = Loop(Retrieve · Guard · Emit)
@@ -504,7 +506,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
         await connection_manager.connect(session_id, websocket)
         _ws_registered = True
     except Exception as _swallowed_err:
-        logger.debug(f"[_chatonly_ws] connection_manager.connect 失败，降级直连: {_swallowed_err}")
+        logger.warning(f"[_chatonly_ws] connection_manager.connect 失败，降级直连: {_swallowed_err}", exc_info=True)
         await websocket.accept()
 
     repo = _get_chat_session_repo()
@@ -521,7 +523,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                 from modules.thinking.api_stream import connection_manager
                 await connection_manager.disconnect(session_id, websocket)
             except Exception as _swallowed_err:
-                logger.debug(f"[_chatonly_ws] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
         return
 
     active_task: Optional[asyncio.Task] = None
@@ -650,11 +652,11 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                 from modules.thinking.api_stream import connection_manager
                 await connection_manager.disconnect(session_id, websocket)
             except Exception as _swallowed_err:
-                logger.debug(f"[_chatonly_ws] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             await websocket.close()
         except Exception as _swallowed_err:
-            logger.debug(f"[_chatonly_ws] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1010,7 +1012,7 @@ async def get_session_graph(session_id: str):
                 store.restore(session_id, snap)
                 g = store.get_graph(session_id)
         except Exception as _swallowed_err:
-            logger.debug(f"[get_session_graph] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[get_session_graph] ignored Exception: {_swallowed_err}", exc_info=True)
     # 返回前持久化：前端每次读图谱都确保 metadata 最新，
     # 切换会话/重启后端后能恢复一致（不只是思考结束 finally 才写）
     if g.get("nodes"):
@@ -1019,7 +1021,7 @@ async def get_session_graph(session_id: str):
             get_session_repo().set_session_metadata(
                 session_id, {"session_graph": store.snapshot(session_id)})
         except Exception as _swallowed_err:
-            logger.debug(f"[get_session_graph] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[get_session_graph] ignored Exception: {_swallowed_err}", exc_info=True)
     return {"success": True, "data": {"session_id": session_id, "graph": g}}
 
 
@@ -1108,7 +1110,7 @@ async def get_sessions():
                 min_idle_minutes=10,
             )
         except Exception as _swallowed_err:
-            logger.debug(f"[get_sessions] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[get_sessions] ignored Exception: {_swallowed_err}", exc_info=True)
         sessions = _get_chat_session_repo().get_all_sessions(limit=50)
         return {"success": True, "data": sessions}
     from modules.thinking import api_stream
@@ -1122,7 +1124,8 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
     if _resolve_mode() == "chatonly":
         ensure_shared_schema()
         messages = _get_chat_session_repo().get_messages(
-            session_id, limit=limit, before_id=before_id or None
+            session_id, limit=limit, before_id=before_id or None,
+            exclude_roles=("thought",), include_delegation=True,
         )
         return {"success": True, "data": messages}
     from modules.thinking import api_stream
@@ -1144,8 +1147,12 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
     except Exception as e:
-        logger.debug(f"[EventLog] 读取会话事件失败: {e}")
-        return {"success": True, "data": {"events": [], "last_seq": 0}}
+        logger.warning(f"[EventLog] 读取会话事件失败: {e}")
+        return {
+            "success": False,
+            "error": {"code": "STORAGE_ERROR", "message": f"读取会话事件失败: {e}"},
+            "data": {"events": [], "last_seq": 0},
+        }
 
 
 # @link:block FnModulesThinkingChatGatewayGetSessionProjections_d040a1 = Structure
@@ -1160,8 +1167,12 @@ async def get_session_projections(session_id: str):
         from modules.thinking import projections
         return {"success": True, "data": {"projections": projections.current_projections(session_id)}}
     except Exception as e:
-        logger.debug(f"[Projection] 读取会话投影失败: {e}")
-        return {"success": True, "data": {"projections": []}}
+        logger.warning(f"[Projection] 读取会话投影失败: {e}")
+        return {
+            "success": False,
+            "error": {"code": "STORAGE_ERROR", "message": f"读取会话投影失败: {e}"},
+            "data": {"projections": []},
+        }
 
 
 # @link:block FnModulesThinkingChatGatewayGetContextPreview_1e7b42 = Structure

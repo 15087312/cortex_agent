@@ -111,4 +111,34 @@ describe('ContextPanel 上下文预览', () => {
     await flushPromises()
     expect(fetchSpy.mock.calls.length).toBe(before + 1)
   })
+
+  it('有 last_request 时默认展示最近实际发送给 API 的消息，并可切换到下一轮预估', async () => {
+    const withActual = {
+      ...previewData,
+      last_request: {
+        captured_at: 1700000000,
+        capture_mode: 'agent',
+        turn: 1,
+        estimated_tokens: 4500,
+        tools_tokens: 900,
+        total_tokens: 5400,
+        tool_names: ['read_file', 'write_file'],
+        messages: [
+          { role: 'system', name: '', content: 'REAL API SYSTEM', tokens: 2000, source: 'system' },
+          { role: 'tool', name: '', content: 'tool result body', tokens: 200, source: 'tool_result' },
+        ],
+      },
+    }
+    routeFetch([{ match: '/context-preview', data: { success: true, data: withActual } }])
+    const w = mountPanel({ contextTokens: 5400, contextWindowSize: 10000 })
+    await flushPromises()
+
+    expect(w.findAll('.ctx-tab').length).toBe(2)
+    expect(w.findAll('.ctx-msg').length).toBe(2)
+    expect(w.findAll('.ctx-source-tag')[1].text()).toBe('工具结果')
+
+    await w.findAll('.ctx-tab')[1].trigger('click')
+    expect(w.findAll('.ctx-msg').length).toBe(4)
+    expect(w.findAll('.ctx-source-tag')[3].text()).toBe('下一轮输入')
+  })
 })

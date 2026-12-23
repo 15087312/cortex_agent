@@ -227,3 +227,48 @@ def test_model_runner_workflow_react_full_pipeline(monkeypatch):
     assert len(recorded_usages) == 2
     fake_gate.check.assert_awaited_once()
     fake_mcp.execute.assert_called_once()
+
+
+def test_supervisor_empty_response_with_reasoning_auto_bumps_max_tokens():
+    """主管首轮因思考耗尽 max_tokens 返回 0 正文 0 工具时，应自动扩容 max_tokens 并重试成功。"""
+    del_tc = type("ToolCall", (), {
+        "id": "call_del_retry",
+        "name": "delegate_task",
+        "arguments": '{"role": "code_reviewer", "task": "调研桌宠模块"}',
+    })()
+
+    seen_max_tokens = []
+
+    class RecordingClient:
+        def __init__(self):
+            self.max_tokens = 256
+            self.calls = 0
+
+        async def chat(self, **kwargs):
+            seen_max_tokens.append(kwargs.get("max_tokens"))
+            self.calls += 1
+            if self.calls == 1:
+                return _make_msg(content="", tool_calls=[], reasoning="思考内容占满了 256 token 预算...")
+            return _make_msg(content="", tool_calls=[del_tc], reasoning="简短思考")
+
+    client = RecordingClient()
+    mock_runner = MagicMock()
+    mock_runner._thinker = MagicMock()
+    mock_runner.MAX_NO_TOOL_REJECTIONS = 3
+
+    subflow = ReActSubflow(client=client, runner_ref=mock_runner)
+    result = _run(subflow.run({
+        "session_id": "s_sup_empty",
+        "model_id": "supervisor_query_001",
+        "tier": "supervisor",
+        "messages": [ChatMessage(role="user", content="调研桌宠模块")],
+        "tools_with_control": [],
+        "max_turns": 5,
+    }))
+
+    assert "已委托" in result
+    assert len(seen_max_tokens) == 2
+    assert seen_max_tokens[0] == 256
+    assert seen_max_tokens[1] >= 40000
+    mock_runner._thinker.record_delegation.assert_called_once()
+

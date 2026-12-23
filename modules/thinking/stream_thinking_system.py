@@ -367,9 +367,6 @@ class StreamThinkingSystem:
                     if parent_name:
                         label = f"[{parent_name}→{identity_name}]"
                 icon = tier_icons.get(dialog_tier, "")
-                # 专家输出截断：保留足够上下文供 TUI 展示
-                if dialog_tier == "expert" and len(dialog_text) > 2000:
-                    dialog_text = dialog_text[:2000] + "…"
                 type_tag = {"thought": f"R{round_num}", "response": "回复"}.get(entry_type, "")
                 if type_tag:
                     content = f"{icon} {label} [{type_tag}] {dialog_text}"
@@ -428,7 +425,7 @@ class StreamThinkingSystem:
                 if isinstance(_ec, dict):
                     _entry_type = _ec.get("entry_type", "")
             except Exception as _swallowed_err:
-                logger.debug(f"[_format_scheduler_event] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_format_scheduler_event] ignored Exception: {_swallowed_err}", exc_info=True)
             result_data["entry_type"] = _entry_type
         # 身份信息：供前端渲染不同的头像/名字（如 代码主管 / 总指挥）
         if event_type == "model_comm":
@@ -488,7 +485,9 @@ class StreamThinkingSystem:
                 content={"action": "user_input", "content": user_input},
             )
             await get_message_bus().send(msg)
-            logger.info(f"[api_stream] 用户插话已注入大模型 runner {large_id} (addr={recipient}): {user_input[:40]}")
+            logger.info(
+                f"[api_stream] 用户插话已注入大模型 runner {large_id} (addr={recipient}, len={len(user_input)})"
+            )
             return True
         except Exception as e:
             logger.debug(f"[api_stream] 用户插话注入失败: {e}")
@@ -516,7 +515,7 @@ class StreamThinkingSystem:
         try:
             busy_msg_id = await self._append_message(session_id, "user", user_input)
         except Exception as _swallowed_err:
-            logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
         interjected = await self._inject_user_interjection(session_id, user_input)
         await self._emit(
             session_id,
@@ -644,7 +643,7 @@ class StreamThinkingSystem:
                     ts=time.time(),
                 )
         except Exception as _swallowed_err:
-            logger.debug(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
 
         event_role = formatted["data"].get("dialog_tier", "thinking")
         if formatted["data"].get("event_type") == "security":
@@ -657,7 +656,7 @@ class StreamThinkingSystem:
             if isinstance(_payload_content, dict):
                 _inject_entry_type = _payload_content.get("entry_type", "")
         except Exception as _swallowed_err:
-            logger.debug(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
 
         if _fcontent and _inject_entry_type != "response":
             async with self._lock:
@@ -672,7 +671,7 @@ class StreamThinkingSystem:
                 entry_type=_inject_entry_type,
             )
         except Exception as _swallowed_err:
-            logger.debug(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
 
         await self._emit(
             session_id,
@@ -725,7 +724,7 @@ class StreamThinkingSystem:
                     identity_name=_resolve_active_identity_name(),
                 )
             except Exception as _swallowed_err:
-                logger.debug(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
             await self._emit(
                 session_id,
                 _build_event(
@@ -814,12 +813,12 @@ class StreamThinkingSystem:
             g = get_session_guidance(model_id, session_id)
             meta["inner_monologue"] = g.get("inner_thoughts", "") or ""
         except Exception as _swallowed_err:
-            logger.debug(f"[_build_response_meta] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.core.model_runner import _session_memory_context
             meta["event_memory"] = _session_memory_context.get(session_id, "") or ""
         except Exception as _swallowed_err:
-            logger.debug(f"[_build_response_meta] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.multi_model_orchestrator import (
                 _session_dialog_history, _session_dialog_history_lock,
@@ -827,7 +826,7 @@ class StreamThinkingSystem:
             with _session_dialog_history_lock:
                 meta["conversation_history"] = _session_dialog_history.get(session_id, "") or ""
         except Exception as _swallowed_err:
-            logger.debug(f"[_build_response_meta] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         return meta
 
     async def _cleanup_think_session(self, session_id: str) -> None:
@@ -856,7 +855,7 @@ class StreamThinkingSystem:
             snap = get_session_graph_store().snapshot(session_id)
             get_session_repo().set_session_metadata(session_id, {"session_graph": snap})
         except Exception as _swallowed_err:
-            logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
         await self._set_processing(session_id, False)
 
     async def think(

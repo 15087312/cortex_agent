@@ -136,28 +136,39 @@ class StatusCollector:
     
 # @link:block FnModulesManagementCoreCollectorCollectMemory_f3235a = Structure
     def _collect_memory(self) -> Dict[str, Any]:
-        """收集记忆模块状态（旧版 MemoryManager 已废弃）"""
-        return {
-            "status": "healthy",
-            "note": "事件驱动记忆 (EventReducer + EventStore + EventRetrieval)",
-            "event_count": 0,
-        }
+        """收集记忆模块状态（真实查询 EventStore 事件数）"""
+        try:
+            from modules.memory.event_store import EventStore
+            store = EventStore.get_instance()
+            count = int(store.count_events())
+            return {
+                "status": "healthy",
+                "note": "事件驱动记忆 (EventReducer + EventStore + EventRetrieval)",
+                "event_count": count,
+            }
+        except Exception as e:
+            logger.warning(f"[_collect_memory] 记忆库状态探测失败: {e}")
+            return {"status": "error", "error": "Memory store unavailable", "event_count": 0}
     
 # @link:block FnModulesManagementCoreCollectorCollectThinking_742ddb = Structure
     def _collect_thinking(self) -> Dict[str, Any]:
-        """收集思维模块状态"""
+        """收集思维模块状态（真实探测模型工厂就绪态）"""
         try:
+            from modules.thinking.model_factory import get_model_factory
+            factory = get_model_factory()
+            big_ready = factory.get_client("large") is not None
             return {
-                "status": "healthy",
+                "status": "healthy" if big_ready else "degraded",
                 "capabilities": [
                     "continuous_thinking",
                     "emotion_judgment",
                     "value_matching",
                     "expert_management"
                 ],
-                "available": True
+                "available": big_ready,
             }
-        except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
+        except Exception as e:
+            logger.warning(f"[_collect_thinking] 思维模块探测失败: {e}")
             return {"status": "error", "error": "Resource collection failed"}
     
 # @link:block FnModulesManagementCoreCollectorCollectAttention_530568 = Structure
@@ -222,30 +233,38 @@ class StatusCollector:
 
 # @link:block FnModulesManagementCoreCollectorCollectOutput_fda1af = Structure
     def _collect_output(self) -> Dict[str, Any]:
-        """收集输出模块状态"""
+        """收集输出模块状态（真实探测输入控制器与 TTS 状态）"""
         try:
+            from modules.output_system.input_controller import input_controller
+            from modules.output_system.tts import TTSEngine
+            ctrl_status = input_controller.get_status()
+            tts_enabled = TTSEngine().enabled
+            is_paused = bool(isinstance(ctrl_status, dict) and ctrl_status.get("paused"))
             return {
-                "status": "healthy",
+                "status": "degraded" if is_paused else "healthy",
                 "capabilities": [
                     "archiver",
                     "distributor",
                     "validators"
                 ],
-                "available": True
+                "available": not is_paused,
+                "tts_enabled": tts_enabled,
             }
-        except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
+        except Exception as e:
+            logger.warning(f"[_collect_output] 输出模块探测失败: {e}")
             return {"status": "error", "error": "Resource collection failed"}
     
 # @link:block FnModulesManagementCoreCollectorCollectDatabase_59b484 = Structure
     def _collect_database(self) -> Dict[str, Any]:
-        """收集数据库模块状态"""
+        """收集数据库模块状态（使用当前配置的 MEMORY_DB_PATH）"""
         try:
             from modules.database.disk_cache import get_disk_cache
+            from config.settings import settings
             import sqlite3
             
             stats = get_disk_cache().get_stats()
             
-            db_path = str(PROJECT_ROOT / "data" / "memory.db")
+            db_path = getattr(settings, "MEMORY_DB_PATH", "") or str(PROJECT_ROOT / "data" / "memory.db")
             tables = []
             row_counts = {}
             
@@ -260,7 +279,8 @@ class StatusCollector:
                 
                 for table in tables:
                     try:
-                        safe_table = f'"{table.replace(chr(34), chr(34)+chr(34))}"'
+                        from infra.sql_utils import quote_sqlite_ident
+                        safe_table = quote_sqlite_ident(table, allow_any=True)
                         cursor.execute(f"SELECT COUNT(*) FROM {safe_table}")
                         row_counts[table] = cursor.fetchone()[0]
                     except Exception as e:
@@ -289,13 +309,18 @@ class StatusCollector:
     
 # @link:block FnModulesManagementCoreCollectorCollectToolManager_d382cc = Structure
     def _collect_tool_manager(self) -> Dict[str, Any]:
-        """收集工具管理器状态"""
+        """收集工具管理器状态（真实探测已注册工具数量）"""
         try:
+            from infra.tool_manager.tool_registry import ToolRegistry
+            tools = ToolRegistry.get_tools_for_api(["*"])
+            count = len(tools)
             return {
-                "status": "healthy",
-                "available": True
+                "status": "healthy" if count > 0 else "degraded",
+                "available": count > 0,
+                "tool_count": count,
             }
-        except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
+        except Exception as e:
+            logger.warning(f"[_collect_tool_manager] 工具注册表探测失败: {e}")
             return {"status": "error", "error": "Resource collection failed"}
 
 

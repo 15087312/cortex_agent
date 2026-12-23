@@ -135,6 +135,7 @@ class WorkflowThinker:
             logger.warning("[__init__] 初始化 TaskNotebook 失败，将无笔记本运行: %s", _exc)
 
         self._pending_delegations: Dict[str, Dict[str, Any]] = {}
+        self._completed_delegations: Dict[str, Dict[str, Any]] = {}
         self._delegation_results: List[Dict[str, Any]] = []
         self._last_control_data: Optional[Dict[str, Any]] = None
         self._last_control_decision: Optional[ThinkingControlDecision] = None
@@ -167,7 +168,14 @@ class WorkflowThinker:
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerResetForContinuation_f10737 = Structure
     def reset_for_continuation(self) -> None:
-        """重置状态用于被唤醒后的继续（保留记忆和委托状态）"""
+        """重置状态用于被唤醒后的继续（保留记忆和已完成委托结果）"""
+        # 续跑时 continuous_think() 会清空 _pending_delegations，
+        # 先把已完成/失败的委托结果归档到 _completed_delegations，避免唤醒后丢结果。
+        if not hasattr(self, "_completed_delegations"):
+            self._completed_delegations = {}
+        for did, info in list(getattr(self, "_pending_delegations", {}).items()):
+            if isinstance(info, dict) and info.get("status") in ("completed", "failed"):
+                self._completed_delegations[did] = dict(info)
         self.history_thoughts = self.history_thoughts[-5:] if self.history_thoughts else []
         # 记忆焦点是"当前任务"级设置：任务结束被唤醒后不再沿用
         self.set_memory_focus(None)
@@ -214,10 +222,11 @@ class WorkflowThinker:
         if _match_id in self._pending_delegations:
             status = "failed" if failed else "completed"
             self._pending_delegations[_match_id]["status"] = status
+            self._pending_delegations[_match_id]["result_received"] = not failed
             self._pending_delegations[_match_id]["reply_time"] = time.time()
-            self._pending_delegations[_match_id]["response"] = response_msg[:500]
+            self._pending_delegations[_match_id]["response"] = response_msg
             if failed:
-                self._pending_delegations[_match_id]["error"] = response_msg[:500]
+                self._pending_delegations[_match_id]["error"] = response_msg
             self.logger.info(f"[委托响应处理] 本地记录已更新: {_match_id} → {status}")
 
         # 同步黑板状态（如果存在且能匹配）——必须用与本地一致的 status，失败写 failed，
@@ -229,8 +238,8 @@ class WorkflowThinker:
                 blackboard.update_delegation_status(
                     delegation_id=_match_id,
                     status=bb_status,
-                    metadata={"response": response_msg[:1000]},
-                    error=response_msg[:500] if failed else "",
+                    metadata={"response": response_msg},
+                    error=response_msg if failed else "",
                 )
             except Exception as e:
                 self.logger.debug(f"[Blackboard] 委托状态更新失败 (非致命): {e}")
@@ -363,14 +372,23 @@ class WorkflowThinker:
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerBuildDelegationStatusSection_8ad803 = Structure
     def _build_delegation_status_section(self) -> str:
-        if not getattr(self, "_pending_delegations", None):
+        completed = getattr(self, "_completed_delegations", None) or {}
+        pending = getattr(self, "_pending_delegations", None) or {}
+        merged: Dict[str, Dict[str, Any]] = {}
+        merged.update(completed)
+        merged.update(pending)
+        if not merged:
             return ""
-        lines = ["【当前未完成的委托状态】"]
-        for did, info in self._pending_delegations.items():
+        lines = ["【当前委托状态与已返回结果】"]
+        for did, info in merged.items():
             status = info.get("status", "pending")
             role = info.get("role", "unknown")
             task = info.get("task", "")
-            lines.append(f"- 委托 [{did}] ({role}): 状态={status}, 任务={task}")
+            line = f"- 委托 [{did}] ({role}): 状态={status}, 任务={task}"
+            resp = str(info.get("response", "") or "").strip()
+            if resp:
+                line += f"\n  返回结果: {resp}"
+            lines.append(line)
         return "\n".join(lines)
 
     # ── 工具函数与静态方法 ──
@@ -729,9 +747,14 @@ class WorkflowThinker:
                     # 兜底产出 result_summary：否则 _write_final_result 无 summary 可写，
                     # 编排器拿不到任何结果 → 用户看到「没反应」。这是 0.1.0 有、
                     # workflow 引擎早期重构时丢失的关键容错。
+                    _runner = getattr(self, "_runner_ref", None)
+                    if _runner is not None:
+                        _runner._last_generation_failed = True
+                        _runner._last_generation_error = last_error[:500]
                     self.record_control_decision({
                         "continue": False,
                         "result_summary": f"[思考超时] 本轮思考超过 {_timeout}s 未完成。请重试或更换模型。",
+                        "failed": True,
                     })
                     return {
                         "thought": "[思考超时]",
@@ -757,10 +780,15 @@ class WorkflowThinker:
                 await asyncio.sleep(0.5)
 
         # @link:block ThinkStep_Emit = Emit
-        # 异常耗尽重试后同样兜底 result_summary，保证用户能拿到一条可见结果。
+        # 异常耗尽重试后同样兜底 result_summary，并标记 failed=True 保留断点供上级续跑。
+        _runner = getattr(self, "_runner_ref", None)
+        if _runner is not None:
+            _runner._last_generation_failed = True
+            _runner._last_generation_error = last_error[:500]
         self.record_control_decision({
             "continue": False,
             "result_summary": f"[思考异常] 本轮思考失败：{last_error[:200]}。请重试或更换模型。",
+            "failed": True,
         })
         return {
             "thought": f"思考异常: {last_error}",
@@ -1000,7 +1028,8 @@ class WorkflowThinker:
                 "- 【自动推进】: 调用普通工具后系统会自动把结果返回给你继续处理，无需手动暂停或等待下一轮。\n"
                 "- 【继续思考】continue_thinking: continue=true 重建全局上下文（你会看到更新后的记忆、发现、进度），"
                 "continue=false 结束任务并返回 result_summary 给用户。\n"
-                "- 【委托】delegate_task: 委托给主管→专家执行。调用后思考暂停，等待后你会被唤醒并看到新的黑板状态。"
+                "- 【委托】delegate_task: 委托给主管→专家执行。调用后思考暂停，等待后你会被唤醒并看到新的黑板状态。\n"
+                "- 【回查上一轮协作】若用户追问上一轮主管或专家的分析细节而当前上下文未包含，可先调用 read_context 或 inspect_delegation 查看上一轮黑板记录。\n"
                 "- 不要把内部工具名、委托协议、控制标记写进自然语言回复。"
             )
 
@@ -1027,6 +1056,10 @@ class WorkflowThinker:
             "【委托工具执行结果:",
             "专家已执行完成",
             "【工具结果】",
+            "任务结果 from ",
+            "【已收到的反馈】",
+            "状态=completed",
+            "【所有委托任务已完成】",
             "status': 'success'",
             '"status": "success"',
             "'success': True",
@@ -1157,7 +1190,21 @@ class WorkflowThinker:
 
             bus = get_message_bus_port()
             from modules.thinking.communication.addressing import return_bus_addr
-            _probe_id = getattr(getattr(self, "_runner_ref", None), "_delegation_id", "") or ""
+            _runner_ref = getattr(self, "_runner_ref", None)
+            _probe_id = getattr(_runner_ref, "_delegation_id", "") or ""
+            _fr_stripped = str(final_result or "").strip()
+            _is_failed = bool(
+                getattr(_runner_ref, "_last_generation_failed", False)
+                or (self._last_control_decision and getattr(self._last_control_decision, "failed", False))
+                or _fr_stripped.startswith((
+                    "[模型调用失败:",
+                    "[系统] 模型 API 服务暂时繁忙",
+                    "[思考超时]",
+                    "[思考异常]",
+                    "[任务未执行]",
+                ))
+            )
+            _has_cp = bool(getattr(_runner_ref, "_resume_context", None))
             await bus.send(Message(
                 msg_type=MessageType.SYSTEM,
                 sender=self._model_id or ctx.origin_model_id or "workflow_thinker",
@@ -1176,6 +1223,8 @@ class WorkflowThinker:
                     "source_role": ctx.metadata.get("identity_key", "") if ctx else "",
                     "loop_goal": ctx.loop_goal,
                     "result": final_result,
+                    "failed": _is_failed,
+                    "has_resume_checkpoint": _has_cp,
                     "session_id": ctx.return_to_session_id or self._session_id,
                     "caller_tier": ctx.caller_tier,
                 },

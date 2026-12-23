@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import threading
@@ -16,13 +17,17 @@ from utils.logger import setup_logger
 logger = setup_logger("skydive_tool_bridge")
 
 
-_TOOL_LISTING_LOCK = threading.Lock()
+_RUN_ALLOWED_TOOLS_CTX: contextvars.ContextVar[Optional[Set[str]]] = contextvars.ContextVar(
+    "pet_run_allowed_tools",
+    default=None,
+)
 
 
 class SkydiveToolBridge:
     """SkydiveOrchestrator 持有的常规 ReAct 工具执行适配器。"""
 
     def __init__(self) -> None:
+        self._sleep_lock = threading.Lock()
         self._extra_sleep: float = 0.0
         self._helper = CustomLoop()
 
@@ -36,19 +41,22 @@ class SkydiveToolBridge:
 
     def consume_extra_sleep(self) -> float:
         """取出并清零由 sleep 工具设置的额外休眠秒数。"""
-        val = max(0.0, float(self._extra_sleep or 0.0))
-        self._extra_sleep = 0.0
-        return val
+        with self._sleep_lock:
+            raw = float(self._extra_sleep or 0.0)
+            self._extra_sleep = 0.0
+        if not math.isfinite(raw):
+            return 0.0
+        return max(0.0, raw)
 
     def handle_sleep_tool(self, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        self._helper._extra_sleep = self._extra_sleep
-        msg = self._helper._handle_sleep_tool(params)
-        self._extra_sleep = min(
-            max(0.0, float(self._helper._extra_sleep or 0.0)),
-            CustomLoop.MAX_EXTRA_SLEEP_SECONDS,
-        )
+        with self._sleep_lock:
+            self._helper._extra_sleep = self._extra_sleep
+            msg = self._helper._handle_sleep_tool(params)
+            raw = float(self._helper._extra_sleep or 0.0)
+            self._extra_sleep = min(max(0.0, raw if math.isfinite(raw) else 0.0), CustomLoop.MAX_EXTRA_SLEEP_SECONDS)
+            cur = self._extra_sleep
         ok = not msg.startswith("[sleep 结果] 失败") and not msg.startswith("工具 sleep 需要参数")
-        return {"ok": ok, "tool": "sleep", "result": msg, "extra_sleep": self._extra_sleep}
+        return {"ok": ok, "tool": "sleep", "result": msg, "extra_sleep": cur}
 
     def handle_evolve_self_tool(self, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         msg = self._helper._handle_evolve_self_tool(params)
@@ -62,11 +70,14 @@ class SkydiveToolBridge:
         *,
         config: Optional[Dict[str, Any]] = None,
         max_chars: int = 800,
+        allow_evolve_self: bool = True,
     ) -> Dict[str, Any]:
         """执行单个白名单工具，返回结构化结果 {ok, tool, result}。"""
         name = str(tool_name or "").strip()
         if not name:
             return {"ok": False, "tool": "", "result": "工具名为空"}
+        if name.lower() == "evolve_self" and not allow_evolve_self:
+            return {"ok": False, "tool": name, "result": "视觉快模型禁止直接调用 evolve_self"}
 
         allowed = self.allowed_tools(config)
         if name not in allowed:
@@ -106,8 +117,10 @@ class SkydiveToolBridge:
             if name == "memory_manage":
                 # 强制隔离在桌宠命名空间，防止提示词注入越权读写主库
                 safe_params["scope"] = "pet"
-                for key in spec:
+                for key, meta in spec.items():
                     if key not in ("action", "scope"):
+                        if isinstance(meta, dict) and meta.get("type") in ("integer", "number", "boolean", "array", "object"):
+                            continue
                         safe_params.setdefault(key, "")
 
             required = CustomLoop._required_params(name, spec)
@@ -127,33 +140,32 @@ class SkydiveToolBridge:
             if name == "memory_manage" and safe_params.get("action") == "remember":
                 CustomLoop._mirror_remembered_fact(safe_params, raw)
             formatted = CustomLoop._fmt_result(name, raw, max_chars=max_chars)
-            ok = not (
-                formatted.startswith(f"[{name} 结果] 失败")
-                or formatted.startswith(f"工具 {name} 执行失败")
-                or formatted.startswith(f"工具 {name} 不存在")
-            )
+            if isinstance(raw, dict) and "success" in raw:
+                ok = bool(raw.get("success"))
+            else:
+                ok = not (
+                    formatted.startswith(f"[{name} 结果] 失败")
+                    or formatted.startswith(f"工具 {name} 执行失败")
+                    or formatted.startswith(f"工具 {name} 不存在")
+                )
             return {"ok": ok, "tool": name, "result": formatted}
         except Exception as exc:
             logger.error(f"[SkydiveToolBridge] 工具 {name} 执行失败: {exc}")
-            return {"ok": False, "tool": name, "result": f"工具 {name} 执行失败：{exc}"}
+            return {"ok": False, "tool": name, "result": f"工具 {name} 执行失败（{type(exc).__name__}）"}
 
     def tool_listing(self, config: Optional[Dict[str, Any]] = None) -> str:
-        with _TOOL_LISTING_LOCK:
-            prev = CustomLoop._run_allowed_tools
-            try:
-                CustomLoop._run_allowed_tools = self.allowed_tools(config)
-                return CustomLoop._tool_listing()
-            finally:
-                CustomLoop._run_allowed_tools = prev
+        tok = _RUN_ALLOWED_TOOLS_CTX.set(self.allowed_tools(config))
+        try:
+            return CustomLoop._tool_listing()
+        finally:
+            _RUN_ALLOWED_TOOLS_CTX.reset(tok)
 
     def native_tools(self, config: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        with _TOOL_LISTING_LOCK:
-            prev = CustomLoop._run_allowed_tools
-            try:
-                CustomLoop._run_allowed_tools = self.allowed_tools(config)
-                return CustomLoop._native_tools()
-            finally:
-                CustomLoop._run_allowed_tools = prev
+        tok = _RUN_ALLOWED_TOOLS_CTX.set(self.allowed_tools(config))
+        try:
+            return CustomLoop._native_tools()
+        finally:
+            _RUN_ALLOWED_TOOLS_CTX.reset(tok)
 
     @staticmethod
     def idle_backoff_mult(empty_streak: int, cap: float = CustomLoop.IDLE_BACKOFF_MAX_DEFAULT) -> float:

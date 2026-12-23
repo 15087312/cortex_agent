@@ -20,6 +20,7 @@ const loading = ref(false)
 const error = ref('')
 const preview = ref(null)
 const expanded = ref({})
+const viewTab = ref('actual') // 'actual' (最近实际发送给 API) | 'next' (下一轮预估)
 
 let _loadSeq = 0
 async function load() {
@@ -61,10 +62,24 @@ watch(() => props.contextWindowSize, (next, prev) => {
   }
 })
 
-const messages = computed(() =>
-  Array.isArray(preview.value?.messages) ? preview.value.messages : []
+const hasActualRequest = computed(() =>
+  Array.isArray(preview.value?.last_request?.messages) && preview.value.last_request.messages.length > 0
 )
-const liveTokens = computed(() => props.contextTokens || preview.value?.estimated_tokens || 0)
+const activeTab = computed(() => (hasActualRequest.value ? viewTab.value : 'next'))
+const activePayload = computed(() =>
+  activeTab.value === 'actual' && hasActualRequest.value ? preview.value.last_request : preview.value
+)
+const messages = computed(() =>
+  Array.isArray(activePayload.value?.messages) ? activePayload.value.messages : []
+)
+const activeEstimatedTokens = computed(() => Number(activePayload.value?.estimated_tokens || 0))
+const activeToolsTokens = computed(() => Number(activePayload.value?.tools_tokens || 0))
+const activeToolNames = computed(() =>
+  Array.isArray(activePayload.value?.tool_names) ? activePayload.value.tool_names : []
+)
+const liveTokens = computed(() =>
+  props.contextTokens || preview.value?.last_request?.total_tokens || preview.value?.total_tokens || preview.value?.estimated_tokens || 0
+)
 const windowSize = computed(() => props.contextWindowSize || preview.value?.window || 0)
 const pct = computed(() => {
   const win = windowSize.value
@@ -91,6 +106,10 @@ function sourceLabel(source) {
 function toggle(i) {
   expanded.value = { ...expanded.value, [i]: !expanded.value[i] }
 }
+function switchTab(tab) {
+  viewTab.value = tab
+  expanded.value = {}
+}
 </script>
 
 <template>
@@ -114,18 +133,28 @@ function toggle(i) {
           <div class="ctx-fill" :class="{ warn: pct >= 70, danger: pct >= 90 }" :style="{ width: fillWidth }"></div>
         </div>
         <div class="ctx-meta">{{ $t('chat.contextPanel.tokens', { tokens: fmt(liveTokens), window: fmt(windowSize) }) }}</div>
-        <div class="ctx-meta">{{ $t('chat.contextPanel.estimated', { tokens: fmt(preview?.estimated_tokens), tools: fmt(preview?.tools_tokens) }) }}</div>
+        <div class="ctx-meta">{{ $t('chat.contextPanel.estimated', { tokens: fmt(activeEstimatedTokens), tools: fmt(activeToolsTokens) }) }}</div>
         <div class="ctx-meta">{{ $t('chat.contextPanel.injection', { mode: preview?.mode || '-', ratio: Math.round((preview?.ratio || 0) * 100) }) }}</div>
+      </div>
+
+      <div v-if="hasActualRequest" class="ctx-tabs">
+        <button class="ctx-tab" :class="{ active: activeTab === 'actual' }" @click="switchTab('actual')">
+          {{ $t('chat.contextPanel.tabActual') }}
+        </button>
+        <button class="ctx-tab" :class="{ active: activeTab === 'next' }" @click="switchTab('next')">
+          {{ $t('chat.contextPanel.tabNext') }}
+        </button>
       </div>
 
       <div class="ctx-stats">
         <div>{{ $t('chat.contextPanel.history', { included: fmt(preview?.history_included), total: fmt(preview?.history_total) }) }}</div>
         <div v-if="preview?.history_dropped" class="ctx-muted">{{ $t('chat.contextPanel.dropped', { count: fmt(preview?.history_dropped) }) }}</div>
+        <div v-if="preview?.will_summarize" class="ctx-muted">{{ $t('chat.contextPanel.willSummarize') }}</div>
         <div class="ctx-muted">{{ preview?.summary_used ? $t('chat.contextPanel.summaryOn') : $t('chat.contextPanel.summaryOff') }}</div>
-        <div v-if="preview?.tool_names?.length" class="ctx-muted">{{ $t('chat.contextPanel.tools', { count: fmt(preview?.tool_names.length) }) }}</div>
+        <div v-if="activeToolNames.length" class="ctx-muted">{{ $t('chat.contextPanel.tools', { count: fmt(activeToolNames.length) }) }}</div>
       </div>
 
-      <div class="ctx-note"><Icon name="info" :size="12" /><span>{{ $t('chat.contextPanel.hint') }}</span></div>
+      <div class="ctx-note"><Icon name="info" :size="12" /><span>{{ activeTab === 'actual' ? $t('chat.contextPanel.actualHint') : $t('chat.contextPanel.hint') }}</span></div>
       <div class="ctx-source ctx-muted">
         {{ preview?.system_source === 'captured' ? $t('chat.contextPanel.captured') : $t('chat.contextPanel.estimatedSource') }}
       </div>
@@ -137,7 +166,7 @@ function toggle(i) {
       <div class="ctx-messages">
         <div v-for="(m, i) in messages" :key="i" class="ctx-msg" :class="'src-' + m.source">
           <div class="ctx-msg-head" @click="toggle(i)">
-            <span class="ctx-role" :class="'role-' + m.role">{{ roleLabel(m.role) }}</span>
+            <span class="ctx-role" :class="'role-' + m.role">{{ roleLabel(m.role) }}<template v-if="m.name"> · {{ m.name }}</template></span>
             <span class="ctx-source-tag">{{ sourceLabel(m.source) }}</span>
             <span class="ctx-msg-tokens">{{ fmt(m.tokens) }} tk</span>
             <Icon :name="expanded[i] ? 'down' : 'right'" :size="12" />
@@ -148,3 +177,30 @@ function toggle(i) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.ctx-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 8px 0;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-subtle, rgba(128, 128, 128, 0.1));
+}
+.ctx-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+.ctx-tab.active {
+  background: var(--bg-elevated, rgba(128, 128, 128, 0.22));
+  font-weight: 600;
+  opacity: 1;
+}
+</style>

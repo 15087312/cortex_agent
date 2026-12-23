@@ -414,3 +414,28 @@ def test_get_status(client, mock_io):
 def test_output_requires_auth(client, mock_io):
     r = client.post("/output/text", json={"text": "x"})
     assert r.status_code == 401
+
+
+# ── 回环限制与入参边界校验 ─────────────────────────────────────────────
+
+def test_output_rejects_non_loopback_even_with_valid_key(client, mock_io):
+    headers = {"X-API-Key": API_KEY, "X-Forwarded-For": "203.0.113.5"}
+    for path, payload in (
+        ("/output/mouse/move", {"x": 10, "y": 20}),
+        ("/output/keyboard/type", {"text": "hi"}),
+        ("/output/ui/screenshot", None),
+    ):
+        r = client.post(path, json=payload, headers=headers)
+        assert r.status_code == 403, f"expected 403 for {path}, got {r.status_code}"
+
+
+def test_output_validation_bounds_reject_extreme_inputs(client, mock_io):
+    assert _post(client, "/output/mouse/move", json={"x": 10, "y": 20, "duration": 999}).status_code == 422
+    assert _post(client, "/output/mouse/click", json={"clicks": 100}).status_code == 422
+    assert _post(client, "/output/mouse/click", json={"button": "invalid"}).status_code == 422
+    assert _post(client, "/output/keyboard/type", json={"text": "a" * 5000}).status_code == 422
+    assert _post(client, "/output/keyboard/type", json={"text": "a", "interval": 10.0}).status_code == 422
+    assert _post(client, "/output/keyboard/hotkey", json={"keys": []}).status_code == 422
+    assert _post(client, "/output/keyboard/hotkey", json={"keys": ["a"] * 10}).status_code == 422
+    assert _post(client, "/output/ui/click", json={"offset_range": 999}).status_code == 422
+    assert _post(client, "/output/speech", json={"text": "a" * 6000}).status_code == 422

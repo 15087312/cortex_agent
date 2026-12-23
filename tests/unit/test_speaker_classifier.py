@@ -78,14 +78,14 @@ async def test_initialize_loads_encoder_and_profiles(monkeypatch, tmp_path):
     assert isinstance(fresh.encoder, FakeEncoder)
 
 
-async def test_initialize_without_resemblyzer_falls_back_to_acoustic(monkeypatch, tmp_path):
+async def test_initialize_without_resemblyzer_or_campplus_stays_unavailable(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "resemblyzer", None)
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
     c = SpeakerClassifier(data_dir=str(tmp_path))
     await c.initialize()
     assert c._initialized is True
-    assert c.backend == "acoustic_mfcc"
-    assert c.encoder is not None
+    assert c.backend == "unavailable"
+    assert c.encoder is None
 
 
 async def test_initialize_prefers_campplus_onnx_when_available(monkeypatch, tmp_path):

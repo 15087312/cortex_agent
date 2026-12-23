@@ -14,10 +14,25 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Optional
+
+_DEFAULT_URLOPEN = urllib.request.urlopen
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _open_local_url(req: urllib.request.Request, timeout: float):
+    """本机回环请求绕过系统代理，避免 macOS 代理软件劫持或挂死 127.0.0.1 请求。"""
+    host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+    if urllib.request.urlopen is _DEFAULT_URLOPEN and host in _LOOPBACK_HOSTS:
+        return _LOOPBACK_OPENER.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def _resolve_local_api_key() -> str:
@@ -32,48 +47,72 @@ def _resolve_local_api_key() -> str:
         return ""
 
 
-def _http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
+def _auth_headers(base: dict) -> dict:
+    """统一附带 X-API-Key 与本机 X-Cortex-Bridge 凭证，避免无环境变量密钥时 401。"""
     try:
-        headers = {"Accept": "application/json"}
+        from frontend.pet_bridge import _local_auth_headers
+
+        return _local_auth_headers(base)
+    except Exception:
+        headers = dict(base)
         api_key = _resolve_local_api_key()
         if api_key:
             headers["X-API-Key"] = api_key
+        return headers
+
+
+def _http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
+    try:
+        headers = _auth_headers({"Accept": "application/json"})
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_local_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _http_send_json(url: str, payload: dict, method: str = "POST", timeout: float = 5.0) -> Optional[dict]:
+    try:
+        headers = _auth_headers({"Content-Type": "application/json", "Accept": "application/json"})
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        with _open_local_url(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except urllib.error.HTTPError as exc:
+        raw = b""
+        try:
+            raw = exc.read()
+        except Exception:
+            pass
+        try:
+            parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
+        except Exception:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        parsed.setdefault("success", False)
+        err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+        parsed.setdefault("detail", str(parsed.get("message") or err_obj.get("message") or f"HTTP {exc.code}"))
+        parsed["_http_status"] = exc.code
+        return parsed
+    except (TimeoutError, socket.timeout):
+        return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
+        return {"success": False, "detail": f"无法连接后端服务（{exc.reason}）", "_error_kind": "url_error"}
     except Exception:
         return None
 
 
 def _http_post_json(url: str, payload: dict, timeout: float = 5.0) -> Optional[dict]:
-    try:
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        api_key = _resolve_local_api_key()
-        if api_key:
-            headers["X-API-Key"] = api_key
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+    return _http_send_json(url, payload, method="POST", timeout=timeout)
 
 
 def _http_put_json(url: str, payload: dict, timeout: float = 5.0) -> Optional[dict]:
-    try:
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        api_key = _resolve_local_api_key()
-        if api_key:
-            headers["X-API-Key"] = api_key
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="PUT")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
+    return _http_send_json(url, payload, method="PUT", timeout=timeout)
 
 
 def _parse_sse_data(raw_line: bytes) -> Optional[dict]:
@@ -87,7 +126,7 @@ def _parse_sse_data(raw_line: bytes) -> Optional[dict]:
 
 
 try:
-    from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, pyqtSignal
+    from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QTimer, Qt, pyqtSignal
     from PyQt6.QtGui import (
         QBrush,
         QColor,
@@ -259,6 +298,8 @@ if _QT_AVAILABLE:
             super().__init__(parent, flags)
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
             self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+            # 弹出时绝不抢占当前前台应用焦点；仅在用户主动点击输入框时由 _focus_input() 显式激活
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
             self.backend_url = backend_url.rstrip("/")
             self._bridge = bridge
@@ -276,6 +317,11 @@ if _QT_AVAILABLE:
             self._pending_approval: Optional[dict] = None
             self._missing_perm_key = ""
             self._missing_perm_msg = ""
+            self._notice_text = ""
+            self._notice_is_error = False
+            self._notice_timer = QTimer(self)
+            self._notice_timer.setSingleShot(True)
+            self._notice_timer.timeout.connect(self._clear_notice)
 
             # 不使用 QGraphicsDropShadowEffect：macOS Retina 下会在透明无框窗周围产生裁切杂线；
             # 改为在 PetDialogWindow.paintEvent 中直接绘制柔化多层圆角阴影。
@@ -291,6 +337,7 @@ if _QT_AVAILABLE:
 
             self._input = QLineEdit(self._pill)
             self._input.setPlaceholderText("Control computer")
+            self._input.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._input.setFont(QFont("SF Pro Text, PingFang SC, Helvetica Neue, Arial", 17, QFont.Weight.DemiBold))
             self._input.setStyleSheet(
                 """
@@ -306,6 +353,8 @@ if _QT_AVAILABLE:
                 """
             )
             self._input.returnPressed.connect(self._submit_input)
+            self._input.installEventFilter(self)
+            self._pill.installEventFilter(self)
 
             self._reply_label = QLabel(self._pill)
             self._reply_label.setWordWrap(True)
@@ -488,6 +537,13 @@ if _QT_AVAILABLE:
                 base_h = self.MIN_PILL_H
             self._layout_geometry(min(self.MAX_PILL_H, base_h + extra_h))
 
+        def _clear_notice(self) -> None:
+            if not self._notice_text:
+                return
+            self._notice_text = ""
+            self._notice_is_error = False
+            self._refresh_status_bar()
+
         def _refresh_status_bar(self) -> None:
             for b in (self._perm_btn, self._approve_btn, self._reject_btn, self._pause_btn, self._stop_btn):
                 b.hide()
@@ -500,11 +556,18 @@ if _QT_AVAILABLE:
                 self._reject_btn.show()
                 self._status_bar.show()
                 self.show_on_top()
+            elif self._notice_text:
+                color = "#fecaca" if self._notice_is_error else "#cbd5e1"
+                self._status_text.setText(self._notice_text[:80])
+                self._status_text.setStyleSheet(f"color: {color}; background: transparent;")
+                self._status_bar.show()
             elif self._session_active:
                 dot = "⏸" if self._session_paused else "●"
                 color = "#fbbf24" if self._session_paused else "#86efac"
                 self._status_text.setText(f"{dot} {self._session_label}")
                 self._status_text.setStyleSheet(f"color: {color}; background: transparent;")
+                if self._missing_perm_key:
+                    self._perm_btn.show()
                 self._pause_btn.setText("恢复" if self._session_paused else "暂停")
                 self._pause_btn.show()
                 self._stop_btn.show()
@@ -588,27 +651,48 @@ if _QT_AVAILABLE:
                 return
             self._bridge.post_skydive("session/stop", {"reason": "dialog_stop"})
 
+        def _focus_input(self) -> None:
+            """激活无框置顶窗并将键盘焦点切入输入框（修复 macOS 后台进程点击输入框无法打字）。"""
+            self._showing_reply = False
+            self._reply_label.hide()
+            if not self._input.isVisible():
+                self._input.show()
+            try:
+                from frontend.pet_bridge import activate_macos_window
+
+                activate_macos_window(self)
+            except (ImportError, RuntimeError, AttributeError):
+                pass
+            self.raise_()
+            self.activateWindow()
+            self._input.setFocus(Qt.FocusReason.MouseFocusReason)
+
+        def eventFilter(self, obj, event) -> bool:
+            if obj is self._input and event.type() == QEvent.Type.MouseButtonPress:
+                self._focus_input()
+            elif obj is self._pill and event.type() == QEvent.Type.MouseButtonPress:
+                if self._showing_reply:
+                    self._focus_input()
+            return super().eventFilter(obj, event)
+
         def _apply_model_message(self, text: str, is_error: bool) -> None:
             msg = (text or "").strip()
             if not msg:
                 return
-            self._showing_reply = True
-            self._input.hide()
-            self._reply_label.setText(msg)
-            self._reply_label.setStyleSheet(
-                f"color: {'#fecaca' if is_error else '#f3f4f6'}; background: transparent; border: none;"
-            )
-            self._reply_label.show()
-            self._recompute_height()
+            # 绝不隐藏 _input（防止报错或单次发送后输入框被吞掉无法再输入）；改为在状态条提示并自动淡出
+            self._showing_reply = False
+            self._reply_label.hide()
+            if not self._input.isVisible():
+                self._input.show()
+            self._notice_text = msg
+            self._notice_is_error = bool(is_error)
+            self._refresh_status_bar()
+            self._notice_timer.start(6000 if is_error else 4500)
             self.show_on_top()
 
         def _switch_to_input_mode(self) -> None:
-            if not self._showing_reply:
-                return
-            self._showing_reply = False
-            self._reply_label.hide()
-            self._input.show()
-            self._input.setFocus()
+            self._clear_notice()
+            self._focus_input()
             self._recompute_height()
 
         def _submit_input(self) -> None:
@@ -616,24 +700,54 @@ if _QT_AVAILABLE:
             if not text:
                 return
             self._input.clear()
+            self._notice_text = "发送中…"
+            self._notice_is_error = False
+            self._notice_timer.stop()
+            self._refresh_status_bar()
 
             def _send():
-                res = _http_post_json(
-                    f"{self.backend_url}/stream/pet/send",
-                    {"text": text},
-                    timeout=30.0,
-                )
+                res = None
+                used_start = False
+                if self._session_active:
+                    res = _http_post_json(
+                        f"{self.backend_url}/stream/pet/skydive/v2/session/instruction",
+                        {"text": text, "auto_execute": True, "continuous": True},
+                        timeout=10.0,
+                    )
+                    if isinstance(res, dict) and res.get("_http_status") == 409:
+                        res = None
+                if res is None:
+                    used_start = True
+                    res = _http_post_json(
+                        f"{self.backend_url}/stream/pet/skydive/v2/session/start",
+                        {
+                            "goal": text,
+                            "mode": "drive",
+                            "allowed_apps": [],
+                            "auto_execute": True,
+                            "auto_run_goal": True,
+                        },
+                        timeout=10.0,
+                    )
                 if res is None:
                     self._show_message_signal.emit("无法连接后端服务", True)
                     return
                 if res.get("success") is False:
-                    err = str(res.get("detail") or (res.get("data") or {}).get("reason") or "请求失败").strip()
+                    err_obj = res.get("error") if isinstance(res.get("error"), dict) else {}
+                    err = str(
+                        res.get("detail")
+                        or res.get("message")
+                        or err_obj.get("message")
+                        or (res.get("data") or {}).get("reason")
+                        or "请求失败"
+                    ).strip()
                     self._show_message_signal.emit(err, True)
                     return
-                d = res.get("data") if isinstance(res.get("data"), dict) else {}
-                reason = str(d.get("reason") or "").strip()
-                if d.get("target") == "skydive" and reason:
-                    self._show_message_signal.emit(reason, False)
+                if used_start:
+                    self._session_active = True
+                    self._show_message_signal.emit("已启动桌面操作 (Drive) · 执行中", False)
+                else:
+                    self._show_message_signal.emit("已送达桌面操作 · 执行中", False)
 
             threading.Thread(target=_send, daemon=True, name="pet-dialog-send").start()
 
@@ -702,10 +816,7 @@ if _QT_AVAILABLE:
             url = f"{self.backend_url}/stream/pet/skydive/overlay/stream"
             while self._running:
                 try:
-                    headers = {"Accept": "text/event-stream"}
-                    api_key = _resolve_local_api_key()
-                    if api_key:
-                        headers["X-API-Key"] = api_key
+                    headers = _auth_headers({"Accept": "text/event-stream"})
                     req = urllib.request.Request(url, headers=headers)
                     with urllib.request.urlopen(req, timeout=45) as resp:
                         for raw_line in resp:

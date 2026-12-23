@@ -189,7 +189,7 @@ async def test_real_orchestrator_auto_think_loop_timing_and_cancel(tmp_path: Pat
 
 def test_real_fastapi_http_e2e_smoke():
     os.environ.setdefault("APP_ENV", "testing")
-    from api.main import app
+    from api.main import _SIMPLE_API_KEY, app
 
     client = TestClient(app)
     r_health = client.get("/health")
@@ -197,7 +197,8 @@ def test_real_fastapi_http_e2e_smoke():
     health_body = r_health.json()
     assert health_body.get("success") is True
 
-    r_cfg = client.get("/config")
+    auth_headers = {"X-API-Key": _SIMPLE_API_KEY} if _SIMPLE_API_KEY else {}
+    r_cfg = client.get("/config", headers=auth_headers)
     assert r_cfg.status_code == 200, r_cfg.text
     cfg_body = r_cfg.json()
     assert isinstance(cfg_body.get("data"), dict)
@@ -214,7 +215,7 @@ def test_real_fastapi_http_e2e_smoke():
 
     # 验证真实鉴权中间件：未授权访问非白名单路径返回 401
     r_unauth = client.get("/stream/pet/skydive/status")
-    assert r_unauth.status_code in (401, 403, 404), r_unauth.text
+    assert r_unauth.status_code in (401, 403), r_unauth.text
 
 
 @pytest.mark.asyncio

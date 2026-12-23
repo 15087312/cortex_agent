@@ -123,3 +123,58 @@ class BlackboardSnapshotRecord(Base):
     )
 
 
+class AgentInstanceRecord(Base):
+    """连续角色实例表 — 模板创建的持久化主体（支持同模板多开：一号、二号、三号）。
+
+    每个实例拥有固定 instance_id、独立 owner_id（事件记忆隔离）、独立对话框（agent_messages），
+    并严格记录 created_by 实现树状归属隔离（主管只能操作自己创建的专家）。
+    """
+    __tablename__ = "agent_instances"
+
+    instance_id = Column(String(120), primary_key=True)
+    session_id = Column(String(100), nullable=False, index=True)
+    template_key = Column(String(100), nullable=False, index=True)
+    display_name = Column(String(120), nullable=False, default="")
+    tier = Column(String(20), nullable=False, default="expert")
+    role = Column(String(100), nullable=False, default="")
+    owner_id = Column(String(200), nullable=False, default="")
+    created_by = Column(String(120), nullable=False, default="", index=True)
+    instance_num = Column(Integer, nullable=False, default=1)
+    status = Column(String(30), nullable=False, default="idle")  # idle/running/waiting_delegation/failed/archived
+    last_task = Column(Text, default="")
+    last_delegation_id = Column(String(120), default="")
+    last_summary = Column(Text, default="")
+    has_resume_checkpoint = Column(Boolean, default=False)
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=_utcnow_default, index=True)
+    updated_at = Column(DateTime, default=_utcnow_default, onupdate=_utcnow_default, index=True)
+
+    __table_args__ = (
+        Index("ix_agent_instances_session_creator", "session_id", "created_by"),
+        Index("ix_agent_instances_session_template", "session_id", "template_key"),
+    )
+
+
+class AgentMessageRecord(Base):
+    """模型间实例专属对话框消息表 — 记录每个实例与上级之间的连续对话/派活/笔记/回复。"""
+    __tablename__ = "agent_messages"
+
+    id = Column(String(100), primary_key=True, default=lambda: f"amsg_{uuid.uuid4().hex[:12]}")
+    session_id = Column(String(100), nullable=False, index=True)
+    instance_id = Column(String(120), nullable=False, index=True)
+    sender_id = Column(String(120), nullable=False, default="")
+    recipient_id = Column(String(120), nullable=False, default="")
+    direction = Column(String(16), nullable=False, default="in")  # in / out / system
+    kind = Column(String(24), nullable=False, default="chat")     # task / chat / note / reply / resume / status
+    content = Column(Text, nullable=False, default="")
+    delegation_id = Column(String(120), default="")
+    metadata_json = Column(Text, default="{}")
+    created_at = Column(DateTime, default=_utcnow_default, index=True)
+
+    __table_args__ = (
+        Index("ix_agent_messages_inst_time", "instance_id", "created_at"),
+        Index("ix_agent_messages_session_inst", "session_id", "instance_id"),
+    )
+
+
+

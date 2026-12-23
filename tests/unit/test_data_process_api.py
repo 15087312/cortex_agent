@@ -368,3 +368,26 @@ class TestDrawElements:
             headers=AUTH,
         )
         assert resp.status_code == 500
+
+    async def test_unsupported_mime_propagates_app_error_415(self, data_process_mocks):
+        from fastapi import UploadFile
+        import io
+        from infra.data_process.api import draw_ui_elements
+
+        bad = UploadFile(file=io.BytesIO(b"hello"), filename="a.txt", headers={"content-type": "text/plain"})
+        with pytest.raises(AppError) as exc:
+            await draw_ui_elements(image_file=bad, element_data="[]")
+        assert exc.value.status_code == 415
+        assert exc.value.code == ErrorCode.UNSUPPORTED_MEDIA_TYPE
+
+    async def test_oversized_upload_propagates_app_error_413(self, monkeypatch, data_process_mocks):
+        from fastapi import UploadFile
+        import io
+        import infra.data_process.api as dp_api
+
+        monkeypatch.setattr(dp_api, "MAX_UPLOAD_SIZE_BYTES", 10)
+        big = UploadFile(file=io.BytesIO(b"x" * 32), filename="a.png", headers={"content-type": PNG_MIME})
+        with pytest.raises(AppError) as exc:
+            await dp_api.draw_ui_elements(image_file=big, element_data="[]")
+        assert exc.value.status_code == 413
+        assert exc.value.code == ErrorCode.PAYLOAD_TOO_LARGE

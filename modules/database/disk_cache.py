@@ -103,7 +103,7 @@ class DiskCache:
     
 # @link:block FnModulesDatabaseDiskCacheDelete_80f6fa = Structure
     def delete(self, key: str, prefix: str = "cache") -> bool:
-        """删除值"""
+        """删除值（键不存在视为幂等成功，真实 I/O 或底层异常返回 False）"""
         full_key = self._key(prefix, key)
         
         try:
@@ -112,9 +112,11 @@ class DiskCache:
             else:
                 self._memory_store.pop(full_key, None)
             return True
-        except (KeyError, Exception) as e:
-            logger.debug(f"diskcache delete: {e}")
+        except KeyError:
             return True
+        except Exception as e:
+            logger.error(f"diskcache delete 失败: {e}")
+            return False
     
 # @link:block FnModulesDatabaseDiskCacheExists_67aadf = Structure
     def exists(self, key: str, prefix: str = "cache") -> bool:

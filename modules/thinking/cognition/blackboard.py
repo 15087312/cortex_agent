@@ -174,6 +174,8 @@ class CognitiveBlackboard:
 
         # ── 断点续思考上下文（工具循环 messages 结构化快照，随黑板按 session+blackboard_id 落库）──
         self.resume_context: Optional[Any] = None
+        # 按 delegation_id（或 model_id）隔离的断点快照表，避免主管/总指挥覆盖专家断点
+        self.resume_checkpoints: Dict[str, Any] = {}
 
         logger.debug(
             f"[CognitiveBlackboard] 创建: session={session_id[:8]}, turn={turn_id[:8]}"
@@ -199,6 +201,7 @@ class CognitiveBlackboard:
             self._dialog_entries.clear()
             self._last_read_index = 0
             self.resume_context = None
+            self.resume_checkpoints.clear()
         logger.info(f"[CognitiveBlackboard] turn={self._turn_id[:8]} 已清空")
 
     # ── 写入接口 ──
@@ -663,22 +666,78 @@ class CognitiveBlackboard:
     ) -> List[Dict[str, Any]]:
         """读取对话框记录
 
-        round_start/round_end: 指定轮次范围（含边界）。
-        round_end=0 → 取到最新轮；round_start=0 → 默认取最近 10 轮（round_end-10 起）。
-        limit: 兼容旧参数，无轮次指定时限制条数。
+        默认模式（round_start=0 且 round_end=0）从时间尾部逆向收集最近 10 个
+        独立轮次槽位 `(model_id, round_num)` 的条目并按时间正序返回：
+        - 单模型跑 1~19 轮时自然保留近 10 轮（排除远古轮次）；
+        - 多 runner / 重派专家（如第 1 次跑到 31 轮、第 2 次从 0 轮起）时，
+          尾部最新运行的 0~N 轮一定完整保留，绝不会被历史高轮次 `max_round - 9` 误过滤导致“隐身”。
+        显式传入 round_start 或 round_end 时按指定轮次范围过滤。
         """
         with self._lock:
             entries = list(self._dialog_entries)
-            if entries:
+            if not entries:
+                return []
+            if round_start > 0 or round_end > 0:
                 max_round = max(e.round_num for e in entries)
                 end = round_end if round_end > 0 else max_round
                 start = round_start if round_start > 0 else max(0, end - 9)
                 filtered = [e for e in entries if start <= e.round_num <= end]
             else:
-                filtered = []
-            if not round_start and not round_end:
-                filtered = filtered[-limit:]
+                seen_slots = set()
+                picked = []
+                for e in reversed(entries):
+                    slot = (e.model_id, e.round_num)
+                    if slot not in seen_slots:
+                        if len(seen_slots) >= 10:
+                            break
+                        seen_slots.add(slot)
+                    picked.append(e)
+                picked.reverse()
+                filtered = picked[-limit:] if limit > 0 else picked
             return [e.to_dict() for e in filtered]
+
+    # ── 按 delegation_id 隔离的断点续思考快照存取 ──
+
+    def set_resume_checkpoint(self, key: str, checkpoint: Any) -> None:
+        """按 delegation_id（或 model_id）保存断点快照，同时更新兼容字段 resume_context。"""
+        with self._lock:
+            k = str(key or "").strip()
+            if k:
+                self.resume_checkpoints[k] = checkpoint
+            self.resume_context = checkpoint
+
+    def get_resume_checkpoint(self, key: str = "") -> Optional[Any]:
+        """按 key 读取断点快照；未指定 key 时回退兼容字段 resume_context。"""
+        with self._lock:
+            k = str(key or "").strip()
+            if k:
+                cp = self.resume_checkpoints.get(k)
+                if cp is not None:
+                    return cp
+                # 兼容旧数据：若单槽 resume_context 的 delegation_id 或 model_id 命中该 key 也返回
+                if isinstance(self.resume_context, dict):
+                    if (
+                        str(self.resume_context.get("delegation_id") or "") == k
+                        or str(self.resume_context.get("model_id") or "") == k
+                    ):
+                        return self.resume_context
+                return None
+            return self.resume_context
+
+    def clear_resume_checkpoint(self, key: str = "") -> None:
+        """清理指定 key 的断点快照（不影响其他委托的断点）。"""
+        with self._lock:
+            k = str(key or "").strip()
+            if k:
+                self.resume_checkpoints.pop(k, None)
+                if isinstance(self.resume_context, dict):
+                    if (
+                        str(self.resume_context.get("delegation_id") or "") == k
+                        or str(self.resume_context.get("model_id") or "") == k
+                    ):
+                        self.resume_context = None
+            else:
+                self.resume_context = None
 
 # @link:block FnModulesThinkingCognitionBlackboardReadDialogByModel_d28ebd = Structure
     def read_dialog_by_model(
@@ -769,7 +828,7 @@ class CognitiveBlackboard:
             lines.append("【共享对话框 — 其他模型的最新输出】")
             for e in entries:
                 label = tier_labels.get(e.tier, f"[{e.tier}]")
-                text = e.content[:300]
+                text = e.content
                 # 最高指示置顶 + 醒目标记
                 if e.metadata.get("must_follow"):
                     lines.append(f"⚡【最高指示 — 必须遵循】{text}")
@@ -894,6 +953,7 @@ class CognitiveBlackboard:
                 "final_response": self.final_response,
                 "dialog_entries": [d.to_dict() for d in self._dialog_entries],
                 "resume_context": self.resume_context,
+                "resume_checkpoints": dict(self.resume_checkpoints),
             }
 
 # @link:block FnModulesThinkingCognitionBlackboardRestore_48ecaf = Structure
@@ -962,6 +1022,9 @@ class CognitiveBlackboard:
                     metadata=raw.get("metadata", {}) or {},
                 ))
             self.resume_context = data.get("resume_context")
+            raw_cps = data.get("resume_checkpoints")
+            if isinstance(raw_cps, dict):
+                self.resume_checkpoints = dict(raw_cps)
 
 # @link:block FnModulesThinkingCognitionBlackboardPersist_d336d3 = Structure
     def persist(self) -> None:

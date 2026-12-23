@@ -1,12 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { endpoints } from '@/api.js'
+import { autoDetectApiKey, endpoints } from '@/api.js'
 
 export const useHealthStore = defineStore('health', () => {
   const status = ref('checking')
   const moduleCount = ref('-')
   const backendText = ref('')
-  let _interval = null
+  let timer = null
+  let generation = 0
 
   async function check() {
     try {
@@ -14,11 +15,11 @@ export const useHealthStore = defineStore('health', () => {
       const d = r.data
       status.value = d.status === 'healthy' ? 'healthy' : 'degraded'
       backendText.value = 'API: ' + (d.status || '-')
-      // 模块数：优先从 /management/modules 拿真实数量，失败回退健康检查 checks 数
+      // Qt 可能比后端先就绪。首次连通后复用本机会话，再请求受保护的模块数。
       try {
-        const m = await endpoints.modules()
-        const mods = m?.data?.modules
-        moduleCount.value = Array.isArray(mods) ? String(mods.length) : String(Object.keys(mods || {}).length)
+        if (moduleCount.value === '-') await autoDetectApiKey()
+        const m = await endpoints.moduleCount()
+        moduleCount.value = String(m.data.total)
       } catch {
         moduleCount.value = String(Object.keys(d.checks || {}).length)
       }
@@ -30,12 +31,23 @@ export const useHealthStore = defineStore('health', () => {
 
   function startPolling() {
     stop()
-    check()
-    _interval = setInterval(check, 15000)
+    const current = generation
+    let delay = 250
+    async function poll() {
+      await check()
+      if (current !== generation) return
+      // 仅首次连接时快速重试。连通后恢复 15 秒周期，避免慢请求堆积。
+      if (status.value !== 'offline') delay = 15000
+      timer = setTimeout(poll, delay)
+      delay = Math.min(delay * 2, 15000)
+    }
+    poll()
   }
 
   function stop() {
-    if (_interval) { clearInterval(_interval); _interval = null }
+    generation++
+    clearTimeout(timer)
+    timer = null
   }
 
   return { status, moduleCount, backendText, check, startPolling, stop }

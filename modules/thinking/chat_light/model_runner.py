@@ -61,6 +61,7 @@ class ModelRunner:
         on_token: Optional[Callable[[str], None]] = None,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
+        session_id: str = "",
     ) -> ChatResponse:
         """Execute a single model call with optional streaming.
 
@@ -70,6 +71,7 @@ class ModelRunner:
             on_token: Optional callback for streaming tokens
             max_tokens: 覆盖全局 MODEL_MAX_TOKENS（调用方可传入激活角色的 model_params）
             temperature: 覆盖全局 MODEL_TEMPERATURE（同上）
+            session_id: 会话 ID，用于捕获纯对话模式真实发送给 API 的上下文快照
 
         Returns:
             ChatResponse with assistant message
@@ -82,9 +84,24 @@ class ModelRunner:
             if role in ("user", "assistant", "system") and content:
                 full_messages.append(ChatMessage(role=role, content=content))
 
+        # 捕获纯对话模式真实发给模型 API 的完整 messages 与 system_prompt
+        if session_id:
+            try:
+                from modules.thinking.context.preview import capture_context_snapshot
+                capture_context_snapshot(
+                    session_id,
+                    system_prompt,
+                    [],
+                    messages=full_messages,
+                    mode="chatonly",
+                    turn=0,
+                )
+            except Exception as _snap_err:
+                logger.debug(f"[ChatLight] 捕获上下文快照跳过: {_snap_err}")
+
         # DEBUG: log what we're sending to the model
         for i, m in enumerate(full_messages):
-            logger.info(f"[MSG {i}] role={m.role} content={(m.content or '')[:120]}...")
+            logger.debug(f"[MSG {i}] role={m.role} len={len(m.content or '')}")
 
         return await self.client.chat_stream(
             messages=full_messages,

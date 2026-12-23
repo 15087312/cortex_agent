@@ -149,10 +149,11 @@ def test_ws_auth_ok_no_key():
     class WS:
         headers = {}
         query_params = {}
+        client = types.SimpleNamespace(host="127.0.0.1")
     ws = WS()
-    # 开发模式（无 SIMPLE_API_KEY）→ 放行
+    # 开发模式（无 SIMPLE_API_KEY 且来自本机回环）→ 放行
     from config.settings import settings as _cfg
-    with patch.object(_cfg, "SIMPLE_API_KEY", ""):
+    with patch.object(_cfg, "SIMPLE_API_KEY", ""), patch.object(_cfg, "AUTH_FAIL_CLOSED", False):
         assert ap._ws_auth_ok(ws) is True
 
 
@@ -203,6 +204,7 @@ async def test_post_task_extraction(monkeypatch, take_over):
     reducer = AsyncMock()
     reducer.reduce.return_value = {"events": []}
     monkeypatch.setattr(er_mod, "EventReducer", lambda **kw: reducer)
+    monkeypatch.setattr(er_mod, "get_memory_model_client", lambda: MagicMock())
     monkeypatch.setattr(es_mod.EventStore, "get_instance", classmethod(lambda cls: MagicMock()))
     take_over("embedding_engine", lambda: MagicMock())
     monkeypatch.setattr(ap, "asyncio", __import__("asyncio"))

@@ -44,9 +44,15 @@ class BackendMicListener:
         language: Optional[str] = None,
         input_device: Optional[int] = None,
         calibration_ms: Optional[float] = None,
+        is_tts_playing: Optional[Callable[[], bool]] = None,
+        tts_cooldown_s: float = 0.4,
     ):
         self._on_utterance = on_utterance
         self._on_speech_start = on_speech_start
+        self._is_tts_playing = is_tts_playing
+        self._tts_cooldown_s = max(0.0, float(tts_cooldown_s))
+        self._tts_ended_at = 0.0
+        self._was_tts_playing = False
         self._sample_rate = int(sample_rate)
         self._frame = int(self._sample_rate * self.FRAME_MS / 1000)
         self._language = language
@@ -72,6 +78,7 @@ class BackendMicListener:
             self._max_utterance = float(max_utterance_seconds or 60)
 
         self._running = False
+        self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._asr_queue: "queue.Queue[bytes]" = queue.Queue(maxsize=8)
         self._asr_thread: Optional[threading.Thread] = None
@@ -116,23 +123,24 @@ class BackendMicListener:
             asr_backend = active_asr_backend()
         except (ImportError, RuntimeError) as _exc:
             logger.debug("[status] 查询当前 ASR 后端失败: %s", _exc)
-        return {
-            "running": self._running,
-            "state": self._state,
-            "asr_backend": asr_backend,
-            "last_error": self.last_error,
-            "last_rejected_reason": self.last_rejected_reason,
-            "last_rejected_time": self.last_rejected_time,
-            "last_similarity": round(float(self.last_similarity or 0.0), 4),
-            "last_transcript": self.last_transcript,
-            "last_transcript_time": self.last_transcript_time,
-            "last_asr_empty_time": self.last_asr_empty_time,
-            "energy_threshold": round(self._threshold(), 1),
-            "noise_floor": round(self._noise_floor, 1),
-            "calibrating": len(self._calib_rms) > 0 and self._noise_floor <= 0,
-            "silence_duration": self._silence_duration,
-            "heard_anything": self._heard_anything,
-        }
+        with self._lock:
+            return {
+                "running": self._running,
+                "state": self._state,
+                "asr_backend": asr_backend,
+                "last_error": self.last_error,
+                "last_rejected_reason": self.last_rejected_reason,
+                "last_rejected_time": self.last_rejected_time,
+                "last_similarity": round(float(self.last_similarity or 0.0), 4),
+                "last_transcript": self.last_transcript,
+                "last_transcript_time": self.last_transcript_time,
+                "last_asr_empty_time": self.last_asr_empty_time,
+                "energy_threshold": round(self._threshold(), 1),
+                "noise_floor": round(self._noise_floor, 1),
+                "calibrating": len(self._calib_rms) > 0 and self._noise_floor <= 0,
+                "silence_duration": self._silence_duration,
+                "heard_anything": self._heard_anything,
+            }
 
     # ── 生命周期 ──
 
@@ -148,6 +156,7 @@ class BackendMicListener:
                 self.last_error = "pyaudio 未安装（pip install pyaudio）"
                 logger.warning(self.last_error)
                 return False
+            pa = None
             try:
                 pa = pyaudio.PyAudio()
                 stream = pa.open(
@@ -161,14 +170,16 @@ class BackendMicListener:
             except Exception as e:
                 self.last_error = f"麦克风打开失败: {e}"
                 logger.warning(self.last_error)
-                try:
-                    pa.terminate()  # type: ignore[possibly-undefined]
-                except (OSError, RuntimeError) as _exc:
-                    logger.debug("[start] 释放 PyAudio 句柄失败: %s", _exc)
+                if pa is not None:
+                    try:
+                        pa.terminate()
+                    except (OSError, RuntimeError) as _exc:
+                        logger.debug("[start] 释放 PyAudio 句柄失败: %s", _exc)
                 return False
 
             self._pa = pa
             self._stream = stream
+            self._stop_event.clear()
             self._running = True
             self._state = "idle"
             self.last_error = ""
@@ -191,6 +202,7 @@ class BackendMicListener:
             if not self._running:
                 return
             self._running = False
+            self._stop_event.set()
             thread, self._thread = self._thread, None
             asr_thread, self._asr_thread = self._asr_thread, None
             stream, self._stream = self._stream, None
@@ -218,19 +230,16 @@ class BackendMicListener:
                 logger.debug("[stop] 终止 PyAudio 失败: %s", _exc)
         else:
             logger.warning("麦克风采集线程未在 2s 内退出，跳过关闭设备以免崩溃")
-        # 排空队列后推入退出哨兵，确保 _asr_thread 及时退出
+        # 排空队列后依靠 _stop_event 让 _asr_thread 及时退出（避免满队列丢哨兵）
         while True:
             try:
                 self._asr_queue.get_nowait()
             except queue.Empty:
                 break
-        try:
-            self._asr_queue.put_nowait(b"")
-        except queue.Full as _exc:
-            logger.debug("[stop] 忽略 queue.Full: %s", _exc)
         if asr_thread is not None and asr_thread.is_alive():
             asr_thread.join(timeout=2.0)
-        self._state = "idle"
+        with self._lock:
+            self._state = "idle"
         logger.info("麦克风监听已停止")
 
     # ── 采集线程 ──
@@ -283,6 +292,28 @@ class BackendMicListener:
                 continue
             if len(data) < frame_bytes:
                 data = data.ljust(frame_bytes, b"\x00")
+
+            tts_now = False
+            if self._is_tts_playing is not None:
+                try:
+                    tts_now = bool(self._is_tts_playing())
+                except Exception:
+                    tts_now = False
+            if tts_now:
+                self._was_tts_playing = True
+                speaking = False
+                voice_run = 0
+                voiced_frames = 0
+                utterance = []
+                preroll = []
+                with self._lock:
+                    self._state = "idle"
+                continue
+            if self._was_tts_playing:
+                self._was_tts_playing = False
+                self._tts_ended_at = time.monotonic()
+            if self._tts_ended_at > 0 and (time.monotonic() - self._tts_ended_at) < self._tts_cooldown_s:
+                continue
 
             rms = self._rms(data)
             # 启动校准：前 N 帧不管响度都当环境音，取中位数作噪声底
@@ -357,17 +388,15 @@ class BackendMicListener:
         from modules.desktop_pet.voice.asr import transcribe_pcm
         from infra.voiceprint_gate import evaluate_voiceprint
 
-        while True:
+        while not self._stop_event.is_set():
             try:
-                pcm = self._asr_queue.get(timeout=0.5)
+                pcm = self._asr_queue.get(timeout=0.2)
             except queue.Empty:
                 if not self._running:
-                    # 退出前把剩余音频处理完
-                    if self._asr_queue.empty():
-                        return
+                    break
                 continue
-            if not pcm:
-                return
+            if not pcm or self._stop_event.is_set():
+                break
             self._state = "transcribing"
             try:
                 # 门控前移到 ASR 之前：先验主人声纹，非主人直接丢弃，不产生文本也不打断 TTS
@@ -382,7 +411,7 @@ class BackendMicListener:
                     self.last_rejected_reason = str(vp.get("reason") or "not_owner")
                     self.last_rejected_time = time.time()
                     self.last_similarity = float(vp.get("similarity") or 0.0)
-                    logger.info(
+                    logger.debug(
                         f"常开麦克风丢弃非主人音频 (reason={self.last_rejected_reason}, "
                         f"sim={vp.get('similarity', 0.0):.3f})"
                     )

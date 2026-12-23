@@ -146,6 +146,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         resp = None
         up_sock = None
         headers_sent = False
+        closing = _threading.Event()
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn.connect()
@@ -186,14 +187,18 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
 
             def _pump_upstream():
                 try:
-                    while True:
+                    while not closing.is_set():
                         chunk = resp.read1(4096)
                         if not chunk:
                             break
                         chunks.put(chunk)
                 except Exception as e:
-                    print(f"[WARN] SSE 上游读取失败，浏览器将收到错误帧: {e}", file=_sys.stderr)
-                    chunks.put(f'event: error\ndata: {{"error": "上游读取失败: {e}"}}\n\n'.encode())
+                    # 浏览器主动断连触发 finally 关闭 resp/conn 时，HTTPResponse.read1
+                    # 可能因 fp 已被置空抛出 AttributeError("'NoneType' object has no attribute 'close'")，
+                    # 属于正常收尾，不再向已断开的浏览器发送错误帧或打印误报警告。
+                    if not closing.is_set():
+                        print(f"[WARN] SSE 上游读取失败，浏览器将收到错误帧: {e}", file=_sys.stderr)
+                        chunks.put(f'event: error\ndata: {{"error": "上游读取失败: {e}"}}\n\n'.encode())
                 finally:
                     chunks.put(None)  # 结束哨兵
 
@@ -243,6 +248,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             except OSError as _exc:
                 import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入代理异常帧失败: %s", _exc)
         finally:
+            closing.set()
             # 关闭上游 = 让后端 ASGI 感知断连并取消生成器（桌宠队列任务随之取消）。
             #
             # 先 shutdown 再 close：上游静默期间（两轮思考之间）读取线程正阻塞在
@@ -257,12 +263,12 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             if resp is not None:
                 try:
                     resp.close()
-                except OSError as _exc:
+                except (OSError, AttributeError) as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游响应失败: %s", _exc)
             if conn is not None:
                 try:
                     conn.close()
-                except OSError as _exc:
+                except (OSError, AttributeError) as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游连接失败: %s", _exc)
 
     def _proxy_normal(self, method, port, path, body):
@@ -323,9 +329,31 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 "error": {"code": "BACKEND_UNREACHABLE", "message": f"后端不可用: {e}"}
             }).encode())
 
+    def _proxy_audio(self, path):
+        port = _resolve_backend_port()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            conn.request("GET", path)
+            response = conn.getresponse()
+            data = response.read()
+            self.send_response(response.status)
+            ctype = response.getheader("Content-Type") or "audio/wav"
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (OSError, http.client.HTTPException):
+            self.send_error(502)
+        finally:
+            conn.close()
+
     def do_GET(self):
         if self.path == "/backend-port":
             self._serve_backend_port()
+            return
+        if self.path.startswith("/audio/"):
+            self._proxy_audio(self.path)
             return
         if self.path.startswith("/api/"):
             self._proxy_request("GET")
@@ -349,9 +377,14 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def end_headers(self):
-        # Vite 产物带内容 hash，文件名不变则内容不变 → 强缓存；index.html 由 _serve_index 设为 no-cache
-        if getattr(self, "command", "") == "GET" and getattr(self, "path", "").startswith("/assets/"):
+        path = getattr(self, "path", "") or ""
+        if getattr(self, "command", "") == "GET" and path.startswith("/assets/"):
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        elif not path.startswith("/api/") and not path.startswith("/audio/"):
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_header('Pragma', 'no-cache')
+            self.send_header('Expires', '0')
         super().end_headers()
 
     def _serve_index(self):
@@ -402,14 +435,6 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization')
         self.end_headers()
-
-    def end_headers(self):
-        if not self.path.startswith("/api/"):
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
-            self.send_header('Pragma', 'no-cache')
-            self.send_header('Expires', '0')
-        super().end_headers()
 
 
 # Allow port reuse on restart

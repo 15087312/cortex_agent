@@ -128,7 +128,8 @@ async def evaluate_voiceprint_async(
         mode_norm = "always_on"
 
     vp_enabled = bool(getattr(settings, "VOICEPRINT_ENABLED", False))
-    threshold = float(getattr(settings, "VOICEPRINT_THRESHOLD", 0.75) or 0.75)
+    raw_thr = getattr(settings, "VOICEPRINT_THRESHOLD", 0.75)
+    threshold = 0.75 if raw_thr is None or raw_thr == "" else max(0.0, float(raw_thr))
 
     # 常开模式：声纹开关未开启时，fail-closed 拒绝（绝不允许无验证常开）
     if mode_norm == "always_on" and owner_required and not vp_enabled:
@@ -178,6 +179,21 @@ async def evaluate_voiceprint_async(
                     reason="empty_audio",
                 )
 
+            if threshold <= 0.0:
+                owner_info = classifier.get_owner_info() if hasattr(classifier, "get_owner_info") else None
+                speaker = (owner_info or {}).get("name") or "主人"
+                logger.info(f"[VoiceprintGate] 阈值为 0，直通放行: {speaker} (mode={mode_norm})")
+                return _make_result(
+                    enabled=True,
+                    allowed=True,
+                    identified=True,
+                    is_owner=True,
+                    speaker=speaker,
+                    role="owner",
+                    similarity=1.0,
+                    reason="owner_matched",
+                )
+
             wav_bytes = pcm_to_wav(audio_bytes, sample_rate=sample_rate) if is_raw_pcm else audio_bytes
 
             if hasattr(classifier, "verify_owner"):
@@ -216,7 +232,7 @@ async def evaluate_voiceprint_async(
             reason = str(res.get("reason") or "not_owner")
             sim = float(res.get("similarity") or 0.0)
             record_dropped_segment()
-            logger.info(
+            logger.debug(
                 f"[VoiceprintGate] 拦截非主人音频 (mode={mode_norm}, reason={reason}, sim={sim:.3f} < {threshold:.2f})"
             )
             return _make_result(

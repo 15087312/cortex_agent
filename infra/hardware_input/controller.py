@@ -47,7 +47,7 @@ class HardwareInputController:
         raise NotImplementedError
     
 # @link:block FnInfraHardwareInputControllerTypeText_996409 = Structure
-    def type_text(self, text: str, interval: float = 0.05) -> bool:
+    def type_text(self, text: str, interval: float = 0.0) -> bool:
         raise NotImplementedError
     
 # @link:block FnInfraHardwareInputControllerKeyDown_20c070 = Structure
@@ -76,7 +76,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             import pyautogui
             pyautogui.FAILSAFE = True
-            pyautogui.PAUSE = 0.1
+            pyautogui.PAUSE = 0.0
             self._controller = pyautogui
             self._initialized = True
             logger.info("PyAutoGUI 控制器初始化成功")
@@ -116,8 +116,7 @@ class PyAutoGUIController(HardwareInputController):
         
         try:
             if x is not None and y is not None:
-                self._controller.moveTo(rx, ry, duration=0.1)
-                time.sleep(0.05)
+                self._controller.moveTo(rx, ry, duration=0.0)
             self._controller.click(x=rx, y=ry, clicks=clicks, interval=interval, button=button)
             return True
         except Exception as e:
@@ -129,6 +128,9 @@ class PyAutoGUIController(HardwareInputController):
         if not self._initialized:
             return False
         try:
+            import sys
+            if sys.platform == "darwin" and x is not None and y is not None and self._macos_quartz_scroll(int(clicks), int(x), int(y)):
+                return True
             if x is not None and y is not None:
                 self._controller.moveTo(x, y)
             self._controller.scroll(clicks)
@@ -136,6 +138,51 @@ class PyAutoGUIController(HardwareInputController):
         except Exception as e:
             logger.error(f"滚动失败: {e}")
             return False
+
+    @staticmethod
+    def _macos_quartz_scroll(clicks: int, x: int, y: int) -> bool:
+        """macOS 原生 Quartz 滚轮（先瞬移悬停 15ms 确保命中目标滚动容器，发送后归位光标）。"""
+        import time
+        try:
+            import Quartz  # type: ignore
+        except Exception:
+            return False
+        probe = Quartz.CGEventCreate(None)
+        if probe is None:
+            return False
+        orig = Quartz.CGEventGetLocation(probe)
+        orig_pt = (float(orig.x), float(orig.y))
+        target_pt = (float(x), float(y))
+        try:
+            Quartz.CGWarpMouseCursorPosition(target_pt)
+            mv = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, target_pt, Quartz.kCGMouseButtonLeft)
+            if mv is not None:
+                try:
+                    Quartz.CGEventSetIntegerValueField(mv, Quartz.kCGEventSourceUserData, 0x534B5944)
+                except Exception:
+                    pass
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, mv)
+            time.sleep(0.02)
+            ev = Quartz.CGEventCreateScrollWheelEvent2(None, Quartz.kCGScrollEventUnitLine, 1, int(clicks), 0, 0)
+            if ev is None:
+                return False
+            Quartz.CGEventSetFlags(ev, 0)
+            Quartz.CGEventSetLocation(ev, target_pt)
+            try:
+                Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventSourceUserData, 0x534B5944)
+            except Exception:
+                pass
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            time.sleep(0.03)
+            return True
+        except Exception:
+            return False
+        finally:
+            try:
+                Quartz.CGWarpMouseCursorPosition(orig_pt)
+                Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+            except Exception:
+                pass
     
 # @link:block FnInfraHardwareInputControllerDrag_797790 = Structure
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int,
@@ -146,12 +193,18 @@ class PyAutoGUIController(HardwareInputController):
         ex, ey = self._apply_randomness(end_x, end_y)
         
         try:
-            self._controller.moveTo(sx, sy)
-            time.sleep(0.05)
+            self._controller.moveTo(sx, sy, duration=0.0)
             self._controller.drag(ex - sx, ey - sy, duration=duration, button="left")
             return True
         except Exception as e:
             logger.error(f"拖拽失败: {e}")
+            try:
+                self._controller.mouseUp(button="left", _pause=False)
+            except Exception:
+                try:
+                    self._controller.mouseUp(button="left")
+                except Exception:
+                    pass
             return False
     
 # @link:block FnInfraHardwareInputControllerGetCurrentPosition_d8e555 = Structure
@@ -176,7 +229,7 @@ class PyAutoGUIController(HardwareInputController):
             return False
     
 # @link:block FnInfraHardwareInputControllerTypeText_568969 = Structure
-    def type_text(self, text: str, interval: float = 0.05) -> bool:
+    def type_text(self, text: str, interval: float = 0.0) -> bool:
         if not self._initialized:
             return False
         try:
@@ -213,11 +266,95 @@ class PyAutoGUIController(HardwareInputController):
         if not self._initialized:
             return False
         try:
+            import sys
+            if sys.platform == "darwin" and self._macos_quartz_hotkey(keys):
+                return True
             self._controller.hotkey(*keys)
             return True
         except Exception as e:
             logger.error(f"组合键失败: {e}")
             return False
+
+    @staticmethod
+    def _macos_quartz_hotkey(keys: Tuple[str, ...]) -> bool:
+        """macOS 原生 Quartz 组合键发送（显式携带 modifier flags，修复 PyAutoGUI 丢 Command 修饰键导致 Cmd+V 变成字母 v 的问题）。"""
+        if not keys:
+            return False
+        try:
+            import Quartz  # type: ignore
+        except Exception:
+            return False
+
+        mod_flags = {
+            "command": Quartz.kCGEventFlagMaskCommand,
+            "cmd": Quartz.kCGEventFlagMaskCommand,
+            "win": Quartz.kCGEventFlagMaskCommand,
+            "super": Quartz.kCGEventFlagMaskCommand,
+            "shift": Quartz.kCGEventFlagMaskShift,
+            "ctrl": Quartz.kCGEventFlagMaskControl,
+            "control": Quartz.kCGEventFlagMaskControl,
+            "alt": Quartz.kCGEventFlagMaskAlternate,
+            "option": Quartz.kCGEventFlagMaskAlternate,
+        }
+        mod_keycodes = {
+            "command": 55, "cmd": 55, "win": 55, "super": 55,
+            "shift": 56,
+            "ctrl": 59, "control": 59,
+            "alt": 58, "option": 58,
+        }
+        keycodes = {
+            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+            "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
+            "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
+            "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "enter": 36, "return": 36,
+            "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45,
+            "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50, "backspace": 51, "escape": 53,
+            "esc": 53, "delete": 117, "left": 123, "right": 124, "down": 125, "up": 126,
+            "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+        }
+        norm = [str(k).strip().lower() for k in keys if str(k).strip()]
+        if not norm:
+            return False
+        mods = [k for k in norm if k in mod_flags]
+        mains = [k for k in norm if k not in mod_flags]
+        if any(k not in keycodes for k in mains):
+            return False
+
+        src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
+        user_data_tag = 0x534B5944  # 与 Skydive primitives.AI_EVENT_USER_DATA_TAG 对齐
+        combined_flags = 0
+        for m in mods:
+            combined_flags |= int(mod_flags[m])
+
+        def _post(kc: int, is_down: bool, flags: int) -> None:
+            ev = Quartz.CGEventCreateKeyboardEvent(src, int(kc), bool(is_down))
+            if ev is None:
+                return
+            Quartz.CGEventSetFlags(ev, int(flags))
+            try:
+                Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventSourceUserData, user_data_tag)
+            except Exception:
+                pass
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+        cur_flags = 0
+        pressed_mods: list[str] = []
+        try:
+            for m in mods:
+                cur_flags |= int(mod_flags[m])
+                _post(mod_keycodes[m], True, cur_flags)
+                pressed_mods.append(m)
+            for k in mains:
+                _post(keycodes[k], True, combined_flags)
+                _post(keycodes[k], False, combined_flags)
+        finally:
+            for m in reversed(pressed_mods):
+                cur_flags &= ~int(mod_flags[m])
+                try:
+                    _post(mod_keycodes[m], False, cur_flags)
+                except Exception:
+                    pass
+        return True
     
 # @link:block FnInfraHardwareInputControllerScreenshot_00b643 = Structure
     def screenshot(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
@@ -290,7 +427,7 @@ class SerialController(HardwareInputController):
         return self._send_command(f"KEY:{key}")
     
 # @link:block FnInfraHardwareInputControllerTypeText_7269bc = Structure
-    def type_text(self, text: str, interval: float = 0.05) -> bool:
+    def type_text(self, text: str, interval: float = 0.0) -> bool:
         return self._send_command(f"TYPE:{text}")
     
 # @link:block FnInfraHardwareInputControllerKeyDown_a22914 = Structure

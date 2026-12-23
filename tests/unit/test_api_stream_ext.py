@@ -595,8 +595,15 @@ def test_ws_auth_ok_key(monkeypatch):
 def test_ws_auth_ok_no_key(monkeypatch):
     import sys, types
     cfg = sys.modules["config.settings"]
-    monkeypatch.setattr(cfg, "settings", types.SimpleNamespace(SIMPLE_API_KEY=""))
+    monkeypatch.setattr(
+        cfg,
+        "settings",
+        types.SimpleNamespace(SIMPLE_API_KEY="", AUTH_FAIL_CLOSED=False),
+    )
     ws = MagicMock()
+    ws.headers = {}
+    ws.query_params = {}
+    ws.client = types.SimpleNamespace(host="127.0.0.1")
     assert _ws_auth_ok(ws) is True
 
 

@@ -475,21 +475,30 @@ class BaseModelClient(ABC):
 
         main_part = json.dumps(log_data, ensure_ascii=False, indent=2)
 
+        model_name = log_data.get("model", "") if isinstance(log_data, dict) else ""
+        msg_count = len(payload.get("messages") or []) if isinstance(payload, dict) else 0
+        tool_count = len(tools) if tools else 0
+        logger.info(
+            f"[API PAYLOAD #{self._request_count + 1}] model={model_name} messages={msg_count} tools={tool_count}"
+        )
         if tools:
             tools_line = json.dumps(tools, ensure_ascii=False, separators=(',', ':'))
             if len(tools_line) > 200:
                 tools_line = tools_line[:200] + f"...] ({len(tools)} tools, {len(json.dumps(tools))}B)"
-            logger.info(
+            logger.debug(
                 f"[API PAYLOAD #{self._request_count + 1}]\n{main_part}\n"
                 f"\"tools\": {tools_line}"
             )
         else:
-            logger.info(f"[API PAYLOAD #{self._request_count + 1}]\n{main_part}")
+            logger.debug(f"[API PAYLOAD #{self._request_count + 1}]\n{main_part}")
 
 # @link:block FnInfraModelBaseModelLogResponseBody_b51a31 = Structure
     def _log_response_body(self, status: int, elapsed_ms: float, text: str, tokens: int = 0):
-        """记录完整响应体（INFO 级别）"""
-        logger.info(f"[API RESPONSE #{self._request_count + 1}] status={status} elapsed={elapsed_ms:.0f}ms tokens={tokens}\n{text}")
+        """记录响应元数据（INFO）与完整响应体（DEBUG）"""
+        logger.info(
+            f"[API RESPONSE #{self._request_count + 1}] status={status} elapsed={elapsed_ms:.0f}ms tokens={tokens} len={len(text or '')}"
+        )
+        logger.debug(f"[API RESPONSE BODY #{self._request_count + 1}]\n{text}")
 
 # @link:block FnInfraModelBaseModelAenter_cf31a4 = Structure
     async def __aenter__(self):

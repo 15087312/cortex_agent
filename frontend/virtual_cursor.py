@@ -110,6 +110,23 @@ class ScreenRect:
     scale: float = 1.0
 
 
+def _finite_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return default
+    return fv if math.isfinite(fv) else default
+
+
+def _safe_hex_color(val: Any, default: str = "#38bdf8") -> str:
+    s = str(val or "").strip()
+    if s.startswith("#") and len(s) in (4, 7, 9) and all(ch in "0123456789abcdefABCDEF" for ch in s[1:]):
+        return s
+    return default
+
+
 def map_image_to_screen(
     x: float,
     y: float,
@@ -118,8 +135,8 @@ def map_image_to_screen(
 ) -> Tuple[float, float]:
     """将截图坐标映射到指定显示器的逻辑桌面坐标（支持多屏与 HiDPI 缩放）。"""
     iw, ih = max(1, int(image_size[0])), max(1, int(image_size[1]))
-    sx = screen.x + (float(x) / iw) * screen.width
-    sy = screen.y + (float(y) / ih) * screen.height
+    sx = screen.x + (_finite_float(x, 0.0) / iw) * screen.width
+    sy = screen.y + (_finite_float(y, 0.0) / ih) * screen.height
     return round(sx, 2), round(sy, 2)
 
 
@@ -237,6 +254,8 @@ class VirtualCursorEngine:
             self._pending_clicks.append((t + d, cx, cy))
             if count >= 2:
                 self._pending_clicks.append((t + d + 0.16, cx, cy))
+        if len(self._pending_clicks) > 16:
+            self._pending_clicks = self._pending_clicks[-16:]
 
     def _fire_click_visual(self, cx: float, cy: float, t: float, *, double_ring: bool = False) -> None:
         self._press_started_at = t
@@ -246,6 +265,8 @@ class VirtualCursorEngine:
         self.ripples.append(ClickRipple(x=cx, y=cy, created_at=t, duration=0.52, max_radius=40.0, color=self.color))
         if double_ring:
             self.ripples.append(ClickRipple(x=cx, y=cy, created_at=t + 0.045, duration=0.42, max_radius=24.0, color="#ffffff"))
+        if len(self.ripples) > 24:
+            self.ripples = self.ripples[-24:]
 
     def add_annotation(
         self,
@@ -352,30 +373,36 @@ class VirtualCursorEngine:
         t = time.monotonic() if now is None else now
         kind = str(cmd.get("kind") or "").strip().lower()
         payload = cmd.get("payload") or {}
-        ttl = max(0.3, float(cmd.get("ttl_ms") or 3500) / 1000.0)
+        raw_ttl = cmd.get("ttl_ms")
+        ttl = 3.5 if raw_ttl is None else max(0.0, _finite_float(raw_ttl, 3500.0) / 1000.0)
+        if ttl == 0.0 and kind not in ("clear", "hide", "erase", "eraser"):
+            ttl = 0.3
 
         if kind in ("clear", "hide"):
             self.clear()
             return
         if kind == "cursor_move":
             self.move_to(
-                float(payload.get("x", self.x)),
-                float(payload.get("y", self.y)),
-                duration=float(payload.get("duration", 0.26)),
+                _finite_float(payload.get("x"), self.x),
+                _finite_float(payload.get("y"), self.y),
+                duration=_finite_float(payload.get("duration"), 0.26),
                 label=str(payload.get("label") or ""),
                 ttl=ttl,
                 now=t,
             )
             return
         if kind == "cursor_click":
-            dur = float(payload.get("duration", 0.20))
-            clicks = int(payload.get("clicks", 1) or 1)
+            dur = _finite_float(payload.get("duration"), 0.20)
+            raw_clicks = payload.get("clicks", 1)
+            clicks = 1 if isinstance(raw_clicks, bool) else int(_finite_float(raw_clicks, 1.0))
             glide_then_click = bool(payload.get("glide_then_click", False))
             was_visible = self.visible
+            cx = _finite_float(payload.get("x"), self.x) if "x" in payload else self.x
+            cy = _finite_float(payload.get("y"), self.y) if "y" in payload else self.y
             if "x" in payload and "y" in payload:
                 self.move_to(
-                    float(payload["x"]),
-                    float(payload["y"]),
+                    cx,
+                    cy,
                     duration=dur,
                     label=str(payload.get("label") or ""),
                     ttl=ttl,
@@ -384,8 +411,8 @@ class VirtualCursorEngine:
             # 启用 glide_then_click 时等滑行到位后再触发按压回弹与双环波纹；否则立即触发波纹（兼容直接点击指令）
             arrive_delay = dur if (glide_then_click and was_visible and dur > 0.02 and self._anim_duration > 0.0) else 0.0
             self.trigger_click(
-                payload.get("x"),
-                payload.get("y"),
+                cx,
+                cy,
                 now=t,
                 clicks=clicks,
                 delay=arrive_delay,
@@ -409,9 +436,9 @@ class VirtualCursorEngine:
                     pts[0][0],
                     pts[0][1],
                     label=str(payload.get("label") or ""),
-                    color=str(payload.get("color") or "#22d3ee"),
+                    color=_safe_hex_color(payload.get("color"), "#22d3ee"),
                     points=pts,
-                    stroke_width=float(payload.get("stroke_width", 3.0)),
+                    stroke_width=_finite_float(payload.get("stroke_width"), 3.0),
                     display_id=payload.get("display_id"),
                     ttl=ttl,
                     now=t,
@@ -419,24 +446,24 @@ class VirtualCursorEngine:
             return
         if kind in ("erase", "eraser"):
             self.erase_at(
-                float(payload.get("x", 0)),
-                float(payload.get("y", 0)),
-                radius=float(payload.get("radius", 28)),
+                _finite_float(payload.get("x"), 0.0),
+                _finite_float(payload.get("y"), 0.0),
+                radius=_finite_float(payload.get("radius"), 28.0),
                 display_id=payload.get("display_id"),
             )
             return
         if kind in ("circle", "rect", "arrow", "label"):
             self.add_annotation(
                 kind,
-                float(payload.get("x", 0)),
-                float(payload.get("y", 0)),
-                radius=float(payload.get("radius", 28)),
-                width=float(payload.get("width", 120)),
-                height=float(payload.get("height", 44)),
-                end_x=float(payload.get("end_x", 0)),
-                end_y=float(payload.get("end_y", 0)),
+                _finite_float(payload.get("x"), 0.0),
+                _finite_float(payload.get("y"), 0.0),
+                radius=_finite_float(payload.get("radius"), 28.0),
+                width=_finite_float(payload.get("width"), 120.0),
+                height=_finite_float(payload.get("height"), 44.0),
+                end_x=_finite_float(payload.get("end_x"), 0.0),
+                end_y=_finite_float(payload.get("end_y"), 0.0),
                 label=str(payload.get("label") or ""),
-                color=str(payload.get("color") or self.color),
+                color=_safe_hex_color(payload.get("color"), self.color),
                 display_id=payload.get("display_id"),
                 ttl=ttl,
                 now=t,

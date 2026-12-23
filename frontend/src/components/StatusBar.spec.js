@@ -15,7 +15,7 @@ describe('StatusBar', () => {
 
   it('healthy 状态显示系统健康', async () => {
     vi.spyOn(endpoints, 'health').mockResolvedValue({ data: { status: 'healthy', checks: {} } })
-    vi.spyOn(endpoints, 'modules').mockResolvedValue({ data: { modules: [1] } })
+    vi.spyOn(endpoints, 'moduleCount').mockResolvedValue({ data: { total: 1 } })
     const w = mount(StatusBar, { global: { plugins: [createTestPinia()] } })
     await vi.advanceTimersByTimeAsync(0)
     expect(w.text()).toContain('系统健康')
@@ -23,7 +23,7 @@ describe('StatusBar', () => {
 
   it('degraded 状态显示系统降级', async () => {
     vi.spyOn(endpoints, 'health').mockResolvedValue({ data: { status: 'degraded', checks: {} } })
-    vi.spyOn(endpoints, 'modules').mockRejectedValue(new Error('x'))
+    vi.spyOn(endpoints, 'moduleCount').mockRejectedValue(new Error('x'))
     const w = mount(StatusBar, { global: { plugins: [createTestPinia()] } })
     await vi.advanceTimersByTimeAsync(0)
     expect(w.text()).toContain('系统降级')

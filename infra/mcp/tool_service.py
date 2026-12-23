@@ -123,8 +123,10 @@ class MCPToolService:
                         tool_name=request.tool_name,
                         arguments=request.params or {},
                     )
+            idem_guard = get_write_idempotency_guard()
+            is_leader = False
             if idem_key:
-                hit, cached = get_write_idempotency_guard().get(idem_key)
+                hit, cached, is_leader = idem_guard.acquire(idem_key)
                 if hit and isinstance(cached, ToolCallResult):
                     otel_span.set_attribute("cortex.tool.idempotent_replay", True)
                     replayed_meta = dict(cached.metadata or {})
@@ -142,20 +144,27 @@ class MCPToolService:
                     return replayed
 
             start = time.time()
-            result = self.executor.execute(request)
-            if result.latency_ms <= 0:
-                result = ToolCallResult(
-                    success=result.success,
-                    result=result.result,
-                    error=result.error,
-                    tool_name=result.tool_name or request.tool_name,
-                    source=result.source or request.source,
-                    latency_ms=(time.time() - start) * 1000,
-                    metadata=result.metadata,
-                )
-            if idem_key and result.success:
-                ttl = int(getattr(_idem_settings, "WRITE_IDEMPOTENCY_TTL_SECONDS", 300))
-                get_write_idempotency_guard().put(idem_key, result, ttl_seconds=ttl)
+            ttl = int(getattr(_idem_settings, "WRITE_IDEMPOTENCY_TTL_SECONDS", 300))
+            cached_result: Optional[ToolCallResult] = None
+            should_cache = False
+            try:
+                result = self.executor.execute(request)
+                if result.latency_ms <= 0:
+                    result = ToolCallResult(
+                        success=result.success,
+                        result=result.result,
+                        error=result.error,
+                        tool_name=result.tool_name or request.tool_name,
+                        source=result.source or request.source,
+                        latency_ms=(time.time() - start) * 1000,
+                        metadata=result.metadata,
+                    )
+                if idem_key and result.success:
+                    cached_result = result
+                    should_cache = True
+            finally:
+                if idem_key and is_leader:
+                    idem_guard.finish(idem_key, cached_result, cache=should_cache, ttl_seconds=ttl)
             otel_span.set_attribute("cortex.tool.success", bool(result.success))
             if not result.success and result.error:
                 otel_span.set_error(result.error)

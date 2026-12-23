@@ -135,11 +135,11 @@ class KeyframeSelector:
 
         mask = self._build_mask(image.size, exclude_regions)
         score = self.compute_hsv_diff(self._prev_hsv, curr_hsv, mask)
-        self._prev_hsv = curr_hsv
 
-        # 1) 突然场景切换 → 立即高优先级关键帧
+        # 1) 突然场景切换 → 立即高优先级关键帧；节流期不覆盖 _prev_hsv，避免静态新场景被永久吞掉
         if score >= self.cut_threshold:
             if (ts - self._last_accepted_ts) >= self.min_keyframe_interval_s:
+                self._prev_hsv = curr_hsv
                 self._integral = 0.0
                 self._last_accepted_ts = ts
                 self._accepted_frames += 1
@@ -160,6 +160,8 @@ class KeyframeSelector:
                 reason="throttled",
                 timestamp=ts,
             )
+
+        self._prev_hsv = curr_hsv
 
         # 2) 持续小变化 → 累计变化积分
         if score >= self.motion_noise_floor:

@@ -98,6 +98,9 @@ def parse_framed_packet(stream: io.BufferedIOBase) -> Optional[NativeFramePacket
     )
 
 
+_COMPILE_LOCK = threading.Lock()
+
+
 def ensure_sck_helper_binary(*, allow_compile: bool = True) -> Optional[Path]:
     """确保 macOS ScreenCaptureKit 辅助二进制已就绪（若源码更新则按需自动 swiftc 编译）。"""
     if sys.platform != "darwin":
@@ -107,48 +110,55 @@ def ensure_sck_helper_binary(*, allow_compile: bool = True) -> Optional[Path]:
             return _HELPER_BIN
     if not allow_compile or not _SWIFT_SRC.is_file():
         return _HELPER_BIN if (_HELPER_BIN.is_file() and os.access(_HELPER_BIN, os.X_OK)) else None
-    swiftc = shutil.which("swiftc")
-    if not swiftc:
-        return None
-    tmp_bin = _NATIVE_DIR / f".skydive_sck_helper.tmp.{os.getpid()}"
-    cmd = [
-        swiftc,
-        "-O",
-        "-parse-as-library",
-        str(_SWIFT_SRC),
-        "-o",
-        str(tmp_bin),
-        "-framework",
-        "ScreenCaptureKit",
-        "-framework",
-        "CoreGraphics",
-        "-framework",
-        "CoreImage",
-        "-framework",
-        "CoreMedia",
-        "-framework",
-        "CoreVideo",
-        "-framework",
-        "AppKit",
-        "-framework",
-        "ImageIO",
-        "-framework",
-        "UniformTypeIdentifiers",
-    ]
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if res.returncode != 0:
-            logger.warning(f"[SCK] swiftc 编译失败: {(res.stderr or '')[:300]}")
-            tmp_bin.unlink(missing_ok=True)
+    with _COMPILE_LOCK:
+        if _HELPER_BIN.is_file() and os.access(_HELPER_BIN, os.X_OK):
+            if _HELPER_BIN.stat().st_mtime >= _SWIFT_SRC.stat().st_mtime:
+                return _HELPER_BIN
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
             return None
-        os.chmod(tmp_bin, 0o755)
-        tmp_bin.replace(_HELPER_BIN)
-        logger.info(f"[SCK] macOS ScreenCaptureKit 采集辅助器编译完成: {_HELPER_BIN}")
-        return _HELPER_BIN
-    except Exception as exc:
-        logger.warning(f"[SCK] 编译异常: {exc}")
-        tmp_bin.unlink(missing_ok=True)
-        return None
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(prefix=".skydive_sck_helper.", suffix=".tmp", dir=str(_NATIVE_DIR))
+        os.close(fd)
+        tmp_bin = Path(tmp_name)
+        cmd = [
+            swiftc,
+            "-O",
+            "-parse-as-library",
+            str(_SWIFT_SRC),
+            "-o",
+            str(tmp_bin),
+            "-framework",
+            "ScreenCaptureKit",
+            "-framework",
+            "CoreGraphics",
+            "-framework",
+            "CoreImage",
+            "-framework",
+            "CoreMedia",
+            "-framework",
+            "CoreVideo",
+            "-framework",
+            "AppKit",
+            "-framework",
+            "ImageIO",
+            "-framework",
+            "UniformTypeIdentifiers",
+        ]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if res.returncode != 0:
+                logger.warning(f"[SCK] swiftc 编译失败: {(res.stderr or '')[:300]}")
+                tmp_bin.unlink(missing_ok=True)
+                return None
+            os.chmod(tmp_bin, 0o755)
+            tmp_bin.replace(_HELPER_BIN)
+            logger.info(f"[SCK] macOS ScreenCaptureKit 采集辅助器编译完成: {_HELPER_BIN}")
+            return _HELPER_BIN
+        except Exception as exc:
+            tmp_bin.unlink(missing_ok=True)
+            logger.warning(f"[SCK] swiftc 编译异常: {exc}")
+            return None
 
 
 class ScreenCaptureKitStream:
@@ -172,6 +182,8 @@ class ScreenCaptureKitStream:
         self._on_frame = on_frame
 
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._stdin_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._reader: Optional[threading.Thread] = None
         self._running = False
@@ -215,6 +227,7 @@ class ScreenCaptureKitStream:
             try:
                 proc = subprocess.Popen(
                     cmd,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     bufsize=0,
@@ -231,8 +244,28 @@ class ScreenCaptureKitStream:
                 daemon=True,
                 name="skydive-sck-reader",
             )
+            self._stderr_reader = threading.Thread(
+                target=self._drain_stderr,
+                args=(proc,),
+                daemon=True,
+                name="skydive-sck-stderr",
+            )
             self._reader.start()
+            self._stderr_reader.start()
             return True
+
+    def _drain_stderr(self, proc: subprocess.Popen) -> None:
+        stderr = proc.stderr
+        if stderr is None:
+            return
+        try:
+            for raw_line in iter(stderr.readline, b""):
+                txt = raw_line.decode("utf-8", errors="ignore").strip()
+                if txt:
+                    self.last_error = txt[:300]
+                    logger.debug("[sck-stderr] %s", txt[:300])
+        except (OSError, ValueError) as _exc:
+            logger.debug("[_drain_stderr] 读取 SCK stderr 结束: %s", _exc)
 
     def _read_loop(self, proc: subprocess.Popen) -> None:
         stdout = proc.stdout
@@ -246,6 +279,7 @@ class ScreenCaptureKitStream:
                 with self._lock:
                     self._latest = pkt
                     self._frames_received += 1
+                    self._cond.notify_all()
                 if self._on_frame is not None:
                     try:
                         self._on_frame(pkt)
@@ -254,16 +288,20 @@ class ScreenCaptureKitStream:
         except Exception as exc:
             self.last_error = str(exc)
         finally:
-            if proc.poll() is not None and proc.stderr is not None:
+            if proc.poll() is None:
                 try:
-                    err_txt = proc.stderr.read().decode("utf-8", errors="ignore").strip()
-                    if err_txt:
-                        self.last_error = err_txt[:300]
-                except OSError as _exc:
-                    logger.debug("[_read_loop] 读取子进程 stderr 失败: %s", _exc)
+                    proc.terminate()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=0.5)
+                    except Exception as _exc:
+                        logger.debug("[_read_loop] 强杀采集子进程失败: %s", _exc)
             with self._lock:
                 if self._proc is proc:
                     self._running = False
+                self._cond.notify_all()
 
     def get_latest_frame(self, *, max_age_s: float = 1.5) -> Optional[NativeFramePacket]:
         with self._lock:
@@ -273,6 +311,34 @@ class ScreenCaptureKitStream:
         if max_age_s > 0 and (time.time() - pkt.timestamp) > max_age_s:
             return None
         return pkt
+
+    def request_fresh_frame(self, *, timeout_s: float = 1.5) -> Optional[NativeFramePacket]:
+        """向常驻 SCK 采集流发送 `FRESH` 指令复用已有 filter 立即抓一帧（避免重启 Swift 子进程）。"""
+        with self._lock:
+            if not self._running or self._proc is None or self._proc.stdin is None:
+                return None
+            proc = self._proc
+            prev_count = self._frames_received
+        try:
+            with self._stdin_lock:
+                if proc.stdin is None or proc.poll() is not None:
+                    return None
+                proc.stdin.write(b"FRESH\n")
+                proc.stdin.flush()
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.debug("[capture_fresh_once] 单帧采集异常: %s", exc)
+            return None
+        deadline = time.monotonic() + max(0.05, float(timeout_s))
+        with self._cond:
+            while self._frames_received <= prev_count and self._running and self._proc is proc:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._cond.wait(timeout=rem)
+            if self._frames_received > prev_count:
+                return self._latest
+        return None
 
     def capture_fresh_once(self, *, timeout_s: float = 3.0) -> Optional[NativeFramePacket]:
         """按需调用 `--once` 立即抓一帧最新画面（用于操作后精确验证）。"""
@@ -292,10 +358,14 @@ class ScreenCaptureKitStream:
         try:
             res = subprocess.run(cmd, capture_output=True, timeout=timeout_s)
             if res.returncode != 0 or not res.stdout:
+                err_txt = (res.stderr or b"").decode("utf-8", errors="ignore").strip()
+                if err_txt:
+                    self.last_error = err_txt[:300]
                 return None
             return parse_framed_packet(io.BytesIO(res.stdout))
         except Exception as exc:
             self.last_error = str(exc)
+            logger.debug("[capture_fresh_once] 单帧采集异常: %s", exc)
             return None
 
     def stop(self) -> None:
@@ -303,23 +373,41 @@ class ScreenCaptureKitStream:
             self._running = False
             proc, self._proc = self._proc, None
             reader, self._reader = self._reader, None
+            err_reader = getattr(self, "_stderr_reader", None)
+            self._stderr_reader = None
+            self._cond.notify_all()
         if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    with self._stdin_lock:
+                        proc.stdin.write(b"STOP\n")
+                        proc.stdin.flush()
+                except Exception as _exc:
+                    logger.debug("[stop] 发送 STOP 指令失败: %s", _exc)
+                try:
+                    proc.stdin.close()
+                except OSError as _exc:
+                    logger.debug("[stop] 关闭 SCK stdin 失败: %s", _exc)
             try:
                 proc.terminate()
                 proc.wait(timeout=1.0)
             except Exception:
                 try:
                     proc.kill()
-                except OSError as _exc:
+                    proc.wait(timeout=1.0)
+                except Exception as _exc:
                     logger.debug("[stop] 强杀采集子进程失败: %s", _exc)
+        if reader is not None and reader.is_alive():
+            reader.join(timeout=1.0)
+        if err_reader is not None and err_reader.is_alive():
+            err_reader.join(timeout=0.5)
+        if proc is not None:
             for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
                     try:
                         pipe.close()
                     except OSError as _exc:
                         logger.debug("[stop] 关闭采集子进程管道失败: %s", _exc)
-        if reader is not None and reader.is_alive():
-            reader.join(timeout=1.0)
 
     def stats(self) -> Dict[str, Any]:
         with self._lock:

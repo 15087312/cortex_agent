@@ -34,11 +34,23 @@ describe('useSessionStore', () => {
     vi.useFakeTimers()
     const s = useSessionStore()
     await s.loadSessionsWithRetry(10)
-    // 推进两个 1s 重试周期（每次 tick 含 await microtask）
-    for (let i = 0; i < 2; i++) await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(750)
     expect(s.sessions).toEqual([{ session_id: 'late' }])
     vi.useRealTimers()
     spy.mockRestore()
+  })
+
+  it('并发首屏加载共享一次请求，成功返回空列表就停止重试', async () => {
+    vi.useFakeTimers()
+    try {
+      const spy = vi.spyOn(endpoints, 'sessions').mockResolvedValue({ data: [] })
+      const s = useSessionStore()
+      await Promise.all([s.loadSessionsWithRetry(), s.loadSessionsWithRetry()])
+      await vi.advanceTimersByTimeAsync(21000)
+      expect(spy).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('createSession 成功后设置 sessionId 并刷新列表', async () => {

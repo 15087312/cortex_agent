@@ -113,7 +113,7 @@ class SkydivePetMemory:
         return self._runs_dir if self._runs_dir is not None else default_skydive_memory_dir()
 
     def _session_id(self, persona_id: int) -> str:
-        return f"persona_{int(persona_id)}"
+        return f"persona_{int(persona_id or 1)}"
 
     def history_store(self, persona_id: int = 1) -> SkydiveHistoryStore:
         pid = int(persona_id or 1)
@@ -145,9 +145,24 @@ class SkydivePetMemory:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, list):
-                return {int(x) for x in data}
+                ids: set[int] = set()
+                for x in data:
+                    if isinstance(x, bool):
+                        continue
+                    try:
+                        ids.add(int(x))
+                    except (TypeError, ValueError):
+                        continue
+                return ids
+            raise ValueError("deleted_facts.json must be a list")
         except (OSError, json.JSONDecodeError, ValueError, TypeError) as _exc:
-            logger.warning("[_load_deleted_ids] 读取已删除记忆 ID 文件失败: %s", _exc)
+            logger.warning("[_load_deleted_ids] 读取已删除记忆 ID 文件损坏，备份为 .bak 避免覆盖丢失: %s", _exc)
+            try:
+                bak = p.with_suffix(".json.bak")
+                if p.is_file() and not bak.exists():
+                    os.replace(p, bak)
+            except OSError:
+                pass
         return set()
 
     def _save_deleted_ids(self, persona_id: int, ids: set[int]) -> None:
@@ -189,12 +204,13 @@ class SkydivePetMemory:
         return rows
 
     def log_turn(self, persona_id: int, role: str, text: str, *, source: str = "chat") -> None:
-        clean = (text or "").strip()
+        clean = (text or "").replace("\r", " ").replace("\n", " ").strip()
         if not clean:
             return
         st = self.history_store(persona_id)
         tag = f"{source}:{role}" if role != "user" else source
-        st.log_user_input(clean[:400], source=tag)
+        with self._write_lock:
+            st.log_user_input(clean[:400], source=tag)
 
     def _next_fact_id(self, persona_id: int) -> int:
         max_id = 0
@@ -218,12 +234,13 @@ class SkydivePetMemory:
         keywords: Optional[List[str]] = None,
         importance: float = 0.5,
     ) -> Dict[str, Any]:
-        clean_text = (text or "").strip()[:400]
-        clean_kind = (kind or "fact").strip()[:32]
-        st = self.history_store(persona_id)
+        clean_text = (text or "").replace("\r", " ").replace("\n", " ").strip()[:400]
+        clean_kind = (kind or "fact").replace("\r", " ").replace("\n", " ").replace("]", ")").strip()[:32]
+        pid = int(persona_id or 1)
+        st = self.history_store(pid)
         now = time.time()
         with self._write_lock:
-            fact_id = self._next_fact_id(persona_id)
+            fact_id = self._next_fact_id(pid)
             st._append_line(f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))}] [MEMORY:{clean_kind}] {clean_text}")
             st._append_event(
                 "memory_fact",
@@ -236,52 +253,83 @@ class SkydivePetMemory:
             )
         return {
             "id": fact_id,
-            "persona_id": int(persona_id),
+            "persona_id": pid,
             "kind": clean_kind,
             "text": clean_text,
+            "keywords": list(keywords or []),
+            "importance": float(importance),
             "created_at": now,
         }
 
     def list_facts(self, persona_id: int = 1, limit: int = 50) -> List[Dict[str, Any]]:
-        deleted = self._load_deleted_ids(persona_id)
+        pid = int(persona_id or 1)
+        deleted = self._load_deleted_ids(pid)
         items: List[Dict[str, Any]] = []
-        for idx, rec in enumerate(self._read_events_jsonl(persona_id), start=1):
-            if rec.get("kind") != "memory_fact":
+        for idx, rec in enumerate(self._read_events_jsonl(pid), start=1):
+            if not isinstance(rec, dict) or rec.get("kind") != "memory_fact":
                 continue
-            mid = int(rec.get("idx") or idx)
+            try:
+                mid = int(rec.get("idx") or idx)
+            except (TypeError, ValueError):
+                continue
             if mid in deleted:
                 continue
+            try:
+                created_at = float(rec.get("ts") or 0.0)
+            except (TypeError, ValueError):
+                created_at = 0.0
+            try:
+                imp = float(rec.get("importance") or 0.5)
+            except (TypeError, ValueError):
+                imp = 0.5
+            raw_kw = rec.get("keywords")
+            kw_list = [str(k).strip() for k in raw_kw if str(k).strip()] if isinstance(raw_kw, list) else []
             items.append({
                 "id": mid,
-                "persona_id": int(persona_id),
+                "persona_id": pid,
                 "kind": str(rec.get("memory_kind") or "fact"),
                 "text": str(rec.get("text") or ""),
-                "created_at": float(rec.get("ts") or 0.0),
+                "keywords": kw_list,
+                "importance": imp,
+                "created_at": created_at,
             })
         items.reverse()
         return items[: max(1, min(200, int(limit)))]
 
     def delete_fact(self, persona_id: int, mid: int) -> bool:
+        pid = int(persona_id or 1)
         target = int(mid)
         with self._write_lock:
-            exists = any(
-                rec.get("kind") == "memory_fact" and int(rec.get("idx") or i) == target
-                for i, rec in enumerate(self._read_events_jsonl(persona_id), start=1)
-            )
+            exists = False
+            for i, rec in enumerate(self._read_events_jsonl(pid), start=1):
+                if not isinstance(rec, dict) or rec.get("kind") != "memory_fact":
+                    continue
+                try:
+                    if int(rec.get("idx") or i) == target:
+                        exists = True
+                        break
+                except (TypeError, ValueError):
+                    continue
             if not exists:
                 return False
-            deleted = self._load_deleted_ids(persona_id)
+            deleted = self._load_deleted_ids(pid)
             deleted.add(target)
-            self._save_deleted_ids(persona_id, deleted)
+            self._save_deleted_ids(pid, deleted)
             return True
 
     def list_events(self, persona_id: int = 1, limit: int = 50) -> List[Dict[str, Any]]:
-        deleted = self._load_deleted_ids(persona_id)
-        rows = self._read_events_jsonl(persona_id)
+        pid = int(persona_id or 1)
+        deleted = self._load_deleted_ids(pid)
+        rows = self._read_events_jsonl(pid)
         out: List[Dict[str, Any]] = []
         for idx, rec in enumerate(reversed(rows), start=1):
+            if not isinstance(rec, dict):
+                continue
             kind = str(rec.get("kind") or "event")
-            eid = int(rec.get("idx") or (len(rows) - idx + 1))
+            try:
+                eid = int(rec.get("idx") or (len(rows) - idx + 1))
+            except (TypeError, ValueError):
+                eid = len(rows) - idx + 1
             if kind == "memory_fact" and eid in deleted:
                 continue
             if kind == "memory_fact":
@@ -350,11 +398,14 @@ class SkydivePetMemory:
             scored: List[tuple[int, int, Dict[str, Any]]] = []
             for idx, f in enumerate(facts):
                 txt = str(f.get("text") or "").lower()
-                if not txt:
+                kw_blob = " ".join(str(k).lower() for k in (f.get("keywords") or []))
+                hay = f"{txt} {kw_blob}".strip()
+                if not hay:
                     continue
-                score = sum(1 for t in terms if t in txt)
-                if score > 0:
-                    scored.append((score, -idx, f))
+                imp = float(f.get("importance") or 0.5)
+                hits = sum(1 for t in terms if t in hay)
+                if hits > 0:
+                    scored.append((hits + imp * 0.25, -idx, f))
             scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
             for _, _, f in scored[:limit]:
                 matched.append(f)
@@ -374,7 +425,8 @@ class SkydivePetMemory:
         persona_id: int = 1,
     ) -> List[Dict[str, Any]]:
         """检索 Skydive 记忆：优先匹配关键词事实（支持中文二元切词与整句），其次补足近期记忆。"""
-        facts = self.list_facts(persona_id=persona_id, limit=100)
+        import asyncio
+        facts = await asyncio.to_thread(self.list_facts, persona_id, 100)
         return self._match_facts(facts, query, max(1, int(max_results)))
 
     def build_context_text(self, persona_id: int, query: str = "", max_facts: int = 4) -> str:
@@ -399,17 +451,25 @@ class SkydivePetMemory:
         return "\n\n".join(sections)
 
     def delete_persona(self, persona_id: int) -> None:
-        pid = int(persona_id)
-        with self._stores_lock:
-            self._stores.pop(pid, None)
-        target = self._root() / self._session_id(pid)
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
+        pid = int(persona_id or 1)
+        with self._write_lock:
+            with self._stores_lock:
+                self._stores.pop(pid, None)
+            target = self._root() / self._session_id(pid)
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
 
     def stats(self, persona_id: int = 1) -> Dict[str, Any]:
-        st = self.history_store(persona_id)
+        pid = int(persona_id or 1)
+        st = self.history_store(pid)
         base = st.stats()
-        facts_count = len(self.list_facts(persona_id=persona_id, limit=200))
+        deleted = self._load_deleted_ids(pid)
+        facts_count = sum(
+            1
+            for i, rec in enumerate(self._read_events_jsonl(pid), start=1)
+            if isinstance(rec, dict) and rec.get("kind") == "memory_fact"
+            and (int(rec.get("idx") or i) if str(rec.get("idx") or i).lstrip("-").isdigit() else i) not in deleted
+        )
         return {
             "backend": "skydive",
             "events": base.get("entries", 0),

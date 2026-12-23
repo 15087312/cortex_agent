@@ -206,8 +206,17 @@ describe('Chat 页面', () => {
     expect(chat.traces[0].afterKey).toBeTruthy()
     const inline = w.find('.chat-traces-inline')
     expect(inline.exists()).toBe(true)
+    // 默认折叠：未点击前不展开内部工具项
+    expect(inline.find('.chat-traces-inline-body').exists()).toBe(false)
+    expect(inline.find('.trace-toggle').exists()).toBe(false)
+    // 点击折叠头展开工具列表，再点单条工具展开卡片详情
+    await inline.find('.chat-traces-inline-header').trigger('click')
+    expect(inline.find('.chat-traces-inline-body').exists()).toBe(true)
     await inline.find('.trace-toggle').trigger('click')
     expect(inline.find('.tool-card-terminal').exists()).toBe(true)
+    // 再次点击折叠头收起
+    await inline.find('.chat-traces-inline-header').trigger('click')
+    expect(inline.find('.chat-traces-inline-body').exists()).toBe(false)
     // 已定位的不再重复进折叠面板
     expect(w.find('.chat-traces').exists()).toBe(false)
 
@@ -837,12 +846,14 @@ describe('Chat 页面', () => {
     w.vm.handleCopyMessage(99)
   })
 
-  it('handleNewSession 初始化新会话', async () => {
+  it('handleNewSession 初始化新会话（保留后台并发会话）', async () => {
     const w = await mountChat()
     const chat = useChatStore()
-    const initSpy = vi.spyOn(chat, 'init').mockResolvedValue()
+    const startSpy = vi.spyOn(chat, 'startNewSession')
+    const discAllSpy = vi.spyOn(wsClient, 'disconnectAll')
     await w.vm.handleNewSession()
-    expect(initSpy).toHaveBeenCalled()
+    expect(startSpy).toHaveBeenCalled()
+    expect(discAllSpy).not.toHaveBeenCalled()
     vi.restoreAllMocks()
   })
 
@@ -1017,19 +1028,49 @@ describe('Chat 页面', () => {
     expect(w.vm.showThinkingWaiting).toBe(true)
   })
 
-  it('连接看门狗：处理中断开显示错误并 finalize', async () => {
+  it('连接看门狗：握手/切换期不误报，真断开先尝试重连，连续 3 次失败再 finalize', async () => {
     vi.useFakeTimers()
     await mountChat()
     const chat = useChatStore()
     chat.markProcessing('s1')
-    // 模拟 WS 未连接
     vi.spyOn(wsClient, 'isConnected').mockReturnValue(false)
-    vi.advanceTimersByTime(2200)
+    const connectingSpy = vi.spyOn(wsClient, 'isConnecting').mockReturnValue(true)
+    const connectSpy = vi.spyOn(wsClient, 'connect').mockResolvedValue()
+    // 正在握手/重连中 → 不误判断开
+    vi.advanceTimersByTime(6200)
+    expect(chat.processing).toBe(true)
+    // 会话切换期 → 也不误判断开
+    connectingSpy.mockReturnValue(false)
+    chat.switching = true
+    vi.advanceTimersByTime(6200)
+    expect(chat.processing).toBe(true)
+    chat.switching = false
+    // 真断开：第 1 次 tick 先触发重连且不清空状态
+    vi.advanceTimersByTime(2100)
+    expect(connectSpy).toHaveBeenCalledWith('s1')
+    expect(chat.processing).toBe(true)
+    // 连续 3 次仍未连上 → 最终 finalize 并弹出断开提示
+    vi.advanceTimersByTime(4200)
     expect(chat.processing).toBe(false)
     const { useToastStore } = await import('@/stores/toast.js')
     expect(useToastStore().toasts.some((t) => t.msg.includes('连接已断开'))).toBe(true)
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('session_ready 与实时运行帧恢复停止按钮状态', async () => {
+    await mountChat()
+    const chat = useChatStore()
+    chat.markProcessing('s1', false)
+    expect(chat.processing).toBe(false)
+    // 切回会话后后端 session_ready 告知仍在处理
+    wsClient._emit('ack', { session_id: 's1', event: 'session_ready', data: { processing: true } })
+    expect(chat.processing).toBe(true)
+    expect(chat.hint).toBeTruthy()
+    // 即便本地标志曾丢失，实时 thinking/status 帧也会自动恢复 processing
+    chat.markProcessing('s1', false)
+    wsClient._emit('thinking', { session_id: 's1', role: 'thinking', content: '继续思考', data: { tier: 'large' } })
+    expect(chat.processing).toBe(true)
   })
 
   it('WS mental 空内容不添加', async () => {

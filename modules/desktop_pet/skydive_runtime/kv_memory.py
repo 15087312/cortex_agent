@@ -20,6 +20,7 @@ import io
 import json
 import math
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -27,6 +28,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw
 
 _JSON_OBJ = re.compile(r"\{.*\}", re.S)
+_TIMESTAMP_PREFIX_RE = re.compile(r"^\[\d{2}:\d{2}:\d{2}(?:\.\d+)?\]")
 
 
 def format_ts(ts: Optional[float] = None) -> str:
@@ -52,6 +54,7 @@ class KVScreenFrame:
     mime_type: str = "image/jpeg"
     app: str = ""
     title: str = ""
+    _cached_b64: Optional[str] = field(default=None, repr=False, compare=False)
 
     def estimate_image_tokens(self, default_tokens: int = 1200) -> int:
         if not self.jpeg_bytes:
@@ -135,19 +138,21 @@ class SharedKVCacheMemory:
         self._frame_seq: int = 0
         self._last_reported_prompt_tokens: Optional[int] = None
         self._last_cached_tokens: Optional[int] = None
+        self._lock = threading.RLock()
 
     def record_usage(self, usage: Optional[Dict[str, Any]]) -> None:
         """记录服务端返回的 prompt_tokens 与 cached_tokens，便于观测 KV-Cache 命中率。"""
         if not isinstance(usage, dict):
             return
-        pt = usage.get("prompt_tokens")
-        if isinstance(pt, int) and pt > 0:
-            self._last_reported_prompt_tokens = pt
-        details = usage.get("prompt_tokens_details")
-        if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
-            self._last_cached_tokens = details["cached_tokens"]
-        elif isinstance(usage.get("prompt_cache_hit_tokens"), int):
-            self._last_cached_tokens = usage["prompt_cache_hit_tokens"]
+        with self._lock:
+            pt = usage.get("prompt_tokens")
+            if isinstance(pt, int) and not isinstance(pt, bool) and pt > 0:
+                self._last_reported_prompt_tokens = pt
+            details = usage.get("prompt_tokens_details")
+            if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int) and not isinstance(details.get("cached_tokens"), bool):
+                self._last_cached_tokens = details["cached_tokens"]
+            elif isinstance(usage.get("prompt_cache_hit_tokens"), int) and not isinstance(usage.get("prompt_cache_hit_tokens"), bool):
+                self._last_cached_tokens = usage["prompt_cache_hit_tokens"]
 
     @property
     def input_budget(self) -> int:
@@ -162,11 +167,15 @@ class SharedKVCacheMemory:
         return self._frame_seq
 
     def clear(self) -> None:
-        self._turns.clear()
-        self._archived_lines.clear()
-        self._evicted_turns = 0
-        self._eviction_events = 0
-        self._prefix_epoch += 1
+        with self._lock:
+            self._turns.clear()
+            self._archived_lines.clear()
+            self._evicted_turns = 0
+            self._eviction_events = 0
+            self._idle_rollover_events = 0
+            self._last_reported_prompt_tokens = None
+            self._last_cached_tokens = 0
+            self._prefix_epoch += 1
 
     def _turn_tokens(self, turn: MemoryTurn) -> int:
         tok = estimate_text_tokens(turn.text)
@@ -203,27 +212,32 @@ class SharedKVCacheMemory:
         pinned: bool = False,
         ts: Optional[float] = None,
     ) -> bool:
-        if self._turns and self._turns[-1].role == "user":
-            self._turns.append(MemoryTurn(role="assistant", text="(interrupted before reply)", tag="interrupted"))
-        stamp = format_ts(ts)
-        stamped = text if text.startswith("[") else f"[{stamp}] {text}"
-        self._turns.append(
-            MemoryTurn(
-                role="user",
-                text=stamped,
-                frame=frame,
-                extra_frames=list(extra_frames or []),
-                ts=ts if ts is not None else time.time(),
-                tag=tag,
-                pinned=pinned,
+        with self._lock:
+            if self._turns and self._turns[-1].role == "user":
+                self._turns.append(MemoryTurn(role="assistant", text="(interrupted before reply)", tag="interrupted"))
+            stamp = format_ts(ts)
+            stamped = text if _TIMESTAMP_PREFIX_RE.match(text or "") else f"[{stamp}] {text}"
+            self._turns.append(
+                MemoryTurn(
+                    role="user",
+                    text=stamped,
+                    frame=frame,
+                    extra_frames=list(extra_frames or []),
+                    ts=ts if ts is not None else time.time(),
+                    tag=tag,
+                    pinned=pinned,
+                )
             )
-        )
-        return self._maybe_block_evict()
+            return self._maybe_block_evict()
 
     def append_assistant(self, text: str, *, tag: str = "", ts: Optional[float] = None) -> None:
-        self._turns.append(
-            MemoryTurn(role="assistant", text=text, frame=None, ts=ts if ts is not None else time.time(), tag=tag)
-        )
+        with self._lock:
+            if self._turns and self._turns[-1].role == "assistant":
+                self._turns[-1].text = f"{self._turns[-1].text}\n{text}"
+                return
+            self._turns.append(
+                MemoryTurn(role="assistant", text=text, frame=None, ts=ts if ts is not None else time.time(), tag=tag)
+            )
 
     def _build_compaction_pair(self) -> List[MemoryTurn]:
         kept_lines: List[str] = []
@@ -252,10 +266,15 @@ class SharedKVCacheMemory:
 
     def clamp_max_tokens(self, server_max_model_len: int) -> int:
         """根据推理服务端实际公布的 max_model_len 自动限幅，防止超窗报错。"""
-        val = int(server_max_model_len or 0)
+        if isinstance(server_max_model_len, bool):
+            return self.max_tokens
+        try:
+            val = int(server_max_model_len or 0)
+        except (TypeError, ValueError):
+            return self.max_tokens
         if val <= 0:
             return self.max_tokens
-        clamped = max(4096, min(self.max_tokens, val))
+        clamped = max(1024, min(self.max_tokens, val))
         if clamped != self.max_tokens:
             self.max_tokens = clamped
             if self.reserve_output_tokens >= self.max_tokens // 2:
@@ -280,15 +299,18 @@ class SharedKVCacheMemory:
         return (len(self._turns) - pin_end) >= 3
 
     def _compact_middle_to_target(self, *, target_ratio: float, is_idle_rollover: bool = False) -> bool:
-        total = self.estimated_total_tokens()
+        old_est = max(1, self.estimated_total_tokens())
+        total = old_est
         target_limit = int(self.input_budget * target_ratio)
         pin_end = self._pinned_prefix_end_index()
+        existing_summary_pair: Optional[List[MemoryTurn]] = None
         if (
             pin_end + 1 < len(self._turns)
             and self._turns[pin_end].tag == "compaction_summary_user"
             and self._turns[pin_end + 1].tag == "compaction_summary_assistant"
         ):
-            total -= self._turn_tokens(self._turns[pin_end]) + self._turn_tokens(self._turns[pin_end + 1])
+            existing_summary_pair = self._turns[pin_end : pin_end + 2]
+            total -= self._turn_tokens(existing_summary_pair[0]) + self._turn_tokens(existing_summary_pair[1])
             del self._turns[pin_end : pin_end + 2]
 
         evicted_objs: List[MemoryTurn] = []
@@ -303,9 +325,12 @@ class SharedKVCacheMemory:
                 if is_idle_rollover and total <= target_limit:
                     break
             else:
-                break
+                # 跳过孤立非成对回合，避免永久阻断后续可压缩回合淘汰
+                idx += 1
 
         if not evicted_objs:
+            if existing_summary_pair is not None:
+                self._turns[pin_end:pin_end] = existing_summary_pair
             return False
 
         for turn in evicted_objs:
@@ -317,17 +342,23 @@ class SharedKVCacheMemory:
         self._eviction_events += 1
         if is_idle_rollover:
             self._idle_rollover_events += 1
-            self._last_reported_prompt_tokens = None
+            if self._last_reported_prompt_tokens is not None:
+                new_est = self.estimated_total_tokens()
+                self._last_reported_prompt_tokens = max(
+                    0,
+                    int(self._last_reported_prompt_tokens * (new_est / float(old_est))),
+                )
         self._prefix_epoch += 1
         return True
 
     def rollover_for_prefill(self, *, target_ratio: Optional[float] = None, keep_recent_frames: int = 2) -> bool:
         """移植自 MiniSkydive：85% 空闲提前滚动压缩中间历史，随后由调用方触发后台 max_tokens=1 GPU Prefill 预热。"""
-        if not self.needs_idle_rollover():
-            return False
-        self.prune_old_images(keep_recent_frames=keep_recent_frames)
-        eff_target = self.evict_target_ratio if target_ratio is None else float(target_ratio)
-        return self._compact_middle_to_target(target_ratio=eff_target, is_idle_rollover=True)
+        with self._lock:
+            if not self.needs_idle_rollover():
+                return False
+            self.prune_old_images(keep_recent_frames=keep_recent_frames)
+            eff_target = self.evict_target_ratio if target_ratio is None else float(target_ratio)
+            return self._compact_middle_to_target(target_ratio=eff_target, is_idle_rollover=True)
 
     def _maybe_block_evict(self) -> bool:
         total = self.estimated_total_tokens()
@@ -338,32 +369,38 @@ class SharedKVCacheMemory:
 
     def prune_old_images(self, *, keep_recent_frames: int = 3) -> int:
         """剥离超出最近 N 帧的旧图像字节，保留完整时间线文字以严格控制视觉 API 成本。"""
-        frames_seen = 0
-        pruned = 0
-        for turn in reversed(self._turns):
-            for fr in reversed(turn.all_frames()):
-                if not fr.jpeg_bytes:
-                    continue
-                frames_seen += 1
-                if frames_seen > keep_recent_frames:
-                    fr.jpeg_bytes = None
-                    pruned += 1
-        return pruned
+        with self._lock:
+            frames_seen = 0
+            pruned = 0
+            for turn in reversed(self._turns):
+                for fr in reversed(turn.all_frames()):
+                    if not fr.jpeg_bytes:
+                        continue
+                    frames_seen += 1
+                    if frames_seen > keep_recent_frames:
+                        fr.jpeg_bytes = None
+                        fr._cached_b64 = None
+                        pruned += 1
+            return pruned
 
     def to_openai_messages(self) -> List[Dict[str, Any]]:
-        """导出为标准 OpenAI 多模态 messages 列表（严格保留不可变前缀利于 Prompt Caching）。"""
-        msgs: List[Dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
-        for turn in self._turns:
-            frames = [f for f in turn.all_frames() if f.jpeg_bytes]
-            if turn.role == "user" and frames:
-                parts: List[Dict[str, Any]] = [{"type": "text", "text": turn.text}]
-                for fr in frames:
-                    b64 = base64.b64encode(fr.jpeg_bytes or b"").decode("ascii")
-                    parts.append({"type": "image_url", "image_url": {"url": f"data:{fr.mime_type};base64,{b64}"}})
-                msgs.append({"role": "user", "content": parts})
-            else:
-                msgs.append({"role": turn.role, "content": turn.text})
-        return msgs
+        """导出为标准 OpenAI 多模态 messages 列表（缓存 base64，严格保留不可变前缀利于 Prompt Caching）。"""
+        with self._lock:
+            msgs: List[Dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
+            for turn in self._turns:
+                frames = [f for f in turn.all_frames() if f.jpeg_bytes]
+                if turn.role == "user" and frames:
+                    parts: List[Dict[str, Any]] = [{"type": "text", "text": turn.text}]
+                    for fr in frames:
+                        b64 = fr._cached_b64
+                        if b64 is None:
+                            b64 = base64.b64encode(fr.jpeg_bytes or b"").decode("ascii")
+                            fr._cached_b64 = b64
+                        parts.append({"type": "image_url", "image_url": {"url": f"data:{fr.mime_type};base64,{b64}"}})
+                    msgs.append({"role": "user", "content": parts})
+                else:
+                    msgs.append({"role": turn.role, "content": turn.text})
+            return msgs
 
     def messages_with_ephemeral_user(
         self,
@@ -418,8 +455,12 @@ def annotate_pointer_marker(
     """在操作后画面上绘制 MiniSkydive 风格红色十字准星，直观标注上一步点击/滚动落点以供模型视觉校准。"""
     im = image.convert("RGB").copy()
     w, h = im.size
-    cx = max(0, min(w - 1, int(round(float(x)))))
-    cy = max(0, min(h - 1, int(round(float(y)))))
+    import math as _math
+    xf, yf = float(x), float(y)
+    if not (_math.isfinite(xf) and _math.isfinite(yf)):
+        return im
+    cx = max(0, min(w - 1, int(round(xf))))
+    cy = max(0, min(h - 1, int(round(yf))))
     draw = ImageDraw.Draw(im)
     rad = max(6, int(radius))
     draw.ellipse((cx - rad - 1, cy - rad - 1, cx + rad + 1, cy + rad + 1), outline=(255, 255, 255), width=2)
@@ -462,9 +503,26 @@ def parse_reflection_json(raw: str) -> ReflectionDecision:
         obj["should_continue"] = obj.pop("need_continue")
     if "next_step" in obj and "next_action_plan" not in obj:
         obj["next_action_plan"] = obj.pop("next_step")
+    def _strict_bool(val: Any, default: bool = False) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("true", "1", "yes"):
+                return True
+            if low in ("false", "0", "no", ""):
+                return False
+        return default
+
+    task_done = _strict_bool(obj.get("task_completed", False), False)
+    should_cont = _strict_bool(obj.get("should_continue", not task_done), not task_done)
+    if task_done:
+        should_cont = False
     return ReflectionDecision(
-        task_completed=bool(obj.get("task_completed", False)),
-        should_continue=bool(obj.get("should_continue", not bool(obj.get("task_completed", False)))),
+        task_completed=task_done,
+        should_continue=should_cont,
         next_action_plan=str(obj.get("next_action_plan") or "").strip(),
     )
 
@@ -534,11 +592,21 @@ class PostActionReflector:
             "Never rubber-stamp task_completed=true if the requested desktop change has not visually occurred. "
             "Return strict JSON ONLY with exact keys: task_completed, should_continue, next_action_plan."
         )
+        prev_len = 0
         if memory is not None:
+            with memory._lock:
+                prev_len = len(memory._turns)
             fr = KVScreenFrame(jpeg_bytes=jpeg, width=w, height=h, seq=memory.next_seq())
             memory.append_user(prompt, frame=fr, tag=f"reflect_step_{step_count}")
-        raw, _reasoning, _ms = await self._invoke_reflect(jpeg=jpeg, size=(w, h), prompt=prompt, memory=memory)
-        decision = parse_reflection_json(raw)
+        try:
+            raw, _reasoning, _ms = await self._invoke_reflect(jpeg=jpeg, size=(w, h), prompt=prompt, memory=memory)
+            decision = parse_reflection_json(raw)
+        except Exception:
+            if memory is not None:
+                with memory._lock:
+                    if len(memory._turns) > prev_len and memory._turns[-1].tag == f"reflect_step_{step_count}":
+                        del memory._turns[prev_len:]
+            raise
         if memory is not None:
             memory.append_assistant(json.dumps(decision.to_dict(), ensure_ascii=False), tag=f"reflect_reply_{step_count}")
             memory.prune_old_images(keep_recent_frames=3)
@@ -566,12 +634,22 @@ class PostActionReflector:
         )
         primary = recalled_frames[0] if recalled_frames else None
         extras = recalled_frames[1:] if len(recalled_frames) > 1 else []
+        prev_len = 0
         if memory is not None:
+            with memory._lock:
+                prev_len = len(memory._turns)
             memory.append_user(prompt, frame=primary, extra_frames=extras, tag=f"reflect_recall_{recall_index}")
         jpeg = (primary.jpeg_bytes if primary and primary.jpeg_bytes else b"")
         size = (primary.width, primary.height) if primary else (1280, 720)
-        raw, _reasoning, _ms = await self._invoke_reflect(jpeg=jpeg, size=size, prompt=prompt, memory=memory)
-        decision = parse_reflection_json(raw)
+        try:
+            raw, _reasoning, _ms = await self._invoke_reflect(jpeg=jpeg, size=size, prompt=prompt, memory=memory)
+            decision = parse_reflection_json(raw)
+        except Exception:
+            if memory is not None:
+                with memory._lock:
+                    if len(memory._turns) > prev_len and memory._turns[-1].tag == f"reflect_recall_{recall_index}":
+                        del memory._turns[prev_len:]
+            raise
         if memory is not None:
             memory.append_assistant(json.dumps(decision.to_dict(), ensure_ascii=False), tag=f"reflect_recall_reply_{recall_index}")
             memory.prune_old_images(keep_recent_frames=3)

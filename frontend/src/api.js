@@ -158,6 +158,7 @@ export const endpoints = {
   clearTodos: (sessionId) => request('DELETE', '/management/todos?session_id=' + encodeURIComponent(sessionId || '')),
   dashboard: (signal) => request('GET', '/management/dashboard', undefined, signal),
   modules: (signal) => request('GET', '/management/modules', undefined, signal),
+  moduleCount: (signal) => request('GET', '/management/modules?count_only=true', undefined, signal),
   refreshModule: (n, signal) => request('POST', '/management/modules/' + encodeURIComponent(n) + '/refresh', undefined, signal),
 
   memoryEvents: (limit, type, keyword, signal) => {
@@ -281,6 +282,17 @@ export const endpoints = {
   petWindowStart: (signal) => request('POST', '/stream/pet/window/start', {}, signal),
   petWindowStop: (signal) => request('POST', '/stream/pet/window/stop', {}, signal),
   petVoiceStatus: (signal) => request('GET', '/stream/pet/voice/status', undefined, signal),
+
+  // ── 桌面操作页（Skydive 独立页面，与桌宠对话分离）──
+  skydiveStatus: (signal) => request('GET', '/stream/pet/skydive/v2/session/status', undefined, signal),
+  skydiveStart: (payload, signal) => request('POST', '/stream/pet/skydive/v2/session/start', payload, signal),
+  skydiveInstruction: (payload, signal) => request('POST', '/stream/pet/skydive/v2/session/instruction', payload, signal),
+  skydiveMode: (mode, signal) => request('POST', '/stream/pet/skydive/v2/session/mode', { mode }, signal),
+  skydivePause: (reason = 'manual_pause', signal) => request('POST', '/stream/pet/skydive/v2/session/pause', { reason }, signal),
+  skydiveResume: (signal) => request('POST', '/stream/pet/skydive/v2/session/resume', {}, signal),
+  skydiveApprove: (token, continueLoop = true, signal) => request('POST', '/stream/pet/skydive/v2/session/approve', { token, continue_loop: continueLoop }, signal),
+  skydiveStop: (reason = 'manual_stop', signal) => request('POST', '/stream/pet/skydive/v2/session/stop', { reason }, signal),
+  skydiveResetContext: (signal) => request('POST', '/stream/pet/skydive/v2/session/reset-context', {}, signal),
   petManualTranscribe: async (audioBlob, language = 'zh') => {
     const formData = new FormData()
     const _type = String(audioBlob?.type || 'audio/webm')
@@ -352,7 +364,7 @@ export const endpoints = {
   recognizeSpeech: async (audioBlob) => {
     const formData = new FormData()
     const _type = String(audioBlob?.type || 'audio/webm')
-    const _ext = _type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm')
+    const _ext = _type.includes('wav') ? 'wav' : (_type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm'))
     formData.append('audio_file', audioBlob, 'recording.' + _ext)
     const r = await fetch(BASE + '/data-process/speech/recognize', {
       method: 'POST',
@@ -367,7 +379,7 @@ export const endpoints = {
   identifySpeaker: async (audioBlob, threshold = 0.75, autoRegister = '') => {
     const formData = new FormData()
     const _type = String(audioBlob?.type || 'audio/webm')
-    const _ext = _type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm')
+    const _ext = _type.includes('wav') ? 'wav' : (_type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm'))
     formData.append('audio_file', audioBlob, 'recording.' + _ext)
     formData.append('threshold', String(threshold))
     if (autoRegister) formData.append('register_unknown', autoRegister)
@@ -383,7 +395,7 @@ export const endpoints = {
   recognizeWithSpeaker: async (audioBlob, opts = {}) => {
     const formData = new FormData()
     const _type = String(audioBlob?.type || 'audio/webm')
-    const _ext = _type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm')
+    const _ext = _type.includes('wav') ? 'wav' : (_type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm'))
     formData.append('audio_file', audioBlob, 'recording.' + _ext)
     if (opts.language) formData.append('language', opts.language)
     if (opts.threshold) formData.append('speaker_threshold', String(opts.threshold))
@@ -400,7 +412,7 @@ export const endpoints = {
   registerSpeaker: async (audioBlob, name) => {
     const formData = new FormData()
     const _type = String(audioBlob?.type || 'audio/webm')
-    const _ext = _type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm')
+    const _ext = _type.includes('wav') ? 'wav' : (_type.includes('ogg') ? 'ogg' : (_type.includes('mp4') ? 'm4a' : 'webm'))
     formData.append('audio_file', audioBlob, 'recording.' + _ext)
     formData.append('name', name)
     const r = await fetch(BASE + '/data-process/speaker/register', {

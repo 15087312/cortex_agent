@@ -94,3 +94,28 @@ def test_create_large(monkeypatch):
     inst = f.create_large(identity=_identity(api_key="k", api_url="http://localhost:1/v1"))
     assert created  # 真实构造调用
     assert f._instances[inst.model_id] is inst
+
+
+def test_create_supervisor_default_max_tokens_and_thinking_floor(monkeypatch):
+    """主管从模板创建或开启思考模式时，max_tokens 不应被压低到 256 导致思考耗尽空响应。"""
+    f = ModelInstanceFactory()
+    from config.settings import settings as _cfg
+    monkeypatch.setattr(_cfg, "MEDIUM_MODEL_ENABLE_THINKING", True, raising=False)
+
+    # 1. 从 roles.yaml 模板创建查询主管
+    inst_tpl = f.create_supervisor(template_key="query_supervisor", api_key="k", api_url="http://localhost:1/v1")
+    assert inst_tpl.identity.max_tokens >= 40000
+    assert inst_tpl.client.max_tokens >= 40000
+
+    # 2. 即使旧持久化配置把 identity.max_tokens 设成了 256，也应抬高到 >= 40000
+    low_ident = _identity(
+        model_id="supervisor_low_001",
+        tier="supervisor",
+        role="query_supervisor",
+        max_tokens=256,
+        api_key="k",
+        api_url="http://localhost:1/v1",
+    )
+    inst_low = f.create_supervisor(identity=low_ident)
+    assert inst_low.client.max_tokens >= 40000
+

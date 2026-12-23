@@ -155,7 +155,8 @@ class ModelInstanceFactory:
         else:
             client = LargeModelClient.from_config()
             client.enable_thinking = settings.LARGE_MODEL_ENABLE_THINKING
-        client.max_tokens = identity.max_tokens or 4096
+        _cfg_max = settings.get_max_tokens("large")
+        client.max_tokens = _cfg_max if _cfg_max > 0 else max(identity.max_tokens or 40000, 40000)
         client.temperature = identity.temperature or 0.7
         client.reasoning_effort = getattr(identity, "reasoning_effort", "") or ""
         # 输入上下文长度：以该模型层级的配置为标准（0 → 全局 CONTEXT_WINDOW_SIZE）
@@ -189,7 +190,8 @@ class ModelInstanceFactory:
         else:
             client = MediumModelClient.from_config()
             client.enable_thinking = settings.MEDIUM_MODEL_ENABLE_THINKING
-        client.max_tokens = identity.max_tokens or 1024
+        _cfg_max = settings.get_max_tokens("supervisor")
+        client.max_tokens = _cfg_max if _cfg_max > 0 else max(identity.max_tokens or 40000, 40000)
         client.temperature = identity.temperature or 0.1
         # 输入上下文长度：主管走 MEDIUM 模型配置
         if not getattr(identity, "context_length", 0):
@@ -212,10 +214,12 @@ class ModelInstanceFactory:
         api_key = kwargs.get("api_key") or identity.api_key
         api_url = kwargs.get("api_url") or identity.api_url
 
+        _cfg_max = settings.get_max_tokens("expert")
         if api_key or api_url:
+            exp_max_tokens = _cfg_max if _cfg_max > 0 else max(identity.max_tokens or 40000, 40000)
             client = SmallModelClient(
                 model_name=identity.model_name or settings.SMALL_MODEL_NAME,
-                max_tokens=identity.max_tokens or 512,
+                max_tokens=exp_max_tokens,
                 temperature=identity.temperature or 0.3,
                 api_key=api_key or settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
                 api_url=api_url or settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
@@ -225,7 +229,7 @@ class ModelInstanceFactory:
             client = SmallModelClient.from_config()
             client.enable_thinking = settings.SMALL_MODEL_ENABLE_THINKING
             client.model_name = identity.model_name or client.model_name
-            client.max_tokens = identity.max_tokens or client.max_tokens
+            client.max_tokens = _cfg_max if _cfg_max > 0 else max(identity.max_tokens or client.max_tokens or 40000, 40000)
             client.temperature = identity.temperature or client.temperature
         # 输入上下文长度：专家走 SMALL 模型配置
         if not getattr(identity, "context_length", 0):
@@ -242,9 +246,10 @@ class ModelInstanceFactory:
 
         from infra.model.small_model_client import SmallModelClient
 
+        _cfg_max = settings.get_max_tokens("expert")
         client = SmallModelClient(
             model_name=kwargs.get("model_name") or settings.SMALL_MODEL_NAME,
-            max_tokens=identity.max_tokens or 64,
+            max_tokens=_cfg_max if _cfg_max > 0 else max(identity.max_tokens or 40000, 40000),
             temperature=identity.temperature or 0.1,
             api_key=kwargs.get("api_key") or settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
             api_url=kwargs.get("api_url") or settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,

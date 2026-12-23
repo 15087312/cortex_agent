@@ -101,10 +101,15 @@ MODEL_SECTIONS: Dict[str, Dict[str, str]] = {
     "tts": {
         "api_key": "OUTPUT_TTS_API_KEY",
         "api_url": "OUTPUT_TTS_API_URL",
+        "model": "OUTPUT_TTS_API_MODEL",
+        "voice": "OUTPUT_TTS_API_VOICE",
+        "backend": "OUTPUT_TTS_BACKEND",
     },
     "asr": {
         "api_key": "PERCEPTION_VOICE_API_KEY",
         "api_url": "PERCEPTION_VOICE_API_URL",
+        "model": "PERCEPTION_VOICE_API_MODEL",
+        "backend": "PERCEPTION_VOICE_BACKEND",
     },
 }
 
@@ -255,6 +260,10 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
             item["format"] = getattr(settings, mapping["format"], "") or ""
         if "provider" in mapping:
             item["provider"] = getattr(settings, mapping["provider"], "") or ""
+        if "voice" in mapping:
+            item["voice"] = getattr(settings, mapping["voice"], "") or ""
+        if "backend" in mapping:
+            item["backend"] = getattr(settings, mapping["backend"], "") or ""
         models_out[tier] = item
 
     try:
@@ -283,7 +292,11 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
         "owner_updated_at": (policy.get("owner_meta") or {}).get("updated_at", ""),
         "owner_samples": ((policy.get("owner_meta") or {}).get("enrollment") or {}).get("samples", 0),
         "voiceprint_enabled": policy["voiceprint_enabled"],
-        "voiceprint_threshold": float(getattr(settings, "VOICEPRINT_THRESHOLD", 0.75) or 0.75),
+        "voiceprint_threshold": (
+            0.75
+            if getattr(settings, "VOICEPRINT_THRESHOLD", 0.75) in (None, "")
+            else max(0.0, float(getattr(settings, "VOICEPRINT_THRESHOLD", 0.75)))
+        ),
         "requested_mode": "always_on" if policy["requested_always_on"] else "manual",
         "effective_mode": policy["effective_mode"],
         "always_on_allowed": policy["always_on_allowed"],
@@ -309,8 +322,12 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
         import os as _os
         from infra.data_process.core.speaker_classifier import resolve_campplus_model_path
         owner_backend = str((policy.get("owner_meta") or {}).get("backend") or "")
-        if owner_backend == "acoustic_mfcc" and _os.path.isfile(resolve_campplus_model_path()):
-            issues.append("声纹模型已升级为 CAM++，请在向导中重新录入主人声音记忆")
+        if (
+            owner_backend
+            and owner_backend not in ("campplus_onnx", "resemblyzer", "uninitialized")
+            and _os.path.isfile(resolve_campplus_model_path())
+        ):
+            issues.append("当前主人声纹由旧版编码器生成，与 CAM++ 模型不兼容，请在向导中重新录入主人声音记忆")
     if permissions_out.get("microphone", {}).get("state") in ("denied", "not_determined", "restricted", "unknown"):
         issues.append("未授予麦克风权限（实时语音与声纹录入不可用）")
     if permissions_out.get("notifications", {}).get("state") in ("denied", "not_determined"):
@@ -441,8 +458,8 @@ def _validate_voice_section(
     if "voiceprint_threshold" in voice_in:
         try:
             thr = float(voice_in["voiceprint_threshold"])
-            if not (0.1 <= thr <= 0.99):
-                raise ValueError("阈值须在 0.10 - 0.99 之间")
+            if not (0.0 <= thr <= 0.99):
+                raise ValueError("阈值须在 0.00 - 0.99 之间")
             settings_updates["VOICEPRINT_THRESHOLD"] = thr
         except Exception as e:
             errors["voice.voiceprint_threshold"] = str(e)
@@ -804,6 +821,27 @@ async def credential_ticket(request: Request):
     return JSONResponse({"ticket": token}, headers={"Cache-Control": "no-store"})
 
 
+_MAX_OWNER_SAMPLES = 5
+_MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024
+_MAX_OWNER_TOTAL_BYTES = 50 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 65536
+
+
+async def _read_upload_limited(upload: UploadFile, max_bytes: int) -> Optional[bytes]:
+    """按 64 KiB 分块读取上传文件，超限时立即中止并返回 None。"""
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/apply")
 async def sensitive_setup_apply(
     request: Request,
@@ -845,9 +883,38 @@ async def sensitive_setup_apply(
         return JSONResponse({"success": False, "message": "请使用桌面端安全输入或本机 HTTPS"}, status_code=403)
     sample_bytes_list: Optional[List[bytes]] = None
     if owner_samples:
+        if len(owner_samples) > _MAX_OWNER_SAMPLES:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "success": False,
+                    "code": "TOO_MANY_SAMPLES",
+                    "message": f"声纹样本数量超过上限（最多 {_MAX_OWNER_SAMPLES} 个）",
+                },
+            )
         sample_bytes_list = []
+        total_sample_bytes = 0
         for f in owner_samples:
-            data = await f.read()
+            data = await _read_upload_limited(f, _MAX_AUDIO_UPLOAD_BYTES)
+            if data is None:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "success": False,
+                        "code": "AUDIO_TOO_LARGE",
+                        "message": f"单个声纹样本超过大小上限（最大 {_MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB）",
+                    },
+                )
+            total_sample_bytes += len(data)
+            if total_sample_bytes > _MAX_OWNER_TOTAL_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "success": False,
+                        "code": "AUDIO_TOO_LARGE",
+                        "message": f"声纹样本总大小超过上限（最大 {_MAX_OWNER_TOTAL_BYTES // (1024 * 1024)} MB）",
+                    },
+                )
             if data:
                 sample_bytes_list.append(data)
 
@@ -871,7 +938,16 @@ async def sensitive_setup_test_owner(
             status_code=403,
             content={"success": False, "code": "LOOPBACK_ONLY", "message": "敏感配置接口仅允许本机回环访问"},
         )
-    audio_bytes = await file.read()
+    audio_bytes = await _read_upload_limited(file, _MAX_AUDIO_UPLOAD_BYTES)
+    if audio_bytes is None:
+        return JSONResponse(
+            status_code=413,
+            content={
+                "success": False,
+                "code": "AUDIO_TOO_LARGE",
+                "message": f"测试音频超过大小上限（最大 {_MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)} MB）",
+            },
+        )
     if not audio_bytes:
         return JSONResponse(
             status_code=400,
@@ -881,7 +957,8 @@ async def sensitive_setup_test_owner(
     from infra.data_process.core.speaker_classifier import get_default_classifier
 
     clf = await get_default_classifier()
-    threshold = float(getattr(settings, "VOICEPRINT_THRESHOLD", 0.75) or 0.75)
+    raw_thr = getattr(settings, "VOICEPRINT_THRESHOLD", 0.75)
+    threshold = 0.75 if raw_thr is None or raw_thr == "" else max(0.0, float(raw_thr))
     res = await clf.verify_owner(audio_bytes, threshold=threshold)
     return {"success": True, "data": res}
 

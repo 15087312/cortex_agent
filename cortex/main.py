@@ -19,20 +19,24 @@ from pathlib import Path
 
 # @link:block BootProbe = Loop(Retrieve · Guard · Throttle)
 def _wait_for_server(url: str, timeout: int = 120) -> bool:
-    """等待后端服务就绪（后端启动含感知/视觉/embedding 初始化，可能较慢）"""
+    """启动初期快速探测 /health，初始化较慢时降低轮询频率。"""
     import urllib.request
     import urllib.error
 
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    start = time.monotonic()
+    req = urllib.request.Request(f"{url}/health", method="GET")
+    while (elapsed := time.monotonic() - start) < timeout:
         try:
-            req = urllib.request.Request(f"{url}/health", method="GET")
-            with urllib.request.urlopen(req, timeout=2) as resp:
+            with urllib.request.urlopen(req, timeout=min(2, timeout - elapsed)) as resp:
                 if resp.status == 200:
                     return True
         except (urllib.error.URLError, OSError, ConnectionError) as _exc:
             import logging as _logging; _logging.getLogger(__name__).debug("[_wait_for_server] 忽略 (urllib.error.URLError, OSError, ConnectionError): %s", _exc)
-        time.sleep(0.5)
+        remaining = timeout - (time.monotonic() - start)
+        if remaining <= 0:
+            break
+        interval = 0.05 if elapsed < 5 else 0.5
+        time.sleep(min(interval, remaining))
     return False
 
 
@@ -259,40 +263,17 @@ def main():
     # ── 模式 2: 自动启动后端 ──
     api_url = f"http://{_client_host(args.host)}:{args.port}"
 
-    # 端口被占用 → 停止旧进程再重启
+    # 端口被占用 → 不再盲目终止未知进程，直接报错退出并提示安全处理方式
     if _port_in_use(args.port):
-        my_pid = str(os.getpid())
-        try:
-            if sys.platform == "win32":
-                import subprocess as _sp
-                r = _sp.run(["netstat", "-ano"], capture_output=True, text=True, timeout=5)
-                target_suffix = f":{args.port}"
-                for line in r.stdout.split("\n"):
-                    parts = line.strip().split()
-                    # 仅精确匹配本地监听端口（LISTENING），避免误杀前缀端口或客户端 ESTABLISHED 连接
-                    if len(parts) >= 5 and parts[3].upper() == "LISTENING" and parts[1].endswith(target_suffix):
-                        pid = parts[-1]
-                        if pid != my_pid and pid.isdigit():
-                            _sp.run(["taskkill", "/PID", pid, "/F"], capture_output=True, timeout=3)
-            else:
-                import subprocess as _sp
-                pid_cmd = ["lsof", "-ti", f"tcp:{args.port}", "-sTCP:LISTEN"]
-                try:
-                    pids = _sp.check_output(pid_cmd, timeout=5).decode().strip().split()
-                except _sp.CalledProcessError:
-                    # TOCTOU：旧进程恰好已释放端口，不视为错误
-                    pids = []
-                for pid in pids:
-                    if pid != my_pid:
-                        os.kill(int(pid), signal.SIGTERM)
-            # 轮询等待旧进程释放端口（lifespan 优雅关停可能需 3~4s），最多 6s
-            for _ in range(30):
-                if not _port_in_use(args.port):
-                    break
-                time.sleep(0.2)
-        except Exception as e:
-            print(f"⚠ 无法释放端口 {args.port}: {e}，后端可能启动失败")
-            raise
+        print(
+            f"✗ 端口 {args.port} 已被其他进程占用。为避免误杀无关服务，启动器已停止自动终止进程。\n"
+            f"  请选择：\n"
+            f"    1. 使用 --api-url {api_url} 连接已有后端\n"
+            f"    2. 使用 --port <其他端口> 指定空闲端口启动\n"
+            f"    3. 手动确认进程归属并停止后再重试",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     # 启动后端
     print(f"🚀 启动 Cortex Agent (:{args.port})...")
@@ -341,7 +322,7 @@ def main():
         return  # _launch_qt 内部会 wait() 到窗口关闭
 
     # 非 --qt（TUI / --no-tui）：仍需等 /health 确认后端可用
-    print("⏳ 等待后端就绪（首次启动需加载感知/视觉/embedding，可能需 1~2 分钟）...")
+    print("⏳ 等待后端就绪...")
     if _wait_for_server(api_url, timeout=120):
         _mark("后端 /health 就绪")  # 关键门闩：这一段通常最慢
         print(f"✓ 后端就绪: {api_url}")

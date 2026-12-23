@@ -245,7 +245,7 @@ class TestCausalTree:
         db_path = str(tmp_path / "test_expand.db")
         graph = CausalGraph(db_path=db_path)
         store = EventStore(db_path=db_path)
-        tree = CausalTree(graph)
+        tree = CausalTree(graph, store=store)
 
         # 创建节点
         n1 = graph.save_node(CausalNode(label="性能问题", keywords=["性能"]))
@@ -273,6 +273,7 @@ class TestCausalTree:
             print(f"    - {ev.fact[:40]}...")
 
         assert evidence.node.label == "性能问题"
+        assert len(evidence.evidence) == 2
 
 
 class TestCooccurrenceStats:
@@ -370,7 +371,7 @@ class TestIntegrationWithEventStore:
         db_path = str(tmp_path / "test_full.db")
         graph = CausalGraph(db_path=db_path)
         store = EventStore(db_path=db_path)
-        tree = CausalTree(graph)
+        tree = CausalTree(graph, store=store)
 
         print(f"\n【完整工作流测试】")
 
@@ -394,6 +395,8 @@ class TestIntegrationWithEventStore:
         print(f"  3. 查询因果知识...")
         anchors = graph.find_anchor_nodes("项目延期")
         print(f"     找到锚点: {len(anchors)} 个")
+        assert len(anchors) >= 1
+        assert any(node.label == "项目延期" for node, _ in anchors)
 
         # 4. 向上溯源
         print(f"  4. 向上溯源...")
@@ -402,11 +405,15 @@ class TestIntegrationWithEventStore:
         for chain in chains:
             labels = [n.label for n in chain.nodes]
             print(f"       {' ← '.join(labels)}")
+        assert len(chains) >= 1
+        assert any("需求变更" in [n.label for n in ch.nodes] for ch in chains)
 
         # 5. 展开节点证据
         print(f"  5. 展开节点证据...")
         evidence = tree.expand_node(n2)
         print(f"     证据数量: {len(evidence.evidence)}")
+        assert evidence.node.label == "项目延期"
+        assert len(evidence.evidence) == 5
 
         print(f"\n  ✓ 完整工作流测试通过")
 

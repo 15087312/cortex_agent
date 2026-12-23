@@ -68,6 +68,9 @@ voice = [
 [project.scripts]
 cortex = "cortex.main:main"
 
+[tool.setuptools]
+py-modules = ["bootstrap"]
+
 [tool.setuptools.dynamic]
 version = {file = "VERSION"}
 

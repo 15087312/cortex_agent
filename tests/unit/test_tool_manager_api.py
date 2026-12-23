@@ -401,49 +401,71 @@ async def test_list_ai_tools_non_dict_persisted_entry(monkeypatch):
     assert out["success"] is True
 
 
-def test_create_ai_tool(client, monkeypatch):
+def test_create_ai_tool(auth, client, monkeypatch):
     from infra.tool_manager.tools import ai_tools
     monkeypatch.setattr(ai_tools, "create_tool", lambda **kw: "工具 my_tool 创建成功")
-    r = client.post("/tools/ai", json={"tool_name": "my_tool", "description": "d", "code": "def f(): pass"})
+    r = client.post(
+        "/tools/ai",
+        json={"tool_name": "my_tool", "description": "d", "code": "def f(): pass"},
+        headers={"X-API-Key": AUTH_KEY},
+    )
     assert r.status_code == 200
     assert r.json()["data"]["message"] == "工具 my_tool 创建成功"
 
 
-def test_create_ai_tool_error(client, monkeypatch):
+def test_create_ai_tool_error(auth, client, monkeypatch):
     from infra.tool_manager.tools import ai_tools
     monkeypatch.setattr(ai_tools, "create_tool", lambda **kw: "❌ 代码验证失败")
-    r = client.post("/tools/ai", json={"tool_name": "x", "description": "d", "code": "bad"})
+    r = client.post(
+        "/tools/ai",
+        json={"tool_name": "x", "description": "d", "code": "bad"},
+        headers={"X-API-Key": AUTH_KEY},
+    )
     body = r.json()
     assert body["success"] is False
     assert body["error"]["code"] == "TOOL_CREATE_ERROR"
 
 
-def test_edit_ai_tool(client, monkeypatch):
+def test_edit_ai_tool(auth, client, monkeypatch):
     from infra.tool_manager.tools import ai_tools
     monkeypatch.setattr(ai_tools, "edit_tool", lambda **kw: "更新成功")
-    r = client.put("/tools/ai/my_tool", json={"description": "新", "code": "def f(): pass"})
+    r = client.put(
+        "/tools/ai/my_tool",
+        json={"description": "新", "code": "def f(): pass"},
+        headers={"X-API-Key": AUTH_KEY},
+    )
     assert r.json()["data"]["message"] == "更新成功"
 
 
-def test_edit_ai_tool_error(client, monkeypatch):
+def test_edit_ai_tool_error(auth, client, monkeypatch):
     from infra.tool_manager.tools import ai_tools
     monkeypatch.setattr(ai_tools, "edit_tool", lambda **kw: "❌ 失败")
-    r = client.put("/tools/ai/my_tool", json={"description": "新", "code": "bad"})
+    r = client.put(
+        "/tools/ai/my_tool",
+        json={"description": "新", "code": "bad"},
+        headers={"X-API-Key": AUTH_KEY},
+    )
     assert r.json()["error"]["code"] == "TOOL_EDIT_ERROR"
 
 
-def test_delete_ai_tool(client, monkeypatch):
+def test_delete_ai_tool(auth, client, monkeypatch):
     from infra.tool_manager.tools import ai_tools
     monkeypatch.setattr(ai_tools, "delete_tool", lambda tool_name=None: "删除成功")
-    r = client.delete("/tools/ai/my_tool")
+    r = client.delete("/tools/ai/my_tool", headers={"X-API-Key": AUTH_KEY})
     assert r.json()["data"]["message"] == "删除成功"
 
 
-def test_delete_ai_tool_error(client, monkeypatch):
+def test_delete_ai_tool_error(auth, client, monkeypatch):
     from infra.tool_manager.tools import ai_tools
     monkeypatch.setattr(ai_tools, "delete_tool", lambda tool_name=None: "❌ 不存在")
-    r = client.delete("/tools/ai/ghost")
+    r = client.delete("/tools/ai/ghost", headers={"X-API-Key": AUTH_KEY})
     assert r.json()["error"]["code"] == "TOOL_DELETE_ERROR"
+
+
+def test_ai_tool_mutations_require_auth(auth, client):
+    assert client.post("/tools/ai", json={"tool_name": "a", "description": "d", "code": "def f(): pass"}).status_code == 401
+    assert client.put("/tools/ai/a", json={"description": "d"}).status_code == 401
+    assert client.delete("/tools/ai/a").status_code == 401
 
 
 # ── register（未实现） ──────────────────────────────────────────────────────

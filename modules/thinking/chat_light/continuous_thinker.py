@@ -198,6 +198,7 @@ class ContinuousThinker:
                     on_token=on_token,
                     max_tokens=_mp.get("max_tokens"),
                     temperature=_mp.get("temperature"),
+                    session_id=session_id,
                 )
                 # 推送 deepseek 思考过程（reasoning_content）到前端思考区（走消息队列与回复同通道）
                 try:

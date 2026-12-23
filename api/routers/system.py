@@ -4,7 +4,7 @@
 import asyncio
 import sys
 from pathlib import Path
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from infra.errors import ErrorCode, error_response
@@ -116,7 +116,7 @@ async def a2a_agent_card(request: Request):
 
 # @link:block FnApiMainListObservabilityTraces_30a101 = Structure
 @router.get("/observability/traces")
-async def list_observability_traces(limit: int = 50):
+async def list_observability_traces(limit: int = Query(50, ge=1, le=500)):
     """查询最近 Agent Trace 聚合列表（延迟 / TTFT / Token / KV-Cache 命中率 / 估算费用）。"""
     from infra.observability.otel_tracer import get_tracer
 

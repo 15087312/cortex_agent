@@ -232,7 +232,7 @@ async def list_ai_tools():
 
 
 # @link:block FnInfraToolManagerApiCreateAiTool_19e744 = Structure
-@router.post("/ai")
+@router.post("/ai", dependencies=[Depends(require_tool_auth)])
 async def create_ai_tool(body: dict):
     """创建 AI 自定义工具（提交 Python 函数代码动态注册）"""
     from infra.tool_manager.tools.ai_tools import create_tool
@@ -248,7 +248,7 @@ async def create_ai_tool(body: dict):
 
 
 # @link:block FnInfraToolManagerApiEditAiTool_263270 = Structure
-@router.put("/ai/{tool_name}")
+@router.put("/ai/{tool_name}", dependencies=[Depends(require_tool_auth)])
 async def edit_ai_tool(tool_name: str, body: dict):
     """编辑 AI 自定义工具"""
     from infra.tool_manager.tools.ai_tools import edit_tool
@@ -264,7 +264,7 @@ async def edit_ai_tool(tool_name: str, body: dict):
 
 
 # @link:block FnInfraToolManagerApiDeleteAiTool_25260f = Structure
-@router.delete("/ai/{tool_name}")
+@router.delete("/ai/{tool_name}", dependencies=[Depends(require_tool_auth)])
 async def delete_ai_tool(tool_name: str):
     """删除 AI 自定义工具"""
     from infra.tool_manager.tools.ai_tools import delete_tool

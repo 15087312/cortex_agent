@@ -30,8 +30,10 @@ export class VoiceClient {
     this.onFinal = null
     this.onTtsUrl = null
     this.onInterrupt = null
+    this.onSpeakerRejected = null
     this.onClose = null
     this.onError = null
+    this._disconnected = false
   }
 
   get connected() {
@@ -63,7 +65,10 @@ export class VoiceClient {
     if (!this._host) await this._resolveBackendPort()
     const key = typeof getApiKey === 'function' ? (getApiKey() || '') : ''
     const auth = key ? `?api_key=${encodeURIComponent(key)}` : ''
-    const url = `ws://${this._hostAddr()}/stream/pet/voice${auth}`
+    const isHttps = typeof window !== 'undefined' && window.location && window.location.protocol === 'https:'
+    const proto = (!this._host && isHttps) ? 'wss' : 'ws'
+    const url = `${proto}://${this._hostAddr()}/stream/pet/voice${auth}`
+    this._disconnected = false
     const ws = new this._WebSocket(url)
     this._ws = ws
 
@@ -72,6 +77,8 @@ export class VoiceClient {
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
+        if (this._ws === ws) this._ws = null
+        try { ws.onclose = null; ws.close() } catch {}
         reject(new Error('语音 WS 连接超时'))
       }, 8000)
       ws.onopen = () => {
@@ -111,6 +118,7 @@ export class VoiceClient {
           if (data.final_text != null) this.onFinal?.(data.final_text)
           if (data.tts_url) this.onTtsUrl?.(data.tts_url)
           if (data.action === 'interrupt_tts') this.onInterrupt?.()
+          if (data.speaker_rejected != null) this.onSpeakerRejected?.(data.speaker_rejected)
         } catch (e) {
           try { this.onError?.(e) } catch {}
         }
@@ -125,7 +133,12 @@ export class VoiceClient {
       throw new Error('当前页面不支持麦克风接口，请使用 localhost / 127.0.0.1 或桌面端打开')
     }
     try {
-      this._stream = await this._getUserMedia()
+      const stream = await this._getUserMedia()
+      if (this._disconnected || !this.connected) {
+        try { stream?.getTracks?.().forEach((t) => t.stop()) } catch {}
+        return
+      }
+      this._stream = stream
       const Ctx = this._AudioContext
       let ctx
       try {
@@ -137,6 +150,10 @@ export class VoiceClient {
       this._audioCtx = ctx
       if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
         await ctx.resume()
+      }
+      if (this._disconnected || !this.connected) {
+        this._stopMic()
+        return
       }
       this._source = ctx.createMediaStreamSource(this._stream)
       const bufferSize = 1024
@@ -186,6 +203,7 @@ export class VoiceClient {
   }
 
   disconnect() {
+    this._disconnected = true
     this._stopMic()
     const ws = this._ws
     this._ws = null

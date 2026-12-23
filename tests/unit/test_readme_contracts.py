@@ -218,7 +218,7 @@ def test_readme_auth_fail_closed_for_non_loopback_and_plugins_disabled(monkeypat
     assert r.status_code == 401
 
     r_plugin = client.post("/plugins/authored", json={"name": "evil", "code": "print(1)"})
-    assert r_plugin.status_code in (401, 403, 404)
+    assert r_plugin.status_code == 404
 
 
 # ── 7. LLM Gateway 韧性层 ──────────────────────────────────────────────────

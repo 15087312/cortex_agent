@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onUnmounted } from 'vue'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
+import { blobToWav16k } from '@/utils/audioWav.js'
 
 const props = defineProps({
   existingOwner: { type: Boolean, default: false },
@@ -139,15 +140,16 @@ async function toggleRecord(idx) {
     rec.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) _chunks.push(ev.data)
     }
-    rec.onstop = () => {
+    rec.onstop = async () => {
       const dur = Math.round((Date.now() - startedAt) / 100) / 10
-      const blob = new Blob(_chunks, { type: rec.mimeType || mime || 'audio/webm' })
+      const rawBlob = new Blob(_chunks, { type: rec.mimeType || mime || 'audio/webm' })
+      _stopStream()
+      const wavBlob = await blobToWav16k(rawBlob)
       const next = [...(props.samples || [null, null, null])]
-      next[idx] = blob
+      next[idx] = wavBlob
       sampleDurations.value[idx] = dur
       emit('update:samples', next)
       recordingIdx.value = -1
-      _stopStream()
     }
     rec.start()
   } catch (e) {
@@ -193,8 +195,9 @@ async function runOwnerTest() {
       rec.start()
       _testTimer = setTimeout(() => { if (rec.state !== 'inactive') rec.stop() }, 3000)
     })
-    const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
-    const r = await store.testOwnerVoice(blob)
+    const rawBlob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
+    const wavBlob = await blobToWav16k(rawBlob)
+    const r = await store.testOwnerVoice(wavBlob)
     testResult.value = r?.data || null
   } catch (e) {
     micError.value = e?.body?.message || e?.message || '主人声音测试失败'

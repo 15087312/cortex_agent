@@ -525,7 +525,7 @@ async def test_voice_routes_to_skydive_when_dock_channel_is_drive(monkeypatch, _
     started_calls = []
 
     class _FakeOrch:
-        def __init__(self, sess, auto_execute_default=False):
+        def __init__(self, sess, auto_execute_default=False, **kwargs):
             self.session = sess
             self.auto_execute_default = auto_execute_default
 

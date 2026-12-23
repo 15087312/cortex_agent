@@ -31,6 +31,7 @@ function createDockDom() {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     beforeParse(window) {
+      window.localStorage.setItem('pet_display_mode', 'both')
       window.fetch = async (url, init = {}) => {
         const method = init.method || 'GET'
         const body = init.body ? JSON.parse(init.body) : null
@@ -74,7 +75,7 @@ function createDockDom() {
                   active: true,
                   session: {
                     session_id: 's-dock',
-                    mode: 'background',
+                    mode: 'drive',
                     state: pending ? 'waiting_approval' : 'observing',
                     step_count: 0,
                     pending_approval: pending,
@@ -157,13 +158,13 @@ describe('frontend/pet/index.html Skydive 悬浮窗', () => {
       await waitFor(() => calls.some(c => c.url === '/setup/sensitive/open-settings'))
 
       const modeSelect = document.getElementById('channel-select')
-      expect(Array.from(modeSelect.options).map(o => o.value)).toEqual(['background', 'guide', 'chat', 'drive'])
-      expect(modeSelect.value).toBe('background')
+      expect(Array.from(modeSelect.options).map(o => o.value)).toEqual(['drive', 'guide', 'chat'])
+      expect(modeSelect.value).toBe('drive')
       expect(document.getElementById('auto-exec-btn').textContent).toContain('连续·开')
       // 启动时自动把当前通道与连续执行开关同步给后端语音路由
       await waitFor(() =>
         calls.some(
-          c => c.url === '/stream/pet/window/layout' && c.body?.voice_channel === 'background' && c.body?.auto_execute === true,
+          c => c.url === '/stream/pet/voice/route' && c.body?.voice_channel === 'drive' && c.body?.auto_execute === true,
         ),
       )
 
@@ -179,7 +180,7 @@ describe('frontend/pet/index.html Skydive 悬浮窗', () => {
       expect(start.headers['X-API-Key']).toBe('dock-key')
       expect(start.body).toEqual({
         goal: '打开浏览器查天气',
-        mode: 'background',
+        mode: 'drive',
         allowed_apps: [],
         allowed_region: null,
         allowed_region_ratio: null,

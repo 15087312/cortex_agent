@@ -57,9 +57,22 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setattr(PetStore, "_instance", store)
     monkeypatch.setattr(PetStore, "get_instance", classmethod(lambda cls: store))
 
+    class _TestHarmonicEncoder:
+        accepts_raw_wav = True
+
+        def embed_utterance(self, wav: np.ndarray, sr: int = 16000):
+            arr = np.asarray(wav, dtype=np.float32)
+            if len(arr) < int(sr * 0.3) or float(np.max(np.abs(arr))) <= 1e-6:
+                return None
+            spec = np.abs(np.fft.rfft(arr))
+            freqs = np.fft.rfftfreq(len(arr), d=1.0 / sr)
+            peak_hz = float(freqs[int(np.argmax(spec))])
+            angle = np.clip((peak_hz - 100.0) / 400.0, 0.0, 1.0) * (np.pi / 2.0)
+            return np.array([np.cos(angle), np.sin(angle)], dtype=np.float32)
+
     clf = sc_mod.SpeakerClassifier(data_dir=str(tmp_path / "speakers"))
-    clf.encoder = sc_mod._AcousticSpeakerEncoder()
-    clf.backend = "acoustic_mfcc"
+    clf.encoder = _TestHarmonicEncoder()
+    clf.backend = "campplus_onnx"
     clf._initialized = True
     monkeypatch.setattr(sc_mod, "_default_classifier", clf)
     monkeypatch.setattr(sc_mod, "get_default_classifier", AsyncMock(return_value=clf))
@@ -530,4 +543,43 @@ def test_microphone_and_notification_detection_and_request_endpoint(isolated_env
 
     main_py = Path("frontend/main.py").read_text(encoding="utf-8")
     assert '"Notifications"' in main_py
+
+
+def test_accessibility_request_and_guide_open_settings_with_throttle(monkeypatch):
+    """未授予辅助功能权限时，request_accessibility 与 guide_accessibility_permission 自动引导打开系统设置且带节流保护。"""
+    import modules.management.system_permissions as sp
+
+    opened = []
+    prompts = []
+    trusted = {"ok": False}
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sp, "_check_ax_trusted", lambda prompt=False: (prompts.append(prompt) or trusted["ok"]))
+    monkeypatch.setattr(sp, "open_system_settings", lambda perm: (opened.append(perm) or True))
+    monkeypatch.setattr(sp, "_last_ax_guide_ts", 0.0)
+
+    # 1) request_accessibility 未授权时触发系统提示并直达系统设置「辅助功能」
+    r1 = sp.request_accessibility()
+    assert r1["state"] == "denied"
+    assert r1["settings_opened"] is True
+    assert "辅助功能" in r1["message"]
+    assert prompts == [False, True]
+    assert opened == ["accessibility"]
+
+    # 2) guide_accessibility_permission 首次引导打开，节流窗内不重复弹窗
+    g1 = sp.guide_accessibility_permission(open_settings=True, prompt_system=True, cooldown_s=60.0)
+    assert g1["granted"] is False and g1["settings_opened"] is True and g1["throttled"] is False
+    assert len(opened) == 2
+
+    g2 = sp.guide_accessibility_permission(open_settings=True, prompt_system=True, cooldown_s=60.0)
+    assert g2["granted"] is False and g2["settings_opened"] is False and g2["throttled"] is True
+    assert len(opened) == 2
+
+    # 3) 已授权时绝不再打开系统设置
+    trusted["ok"] = True
+    monkeypatch.setattr(sp, "_last_ax_guide_ts", 0.0)
+    g3 = sp.guide_accessibility_permission(open_settings=True, prompt_system=True, cooldown_s=60.0)
+    assert g3["granted"] is True and g3["settings_opened"] is False
+    assert len(opened) == 2
+
 

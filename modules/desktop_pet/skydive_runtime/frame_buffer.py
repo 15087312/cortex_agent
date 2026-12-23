@@ -63,6 +63,10 @@ class SessionFrameBuffer:
             self._frames.popleft()
         while self._window_transitions and self._window_transitions[0].timestamp < cutoff:
             self._window_transitions.popleft()
+        while self._voice_commands and float(self._voice_commands[0].get("ts") or 0.0) < cutoff:
+            self._voice_commands.popleft()
+        while self._action_snapshots and float(getattr(self._action_snapshots[0], "timestamp", 0.0) or 0.0) < cutoff:
+            self._action_snapshots.popleft()
 
     def push_frame(
         self,
@@ -85,11 +89,14 @@ class SessionFrameBuffer:
         )
         with self._lock:
             self._prune_unlocked(ts)
-            if self._last_window is not None and window != self._last_window and (window[0] or window[1]):
+            has_win = bool(window and ((len(window) >= 1 and window[0]) or (len(window) >= 2 and window[1])))
+            win_key = tuple(window[:2]) if len(window) >= 2 else tuple(window)
+            last_key = (tuple(self._last_window[:2]) if len(self._last_window) >= 2 else tuple(self._last_window)) if self._last_window is not None else None
+            if last_key is not None and has_win and win_key != last_key:
                 self._window_transitions.append(
                     WindowTransition(timestamp=ts, from_window=self._last_window, to_window=window)
                 )
-            if window[0] or window[1]:
+            if has_win:
                 self._last_window = window
             self._frames.append(frame)
         return frame

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from infra.sql_utils import quote_sqlite_ident
 from utils.logger import setup_logger
 
 logger = setup_logger("pet_store")
@@ -174,7 +175,7 @@ class PetStore:
         ]
         for name, ddl in additions:
             if name not in cols:
-                conn.execute(f"ALTER TABLE pet_config ADD COLUMN {name} {ddl}")
+                conn.execute(f"ALTER TABLE pet_config ADD COLUMN {quote_sqlite_ident(name)} {ddl}")
 
         hcols = {r["name"] for r in conn.execute("PRAGMA table_info(pet_history)")}
         if "persona_id" not in hcols:
@@ -370,7 +371,7 @@ class PetStore:
                 if secret:
                     updates["api_key"] = stored["pet.api_key"]
                 if updates:
-                    set_clause = ", ".join(f"{col}=?" for col in updates.keys()) + ", updated_at=?"
+                    set_clause = ", ".join(f"{quote_sqlite_ident(col)}=?" for col in updates.keys()) + ", updated_at=?"
                     vals = list(updates.values()) + [time.time()]
                     conn.execute(f"UPDATE pet_config SET {set_clause} WHERE id=1", vals)
                 conn.commit()

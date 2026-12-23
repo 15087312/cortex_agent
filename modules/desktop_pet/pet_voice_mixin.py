@@ -8,7 +8,7 @@ import asyncio
 import os
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from config.settings import settings
 from utils.logger import setup_logger
@@ -18,6 +18,18 @@ logger = setup_logger("pet_engine")
 
 class PetVoiceMixin:
     """语音输入接收、Skydive 语音路由、唤醒去抖与打断管理能力。"""
+
+    if TYPE_CHECKING:
+        _VOICE_SEND_MAX_DELAY_S: float
+        _running: bool
+        _pending_voice: list
+        _last_voice_dispatch: Any
+        @property
+        def config(self) -> Dict[str, Any]: ...
+        @property
+        def enabled(self) -> bool: ...
+        async def _after_reply(self, reply: str, user_turn: bool = True) -> None: ...
+        async def chat(self, text: str) -> str: ...
 
     def bind_event_loop(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
         """确保引擎持有可用事件循环；若之前启动时无循环导致语音积压，立即补触发。"""
@@ -77,13 +89,14 @@ class PetVoiceMixin:
                 self._pending_voice.append(text)
                 return
         try:
-            loop.call_soon_threadsafe(self._queue_utterance, text)
+            loop.call_soon_threadsafe(self._queue_utterance, text, owner_verified)
         except RuntimeError as e:
             logger.warning(f"[Pet] 转写入队失败，前端看不到增量文本: {e}")
 
 # @link:block FnModulesDesktopPetPetEngineQueueUtterance_69f805 = Structure
-    def _queue_utterance(self, text: str) -> None:
+    def _queue_utterance(self, text: str, owner_verified: bool = True) -> None:
         self._pending_voice.append(text)
+        self._pending_voice_owner_verified = bool(owner_verified)
         self._reschedule_wake()
 
 # @link:block FnModulesDesktopPetPetEngineCooldownSeconds_aaacfd = Structure
@@ -107,14 +120,42 @@ class PetVoiceMixin:
         delay = self._voice_send_delay()
         self._wake_task = asyncio.create_task(self._wake_after(delay))
 
-    async def _try_route_voice_to_skydive(self, merged: str) -> bool:
+    async def _try_route_voice_to_skydive(self, merged: str, *, owner_verified: bool = True) -> bool:
         """若已有活跃 Skydive 会话或悬浮框处于桌面控制通道（drive/background/guide），自动转交 Skydive。"""
         try:
+            from modules.desktop_pet.skydive_runtime.access import DiveError, check_access
+            from modules.desktop_pet.skydive_runtime.fast_path import parse_fast_command
             from modules.desktop_pet.skydive_runtime.session import ControlMode, get_session_manager
+
             mgr = get_session_manager()
             active_orch = mgr.active_orchestrator
             if active_orch is not None and not active_orch.session.is_stopped:
-                route = active_orch.voice.handle_final(merged, owner_verified=True)
+                try:
+                    check_access(self)
+                except DiveError as exc:
+                    msg = f"语音指令未能转发至桌面控制：{exc}"
+                    self._last_voice_dispatch = {
+                        "time": time.time(),
+                        "text": merged,
+                        "target": "skydive",
+                        "mode": active_orch.session.mode.value,
+                        "status": "blocked",
+                        "detail": str(exc),
+                    }
+                    self.last_reply = {"time": time.time(), "text": msg}
+                    return True
+                fast_cmd = parse_fast_command(merged)
+                if active_orch.session.is_paused and (fast_cmd is None or fast_cmd.kind not in ("resume", "stop")):
+                    self._last_voice_dispatch = {
+                        "time": time.time(),
+                        "text": merged,
+                        "target": "skydive",
+                        "mode": active_orch.session.mode.value,
+                        "status": "paused",
+                        "detail": "会话当前已暂停，请先说“继续”或手动恢复",
+                    }
+                    return True
+                route = active_orch.voice.handle_final(merged, owner_verified=owner_verified)
                 if route.target == "skydive":
                     self._last_voice_dispatch = {
                         "time": time.time(),
@@ -132,8 +173,26 @@ class PetVoiceMixin:
             if channel not in ("drive", "background", "guide"):
                 return False
 
+            # 无活跃会话时的控制类快速口令（停/暂停/清标注等）直接消化，避免以"停"为目标误起新会话
+            fast_idle = parse_fast_command(merged)
+            if fast_idle is not None and fast_idle.kind in ("stop", "pause", "resume", "clear_overlay", "switch_guide"):
+                self._last_voice_dispatch = {
+                    "time": time.time(),
+                    "text": merged,
+                    "target": "skydive",
+                    "mode": channel,
+                    "status": "ignored",
+                    "detail": f"当前无活跃 Skydive 会话（{fast_idle.kind}）",
+                }
+                return True
+
+            if not owner_verified:
+                self._last_rejected_reason = "not_owner"
+                return True
+
             # 悬浮框处于桌面控制通道：自动检查权限并拉起 Skydive 2.x 会话执行
-            from modules.desktop_pet.skydive_runtime.access import DiveError, check_access
+            from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
+            from modules.desktop_pet.skydive_runtime.kv_memory import PostActionReflector
             from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
 
             try:
@@ -156,8 +215,22 @@ class PetVoiceMixin:
 
             auto_exec = bool(getattr(self, "_voice_auto_execute", True))
             sess = mgr.start_session(goal=merged, mode=ControlMode(channel))
-            orch = SkydiveOrchestrator(sess, auto_execute_default=auto_exec)
-            orch.start(auto_run_goal=True, auto_execute=auto_exec)
+            try:
+                dual_llm = DualModeVisionLLM(session_id=sess.id)
+                reflector = PostActionReflector(dual_llm=dual_llm)
+                orch = SkydiveOrchestrator(
+                    sess,
+                    dual_llm=dual_llm,
+                    reflector=reflector,
+                    auto_execute_default=auto_exec,
+                    enable_initial_plan=True,
+                    enable_cycle_detection=True,
+                    cursor_click_anim_s=0.18,
+                )
+                orch.start(auto_run_goal=True, auto_execute=auto_exec)
+            except Exception:
+                sess.stop("init_failed")
+                raise
             self._last_voice_dispatch = {
                 "time": time.time(),
                 "text": merged,
@@ -181,13 +254,14 @@ class PetVoiceMixin:
         except asyncio.CancelledError:
             return
         texts, self._pending_voice = self._pending_voice, []
+        owner_ok = bool(getattr(self, "_pending_voice_owner_verified", True))
         merged = "\n".join(t for t in texts if t)
         if not merged:
             return
         logger.info(
             f"[Pet] 语音自动发送（{len(texts)} 段，防抖 {delay:g}s）: {merged[:60]}"
         )
-        if await self._try_route_voice_to_skydive(merged):
+        if await self._try_route_voice_to_skydive(merged, owner_verified=owner_ok):
             return
         self._last_voice_dispatch = {
             "time": time.time(),
@@ -223,6 +297,10 @@ class PetVoiceMixin:
             logger.error(f"[Pet] 语音唤醒失败: {e}")
 
 # @link:block FnModulesDesktopPetPetEngineInterruptSpeech_ed4fd1 = Structure
+    def _is_tts_playing(self) -> bool:
+        player = getattr(self, "_player", None)
+        return bool(player is not None and getattr(player, "is_playing", False))
+
     def interrupt_speech(self) -> None:
         """打断当前 TTS 播放（麦克风检测到用户开口时调用）"""
         player = getattr(self, "_player", None)
@@ -251,6 +329,7 @@ class PetVoiceMixin:
                 mic = BackendMicListener(
                     on_utterance=self.submit_utterance,
                     on_speech_start=self.interrupt_speech,
+                    is_tts_playing=self._is_tts_playing,
                 )
                 self._mic = mic
             if not mic.running and not mic.start():
@@ -318,7 +397,7 @@ class PetVoiceMixin:
             speaker_role = payload.get("speaker_role")
             if owner_verified is False or (speaker_role is not None and speaker_role != "owner"):
                 self._last_rejected_reason = "not_owner"
-                logger.info("[Pet] 丢弃非主人 SPEECH_DETECTED 事件")
+                logger.debug("[Pet] 丢弃非主人 SPEECH_DETECTED 事件")
                 return
             if owner_verified is not True:
                 from infra.voice_policy import evaluate_voice_policy
@@ -328,7 +407,7 @@ class PetVoiceMixin:
                     logger.info("[Pet] 已配置主人声纹，丢弃未携带 owner_verified=True 的语音事件")
                     return
             clean = text.strip()
-            if await self._try_route_voice_to_skydive(clean):
+            if await self._try_route_voice_to_skydive(clean, owner_verified=(owner_verified is not False)):
                 return
             self._last_voice_dispatch = {
                 "time": time.time(),
@@ -367,6 +446,11 @@ class _AudioPlayer:
         self._lock = threading.Lock()
         self._thread = None
         self._gen = 0
+
+    @property
+    def is_playing(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
 
 # @link:block FnModulesDesktopPetPetEnginePlayAsync_d23267 = Structure
     def play_async(self, path: str) -> None:
@@ -413,5 +497,10 @@ class _AudioPlayer:
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
             except Exception as e:
                 logger.debug(f"[Pet] 停止播放失败: {e}")

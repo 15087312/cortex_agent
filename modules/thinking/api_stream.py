@@ -39,12 +39,58 @@ from modules.thinking.connection_manager import ConnectionManager  # noqa: E402,
 connection_manager = ConnectionManager()
 
 
+_WS_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
+def _ws_header(websocket: WebSocket, name: str) -> str:
+    """大小写无关读取 WebSocket 请求头（兼容 Starlette Headers 与测试用 dict）。"""
+    headers = getattr(websocket, "headers", None)
+    if not headers:
+        return ""
+    val = headers.get(name)
+    if val is None and hasattr(headers, "items"):
+        target = name.lower()
+        for k, v in headers.items():
+            if str(k).lower() == target:
+                val = v
+                break
+    return val.strip() if isinstance(val, str) else ""
+
+
+def _ws_is_loopback(websocket: WebSocket) -> bool:
+    """判断 WebSocket 是否来自本机回环（与 api/main.py:_is_loopback_client 对齐，校验 X-Forwarded-For 全跳）。"""
+    xff = _ws_header(websocket, "x-forwarded-for")
+    if xff:
+        hops = [h.strip() for h in xff.split(",") if h.strip()]
+        if any(h not in _WS_LOOPBACK_HOSTS for h in hops):
+            return False
+    client = getattr(websocket, "client", None)
+    host = getattr(client, "host", "")
+    host = host.strip() if isinstance(host, str) else ""
+    return host in _WS_LOOPBACK_HOSTS
+
+
+def _ws_is_cross_site(websocket: WebSocket) -> bool:
+    """拦截跨站浏览器 WebSocket 握手（CSWSH 防护）；允许无 Origin 的非浏览器客户端（CLI / Qt）。"""
+    from infra.local_session import local_origin
+
+    fetch_site = _ws_header(websocket, "sec-fetch-site").lower()
+    if fetch_site == "cross-site":
+        return True
+    origin = _ws_header(websocket, "origin")
+    if origin and not local_origin(origin):
+        return True
+    return False
+
+
 # @link:block FnModulesThinkingApiStreamWsAuthOk_e49337 = Structure
 def _ws_auth_ok(websocket: WebSocket) -> bool:
     """WebSocket 握手鉴权（与 HTTP 中间件 api_key_middleware 行为一致）。
 
-    - SIMPLE_API_KEY 未配置（开发模式）→ 放行
-    - 已配置 → 校验 X-API-Key header 或 ?api_key= 查询参数（hmac 常量时间比较）
+    - 强制拦截跨站浏览器来源（Origin 非本机或 Sec-Fetch-Site: cross-site），防 CSWSH
+    - SIMPLE_API_KEY 未配置时：仅本机回环且未开启 AUTH_FAIL_CLOSED 放行，远程来源 fail-closed 拒绝
+    - 已配置时：校验 X-API-Key header / ?api_key=（仅 ASCII 走 hmac 常量时间比较）、
+      本机回环 ui 会话令牌或本机受信任代理凭据 X-Cortex-Bridge
 
     浏览器原生 WebSocket 无法设置自定义 header，故前端走 query 参数；
     CLI（aiohttp）带 X-API-Key header。
@@ -52,22 +98,44 @@ def _ws_auth_ok(websocket: WebSocket) -> bool:
     try:
         from config.settings import settings as _cfg
         expected = getattr(_cfg, "SIMPLE_API_KEY", "") or ""
+        fail_closed = bool(getattr(_cfg, "AUTH_FAIL_CLOSED", False))
     except Exception as e:
         # 配置读取异常绝不能等价于"没配 key"→ 否则整条 WS 链路变成免鉴权。
         logger.warning(f"[ws_auth] 读取 SIMPLE_API_KEY 失败，拒绝握手: {e}", exc_info=True)
         return False
+
+    if _ws_is_cross_site(websocket):
+        logger.warning("[ws_auth] 拒绝跨站 WebSocket 握手 (Origin=%s)", _ws_header(websocket, "origin"))
+        return False
+
+    is_loopback = _ws_is_loopback(websocket)
+
     if not expected:
+        if fail_closed or not is_loopback:
+            logger.warning(
+                "[ws_auth] 未配置 API Key 且拒绝非受信任来源握手 (fail-closed): host=%s",
+                getattr(getattr(websocket, "client", None), "host", ""),
+            )
+            return False
         return True
+
     import hmac
-    header_key = websocket.headers.get("x-api-key") or ""
-    query_key = websocket.query_params.get("api_key") or ""
-    from infra.local_session import valid
-    peer = getattr(getattr(websocket, "client", None), "host", "")
-    if peer in ("127.0.0.1", "::1", "localhost", "testclient") and valid(header_key or query_key, "ui", expected):
+    header_key = _ws_header(websocket, "x-api-key")
+    qparams = getattr(websocket, "query_params", None)
+    raw_query_key = qparams.get("api_key") if qparams else ""
+    query_key = raw_query_key if isinstance(raw_query_key, str) else ""
+
+    if expected.isascii():
+        if header_key and header_key.isascii() and hmac.compare_digest(header_key, expected):
+            return True
+        if query_key and query_key.isascii() and hmac.compare_digest(query_key, expected):
+            return True
+
+    from infra.local_session import trusted_proxy, valid
+    if is_loopback and valid(header_key or query_key, "ui", expected):
         return True
-    if header_key and hmac.compare_digest(header_key, expected):
-        return True
-    if query_key and hmac.compare_digest(query_key, expected):
+    bridge = _ws_header(websocket, "x-cortex-bridge")
+    if is_loopback and bridge and trusted_proxy({"x-cortex-bridge": bridge}):
         return True
     return False
 
@@ -405,6 +473,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
     system = get_thinking_system()
     await system.start(session_id)
 
+    is_processing = bool((getattr(system, "sessions", {}).get(session_id) or {}).get("processing", False))
     await connection_manager.send_json(
         session_id,
         _build_event(
@@ -413,6 +482,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
             event="session_ready",
             content="WebSocket 会话已建立",
             role="system",
+            data={"processing": is_processing},
         ),
     )
 
@@ -555,19 +625,34 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                 # 不 break — 保持 WebSocket 连接，允许后续发送新消息
 
             elif msg_type == "sync":
-                # 断线/刷新后增量补偿：前端发送 last_seq，服务端补发缺失事件。
-                # 持久事件以事件表为准（跨进程重启有效），瞬态事件（progress 等）
-                # 只在环形缓冲里，两者按 seq 合并去重。
+                # 断线/刷新后增量补偿：前端发送 last_seq，服务端分页拉全缺失事件，避免超过单页上限时出现空洞。
                 try:
                     last_seq = int(msg_data.get("last_seq", 0) or 0)
                 except (TypeError, ValueError):
                     last_seq = 0
                 merged: Dict[int, Dict[str, Any]] = {}
+                _page_size = 1000
+                _max_pages = 100
+                _truncated = False
                 try:
                     from modules.database.session_events import get_session_event_repo
-                    for ev in get_session_event_repo().list_events(
-                            session_id, after_seq=last_seq, limit=1000):
-                        merged[int(ev.get("_seq", 0) or 0)] = ev
+                    _repo = get_session_event_repo()
+                    _cursor = last_seq
+                    for _ in range(_max_pages):
+                        page = _repo.list_events(
+                            session_id, after_seq=_cursor, limit=_page_size
+                        )
+                        if not page:
+                            break
+                        for ev in page:
+                            ev_seq = int(ev.get("_seq", 0) or 0)
+                            merged[ev_seq] = ev
+                            if ev_seq > _cursor:
+                                _cursor = ev_seq
+                        if len(page) < _page_size:
+                            break
+                    else:
+                        _truncated = True
                 except Exception as e:
                     logger.debug(f"[EventLog] 读取待补发事件失败 (非致命): {e}")
                 buf = _event_buffers.get(session_id)
@@ -586,7 +671,10 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                         event="sync_complete",
                         content=f"已补发 {len(missed)} 条事件",
                         role="system",
-                        data={"last_seq": missed[-1].get("_seq", last_seq) if missed else last_seq},
+                        data={
+                            "last_seq": missed[-1].get("_seq", last_seq) if missed else last_seq,
+                            "truncated": _truncated,
+                        },
                     ),
                 )
 
@@ -689,15 +777,26 @@ async def _stream_sse(
             try:
                 from modules.database.session_events import get_session_event_repo
 
-                missed = get_session_event_repo().list_events(
-                    session_id, after_seq=after_seq, limit=500
-                )
-                for ev in missed:
-                    yield {
-                        "id": str(ev.get("_seq", "")),
-                        "event": ev.get("event", ev.get("type", "message")),
-                        "data": json.dumps(ev, ensure_ascii=False),
-                    }
+                _sse_repo = get_session_event_repo()
+                _cursor = after_seq
+                _page_size = 500
+                for _ in range(100):
+                    missed = _sse_repo.list_events(
+                        session_id, after_seq=_cursor, limit=_page_size
+                    )
+                    if not missed:
+                        break
+                    for ev in missed:
+                        ev_seq = int(ev.get("_seq", 0) or 0)
+                        if ev_seq > _cursor:
+                            _cursor = ev_seq
+                        yield {
+                            "id": str(ev.get("_seq", "")),
+                            "event": ev.get("event", ev.get("type", "message")),
+                            "data": json.dumps(ev, ensure_ascii=False),
+                        }
+                    if len(missed) < _page_size:
+                        break
             except Exception as e:
                 logger.warning(f"[SSE] Last-Event-ID={last_event_id} 断点补发失败 (非致命): {e}")
 
@@ -852,11 +951,13 @@ async def close_session(session_id: str):
         system.sessions.pop(session_id, None)
     repo = system._get_session_repo()
     persisted = True
+    persist_error = ""
     if repo:
         try:
             repo.delete_session(session_id)
         except Exception as e:
             persisted = False
+            persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除会话失败 session={session_id}: {e}", exc_info=True)
     # 事件日志随会话一起删除（否则重建同名会话会读到旧轨迹）
     try:
@@ -883,7 +984,13 @@ async def close_session(session_id: str):
         _session_extra_context.pop(session_id, None)
     except Exception as e:
         logger.warning(f"[close_session] 模型上下文清理失败: {e}")
-    return {"success": True, "data": {"message": "会话已删除", "persisted": persisted}}
+    if not persisted:
+        return {
+            "success": False,
+            "error": {"code": "PERSISTENCE_FAILED", "message": f"删除会话持久化失败: {persist_error}"},
+            "data": {"message": "会话已从内存移除，但数据库删除失败", "persisted": False},
+        }
+    return {"success": True, "data": {"message": "会话已删除", "persisted": True}}
 
 
 # @link:block FnModulesThinkingApiStreamUpdateSessionTitle_ccc92e = Structure
@@ -896,13 +1003,21 @@ async def update_session_title(session_id: str, body: dict = None):
     system = get_thinking_system()
     repo = system._get_session_repo()
     persisted = True
+    persist_error = ""
     if repo:
         try:
             repo.set_session_title(session_id, title[:200])
         except Exception as e:
             persisted = False
+            persist_error = str(e)
             logger.warning(f"[SessionRepo] 设置标题失败 session={session_id}: {e}", exc_info=True)
-    return {"success": True, "data": {"message": "标题已更新", "title": title[:200], "persisted": persisted}}
+    if not persisted:
+        return {
+            "success": False,
+            "error": {"code": "PERSISTENCE_FAILED", "message": f"更新标题持久化失败: {persist_error}"},
+            "data": {"message": "标题更新失败", "title": title[:200], "persisted": False},
+        }
+    return {"success": True, "data": {"message": "标题已更新", "title": title[:200], "persisted": True}}
 
 
 # @link:block FnModulesThinkingApiStreamDeleteMessage_c2ccfb = Structure
@@ -920,15 +1035,23 @@ async def delete_message(session_id: str, message_id: str):
     # 再从数据库删除（AI 消息联动删除同轮思考过程，防止思考步骤累积）
     repo = system._get_session_repo()
     persisted = True
+    persist_error = ""
     if repo:
         try:
             repo.delete_message(session_id, message_id, include_thoughts=True)
         except Exception as e:
             persisted = False
+            persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
+    if not persisted:
+        return {
+            "success": False,
+            "error": {"code": "PERSISTENCE_FAILED", "message": f"删除消息持久化失败: {persist_error}"},
+            "data": {"message": "消息已从内存移除，但数据库删除失败", "removed": True, "persisted": False},
+        }
     return {
         "success": True,
-        "data": {"message": "消息已删除", "removed": True, "persisted": persisted},
+        "data": {"message": "消息已删除", "removed": True, "persisted": True},
     }
 
 
@@ -949,15 +1072,23 @@ async def update_message(session_id: str, message_id: str, body: dict = None):
     # 更新数据库
     repo = system._get_session_repo()
     persisted = True
+    persist_error = ""
     if repo:
         try:
             repo.update_message(session_id, message_id, content)
         except Exception as e:
             persisted = False
+            persist_error = str(e)
             logger.warning(f"[SessionRepo] 更新消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
+    if not persisted:
+        return {
+            "success": False,
+            "error": {"code": "PERSISTENCE_FAILED", "message": f"更新消息持久化失败: {persist_error}"},
+            "data": {"message": "消息已更新内存，但数据库写入失败", "content": content, "persisted": False},
+        }
     return {
         "success": True,
-        "data": {"message": "消息已更新", "content": content, "persisted": persisted},
+        "data": {"message": "消息已更新", "content": content, "persisted": True},
     }
 
 
@@ -998,7 +1129,12 @@ async def get_sessions():
         try:
             db_sessions = repo.get_all_sessions(limit=50)
         except Exception as e:
-            logger.debug(f"[SessionRepo] 查询会话失败: {e}")
+            logger.warning(f"[SessionRepo] 查询会话失败: {e}", exc_info=True)
+            return {
+                "success": False,
+                "error": {"code": "STORAGE_ERROR", "message": f"查询会话列表失败: {e}"},
+                "data": [],
+            }
 
     for s in db_sessions:
         s["is_live"] = s["session_id"] in live_ids
@@ -1009,21 +1145,27 @@ async def get_sessions():
 # @link:block FnModulesThinkingApiStreamGetSessionMessages_25b536 = Structure
 @router.get("/sessions/{session_id}/messages")
 async def get_session_messages(session_id: str, limit: int = 100, before_id: str = None):
-    """获取会话历史消息（DB 优先，内存兜底保证切换会话不丢）
-
-    before_id 用于上滑分页：只返回严格早于该消息的一页；此时不再回退内存尾部，
-    否则会把「最新消息」当成「更早历史」重复返回。
-    """
+    """获取会话历史消息（DB 为唯一真源；仅在 DB 查询异常时才回退内存兜底）"""
     repo = get_thinking_system()._get_session_repo()
     if not repo:
         return {"success": True, "data": []}
+    db_err: Optional[Exception] = None
     try:
-        messages = repo.get_messages(session_id, limit=limit, before_id=before_id)
-        if messages or before_id:
-            return {"success": True, "data": messages}
+        messages = repo.get_messages(
+            session_id, limit=limit, before_id=before_id,
+            exclude_roles=("thought",), include_delegation=True,
+        )
+        return {"success": True, "data": messages}
     except Exception as e:
-        logger.debug(f"[SessionRepo] 读取消息失败，尝试内存兜底: {e}")
-    # 兜底：DB 无记录（保存失败的极端场景）时用后端内存消息，避免切回会话内容丢失
+        db_err = e
+        logger.warning(f"[SessionRepo] 读取消息失败，尝试内存兜底: {e}", exc_info=True)
+    if before_id:
+        return {
+            "success": False,
+            "error": {"code": "STORAGE_ERROR", "message": f"查询历史消息失败: {db_err}"},
+            "data": [],
+        }
+    # 兜底：仅当 DB 不可用/查询异常时用后端内存消息（明确标记 degraded）
     try:
         sys_inst = get_thinking_system()
         mem = sys_inst.sessions.get(session_id, {}).get("messages", [])
@@ -1036,9 +1178,13 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
             }
             for m in mem[-limit:]
         ]
-        return {"success": True, "data": data}
+        return {"success": True, "data": data, "degraded": True}
     except Exception:
-        return {"success": True, "data": []}
+        return {
+            "success": False,
+            "error": {"code": "STORAGE_ERROR", "message": f"查询历史消息失败: {db_err}"},
+            "data": [],
+        }
 
 
 # @link:block FnModulesThinkingApiStreamGetSessionEvents_b37e03 = Structure
@@ -1055,8 +1201,12 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
     except Exception as e:
-        logger.debug(f"[EventLog] 读取会话事件失败: {e}")
-        return {"success": True, "data": {"events": [], "last_seq": 0}}
+        logger.warning(f"[EventLog] 读取会话事件失败: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": {"code": "STORAGE_ERROR", "message": f"读取会话事件失败: {e}"},
+            "data": {"events": [], "last_seq": 0},
+        }
 
 
 # @link:block FnModulesThinkingApiStreamStopThinking_091e0f = Structure

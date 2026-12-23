@@ -132,7 +132,7 @@ class ModelRunner(
             self.THINK_MAX_WALL = float(getattr(_s, "MODEL_THINK_MAX_WALL", self.THINK_MAX_WALL) or 0)
             self.TOOL_CALL_TIMEOUT = float(getattr(_s, "TOOL_CALL_TIMEOUT", self.TOOL_CALL_TIMEOUT))
         except Exception as _swallowed_err:
-            logger.debug(f"[__init__] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[__init__] ignored Exception: {_swallowed_err}", exc_info=True)
 
         # 身份模板键（由 start_runner 设置）
         self.identity_key: str = ""
@@ -140,6 +140,9 @@ class ModelRunner(
         # 断点续思考：保存工具循环累积的 messages 快照；超时后从断点继续而非从头重试
         self._resume_context: Optional[Any] = None
         self._resume_requested = False
+        self._resume_from_delegation_id: str = ""
+        self._last_generation_failed: bool = False
+        self._last_generation_error: str = ""
         self._session_images_applied: bool = False
         # 滚动摘要：_load_structured_history 读取到的已持久化摘要文本 + 水位线
         self._loaded_context_summary: str = ""
@@ -159,6 +162,9 @@ class ModelRunner(
         # 委托链身份：本 runner 对应的委托节点（probe_id）与根任务
         self._delegation_id: str = ""
         self._origin_task_id: str = ""
+        # 连续角色实例标识与专属对话框记忆（由 ModelRunnerManager 唤醒时挂载）
+        self._instance_id: str = ""
+        self._instance_dialog_history: List[Dict[str, Any]] = []
 
         self._running = False
         self._task: Optional[asyncio.Task] = None
@@ -346,7 +352,7 @@ class ModelRunner(
             try:
                 self._clear_narrowing()
             except Exception as _swallowed_err:
-                logger.debug(f"[_run_task] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_run_task] ignored Exception: {_swallowed_err}", exc_info=True)
             # 正常结束或崩溃后都要清理：否则后续用户输入会认为 large 仍在运行
             if self.manager and self.model_id:
                 try:
@@ -503,7 +509,7 @@ class ModelRunner(
                     if _ws:
                         wait_timeout = float(_ws)
             except Exception as _swallowed_err:
-                logger.debug(f"[_think_loop] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_think_loop] ignored Exception: {_swallowed_err}", exc_info=True)
             progress_interval = self.PROGRESS_INTERVAL
             wakeup = await self._wait_for_wakeup_event(
                 timeout=wait_timeout,
@@ -541,13 +547,21 @@ class ModelRunner(
                 except Exception as _cp_err:
                     logger.debug(f"[ModelRunner] 工作流检查点唤醒跳过 (非致命): {_cp_err}")
 
+            # 保留原始任务描述，避免唤醒提示词把用户原始问题覆盖掉
+            if not getattr(self, "_original_task_description", ""):
+                self._original_task_description = self._task_description
+
             # 重置状态，用唤醒消息重启循环
             self._thinker.reset_for_continuation()
 
             # 生成智能唤醒提示词：告知当前进度、已完成的委托和选择
             awakening_prompt = self._build_awakening_prompt(wakeup)
-            self._thinker.add_external_prompt(awakening_prompt)
-            self._task_description = awakening_prompt
+            self._thinker.add_external_prompt(
+                "【唤醒指令】已收到下级反馈，请结合【原始任务】与【已收到的反馈】立即做出决策。"
+            )
+            self._task_description = (
+                f"【原始任务】\n{self._original_task_description}\n\n{awakening_prompt}"
+            )
 
         # @link:block RunnerLoop_Emit = Emit
         # 取消 MessageBus 订阅
@@ -651,7 +665,7 @@ class ModelRunner(
                     loop = asyncio.get_running_loop()
                     loop.create_task(bus.broadcast(msg))
                 except RuntimeError as _swallowed_err:
-                    logger.debug(f"[_flush_streaming_broadcast] ignored RuntimeError: {_swallowed_err}")
+                    logger.warning(f"[_flush_streaming_broadcast] ignored RuntimeError: {_swallowed_err}", exc_info=True)
         except Exception as e:
             logger.debug(f"[ModelRunner] 流式推送失败 (非致命): {e}")
 
@@ -682,7 +696,7 @@ class ModelRunner(
             )
             connection_manager.send_json_from_thread(self.session_id, envelope)
         except Exception as _swallowed_err:
-            logger.debug(f"[_push_stream_chunk] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_push_stream_chunk] ignored Exception: {_swallowed_err}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerSavePartialResult_6693e7 = Structure
     async def _save_partial_result(self):
@@ -784,9 +798,21 @@ class ModelRunner(
             if not (self.model_id and final_thought):
                 return
 
-            # 判断是否为最终结果（有 result_summary）
+            # 判断是否为最终结果（有 result_summary）以及是否为模型调用失败/超时终态
             has_final_result = bool(
                 control_decision and getattr(control_decision, "result_summary", None)
+            )
+            _ft_stripped = final_thought.strip()
+            is_failed_output = bool(
+                (getattr(self, "_last_generation_failed", False) is True)
+                or (control_decision is not None and getattr(control_decision, "failed", False) is True)
+                or _ft_stripped.startswith((
+                    "[模型调用失败:",
+                    "[系统] 模型 API 服务暂时繁忙",
+                    "[思考超时]",
+                    "[思考异常]",
+                    "[任务未执行]",
+                ))
             )
 
             # 使用新架构：写入 CognitiveBlackboard
@@ -794,7 +820,7 @@ class ModelRunner(
                 if self.tier == "large":
                     if has_final_result:
                         # 大模型：使用 result_summary（精炼结果）
-                        response = control_decision.result_summary[:8000]
+                        response = control_decision.result_summary
                         self.blackboard.set_final_response(response)
                         logger.info(
                             f"[ModelRunner] {self.model_id} 写入最终回复到黑板 "
@@ -811,12 +837,30 @@ class ModelRunner(
                             "（等待委托结果或下一轮正式总结）"
                         )
                 elif self.tier == "supervisor":
-                    # 主管：写入专家发现
-                    if has_final_result:
+                    if is_failed_output:
+                        _did = getattr(self, "_delegation_id", "")
+                        if _did and hasattr(self.blackboard, "update_delegation_status"):
+                            self.blackboard.update_delegation_status(
+                                _did, "failed",
+                                metadata={"response": final_thought, "has_resume_checkpoint": bool(self._resume_context)},
+                                error=final_thought[:500],
+                            )
+                            if hasattr(self.blackboard, "update_delegation_progress"):
+                                self.blackboard.update_delegation_progress(
+                                    _did, progress=f"执行失败（已保留断点）: {final_thought[:120]}", status="failed",
+                                )
+                            if hasattr(self.blackboard, "persist"):
+                                self.blackboard.persist()
+                        self.blackboard.write_response(
+                            model_id=self.model_id, tier=self.tier,
+                            content=final_thought,
+                            metadata={"role": self.identity.name, "identity_name": self.identity.name, "failed": True},
+                        )
+                    elif has_final_result:
                         finding_id = self.blackboard.write_expert_finding(
                             source_tier=self.tier,
                             role=self.identity.name,
-                            content=final_thought[:8000],
+                            content=final_thought,
                             status="completed",
                         )
                         logger.info(
@@ -825,28 +869,89 @@ class ModelRunner(
                         # 广播 entry_type='response' → 前端生成主管气泡（原来只有 finding，前端看不到）
                         self.blackboard.write_response(
                             model_id=self.model_id, tier=self.tier,
-                            content=final_thought[:8000],
+                            content=final_thought,
                             metadata={"role": self.identity.name, "identity_name": self.identity.name},
                         )
                 else:
-                    # Expert：写入观察
-                    observation_id = self.blackboard.add_observation(
-                        tier=self.tier,
-                        content=final_thought[:8000],
-                        metadata={"role": self.identity.name},
-                    )
-                    logger.info(
-                        f"[ModelRunner] {self.model_id} 写入观察: {observation_id}"
-                    )
-                    # 广播 entry_type='response' → 前端生成专家气泡
-                    self.blackboard.write_response(
-                        model_id=self.model_id, tier=self.tier,
-                        content=final_thought[:8000],
-                        metadata={"role": self.identity.name, "identity_name": self.identity.name},
-                    )
-                # 最终结论已落盘，清空本轮断点快照避免跨轮误恢复
-                if has_final_result:
+                    # Expert：失败时不污染正常 observations，只标记委托 failed 并保留断点供 resume_delegation 续跑
+                    if is_failed_output:
+                        _did = getattr(self, "_delegation_id", "")
+                        if _did and hasattr(self.blackboard, "update_delegation_status"):
+                            self.blackboard.update_delegation_status(
+                                _did, "failed",
+                                metadata={"response": final_thought, "has_resume_checkpoint": bool(self._resume_context)},
+                                error=final_thought[:500],
+                            )
+                            if hasattr(self.blackboard, "update_delegation_progress"):
+                                self.blackboard.update_delegation_progress(
+                                    _did, progress=f"执行失败（已保留断点，可 resume_delegation 续跑）: {final_thought[:120]}", status="failed",
+                                )
+                            if hasattr(self.blackboard, "persist"):
+                                self.blackboard.persist()
+                        logger.warning(
+                            f"[ModelRunner] {self.model_id} 执行失败，已保留断点不写入正常 observations (did={_did})"
+                        )
+                        self.blackboard.write_response(
+                            model_id=self.model_id, tier=self.tier,
+                            content=final_thought,
+                            metadata={"role": self.identity.name, "identity_name": self.identity.name, "failed": True},
+                        )
+                    else:
+                        _obs_meta: Dict[str, Any] = {"role": self.identity.name}
+                        _did = getattr(self, "_delegation_id", "")
+                        if _did:
+                            _obs_meta["delegation_id"] = _did
+                        observation_id = self.blackboard.add_observation(
+                            tier=self.tier,
+                            content=final_thought,
+                            metadata=_obs_meta,
+                        )
+                        logger.info(
+                            f"[ModelRunner] {self.model_id} 写入观察: {observation_id}"
+                        )
+                        # 广播 entry_type='response' → 前端生成专家气泡
+                        self.blackboard.write_response(
+                            model_id=self.model_id, tier=self.tier,
+                            content=final_thought,
+                            metadata={"role": self.identity.name, "identity_name": self.identity.name},
+                        )
+                # 仅正常完成时清空断点；失败时必须保留断点快照以便上级调用 resume_delegation 续跑
+                if has_final_result and not is_failed_output:
                     self._clear_resume_context()
+
+            # 连续角色实例终态回写：更新状态（idle/failed）、摘要、断点标记，并将回复写入专属对话框
+            _inst_id = str(getattr(self, "_instance_id", "") or "").strip()
+            if _inst_id:
+                try:
+                    from modules.database.agent_instance_repo import append_message, update_instance
+                    _has_cp = bool(
+                        getattr(self, "_resume_context", None)
+                        or (
+                            self.blackboard is not None
+                            and hasattr(self.blackboard, "get_resume_checkpoint")
+                            and getattr(self, "_delegation_id", "")
+                            and self.blackboard.get_resume_checkpoint(getattr(self, "_delegation_id", ""))
+                        )
+                    )
+                    update_instance(
+                        _inst_id,
+                        status="failed" if is_failed_output else "idle",
+                        last_summary=final_thought[:1000],
+                        has_resume_checkpoint=_has_cp if is_failed_output else False,
+                    )
+                    append_message(
+                        session_id=self.session_id,
+                        instance_id=_inst_id,
+                        sender_id=_inst_id,
+                        recipient_id=self._return_to_model_id or "orchestrator",
+                        direction="out",
+                        kind="status" if is_failed_output else "reply",
+                        content=final_thought,
+                        delegation_id=getattr(self, "_delegation_id", "") or "",
+                        metadata={"failed": bool(is_failed_output)},
+                    )
+                except Exception as _inst_err:
+                    logger.debug(f"[ModelRunner] 连续实例终态回写跳过: {_inst_err}")
 
             # 记忆提取已改为按 owner 消息数阈值触发（见 api_stream.maybe_extract_memory），
             # 由 _append_message 落库时累加计数，不再在子 runner 结束时逐次触发。
@@ -945,11 +1050,25 @@ class ModelRunner(
         _rs = int(getattr(self, "_dialog_round_start", 0) or 0)
         _re = int(getattr(self, "_dialog_round_end", 0) or 0)
         slicer = ContextSlicer()
+        _active_runners = None
+        if self.tier in ("large", "supervisor") and self.manager and hasattr(self.manager, "list_runners"):
+            try:
+                _active_runners = self.manager.list_runners()
+            except Exception:
+                _active_runners = None
         if self.blackboard:
             if self.tier == "large":
-                dialog_context = slicer.slice_for_large(self.blackboard, round_start=_rs, round_end=_re)
+                dialog_context = slicer.slice_for_large(
+                    self.blackboard, round_start=_rs, round_end=_re, active_runners=_active_runners,
+                )
             elif self.tier == "supervisor":
-                dialog_context = slicer.slice_for_supervisor(self.blackboard, round_start=_rs, round_end=_re)
+                dialog_context = slicer.slice_for_supervisor(
+                    self.blackboard,
+                    delegation_id=getattr(self, "_delegation_id", "") or None,
+                    round_start=_rs,
+                    round_end=_re,
+                    active_runners=_active_runners,
+                )
             else:  # expert
                 cursor = self.turn_context.round_count if self.turn_context else 0
                 dialog_context = slicer.slice_for_expert(self.blackboard, cursor=cursor, round_start=_rs, round_end=_re)
@@ -970,6 +1089,16 @@ class ModelRunner(
                     sender = m.get('sender', '?')
                     parts.append(f"[{sender}]: {str(content)}")
             expert_context = "【发给你的消息】\n" + "\n".join(parts)
+
+        # 连续实例专属对话框记忆（只包含该实例与上级之间的往来消息，与其他同模板实例严格隔离）
+        _inst_hist = getattr(self, "_instance_dialog_history", None) or []
+        if _inst_hist:
+            _h_lines = []
+            for _m in _inst_hist[-12:]:
+                _dir = "上级→你" if _m.get("direction") == "in" else ("你→上级" if _m.get("direction") == "out" else "系统")
+                _h_lines.append(f"[{_dir} {_m.get('kind', 'chat')}] {str(_m.get('content', ''))[:400]}")
+            _inst_ctx = "【你的专属对话记忆（与上级往来记录）】\n" + "\n".join(_h_lines)
+            expert_context = f"{_inst_ctx}\n\n{expert_context}".strip() if expert_context else _inst_ctx
 
         return self._build_prompt(
             dialog_context=dialog_context,
@@ -1113,7 +1242,7 @@ class ModelRunner(
                 identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
                 tier = getattr(self.identity, "tier", "") or self.tier
             except Exception as _swallowed_err:
-                logger.debug(f"[_push_reasoning] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_push_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
             event = _build_event(
                 session_id=self.session_id,
                 msg_type="thinking",
@@ -1126,7 +1255,7 @@ class ModelRunner(
             # （遍历 active_connections 会让纯 SSE 会话永远收不到推理帧，见 §100）
             connection_manager.send_json_from_thread(self.session_id, event)
         except Exception as _swallowed_err:
-            logger.debug(f"[_push_reasoning] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_push_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerPushReasoningDelta_5f8a22 = Structure
     def _push_reasoning_delta(self, delta: str, turn: int) -> None:
@@ -1141,7 +1270,7 @@ class ModelRunner(
                 identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
                 tier = getattr(self.identity, "tier", "") or self.tier
             except Exception as _swallowed_err:
-                logger.debug(f"[_push_reasoning_delta] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_push_reasoning_delta] ignored Exception: {_swallowed_err}", exc_info=True)
             event = _build_event(
                 session_id=self.session_id,
                 msg_type="thinking",
@@ -1158,7 +1287,7 @@ class ModelRunner(
             )
             connection_manager.send_json_from_thread(self.session_id, event)
         except Exception as _swallowed_err:
-            logger.debug(f"[_push_reasoning_delta] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_push_reasoning_delta] ignored Exception: {_swallowed_err}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerPersistReasoning_2c552e = Structure
     def _persist_reasoning(self, reasoning: str) -> None:
@@ -1175,7 +1304,7 @@ class ModelRunner(
             try:
                 identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
             except Exception as _swallowed_err:
-                logger.debug(f"[_persist_reasoning] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[_persist_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
             repo.save_message(
                 self.session_id,
                 "thought",
@@ -1184,7 +1313,7 @@ class ModelRunner(
                 metadata={"source": "reasoning", "identity_name": identity},
             )
         except Exception as _swallowed_err:
-            logger.debug(f"[_persist_reasoning] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_persist_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerRecordUsage_504296 = Structure
     def _record_usage(self, usage: Any) -> None:
@@ -1378,7 +1507,7 @@ class ModelRunner(
                                   metadata={"identity_name": self.identity.name or self.identity.role,
                                             "entry_type": "thinking"})
         except Exception as _swallowed_err:
-            logger.debug(f"[_push_expert_output] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_push_expert_output] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.api_stream import connection_manager, _build_event
             identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
@@ -1395,7 +1524,7 @@ class ModelRunner(
             # 同上：只投本会话，纯 SSE 客户端也能看到主管/专家的循环输出
             connection_manager.send_json_from_thread(self.session_id, event)
         except Exception as _swallowed_err:
-            logger.debug(f"[_push_expert_output] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_push_expert_output] ignored Exception: {_swallowed_err}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerGenerate_60c1c7 = Structure
     async def _generate(self, prompt: str) -> str:
@@ -1636,13 +1765,13 @@ async def remove_runner_manager(session_id: str) -> None:
         from modules.thinking.core.workflow_orchestration import cancel_session_pipelines
         cancel_session_pipelines(session_id, reason="会话移除")
     except Exception as _swallowed_err:
-        logger.debug(f"[remove_runner_manager] 清理接力工作流失败 (非致命): {_swallowed_err}")
+        logger.warning(f"[remove_runner_manager] 清理接力工作流失败 (非致命): {_swallowed_err}", exc_info=True)
     # 会话结束：清理活动时钟（仍有引用的地方继续可用，只是不再被复用）
     try:
         from utils.activity import drop_activity_clock
         drop_activity_clock(session_id)
     except Exception as _swallowed_err:
-        logger.debug(f"[remove_runner_manager] 清理活动时钟失败 (非致命): {_swallowed_err}")
+        logger.warning(f"[remove_runner_manager] 清理活动时钟失败 (非致命): {_swallowed_err}", exc_info=True)
     if mgr:
         try:
             await mgr.shutdown()

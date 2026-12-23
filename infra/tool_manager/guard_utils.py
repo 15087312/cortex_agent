@@ -45,7 +45,7 @@ def compute_idempotency_key(
 
 
 class WriteIdempotencyGuard:
-    """线程安全 TTL 写工具幂等防重缓存（防止网络超时/重试导致的重复副作用）。"""
+    """线程安全 TTL 写工具幂等防重缓存（含 in-flight 并发合并，防止竞态重复执行）。"""
 
     # @link:block FnInfraToolManagerGuardUtilsWriteIdempotencyGuardInit_41a103 = Structure
     def __init__(self, ttl_seconds: int = 300, max_entries: int = 2048) -> None:
@@ -53,6 +53,7 @@ class WriteIdempotencyGuard:
         self._max_entries = max(64, int(max_entries))
         self._lock = threading.Lock()
         self._store: Dict[str, Tuple[float, Any]] = {}
+        self._in_flight: Dict[str, threading.Event] = {}
 
     # @link:block FnInfraToolManagerGuardUtilsWriteIdempotencyGuardGet_41a104 = Structure
     def get(self, key: str) -> Tuple[bool, Any]:
@@ -68,6 +69,52 @@ class WriteIdempotencyGuard:
                 self._store.pop(key, None)
                 return False, None
             return True, value
+
+    def acquire(self, key: str) -> Tuple[bool, Any, bool]:
+        """原子获取幂等键执行权（single-flight）。
+
+        返回 `(hit, cached_value, is_leader)`：
+        - 若命中缓存：`(True, value, False)`
+        - 若未命中且无并发执行：登记 in-flight 事件，返回 `(False, None, True)`；调用方必须在 finally 调用 `finish()`
+        - 若同键正在并发执行：阻塞等待先行者完成，随后重新检查缓存；
+          若先行者成功写入缓存则返回 `(True, value, False)`，否则继续竞选 leader。
+        """
+        if not key:
+            return False, None, True
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                entry = self._store.get(key)
+                if entry is not None:
+                    expires_at, value = entry
+                    if now < expires_at:
+                        return True, value, False
+                    self._store.pop(key, None)
+                wait_event = self._in_flight.get(key)
+                if wait_event is None:
+                    self._in_flight[key] = threading.Event()
+                    return False, None, True
+            wait_event.wait()
+
+    def finish(self, key: str, value: Any = None, *, cache: bool = False, ttl_seconds: Optional[int] = None) -> None:
+        """结束 in-flight 执行；仅当 `cache=True` 时写入结果缓存，并唤醒所有等待线程。"""
+        if not key:
+            return
+        ttl = max(1, int(ttl_seconds)) if ttl_seconds is not None else self._ttl
+        with self._lock:
+            if cache:
+                now = time.monotonic()
+                if len(self._store) >= self._max_entries:
+                    expired = [k for k, (exp, _) in self._store.items() if now >= exp]
+                    for k in expired:
+                        self._store.pop(k, None)
+                    if len(self._store) >= self._max_entries:
+                        oldest_key = next(iter(self._store))
+                        self._store.pop(oldest_key, None)
+                self._store[key] = (now + ttl, value)
+            event = self._in_flight.pop(key, None)
+            if event is not None:
+                event.set()
 
     # @link:block FnInfraToolManagerGuardUtilsWriteIdempotencyGuardPut_41a105 = Structure
     def put(self, key: str, value: Any, ttl_seconds: Optional[int] = None) -> None:
@@ -89,6 +136,9 @@ class WriteIdempotencyGuard:
     def clear(self) -> None:
         with self._lock:
             self._store.clear()
+            for event in self._in_flight.values():
+                event.set()
+            self._in_flight.clear()
 
 
 _DEFAULT_IDEMPOTENCY_GUARD = WriteIdempotencyGuard()

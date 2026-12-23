@@ -3,7 +3,7 @@ ModelRunner 控制工具处理器 Mixin
 
 从 model_runner.py 拆出，专职负责角色/人设管理、委托查询/继续/检查、上下文范围读取与工具自限。
 """
-from typing import Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, List
 
 from utils.logger import setup_logger
 
@@ -12,6 +12,15 @@ logger = setup_logger("model_runner")
 
 class RunnerControlHandlersMixin:
     """ModelRunner 的控制工具处理器集合（通过 Mixin 混入 ModelRunner）。"""
+
+    if TYPE_CHECKING:
+        _return_to_session_id: str
+        _task_id: str
+        identity: Any
+        model_id: str
+        session_id: str
+        tier: str
+        def _visible_tool_whitelist(self) -> List[str]: ...
 
 # @link:block FnModulesThinkingCoreModelRunnerCallerTier_870e26 = Structure
     def _caller_tier(self) -> str:
@@ -232,9 +241,11 @@ class RunnerControlHandlersMixin:
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleResumeDelegation_d9cea3 = Structure
     async def _handle_resume_delegation(self, args: Dict[str, Any]) -> str:
-        """resume_delegation：继续一个委托
+        """resume_delegation：从断点继续一个委托
 
         未传 return_to_model_id 时默认返回原委托者（委托链记录的 return_to/caller）。
+        会透传 resume_from_delegation_id 让新启动的下级自动加载原委托保存的 ReAct 断点记忆，
+        并将原委托标记为 superseded、将新委托登记到 thinker._pending_delegations 以便自动挂起等待。
         """
         try:
             from modules.thinking.core.delegation_port import (
@@ -245,9 +256,9 @@ class RunnerControlHandlersMixin:
             return_to = str(args.get("return_to_model_id", "") or "").strip()
             wait_seconds = args.get("wait_seconds")
             try:
-                wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else None
+                wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else 300
             except Exception:
-                wait_seconds = None
+                wait_seconds = 300
             if not did:
                 return "【继续失败】缺少 delegation_id 参数。"
             bb = getattr(self, "blackboard", None)
@@ -262,6 +273,11 @@ class RunnerControlHandlersMixin:
             # 默认返回原委托者（委托链记录的 return_to，其次 caller）
             final_return_to = return_to or d.get("return_to_model_id") or d.get("caller_model_id") or self.model_id
             final_task = new_task or d.get("task") or ""
+            _meta_workdir = (d.get("metadata") or {}).get("workdir", "") if isinstance(d.get("metadata"), dict) else ""
+            _workdir = str(d.get("workdir", "") or _meta_workdir or getattr(self, "workdir", "") or "").strip()
+            has_checkpoint = bool(
+                hasattr(bb, "get_resume_checkpoint") and bb.get_resume_checkpoint(did)
+            )
             request = DelegationRequest(
                 role=role,
                 task=final_task,
@@ -272,31 +288,62 @@ class RunnerControlHandlersMixin:
                 return_to_session_id=self._return_to_session_id,
                 task_id=getattr(self, "_origin_task_id", "") or self._task_id,
                 wait_seconds=wait_seconds,
-                workdir=str(d.get("workdir", "") or getattr(self, "workdir", "") or "").strip(),
+                workdir=_workdir,
                 metadata={
                     "parent_delegation_id": d.get("parent_delegation_id", "") or getattr(self, "_delegation_id", ""),
                     "origin_task_id": d.get("origin_task_id", "") or getattr(self, "_origin_task_id", "") or self._task_id,
-                    "workdir": str(d.get("workdir", "") or getattr(self, "workdir", "") or "").strip(),
+                    "resume_from_delegation_id": did,
+                    "workdir": _workdir,
                 },
             )
             dlg_result = await ProbeDelegationAdapter().delegate(request)
             if not dlg_result.success:
                 return f"【继续失败】{dlg_result.error}"
             new_probe = dlg_result.metadata.get("probe_id", "")
-            # 更新原委托链：标记继续中 + 记录新委托
+            target_tier = dlg_result.metadata.get("target_tier", "")
+            # 更新原委托链：标记已被续跑替代，避免旧失败状态持续误导总指挥
+            if hasattr(bb, "update_delegation_status"):
+                bb.update_delegation_status(
+                    did,
+                    "superseded",
+                    metadata={"resumed_by": new_probe},
+                )
             if hasattr(bb, "update_delegation_progress"):
                 bb.update_delegation_progress(
                     did,
-                    progress=f"已被 {self.model_id} 继续，新委托 {new_probe}",
-                    status="running",
+                    progress=f"已被 {self.model_id} 断点续跑，新委托 {new_probe}",
+                    status="superseded",
                 )
+            # 在黑板登记新委托链节点（含 resumed_from 元数据）
+            if hasattr(self, "_record_delegation_chain"):
+                self._record_delegation_chain(
+                    role=role,
+                    task=final_task,
+                    probe_id=new_probe,
+                    target_tier=target_tier,
+                    wait_seconds=wait_seconds,
+                )
+                if new_probe and hasattr(bb, "update_delegation_status"):
+                    bb.update_delegation_status(
+                        new_probe,
+                        "running",
+                        metadata={"resumed_from": did, "has_resume_checkpoint": has_checkpoint},
+                    )
+            # 若结果返回给当前调用方，登记到 thinker._pending_delegations 以便自动挂起等待下级完成
+            if final_return_to == self.model_id:
+                thinker = getattr(self, "_thinker", None)
+                if thinker is not None and hasattr(thinker, "record_delegation"):
+                    thinker.record_delegation(role, final_task, dlg_result)
+                self._status = "waiting_delegation"
+                self._status_detail = f"续跑 {role}"
             if hasattr(bb, "persist"):
                 bb.persist()
+            cp_note = "已携带上一次断点记忆（已完成工具结果与推理）" if has_checkpoint else "未找到消息断点，将基于黑板上下文继续"
             logger.info(
-                f"[ModelRunner] 继续委托: {did} → {role} (return_to={final_return_to}, new_probe={new_probe})"
+                f"[ModelRunner] 继续委托: {did} → {role} (return_to={final_return_to}, new_probe={new_probe}, checkpoint={has_checkpoint})"
             )
             return (
-                f"【已继续委托】{did} → 重新委派「{role}」，新委托 {new_probe}。\n"
+                f"【已继续委托】{did} → 续跑「{role}」，新委托 {new_probe}（{cp_note}）。\n"
                 f"结果将返回: {final_return_to}\n"
                 f"指令: {final_task[:200]}"
             )
@@ -331,6 +378,40 @@ class RunnerControlHandlersMixin:
                 return "【查询失败】当前上下文无黑板委托记录。"
             d = bb.get_delegation(did)
             if not d:
+                # 回退查询上一轮落库黑板快照，支持跨轮追问上一轮委托过程
+                try:
+                    from modules.database.blackboard_repo import load_latest_blackboard
+                    prev_snap = load_latest_blackboard(
+                        self.session_id,
+                        exclude_blackboard_id=getattr(bb, "blackboard_id", ""),
+                    )
+                    prev_delegs = (prev_snap or {}).get("delegations") or {}
+                    if did in prev_delegs:
+                        pd = prev_delegs[did]
+                        p_target = pd.get("target_model_id") or pd.get("role", "")
+                        p_parts = [
+                            f"【上一轮委托 {did}】状态={pd.get('status')} 角色={pd.get('role')} target_model={p_target}"
+                        ]
+                        if pd.get("task"):
+                            p_parts.append(f"任务: {pd['task']}")
+                        p_resp = (pd.get("metadata") or {}).get("response") or (pd.get("metadata") or {}).get("result") or ""
+                        if p_resp:
+                            p_parts.append(f"返回结果: {p_resp}")
+                        p_entries = [
+                            e for e in ((prev_snap or {}).get("dialog_entries") or [])
+                            if e.get("model_id") == p_target
+                        ][-limit:]
+                        if p_entries:
+                            p_lines = []
+                            for e in p_entries:
+                                c = str(e.get("content", ""))
+                                if len(c) > max_len:
+                                    c = c[:max_len] + "...[截断]"
+                                p_lines.append(f"[{e.get('type', '?')} 轮{e.get('round', 0)} {e.get('model_id', '')}] {c}")
+                            p_parts.append("【上一轮执行过程】\n" + "\n".join(p_lines))
+                        return "\n".join(p_parts)
+                except Exception as _prev_err:
+                    logger.debug(f"[inspect_delegation] 读取上一轮黑板失败: {_prev_err}")
                 return f"【未找到委托】delegation_id={did} 不存在。"
             target = d.get("target_model_id") or d.get("role", "")
 
@@ -413,6 +494,53 @@ class RunnerControlHandlersMixin:
             self._dialog_round_start = round_start
             self._dialog_round_end = round_end
             dialog = bb.read_dialog(round_start=round_start, round_end=round_end)
+            has_non_user = any(e.get("tier") != "user" for e in dialog)
+            if not dialog or (round_start == 0 and round_end == 0 and not has_non_user):
+                # 当前新黑板尚无团队记录时，回退读取上一轮持久化黑板快照
+                try:
+                    from modules.database.blackboard_repo import load_latest_blackboard
+                    prev_snap = load_latest_blackboard(
+                        self.session_id,
+                        exclude_blackboard_id=getattr(bb, "blackboard_id", ""),
+                    )
+                    if prev_snap:
+                        prev_parts = []
+                        prev_goal = str(prev_snap.get("goal") or "").strip()
+                        if prev_goal:
+                            prev_parts.append(f"上一轮目标: {prev_goal}")
+                        prev_entries = (prev_snap.get("dialog_entries") or [])[-30:]
+                        if prev_entries:
+                            p_lines = [
+                                f"[轮{e.get('round', 0)} {e.get('type', 'thought')} {e.get('model_id', '')}] {e.get('content', '')}"
+                                for e in prev_entries
+                                if str(e.get("content", "") or "").strip()
+                            ]
+                            if p_lines:
+                                prev_parts.append("【上一轮对话记录】\n" + "\n".join(p_lines))
+                        prev_findings = prev_snap.get("expert_findings") or {}
+                        if prev_findings:
+                            f_lines = [
+                                f"- [{f.get('role', '?')}] {f.get('content', '')}"
+                                for f in list(prev_findings.values())[-10:]
+                                if isinstance(f, dict) and str(f.get("content", "") or "").strip()
+                            ]
+                            if f_lines:
+                                prev_parts.append("【上一轮专家发现】\n" + "\n".join(f_lines))
+                        prev_obs = [
+                            o for o in (prev_snap.get("observations") or [])
+                            if isinstance(o, dict) and o.get("tier") == "expert" and str(o.get("content", "") or "").strip()
+                        ][-10:]
+                        if prev_obs:
+                            prev_parts.append(
+                                "【上一轮专家分析结果】\n" + "\n\n".join(str(o.get("content", "")).strip() for o in prev_obs)
+                            )
+                        if prev_parts:
+                            prev_text = "\n\n".join(prev_parts)
+                            if len(prev_text) > limit:
+                                prev_text = prev_text[:limit] + f"...[已截断，共{len(prev_text)}字符]"
+                            return f"【上一轮黑板记录】\n{prev_text}"
+                except Exception as _prev_err:
+                    logger.debug(f"[read_context] 读取上一轮黑板快照失败: {_prev_err}")
             if not dialog:
                 return f"【无对话记录】轮次范围 {round_start}~{round_end} 无记录。"
             lines = []
@@ -487,3 +615,360 @@ class RunnerControlHandlersMixin:
         except Exception as e:
             logger.warning(f"[ModelRunner] 可见工具读取失败: {e}")
             return "【已恢复】可见工具回到用户设置默认值。"
+
+    # ── 连续角色实例工具（树状归属隔离：只能操作自己创建的实例）──
+
+    def _can_manage_target_tier(self, target_tier: str) -> bool:
+        caller = self._caller_tier()
+        if caller == "large":
+            return target_tier in ("supervisor", "expert")
+        if caller == "supervisor":
+            return target_tier == "expert"
+        return False
+
+    async def _dispatch_instance_task(
+        self,
+        *,
+        inst: Dict[str, Any],
+        task: str,
+        wait_seconds: int,
+        workdir: str = "",
+        resume_from_delegation_id: str = "",
+        msg_kind: str = "task",
+    ) -> tuple[bool, str, str]:
+        """向连续实例派发/续跑任务：记录专属对话框 + 通过 DelegationPort 唤醒同 instance_id。"""
+        from modules.database.agent_instance_repo import append_message, update_instance
+        from modules.thinking.core.delegation_port import (
+            DelegationRequest,
+            ProbeDelegationAdapter,
+            resolve_workdir,
+        )
+
+        inst_id = inst["instance_id"]
+        role = inst.get("role") or inst.get("template_key", "")
+        display_name = inst.get("display_name") or inst_id
+        _wd = resolve_workdir(workdir, getattr(self, "workdir", "") or "")
+        meta: Dict[str, Any] = {
+            "parent_delegation_id": getattr(self, "_delegation_id", ""),
+            "origin_task_id": getattr(self, "_origin_task_id", "") or self._task_id,
+            "instance_id": inst_id,
+            "display_name": display_name,
+            "workdir": _wd,
+        }
+        if resume_from_delegation_id:
+            meta["resume_from_delegation_id"] = resume_from_delegation_id
+
+        request = DelegationRequest(
+            role=role,
+            task=task,
+            session_id=self.session_id,
+            caller_model_id=self.model_id,
+            caller_tier=self.tier,
+            return_to_model_id=self.model_id,
+            return_to_session_id=self._return_to_session_id,
+            task_id=self._task_id,
+            wait_seconds=wait_seconds,
+            workdir=_wd,
+            metadata=meta,
+        )
+        dlg_result = await ProbeDelegationAdapter().delegate(request)
+        if not dlg_result.success:
+            return False, "", dlg_result.error or "派发失败"
+
+        probe_id = dlg_result.metadata.get("probe_id", "")
+        target_tier = dlg_result.metadata.get("target_tier", inst.get("tier", "expert"))
+        append_message(
+            session_id=self.session_id,
+            instance_id=inst_id,
+            sender_id=self.model_id,
+            recipient_id=inst_id,
+            direction="in",
+            kind=msg_kind,
+            content=task,
+            delegation_id=probe_id,
+        )
+        update_instance(
+            inst_id,
+            status="running",
+            last_task=task[:500],
+            last_delegation_id=probe_id,
+        )
+        if hasattr(self, "_record_delegation_chain"):
+            self._record_delegation_chain(
+                role=role,
+                task=f"[{display_name}] {task}",
+                probe_id=probe_id,
+                target_tier=target_tier,
+                wait_seconds=wait_seconds,
+            )
+        thinker = getattr(self, "_thinker", None)
+        if thinker is not None and hasattr(thinker, "record_delegation"):
+            thinker.record_delegation(display_name, task, dlg_result)
+        self._status = "waiting_delegation"
+        self._status_detail = f"等待 {display_name}"
+        return True, probe_id, ""
+
+    async def _handle_spawn_agent(self, args: Dict[str, Any]) -> str:
+        """spawn_agent：从角色模板创建 1~5 个持久化连续实例（自动中文编号）。"""
+        caller = self._caller_tier()
+        if caller not in ("large", "supervisor"):
+            return "【创建实例被拒绝】专家无权创建下级实例。"
+        template_key = str(args.get("template_key", "") or "").strip()
+        if not template_key:
+            return "【创建实例失败】缺少 template_key 参数。"
+        try:
+            count = max(1, min(5, int(args.get("count") or 1)))
+        except Exception:
+            count = 1
+        custom_name = str(args.get("display_name", "") or "").strip()
+        initial_task = str(args.get("task", "") or "").strip()
+        workdir = str(args.get("workdir", "") or "").strip()
+        try:
+            wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
+        except Exception:
+            wait_seconds = 300
+
+        import re as _re
+        from modules.database.agent_instance_repo import create_instance
+        from modules.thinking.core.delegation_port import _resolve_role
+        from modules.thinking.identity import get_identities
+
+        resolved = _resolve_role(template_key)
+        if resolved is None:
+            return f"【创建实例失败】未知角色模板「{template_key}」。"
+        target_tier, canonical_key = resolved
+        if not self._can_manage_target_tier(target_tier):
+            return (
+                f"【创建实例被拒绝】当前层级（{caller}）无权创建 {target_tier} 级别实例「{canonical_key}」。"
+            )
+        tpl = get_identities().get(canonical_key) or {}
+        base_name = str(tpl.get("name") or canonical_key).strip()
+        base_model_id = str(tpl.get("model_id") or canonical_key).strip()
+        base_prefix = _re.sub(r"_\d{3}$", "", base_model_id) or canonical_key
+        role = str(tpl.get("role") or canonical_key).strip()
+
+        created: List[Dict[str, Any]] = []
+        for _ in range(count):
+            inst = create_instance(
+                session_id=self.session_id,
+                template_key=canonical_key,
+                tier=target_tier,
+                role=role,
+                base_name=base_name,
+                base_prefix=base_prefix,
+                created_by=self.model_id,
+                display_name=custom_name if count == 1 else "",
+            )
+            created.append(inst)
+
+        if count == 1 and initial_task:
+            inst = created[0]
+            ok, probe_id, err = await self._dispatch_instance_task(
+                inst=inst,
+                task=initial_task,
+                wait_seconds=wait_seconds,
+                workdir=workdir,
+                msg_kind="task",
+            )
+            if not ok:
+                return f"【实例已创建但启动失败】{inst['display_name']} ({inst['instance_id']}): {err}"
+            return (
+                f"【已创建并启动实例】{inst['display_name']} (instance_id={inst['instance_id']}, "
+                f"template={canonical_key}, delegation_id={probe_id})\n"
+                f"已派发初始任务并等待结果返回。"
+            )
+
+        lines = [f"【已创建 {len(created)} 个连续实例（归属 {self.model_id}）】"]
+        for inst in created:
+            lines.append(
+                f"- {inst['display_name']} (instance_id={inst['instance_id']}, template={canonical_key}, status=idle)"
+            )
+        lines.append("可通过 talk_to_agent(instance_id=..., message=..., mode='task') 派发任务或对话。")
+        return "\n".join(lines)
+
+    async def _handle_list_agents(self, args: Dict[str, Any]) -> str:
+        """list_agents：只列出当前调用者名下创建的连续实例。"""
+        from modules.database.agent_instance_repo import count_messages, list_instances
+
+        template_key = str(args.get("template_key", "") or "").strip()
+        include_archived = bool(args.get("include_archived", False))
+        instances = list_instances(
+            self.session_id,
+            created_by=self.model_id,
+            template_key=template_key,
+            include_archived=include_archived,
+        )
+        if not instances:
+            return "【名下暂无实例】你尚未创建任何连续角色实例，可调用 spawn_agent(template_key=..., count=...) 创建。"
+
+        live_by_id: Dict[str, Dict[str, Any]] = {}
+        mgr = getattr(self, "manager", None)
+        if mgr and hasattr(mgr, "list_runners"):
+            try:
+                for r in mgr.list_runners():
+                    live_by_id[str(r.get("model_id", ""))] = r
+            except Exception:
+                pass
+
+        lines = [f"【你名下的连续实例（共 {len(instances)} 个）】"]
+        for inst in instances:
+            iid = inst["instance_id"]
+            live = live_by_id.get(iid)
+            status = live.get("status") if live else inst["status"]
+            msg_cnt = count_messages(iid, session_id=self.session_id)
+            cp_tag = " [有断点可 resume_agent]" if inst.get("has_resume_checkpoint") else ""
+            task_preview = f" | 最近任务: {inst['last_task'][:60]}" if inst.get("last_task") else ""
+            lines.append(
+                f"- {inst['display_name']} (instance_id={iid}, template={inst['template_key']}, "
+                f"status={status}, 消息={msg_cnt}){cp_tag}{task_preview}"
+            )
+        return "\n".join(lines)
+
+    async def _handle_talk_to_agent(self, args: Dict[str, Any]) -> str:
+        """talk_to_agent：与自己创建的实例对话/派活/留笔记（硬校验归属）。"""
+        from modules.database.agent_instance_repo import append_message, check_ownership
+
+        inst_id = str(args.get("instance_id", "") or "").strip()
+        message = str(args.get("message", "") or "").strip()
+        mode = str(args.get("mode", "task") or "task").strip().lower()
+        workdir = str(args.get("workdir", "") or "").strip()
+        try:
+            wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
+        except Exception:
+            wait_seconds = 300
+
+        if not inst_id or not message:
+            return "【对话失败】缺少 instance_id 或 message 参数。"
+        allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
+        if not allowed or inst is None:
+            return f"【拒绝访问】{err}"
+
+        display_name = inst["display_name"]
+        if mode == "note":
+            append_message(
+                session_id=self.session_id,
+                instance_id=inst_id,
+                sender_id=self.model_id,
+                recipient_id=inst_id,
+                direction="in",
+                kind="note",
+                content=message,
+            )
+            mgr = getattr(self, "manager", None)
+            if mgr and hasattr(mgr, "get_active_runners") and inst_id in mgr.get_active_runners():
+                try:
+                    from modules.thinking.communication.addressing import runner_bus_addr
+                    from modules.thinking.communication.interface import (
+                        Message,
+                        MessageType,
+                        get_message_bus_port,
+                    )
+                    bus = get_message_bus_port()
+                    await bus.send(Message(
+                        msg_type=MessageType.SYSTEM,
+                        sender=self.model_id,
+                        recipient=runner_bus_addr(inst_id, self.session_id),
+                        content={"action": "new_message", "content": f"【来自上级的便签】{message}"},
+                    ))
+                except Exception as _bus_err:
+                    logger.debug(f"[talk_to_agent] 投递便签至活跃实例跳过: {_bus_err}")
+            return f"【已留言给 {display_name}】({inst_id}) 已写入其专属对话框，供其参考。"
+
+        mgr = getattr(self, "manager", None)
+        if mgr and hasattr(mgr, "get_active_runners") and inst_id in mgr.get_active_runners():
+            return (
+                f"【实例正在运行】{display_name} ({inst_id}) 当前仍在执行上一任务。"
+                f"如需补充提醒请改用 mode='note'，或等待其返回结果后再派发新任务。"
+            )
+
+        ok, probe_id, dispatch_err = await self._dispatch_instance_task(
+            inst=inst,
+            task=message,
+            wait_seconds=wait_seconds,
+            workdir=workdir,
+            msg_kind="task",
+        )
+        if not ok:
+            return f"【唤醒失败】{display_name} ({inst_id}): {dispatch_err}"
+        return (
+            f"【已唤醒 {display_name}】({inst_id}, delegation_id={probe_id})\n"
+            f"已将消息写入其专属对话框，对方会带着历史对话与长期记忆继续处理，等待结果返回。"
+        )
+
+    async def _handle_inspect_agent(self, args: Dict[str, Any]) -> str:
+        """inspect_agent：查看自己名下实例的专属对话框历史、状态与断点情况。"""
+        from modules.database.agent_instance_repo import check_ownership, get_messages
+
+        inst_id = str(args.get("instance_id", "") or "").strip()
+        if not inst_id:
+            return "【查询失败】缺少 instance_id 参数。"
+        try:
+            limit = max(1, min(50, int(args.get("limit") or 20)))
+        except Exception:
+            limit = 20
+        try:
+            max_len = max(100, min(2000, int(args.get("max_len") or 600)))
+        except Exception:
+            max_len = 600
+
+        allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
+        if not allowed or inst is None:
+            return f"【拒绝访问】{err}"
+
+        parts = [
+            f"【实例 {inst['display_name']} ({inst_id})】"
+            f"模板={inst['template_key']} | 状态={inst['status']} | 断点={'有' if inst.get('has_resume_checkpoint') else '无'}"
+        ]
+        if inst.get("last_task"):
+            parts.append(f"最近任务: {inst['last_task'][:300]}")
+        if inst.get("last_summary"):
+            parts.append(f"最近结论: {inst['last_summary'][:300]}")
+
+        msgs = get_messages(inst_id, session_id=self.session_id, limit=limit)
+        if not msgs:
+            parts.append("【专属对话框】暂无消息记录。")
+        else:
+            lines = []
+            for m in msgs:
+                arrow = "上级→" if m.get("direction") == "in" else ("←实例" if m.get("direction") == "out" else "系统")
+                txt = str(m.get("content", ""))
+                if len(txt) > max_len:
+                    txt = txt[:max_len] + "...[截断]"
+                lines.append(f"[{arrow} {m.get('kind', 'chat')}] {txt}")
+            parts.append("【专属对话框】\n" + "\n".join(lines))
+        return "\n".join(parts)
+
+    async def _handle_resume_agent(self, args: Dict[str, Any]) -> str:
+        """resume_agent：从断点记忆与专属对话框记忆续跑自己名下失败/中断的实例。"""
+        from modules.database.agent_instance_repo import check_ownership
+
+        inst_id = str(args.get("instance_id", "") or "").strip()
+        instruction = str(args.get("instruction", "") or "").strip()
+        try:
+            wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
+        except Exception:
+            wait_seconds = 300
+
+        if not inst_id:
+            return "【续跑失败】缺少 instance_id 参数。"
+        allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
+        if not allowed or inst is None:
+            return f"【拒绝访问】{err}"
+
+        resume_did = str(inst.get("last_delegation_id") or "").strip()
+        task_text = instruction or str(inst.get("last_task") or "").strip() or "从中断处继续完成任务"
+        ok, probe_id, dispatch_err = await self._dispatch_instance_task(
+            inst=inst,
+            task=task_text,
+            wait_seconds=wait_seconds,
+            resume_from_delegation_id=resume_did,
+            msg_kind="resume",
+        )
+        if not ok:
+            return f"【续跑失败】{inst['display_name']} ({inst_id}): {dispatch_err}"
+        return (
+            f"【已从断点续跑 {inst['display_name']}】({inst_id}, "
+            f"原委托={resume_did or '无'}, 新委托={probe_id})\n"
+            f"已携带专属对话框历史与断点记忆继续执行，等待结果返回。"
+        )
+

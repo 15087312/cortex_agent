@@ -12,6 +12,7 @@ TTS 引擎 — 文本转语音输出
 - OUTPUT_TTS_OUTPUT_DIR: 输出目录（默认 data/output）
 """
 import asyncio
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -21,6 +22,28 @@ from config.settings import settings
 from utils.logger import setup_logger
 
 logger = setup_logger("tts_engine")
+_CLEANUP_LOCK = threading.Lock()
+_MAX_KEPT_MP3S = 40
+
+
+def _cleanup_old_mp3s(output_dir: Path) -> None:
+    with _CLEANUP_LOCK:
+        for pattern in ("tts_*.mp3",):
+            try:
+                files = []
+                for p in output_dir.glob(pattern):
+                    try:
+                        files.append((p.stat().st_mtime, p))
+                    except OSError:
+                        continue
+                files.sort(key=lambda item: item[0], reverse=True)
+                for _, stale in files[_MAX_KEPT_MP3S:]:
+                    try:
+                        stale.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
 
 # 默认输出目录（供 api/main.py 静态挂载引用）
 # 相对路径一律按项目根解析：静态挂载若按 cwd 解析，从别的目录启动服务时
@@ -124,6 +147,7 @@ class TTSEngine:
                 voice = self._VOICE_MAP["zh"]
 
             self.output_dir.mkdir(parents=True, exist_ok=True)
+            _cleanup_old_mp3s(self.output_dir)
             filename = f"tts_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.mp3"
             file_path = self.output_dir / filename
 
@@ -145,9 +169,19 @@ class TTSEngine:
             if file_path.exists() and file_path.stat().st_size > 0:
                 logger.info(f"TTS 合成成功: {file_path} ({file_path.stat().st_size} bytes)")
                 return str(file_path)
+            if file_path.exists():
+                try:
+                    file_path.unlink(missing_ok=True)
+                except OSError as _exc:
+                    logger.debug("[_synthesize_edge] 清理空文件失败: %s", _exc)
             logger.error("TTS 合成失败: 输出文件为空")
             return None
         except Exception as e:
+            if "file_path" in locals() and file_path.exists():
+                try:
+                    file_path.unlink(missing_ok=True)
+                except OSError as _exc:
+                    logger.debug("[_synthesize_edge] 清理失败文件失败: %s", _exc)
             logger.error(f"TTS 合成失败: {e}")
             return None
 
@@ -168,6 +202,7 @@ class TTSEngine:
                 return None
 
             self.output_dir.mkdir(parents=True, exist_ok=True)
+            _cleanup_old_mp3s(self.output_dir)
             filename = f"tts_api_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.mp3"
             file_path = self.output_dir / filename
 

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -20,26 +19,6 @@ from modules.desktop_pet.skydive_runtime.planner import SAFE_HOTKEYS
 from modules.desktop_pet.skydive_runtime.scheduler import ExecutionResult, ScheduledAction
 from modules.desktop_pet.skydive_runtime.takeover import UserTakeoverMonitor, release_held_inputs
 
-
-def _focus_app_sync(app_name: str) -> None:
-    """激活/切换到目标桌面应用（支持 macOS open -a 与 Windows/Linux 回退，严禁 shell=True）。"""
-    clean = (app_name or "").strip()
-    if not clean:
-        raise DiveError("应用名称为空")
-    if sys.platform == "darwin":
-        proc = subprocess.run(["open", "-a", clean], capture_output=True, text=True, timeout=5.0)
-        if proc.returncode != 0:
-            raise DiveError(f"无法打开或切换到应用「{clean}」，请确认应用已安装")
-        return
-    if sys.platform == "win32":
-        import pygetwindow as gw  # type: ignore
-
-        wins = [w for w in gw.getAllWindows() if clean.lower() in (w.title or "").lower()]
-        if not wins:
-            raise DiveError(f"未找到包含「{clean}」的窗口")
-        wins[0].activate()
-        return
-    raise DiveError(f"当前平台暂不支持自动切换应用「{clean}」")
 
 
 def _execute_safe_hotkey_sync(keys: Tuple[str, ...], cancelled: Callable[[], bool]) -> None:
@@ -55,9 +34,20 @@ def _execute_safe_hotkey_sync(keys: Tuple[str, ...], cancelled: Callable[[], boo
     if status["paused"] or not status["controller_available"]:
         raise DiveError("键鼠控制不可用，请检查暂停状态和 PyAutoGUI 安装")
     if sys.platform == "darwin":
+        import os
         from Quartz import CGPreflightPostEventAccess
 
         if not CGPreflightPostEventAccess():
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    from modules.management.system_permissions import guide_accessibility_permission
+
+                    info = guide_accessibility_permission(open_settings=True, prompt_system=False)
+                    raise DiveError(info.get("message") or "请在系统设置中授予辅助功能权限")
+                except DiveError:
+                    raise
+                except Exception:
+                    pass
             raise DiveError("请在系统设置中授予辅助功能权限")
     if cancelled():
         raise DiveError("会话已停止")
@@ -75,13 +65,11 @@ class PhysicalExecutor:
         takeover_monitor: Optional[UserTakeoverMonitor] = None,
         move_duration: float = 0.15,
         execute_fn: Optional[Callable[[Frame, Any, Callable[[], bool]], None]] = None,
-        focus_app_fn: Optional[Callable[[str], None]] = None,
         hotkey_fn: Optional[Callable[[Tuple[str, ...], Callable[[], bool]], None]] = None,
     ):
         self._takeover = takeover_monitor
         self.move_duration = max(0.0, float(move_duration))
         self._execute_fn = execute_fn or legacy_execute
-        self._focus_app_fn = focus_app_fn or _focus_app_sync
         self._hotkey_fn = hotkey_fn or _execute_safe_hotkey_sync
 
     async def execute(
@@ -94,17 +82,6 @@ class PhysicalExecutor:
     ) -> ExecutionResult:
         if cancelled():
             return ExecutionResult(ok=False, status="cancelled", executor="physical", message="执行前已取消")
-
-        # Skydive 2.x 跨窗口操作：激活目标应用
-        if item.action == "focus_app":
-            target_app = str(item.params.get("app") or "").strip()
-            if not target_app:
-                return ExecutionResult(ok=False, status="failed", executor="physical", message="缺少目标应用名称")
-            try:
-                await asyncio.to_thread(self._focus_app_fn, target_app)
-                return ExecutionResult(ok=True, status="executed", executor="physical", message=f"已切换到应用「{target_app}」")
-            except Exception as e:
-                return ExecutionResult(ok=False, status="failed", executor="physical", message=str(e))
 
         # Skydive 2.x 安全导航/编辑快捷键
         if item.action == "hotkey":

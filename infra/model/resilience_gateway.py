@@ -43,16 +43,47 @@ class CircuitOpenError(RuntimeError):
 
 # @link:block FnInfraModelResilienceGatewayParseRetryAfter_50a101 = Structure
 def parse_retry_after(header_value: Optional[str], *, max_seconds: float = 120.0) -> Optional[float]:
-    """解析 HTTP Retry-After 数值秒数（非合法值返回 None）。"""
-    if not header_value:
+    """解析 HTTP Retry-After（支持数值秒数与 HTTP-date 格式；非法值返回 None）。"""
+    if header_value is None:
+        return None
+    raw = str(header_value).strip()
+    if not raw:
         return None
     try:
-        secs = float(str(header_value).strip())
+        secs = float(raw)
         if secs < 0:
             return None
         return min(secs, max_seconds)
     except (TypeError, ValueError):
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return min(max(0.0, delta), max_seconds)
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def extract_retry_after_header(exc: BaseException) -> Optional[str]:
+    """从异常对象及其 headers / response.headers 中提取 Retry-After（大小写不敏感）。"""
+    direct = getattr(exc, "retry_after", None)
+    if direct is not None:
+        return str(direct)
+    for container in (
+        getattr(exc, "headers", None),
+        getattr(getattr(exc, "response", None), "headers", None),
+    ):
+        if container is None:
+            continue
+        if hasattr(container, "items"):
+            for k, v in container.items():
+                if str(k).lower() == "retry-after" and v is not None:
+                    return str(v)
+    return None
 
 
 # @link:block FnInfraModelResilienceGatewayIsTransientStatus_50a102 = Structure
@@ -255,7 +286,7 @@ class LLMResilienceGateway:
                 except Exception as exc:
                     last_exc = exc
                     status_code = getattr(exc, "status_code", None)
-                    retry_after = getattr(exc, "retry_after", None)
+                    retry_after = extract_retry_after_header(exc)
                     self.breaker.record_failure(primary_key, status_code=status_code)
                     if not is_transient_status(status_code):
                         raise

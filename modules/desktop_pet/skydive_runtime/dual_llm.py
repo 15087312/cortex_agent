@@ -16,11 +16,12 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional
-from urllib.parse import urlparse
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx
 
@@ -45,8 +46,20 @@ def _is_loopback_url(url: str) -> bool:
         return False
 
 
-def _sanitize_ascii(val: str) -> str:
-    return "".join(ch for ch in (val or "").strip() if 32 <= ord(ch) <= 126)
+_SECRET_SCRUB_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}|\b(sk-[A-Za-z0-9_\-]{12,})\b", re.I)
+
+
+def _redact_error_text(text: str, max_len: int = 260) -> str:
+    cleaned = _SECRET_SCRUB_RE.sub(lambda m: f"{m.group(1)}***" if m.group(1) else "sk-***", str(text or ""))
+    return cleaned[:max_len]
+
+
+def _sanitize_ascii(val: str, *, field_name: str = "") -> str:
+    raw = (val or "").strip()
+    cleaned = "".join(ch for ch in raw if 32 <= ord(ch) <= 126)
+    if field_name and len(cleaned) != len(raw):
+        logger.warning("[DualLLM] 字段 %s 含有非 ASCII 字符（已剔除 %d 个字符）", field_name, len(raw) - len(cleaned))
+    return cleaned
 
 
 @dataclass
@@ -71,8 +84,8 @@ class DualModeVisionLLM:
         fast_model: Optional[str] = None,
         slow_model: Optional[str] = None,
         dialect: Optional[str] = None,
-        timeout_s: float = 45.0,
-        action_max_tokens: int = 512,
+        timeout_s: float = 5.0,
+        action_max_tokens: int = 1024,
         reflect_max_tokens: int = 1536,
         reflect_reasoning_effort: str = "low",
         session_id: Optional[str] = None,
@@ -83,7 +96,7 @@ class DualModeVisionLLM:
         self._explicit_fast_model = fast_model
         self._explicit_slow_model = slow_model
         self._explicit_dialect = dialect
-        self.timeout_s = max(5.0, float(timeout_s))
+        self.timeout_s = max(1.0, min(60.0, float(timeout_s)))
         self.action_max_tokens = max(64, int(action_max_tokens))
         self.reflect_max_tokens = max(256, int(reflect_max_tokens))
         self.reflect_reasoning_effort = (reflect_reasoning_effort or "low").strip().lower()
@@ -99,8 +112,31 @@ class DualModeVisionLLM:
     def _resolve_config(self) -> Dict[str, str]:
         from config.settings import settings
 
+        # 优先使用 PetStore 中已配置的 OpenRouter（如 deepseek/deepseek-v4.1-flash），避免依赖可能离线/超时的本地推理服务。
+        pet_url = ""
+        pet_key = ""
+        pet_model = ""
+        pet_provider = ""
+        if not (self._explicit_base_url or self._explicit_api_key or self._explicit_fast_model):
+            try:
+                from modules.desktop_pet.store import PetStore
+
+                pcfg = PetStore.get_instance().get_config()
+                cand_url = str(pcfg.get("api_url") or "").strip()
+                cand_key = str(pcfg.get("api_key") or "").strip()
+                cand_model = str(pcfg.get("api_model") or "").strip()
+                cand_provider = str(pcfg.get("api_provider") or "").strip().lower()
+                if cand_key and cand_model and ("openrouter" in cand_url.lower() or "openrouter" in cand_provider):
+                    pet_url = cand_url
+                    pet_key = cand_key
+                    pet_model = cand_model
+                    pet_provider = "openrouter"
+            except Exception as _exc:
+                logger.debug("[_resolve_config] 读取 PetStore OpenRouter 配置跳过: %s", _exc)
+
         raw_url = (
             self._explicit_base_url
+            or pet_url
             or getattr(settings, "effective_vision_api_url", "")
             or getattr(settings, "VISION_API_URL", "")
             or getattr(settings, "OPENAI_API_BASE_URL", "")
@@ -108,6 +144,7 @@ class DualModeVisionLLM:
         ).strip()
         raw_key = (
             self._explicit_api_key
+            or pet_key
             or getattr(settings, "effective_vision_api_key", "")
             or getattr(settings, "VISION_API_KEY", "")
             or ""
@@ -115,6 +152,7 @@ class DualModeVisionLLM:
         fast_m = (
             self._explicit_fast_model
             or os.environ.get("SKYDIVE_FAST_VISION_MODEL")
+            or pet_model
             or getattr(settings, "effective_vision_api_model", "")
             or getattr(settings, "VISION_API_MODEL", "")
             or ""
@@ -128,12 +166,13 @@ class DualModeVisionLLM:
         ).strip()
         fmt = (
             self._explicit_dialect
+            or pet_provider
             or getattr(settings, "VISION_API_FORMAT", "")
             or "openai"
         ).strip().lower()
         return {
-            "base_url": _sanitize_ascii(raw_url).rstrip("/"),
-            "api_key": _sanitize_ascii(raw_key),
+            "base_url": _sanitize_ascii(raw_url, field_name="base_url").rstrip("/"),
+            "api_key": _sanitize_ascii(raw_key, field_name="api_key"),
             "fast_model": fast_m,
             "slow_model": slow_m or fast_m,
             "dialect": fmt,
@@ -146,9 +185,11 @@ class DualModeVisionLLM:
         return cfg["dialect"] in ("openai", "deepseek", "dashscope", "openrouter", "vllm", "qwen", "")
 
     def _endpoint(self, base_url: str) -> str:
-        if base_url.endswith("/chat/completions"):
-            return base_url
-        return f"{base_url}/chat/completions"
+        parts = urlsplit(base_url)
+        path = parts.path.rstrip("/")
+        if not path.endswith("/chat/completions"):
+            path = f"{path}/chat/completions"
+        return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
     def _headers(self, api_key: str) -> Dict[str, str]:
         h = {
@@ -166,13 +207,13 @@ class DualModeVisionLLM:
         if _is_loopback_url(base_url):
             if self._client_direct is None:
                 self._client_direct = httpx.AsyncClient(
-                    timeout=httpx.Timeout(self.timeout_s, connect=10.0),
+                    timeout=httpx.Timeout(self.timeout_s, connect=min(5.0, self.timeout_s)),
                     trust_env=False,
                 )
             return self._client_direct
         if self._client is None:
             self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(self.timeout_s, connect=10.0),
+                timeout=httpx.Timeout(self.timeout_s, connect=min(5.0, self.timeout_s)),
                 trust_env=True,
             )
         return self._client
@@ -192,8 +233,10 @@ class DualModeVisionLLM:
             "temperature": 0.1,
         }
         if self._is_openrouter(cfg):
-            # 实测 OpenRouter deepseek-v4.1-flash-1214 忽略 chat_template_kwargs，必须用 reasoning.enabled=false
+            # 实测 OpenRouter deepseek-v4.1-flash-1214 忽略 chat_template_kwargs，必须用 reasoning.enabled=false；
+            # 按延迟优先路由（非 OpenRouter 后端不附带该扩展字段，保持通用兼容）
             payload["reasoning"] = {"enabled": False}
+            payload["provider"] = {"sort": "latency"}
         else:
             template_kwargs: Dict[str, Any] = {"enable_thinking": False}
             if "deepseek" in cfg["dialect"] or "deepseek" in cfg["fast_model"].lower():
@@ -239,55 +282,92 @@ class DualModeVisionLLM:
         self.last_ttft_ms = None
         t0 = time.perf_counter()
 
+        from contextlib import aclosing
+
         async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
             if resp.status_code >= 400:
-                body = (await resp.aread()).decode("utf-8", errors="replace")[:260]
-                # 部分 OpenAI 兼容网关拒绝未知扩展字段 chat_template_kwargs / reasoning 时自动去掉重发一次
-                if resp.status_code == 400 and ("chat_template_kwargs" in body or "reasoning" in body):
-                    fallback_payload = {k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning")}
+                body = (await resp.aread()).decode("utf-8", errors="replace")[:1024]
+                # 部分 OpenAI 兼容网关拒绝未知扩展字段 chat_template_kwargs / reasoning / provider 时自动去掉重发一次
+                if resp.status_code == 400 and ("chat_template_kwargs" in body or "reasoning" in body or "provider" in body):
+                    fallback_payload = {k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning", "provider")}
                     async with client.stream("POST", endpoint, headers=headers, json=fallback_payload) as resp2:
                         if resp2.status_code >= 400:
-                            body2 = (await resp2.aread()).decode("utf-8", errors="replace")[:200]
-                            raise RuntimeError(f"Fast LLM HTTP {resp2.status_code}: {body2}")
-                        async for tok in self._iter_sse_deltas(resp2, t0):
-                            yield tok
+                            body2 = (await resp2.aread()).decode("utf-8", errors="replace")
+                            raise RuntimeError(f"Fast LLM HTTP {resp2.status_code}: {_redact_error_text(body2, 200)}")
+                        async with aclosing(self._iter_sse_deltas(resp2, t0)) as deltas:
+                            async for tok in deltas:
+                                yield tok
                     return
-                raise RuntimeError(f"Fast LLM HTTP {resp.status_code}: {body}")
-            async for tok in self._iter_sse_deltas(resp, t0):
-                yield tok
+                raise RuntimeError(f"Fast LLM HTTP {resp.status_code}: {_redact_error_text(body, 260)}")
+            async with aclosing(self._iter_sse_deltas(resp, t0)) as deltas:
+                async for tok in deltas:
+                    yield tok
 
     async def _iter_sse_deltas(self, resp: httpx.Response, t0: float) -> AsyncIterator[str]:
-        async for line in resp.aiter_lines():
-            if not line or not line.startswith("data:"):
-                continue
-            data_str = line[5:].strip()
+        from contextlib import aclosing
+
+        data_buf: List[str] = []
+
+        def _process_payload(data_str: str) -> Tuple[bool, Optional[str]]:
             if data_str == "[DONE]":
-                break
+                return True, None
             try:
                 ev = json.loads(data_str)
             except json.JSONDecodeError:
-                continue
+                logger.debug("[DualLLM] 跳过非 JSON SSE 行: %r", data_str[:120])
+                return False, None
+            if not isinstance(ev, dict):
+                return False, None
             if ev.get("error") is not None:
-                raise RuntimeError("Fast LLM stream error")
+                err_obj = ev.get("error")
+                err_code = err_obj.get("code") if isinstance(err_obj, dict) else type(err_obj).__name__
+                raise RuntimeError(f"Fast LLM stream error ({err_code})")
             if isinstance(ev.get("usage"), dict):
                 self.last_usage = ev["usage"]
-            choices = ev.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
+            choices = ev.get("choices")
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                return False, None
+            delta = choices[0].get("delta")
+            if not isinstance(delta, dict):
+                return False, None
             content = delta.get("content")
             if content:
                 if self.last_ttft_ms is None:
                     self.last_ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                yield content
+                return False, content
+            return False, None
+
+        async with aclosing(resp.aiter_lines()) as lines:
+            async for line in lines:
+                if not line:
+                    if data_buf:
+                        done, tok = _process_payload("\n".join(data_buf).strip())
+                        data_buf.clear()
+                        if tok:
+                            yield tok
+                        if done:
+                            break
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data_buf.append(line[5:].lstrip())
+            else:
+                if data_buf:
+                    _done, tok = _process_payload("\n".join(data_buf).strip())
+                    data_buf.clear()
+                    if tok:
+                        yield tok
 
     async def call_fast_action(self, messages: List[Dict[str, Any]]) -> DualLLMResult:
         """执行一次 Fast（关思考）多轮视觉调用，汇总完整响应与性能/缓存指标。"""
+        from contextlib import aclosing
+
         cfg = self._resolve_config()
         t0 = time.perf_counter()
         chunks: List[str] = []
-        async for delta in self.stream_fast_action(messages):
-            chunks.append(delta)
+        async with aclosing(self.stream_fast_action(messages)) as stream:
+            async for delta in stream:
+                chunks.append(delta)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return DualLLMResult(
             content="".join(chunks).strip(),
@@ -298,7 +378,12 @@ class DualModeVisionLLM:
             mode="fast",
         )
 
-    async def call_slow_reflect(self, messages: List[Dict[str, Any]]) -> DualLLMResult:
+    async def call_slow_reflect(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        rescue_schema_hint: str = "task_completed, should_continue, next_action_plan",
+    ) -> DualLLMResult:
         """执行一次 Slow（低思考）反思/规划调用；若 <think> 截断导致空 content，立即无思考救援提取 JSON。"""
         cfg = self._resolve_config()
         client = self._get_client(cfg["base_url"])
@@ -308,12 +393,16 @@ class DualModeVisionLLM:
         t0 = time.perf_counter()
 
         resp = await client.post(endpoint, headers=headers, json=payload)
-        if resp.status_code == 400 and ("chat_template_kwargs" in resp.text or "reasoning_effort" in resp.text or '"reasoning"' in resp.text):
-            clean_payload = {k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning_effort", "reasoning")}
+        if resp.status_code == 400 and (
+            "chat_template_kwargs" in resp.text or "reasoning_effort" in resp.text or "reasoning" in resp.text or "provider" in resp.text
+        ):
+            clean_payload = {
+                k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning_effort", "reasoning", "provider")
+            }
             resp = await client.post(endpoint, headers=headers, json=clean_payload)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if resp.status_code >= 400:
-            raise RuntimeError(f"Slow Reflect LLM HTTP {resp.status_code}: {resp.text[:260]}")
+            raise RuntimeError(f"Slow Reflect LLM HTTP {resp.status_code}: {_redact_error_text(resp.text, 260)}")
 
         data = resp.json()
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
@@ -324,24 +413,38 @@ class DualModeVisionLLM:
         reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
 
         if not content and reasoning:
-            # 移植自 MiniSkydive：低思考在 <think> 阶段耗尽 token 时，立即用无思考模式补全严格 JSON
+            # 移植自 MiniSkydive：低思考在 <think> 阶段耗尽 token 时，立即用无思考模式按目标 schema 补全严格 JSON
             rescue_msgs = list(messages) + [
                 {
                     "role": "user",
                     "content": (
                         f"[Completed reasoning excerpt]\n{reasoning[-1800:]}\n\n"
-                        "Output ONLY the final valid JSON object with exact keys: "
-                        "task_completed, should_continue, next_action_plan."
+                        f"Output ONLY the final valid JSON object with exact keys: {rescue_schema_hint}."
                     ),
                 }
             ]
             rescue_payload = self.build_fast_action_payload(rescue_msgs, stream=False)
+            rescue_payload["model"] = cfg["slow_model"]
             rescue_payload["response_format"] = {"type": "json_object"}
             try:
                 r2 = await client.post(endpoint, headers=headers, json=rescue_payload)
+                if r2.status_code == 400 and (
+                    "chat_template_kwargs" in r2.text or "reasoning" in r2.text or "provider" in r2.text or "response_format" in r2.text
+                ):
+                    clean_r2 = {
+                        k: v for k, v in rescue_payload.items()
+                        if k not in ("chat_template_kwargs", "reasoning", "provider", "response_format")
+                    }
+                    r2 = await client.post(endpoint, headers=headers, json=clean_r2)
                 if r2.status_code < 400:
                     d2 = r2.json()
-                    c2 = (d2.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                    u2 = d2.get("usage") if isinstance(d2.get("usage"), dict) else None
+                    if u2:
+                        usage = u2
+                        self.last_usage = u2
+                    ch2 = d2.get("choices") or []
+                    msg2 = ch2[0].get("message") if (isinstance(ch2, list) and ch2 and isinstance(ch2[0], dict)) else {}
+                    c2 = (msg2.get("content") or "") if isinstance(msg2, dict) else ""
                     content = c2.strip()
             except Exception as exc:
                 logger.debug(f"[DualLLM] Slow JSON 救援失败: {exc}")
@@ -356,16 +459,16 @@ class DualModeVisionLLM:
         )
 
     def _models_endpoint(self, base_url: str) -> str:
-        u = base_url.rstrip("/")
-        if u.endswith("/chat/completions"):
-            u = u[: -len("/chat/completions")]
-        return f"{u}/models"
+        parts = urlsplit(base_url)
+        path = parts.path.rstrip("/")
+        if path.endswith("/chat/completions"):
+            path = path[: -len("/chat/completions")]
+        return urlunsplit((parts.scheme, parts.netloc, f"{path}/models", parts.query, ""))
 
     async def probe_max_model_len(self, *, force: bool = False) -> Optional[int]:
         """自动探测推理服务端（vLLM / SGLang / Ollama / OpenRouter 等）的 max_model_len 以便限幅 KV 窗口。"""
         if self._probed_max_model_len and not force:
             return self.server_max_model_len
-        self._probed_max_model_len = True
         cfg = self._resolve_config()
         if not cfg["base_url"]:
             return None
@@ -381,6 +484,7 @@ class DualModeVisionLLM:
             logger.debug(f"[DualLLM] 探测 /models max_model_len 失败: {exc}")
             return None
 
+        self._probed_max_model_len = True
         items = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
         if not isinstance(items, list):
             return None
@@ -393,13 +497,11 @@ class DualModeVisionLLM:
             if mid == target_id:
                 matched = item
                 break
-            if matched is None:
-                matched = item
         if not isinstance(matched, dict):
             return None
         for key in ("max_model_len", "context_length", "max_context_length", "input_token_limit"):
             raw = matched.get(key)
-            if isinstance(raw, (int, float)) and int(raw) >= 4096:
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and int(raw) >= 1024:
                 self.server_max_model_len = int(raw)
                 return self.server_max_model_len
         return None
@@ -409,6 +511,8 @@ class DualModeVisionLLM:
         cfg = self._resolve_config()
         if not cfg["base_url"] or not cfg["fast_model"]:
             return {"ok": False, "reason": "not_configured"}
+        if not cfg["api_key"] and not _is_loopback_url(cfg["base_url"]):
+            return {"ok": False, "reason": "missing_api_key"}
         client = self._get_client(cfg["base_url"])
         endpoint = self._endpoint(cfg["base_url"])
         headers = self._headers(cfg["api_key"])
@@ -418,8 +522,12 @@ class DualModeVisionLLM:
         t0 = time.perf_counter()
         try:
             resp = await client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code == 400 and ("chat_template_kwargs" in resp.text or "reasoning" in resp.text):
-                clean = {k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning")}
+            if resp.status_code == 400 and (
+                "chat_template_kwargs" in resp.text or "reasoning" in resp.text or "provider" in resp.text
+            ):
+                clean = {
+                    k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning", "provider")
+                }
                 resp = await client.post(endpoint, headers=headers, json=clean)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             if resp.status_code >= 400:

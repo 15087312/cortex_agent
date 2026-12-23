@@ -248,14 +248,12 @@ def _build_handoff_task(
             earlier_lines = []
             for r in prior_results[:-1]:
                 status_tag = "完成" if r.success else f"失败({r.error})"
-                snippet = (r.result or r.error or "").strip()[:600]
+                snippet = (r.result or r.error or "").strip()
                 earlier_lines.append(f"- Step {r.index + 1} [{r.role}] ({status_tag})：{snippet}")
             parts.append("【更早前序接力摘要】\n" + "\n".join(earlier_lines))
 
         prev = prior_results[-1]
         prev_body = (prev.result or prev.error or "").strip()
-        if len(prev_body) > 6000:
-            prev_body = prev_body[:6000] + "\n…（前序结果过长已截断）"
         prev_header = (
             f"【前序接力产出（Step {prev.index + 1}/{total} · {prev.role}"
             f"{' · 失败' if not prev.success else ''}）】"
@@ -302,10 +300,6 @@ def _format_pipeline_final_report(
     for r in results:
         tag = "✓ 完成" if r.success else f"✗ 失败: {r.error}"
         body = (r.result or r.error or "（无输出）").strip()
-        # 中间步骤适当截断，最后一步尽量完整保留
-        limit = 6000 if r.index == len(results) - 1 else 1500
-        if len(body) > limit:
-            body = body[:limit] + "\n…（已截断）"
         sections.append(
             f"--- Step {r.index + 1}/{total}: {r.role} ({r.source_model_id or r.role}) [{tag} · {r.elapsed_s:.1f}s] ---\n{body}"
         )

@@ -165,6 +165,8 @@ final class SCKHelper: NSObject, SCStreamOutput, SCStreamDelegate {
     private let writeLock = NSLock()
 
     private var stream: SCStream?
+    private var cachedFilter: SCContentFilter?
+    private var cachedConfig: SCStreamConfiguration?
     private var activeDisplayId: CGDirectDisplayID = CGMainDisplayID()
     private var sequence: UInt32 = 0
     private var hasEmittedFirstFrame = false
@@ -225,8 +227,40 @@ final class SCKHelper: NSObject, SCStreamOutput, SCStreamDelegate {
         writeFramedPacket(meta: meta, jpeg: jpeg)
     }
 
+    private func commitFreshPacket(jpeg: Data, width: Int, height: Int) {
+        let now = CFAbsoluteTimeGetCurrent()
+        writeLock.lock()
+        lastEmitTime = now
+        hasEmittedFirstFrame = true
+        sequence &+= 1
+        let meta = CapturedFrameMeta(
+            sequence: sequence,
+            displayId: Int(activeDisplayId),
+            width: width,
+            height: height,
+            changedRect: [0, 0, width, height],
+            changeRatio: 1.0,
+            timestamp: Date().timeIntervalSince1970
+        )
+        writeFramedPacket(meta: meta, jpeg: jpeg)
+        writeLock.unlock()
+    }
+
+    func emitFreshFrameFromStream() async {
+        guard let filter = cachedFilter, let cfg = cachedConfig else { return }
+        do {
+            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            guard let jpeg = encodeJPEG(cgImage, quality: jpegQuality) else { return }
+            commitFreshPacket(jpeg: jpeg, width: cgImage.width, height: cgImage.height)
+        } catch {
+            fputs("SCK_FRESH_ERROR: \(error.localizedDescription)\n", stderr)
+        }
+    }
+
     func runStream() async throws {
         let (filter, cfg, displayId) = try await buildFilterAndConfig()
+        self.cachedFilter = filter
+        self.cachedConfig = cfg
         self.activeDisplayId = displayId
         diffEstimator.reset()
         hasEmittedFirstFrame = false
@@ -235,57 +269,92 @@ final class SCKHelper: NSObject, SCStreamOutput, SCStreamDelegate {
         try await scStream.startCapture()
         self.stream = scStream
 
-        // Block forever until terminated via SIGTERM/SIGINT or closed stdin
+        let readerThread = Thread { [weak self] in
+            while let line = readLine(strippingNewline: true) {
+                let cmd = line.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if cmd == "FRESH" {
+                    guard let strongSelf = self else { return }
+                    Task {
+                        await strongSelf.emitFreshFrameFromStream()
+                    }
+                } else if cmd == "STOP" || cmd == "QUIT" {
+                    break
+                }
+            }
+            if let s = self?.stream {
+                let sem = DispatchSemaphore(value: 0)
+                Task {
+                    try? await s.stopCapture()
+                    sem.signal()
+                }
+                _ = sem.wait(timeout: .now() + 0.5)
+            }
+            exit(0)
+        }
+        readerThread.name = "skydive-sck-stdin"
+        readerThread.start()
+
+        // Block forever until terminated via SIGTERM/SIGINT or STOP command
         while true {
             try await Task.sleep(nanoseconds: 500_000_000)
         }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid else { return }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-           let statusRaw = attachments.first?[.status] as? Int,
-           let status = SCFrameStatus(rawValue: statusRaw),
-           status != .complete {
-            return
-        }
-        let now = CFAbsoluteTimeGetCurrent()
-        if (now - lastEmitTime) < minIntervalSeconds { return }
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let rect = ciImage.extent
-        guard rect.width > 0, rect.height > 0,
-              let cgImage = ciContext.createCGImage(ciImage, from: rect) else { return }
+        autoreleasepool {
+            guard type == .screen, sampleBuffer.isValid else { return }
+            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+               let statusRaw = attachments.first?[.status] as? Int,
+               let status = SCFrameStatus(rawValue: statusRaw),
+               status != .complete {
+                return
+            }
+            let now = CFAbsoluteTimeGetCurrent()
+            writeLock.lock()
+            let tooSoon = (now - lastEmitTime) < minIntervalSeconds
+            writeLock.unlock()
+            if tooSoon { return }
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            let rect = ciImage.extent
+            guard rect.width > 0, rect.height > 0,
+                  let cgImage = ciContext.createCGImage(ciImage, from: rect) else { return }
 
-        let w = cgImage.width
-        let h = cgImage.height
-        let metrics = diffEstimator.changedMetrics(for: cgImage, frameWidth: w, frameHeight: h)
-        let isFirst = !hasEmittedFirstFrame
-        let hasChange = metrics.ratio >= 0.004
-        if !isFirst && !hasChange && (now - lastEmitTime) < heartbeatSeconds {
-            return
-        }
-        guard let jpeg = encodeJPEG(cgImage, quality: jpegQuality) else { return }
-        lastEmitTime = now
-        hasEmittedFirstFrame = true
-        sequence &+= 1
+            let w = cgImage.width
+            let h = cgImage.height
+            let metrics = diffEstimator.changedMetrics(for: cgImage, frameWidth: w, frameHeight: h)
+            writeLock.lock()
+            let isFirst = !hasEmittedFirstFrame
+            let lastEmit = lastEmitTime
+            writeLock.unlock()
+            let hasChange = metrics.ratio >= 0.004
+            if !isFirst && !hasChange && (now - lastEmit) < heartbeatSeconds {
+                return
+            }
+            guard let jpeg = encodeJPEG(cgImage, quality: jpegQuality) else { return }
 
-        let meta = CapturedFrameMeta(
-            sequence: sequence,
-            displayId: Int(activeDisplayId),
-            width: w,
-            height: h,
-            changedRect: hasChange ? metrics.rect : [0, 0, 0, 0],
-            changeRatio: hasChange ? metrics.ratio : 0.0,
-            timestamp: Date().timeIntervalSince1970
-        )
-        writeLock.lock()
-        writeFramedPacket(meta: meta, jpeg: jpeg)
-        writeLock.unlock()
+            writeLock.lock()
+            lastEmitTime = now
+            hasEmittedFirstFrame = true
+            sequence &+= 1
+            let meta = CapturedFrameMeta(
+                sequence: sequence,
+                displayId: Int(activeDisplayId),
+                width: w,
+                height: h,
+                changedRect: hasChange ? metrics.rect : [0, 0, 0, 0],
+                changeRatio: hasChange ? metrics.ratio : 0.0,
+                timestamp: Date().timeIntervalSince1970
+            )
+            writeFramedPacket(meta: meta, jpeg: jpeg)
+            writeLock.unlock()
+        }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        writeLock.lock()
         fputs("SCK_ERROR: \(error.localizedDescription)\n", stderr)
+        writeLock.unlock()
         exit(2)
     }
 }
@@ -293,6 +362,8 @@ final class SCKHelper: NSObject, SCStreamOutput, SCStreamDelegate {
 @main
 struct MainEntry {
     static func main() async {
+        signal(SIGTERM) { _ in exit(0) }
+        signal(SIGINT) { _ in exit(0) }
         let args = CommandLine.arguments
         var mode = "stream"
         var maxEdge = 1280
@@ -318,7 +389,7 @@ struct MainEntry {
                 i += 1
             } else if a == "--exclude-pids", i + 1 < args.count {
                 for part in args[i + 1].split(separator: ",") {
-                    if let p = Int32(part.trimmingCharacters(in: .whitespaces)) {
+                    if let p = Int32(part.trimmingCharacters(in: .whitespaces)), p > 0 {
                         excludePids.insert(p)
                     }
                 }

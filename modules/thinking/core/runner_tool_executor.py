@@ -13,7 +13,7 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from infra.tool_manager.tool_registry import ToolRegistry
 from infra.tool_output import ARTIFACT_ROOT, tool_result_budget, truncate_text
@@ -24,6 +24,40 @@ logger = setup_logger("model_runner")
 
 class RunnerToolExecutorMixin:
     """ModelRunner 的 ReAct 工具执行器（通过 Mixin 混入 ModelRunner）。"""
+
+    if TYPE_CHECKING:
+        TOOL_CALL_TIMEOUT: float
+        _active_skill: Any
+        _return_to_model_id: str
+        _return_to_session_id: str
+        _task_description: str
+        _task_id: str
+        _thinker: Any
+        activity: Any
+        blackboard: Any
+        identity: Any
+        manager: Any
+        model_id: str
+        session_id: str
+        tier: str
+        def _format_messages_for_context(self, messages: list) -> str: ...
+        def _get_bus_addr(self) -> str: ...
+        async def _handle_ask_user_intent(self, question: str, options: list, context: str) -> str: ...
+        def _handle_create_agent(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_inspect_delegation(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_mode_change_request(self, reason: str, suggested: str) -> str: ...
+        def _handle_narrow_my_tools(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_query_delegation(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_read_context(self, args: Dict[str, Any]) -> str: ...
+        def _handle_reset_my_tools(self) -> str: ...
+        async def _handle_resume_delegation(self, args: Dict[str, Any]) -> str: ...
+        def _handle_update_persona(self, args: Dict[str, Any]) -> str: ...
+        def _missing_required_tool_args(self, tool_name: str, args: Dict[str, Any]) -> list: ...
+        def _push_todo_update(self) -> None: ...
+        def _push_tool_call(self, tc: Any, args: Dict[str, Any]) -> None: ...
+        def _push_tool_result(self, *args: Any, **kwargs: Any) -> None: ...
+        def _record_delegation_chain(self, *args: Any, **kwargs: Any) -> None: ...
+        def _set_active_skill(self, skill: Any) -> None: ...
 
     # @link:block FnModulesThinkingCoreModelRunnerExecuteReactTurnTools_b8cc38 = Structure
     async def _execute_react_turn_tools(
@@ -55,6 +89,21 @@ class RunnerToolExecutorMixin:
         )
         if delegate_reply is not None:
             return delegate_reply
+
+        # resume_delegation / 连续实例派活(spawn_agent/talk_to_agent/resume_agent) 成功登记待等委托时，
+        # 提前返回让外层 WorkflowThinker 挂起等待下级完成
+        _WAITABLE_INSTANCE_TOOLS = ("resume_delegation", "spawn_agent", "talk_to_agent", "resume_agent")
+        if (
+            not normal_calls
+            and not delegate_calls
+            and not role_calls
+            and any(getattr(tc, "name", "") in _WAITABLE_INSTANCE_TOOLS for tc in control_calls)
+            and self._thinker is not None
+            and bool(getattr(self._thinker, "_delegation_results", None))
+        ):
+            if any(getattr(tc, "name", "") in ("resume_delegation", "resume_agent") for tc in control_calls):
+                return "【委托】已从断点续跑下级，等待结果返回"
+            return "【委托】已启动下级连续实例，等待结果返回"
 
         terminal_reply = await self._handle_terminal_control_calls(
             content=content,
@@ -116,6 +165,7 @@ class RunnerToolExecutorMixin:
         _CONTROL_RESULT_TOOLS = (
             "request_skill", "stop_skill", "list_skills", "stop_task",
             "query_delegation", "resume_delegation", "inspect_delegation",
+            "spawn_agent", "list_agents", "talk_to_agent", "inspect_agent", "resume_agent",
             "read_context", "narrow_my_tools", "reset_my_tools", "set_memory_focus",
         )
         for tc in control_calls:
@@ -271,6 +321,16 @@ class RunnerToolExecutorMixin:
                     result = await self._handle_resume_delegation(args)
                 elif tc.name == "inspect_delegation":
                     result = await self._handle_inspect_delegation(args)
+                elif tc.name == "spawn_agent":
+                    result = await self._handle_spawn_agent(args)
+                elif tc.name == "list_agents":
+                    result = await self._handle_list_agents(args)
+                elif tc.name == "talk_to_agent":
+                    result = await self._handle_talk_to_agent(args)
+                elif tc.name == "inspect_agent":
+                    result = await self._handle_inspect_agent(args)
+                elif tc.name == "resume_agent":
+                    result = await self._handle_resume_agent(args)
                 elif tc.name == "read_context":
                     result = await self._handle_read_context(args)
                 elif tc.name == "narrow_my_tools":
@@ -446,7 +506,7 @@ class RunnerToolExecutorMixin:
                     coalesce_key = f"{role}::{task.strip()[:120]}"
                     now_ts = time.time()
                     if not hasattr(self, "_delegate_coalesce"):
-                        self._delegate_coalesce = {}
+                        self._delegate_coalesce: Dict[str, Any] = {}
                     cached = self._delegate_coalesce.get(coalesce_key)
                     if cached and now_ts - cached[0] <= 5.0:
                         logger.info(
@@ -861,7 +921,7 @@ class RunnerToolExecutorMixin:
                     error=_tool_error,
                     args=tool_args,
                 )
-                logger.info(f"[ModelRunner] {self.model_id} 第{turn}轮 {tc.name} → {result[:400]}")
+                logger.info(f"[ModelRunner] {self.model_id} 第{turn}轮 {tc.name} 完成 (len={len(result or '')})")
                 # 写入 Blackboard — 简洁的一行摘要，让 TUI 直观显示
                 if self.blackboard and tc.name not in ("continue_thinking", "delegate_task", "create_agent", "update_persona", "request_skill", "list_skills"):
                     try:
@@ -894,6 +954,15 @@ class RunnerToolExecutorMixin:
                                 "return_to_model_id": self._return_to_model_id,
                             },
                         )
+                        # 同步刷新本委托进度与活跃时间，供总指挥/主管实时看到专家正在推进
+                        _own_did = getattr(self, "_delegation_id", "")
+                        if _own_did and hasattr(self.blackboard, "update_delegation_progress"):
+                            self.blackboard.update_delegation_progress(
+                                _own_did,
+                                progress=f"轮{turn} {summary[:80]}",
+                                status="running",
+                                target_model_id=self.model_id,
+                            )
                     except Exception as e:
                         logger.debug(f"[Blackboard] 工具结果写入失败 (非致命): {e}")
                 # Web 工具返回结果需用不可信块包裹（防间接 prompt 注入）

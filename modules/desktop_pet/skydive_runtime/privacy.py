@@ -79,11 +79,22 @@ DEFAULT_SENSITIVE_APPS = (
     "proton pass",
     "keychain",
     "钥匙串",
+    "com.apple.passwords",
     "alipay",
+    "支付宝",
     "wechatpay",
+    "微信支付",
     "bank",
+    "网银",
     "系统设置",
     "system settings",
+    "private browsing",
+    "incognito",
+    "无痕",
+    "metamask",
+    "coinbase",
+    "binance",
+    "authenticator",
 )
 
 _HIGH_RISK_PATTERNS = (
@@ -115,7 +126,8 @@ class PrivacyAndRiskGuard:
         allowed_region_ratio: Optional[Tuple[float, float, float, float]] = None,
     ):
         self.allowed_apps = [a.strip().lower() for a in (allowed_apps or []) if a.strip()]
-        self.blocked_apps = [a.strip().lower() for a in (blocked_apps or list(DEFAULT_SENSITIVE_APPS)) if a.strip()]
+        raw_blocked = DEFAULT_SENSITIVE_APPS if blocked_apps is None else blocked_apps
+        self.blocked_apps = [a.strip().lower() for a in raw_blocked if a.strip()]
         self.allowed_region = allowed_region
         self.allowed_region_ratio = allowed_region_ratio
 
@@ -221,7 +233,14 @@ class PrivacyAndRiskGuard:
         haystack = f"{app_name} {title} {bundle_or_proc}".lower()
 
         for blocked in self.blocked_apps:
-            if blocked and blocked in haystack:
+            if not blocked:
+                continue
+            matched = (
+                bool(re.search(rf"\b{re.escape(blocked)}\b", haystack))
+                if blocked == "bank"
+                else (blocked in haystack)
+            )
+            if matched:
                 return GuardVerdict(
                     allowed=False,
                     code="PRIVACY_BLOCKED_APP",
@@ -252,15 +271,37 @@ class PrivacyAndRiskGuard:
         *,
         image_size: Optional[Tuple[int, int]] = None,
     ) -> GuardVerdict:
+        import math as _math
+
+        points = []
+        try:
+            for kx, ky in (("x", "y"), ("end_x", "end_y")):
+                vx, vy = params.get(kx), params.get(ky)
+                if (vx is None) != (vy is None):
+                    raise ValueError("incomplete coordinate pair")
+                if vx is not None and vy is not None:
+                    if isinstance(vx, bool) or isinstance(vy, bool):
+                        raise TypeError("boolean coordinate not allowed")
+                    fvx, fvy = float(vx), float(vy)
+                    if not (_math.isfinite(fvx) and _math.isfinite(fvy)):
+                        raise ValueError("non-finite coordinate")
+                    points.append((fvx, fvy))
+        except (TypeError, ValueError, OverflowError):
+            return GuardVerdict(
+                allowed=False,
+                code="INVALID_COORDS",
+                message="目标坐标参数非法，无法校验授权区域边界",
+            )
+        if self.allowed_region_ratio is not None and image_size is None:
+            return GuardVerdict(
+                allowed=False,
+                code="REGION_UNVERIFIED",
+                message="已配置按比例授权区域但缺少画面尺寸，已 fail-closed 拒绝操作",
+            )
         region = self.resolve_allowed_region(image_size)
         if not region:
             return GuardVerdict(allowed=True)
         x1, y1, x2, y2 = region
-        points = []
-        if "x" in params and "y" in params:
-            points.append((int(params["x"]), int(params["y"])))
-        if "end_x" in params and "end_y" in params:
-            points.append((int(params["end_x"]), int(params["end_y"])))
         for px, py in points:
             if not (x1 <= px <= x2 and y1 <= py <= y2):
                 return GuardVerdict(
@@ -272,12 +313,19 @@ class PrivacyAndRiskGuard:
 
     def assess_action_risk(self, action: str, params: Dict[str, Any], reason: str = "") -> GuardVerdict:
         """判定是否属于高风险操作，需要用户二次确认。"""
+        raw_keys = params.get("keys")
+        keys_text = "+".join(str(k) for k in raw_keys) if isinstance(raw_keys, (list, tuple)) else str(raw_keys or "")
+        raw_tool_params = params.get("params")
+        tool_params_text = str(raw_tool_params) if raw_tool_params else ""
         text = " ".join([
             str(action or ""),
             str(reason or ""),
             str(params.get("text") or ""),
             str(params.get("target_label") or ""),
             str(params.get("key") or ""),
+            keys_text,
+            str(params.get("tool") or ""),
+            tool_params_text,
         ])
         for pat in _HIGH_RISK_PATTERNS:
             if re.search(pat, text, re.IGNORECASE):

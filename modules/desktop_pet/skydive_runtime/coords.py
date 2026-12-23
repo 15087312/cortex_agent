@@ -4,14 +4,17 @@
 （含 macOS Retina HiDPI 与多显示器偏移）之间的统一映射问题，供以下链路共用：
 - 虚拟鼠标与透明覆盖层（skydive_overlay.py）
 - 真实键鼠执行器（PhysicalExecutor）与用户接管预期位置
-- 后台无障碍控件执行器（AccessibilityExecutor）
 - 区域共享隐私边界检查（PrivacyAndRiskGuard）
 """
 from __future__ import annotations
 
+import logging
+import math
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -39,15 +42,15 @@ def detect_primary_desktop_rect() -> DesktopRect:
                 height=max(1, int(bounds.size.height)),
                 scale=1.0,
             )
-    except (ImportError, OSError, AttributeError, ValueError) as _exc:
-        import logging as _logging; _logging.getLogger(__name__).debug("[detect_primary_desktop_rect] Quartz 获取主屏尺寸失败，回退 pyautogui: %s", _exc)
+    except (ImportError, OSError, AttributeError, RuntimeError, ValueError) as _exc:
+        logger.debug("[detect_primary_desktop_rect] Quartz 获取主屏尺寸失败，回退 pyautogui: %s", _exc)
     try:
         import pyautogui
 
         sw, sh = pyautogui.size()
         return DesktopRect(x=0, y=0, width=max(1, int(sw)), height=max(1, int(sh)), scale=1.0)
     except (ImportError, OSError, RuntimeError, ValueError) as _exc:
-        import logging as _logging; _logging.getLogger(__name__).debug("[detect_primary_desktop_rect] pyautogui 获取屏幕尺寸失败，回退 1920x1080: %s", _exc)
+        logger.debug("[detect_primary_desktop_rect] pyautogui 获取屏幕尺寸失败，回退 1920x1080: %s", _exc)
     return DesktopRect(x=0, y=0, width=1920, height=1080, scale=1.0)
 
 
@@ -74,9 +77,13 @@ class CoordinateMapper:
             self.desktop = detect_primary_desktop_rect()
 
     def model_to_full_image(self, x: float, y: float) -> Tuple[int, int]:
-        """将模型输出的（可能已裁剪 ROI 的）图像像素坐标还原为完整截图坐标。"""
-        fx = int(round(float(x))) + self.offset_x
-        fy = int(round(float(y))) + self.offset_y
+        """将模型输出的（可能已裁剪 ROI 的）图像像素坐标还原为完整截图坐标（拒绝非有限值）。"""
+        xf = float(x)
+        yf = float(y)
+        if not (math.isfinite(xf) and math.isfinite(yf)):
+            raise ValueError(f"非法非有限坐标: ({x!r}, {y!r})")
+        fx = int(round(xf)) + self.offset_x
+        fy = int(round(yf)) + self.offset_y
         fx = max(0, min(self.full_width - 1, fx))
         fy = max(0, min(self.full_height - 1, fy))
         return fx, fy

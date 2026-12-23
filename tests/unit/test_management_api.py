@@ -72,6 +72,14 @@ def test_get_all_modules(monkeypatch):
     assert out["data"]["total"] == 1
 
 
+def test_module_count_skips_status_probes(monkeypatch):
+    collector = _fake_collector()
+    monkeypatch.setattr(api_mod, "_collector", collector)
+    out = asyncio.run(api_mod.get_all_modules(count_only=True))
+    assert out["data"] == {"total": len(api_mod._registry.get_all_modules())}
+    collector.collect_all.assert_not_called()
+
+
 def test_get_modules_status(monkeypatch):
     monkeypatch.setattr(api_mod, "_collector", _fake_collector())
     out = asyncio.run(api_mod.get_modules_status())

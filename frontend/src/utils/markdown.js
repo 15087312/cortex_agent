@@ -1,12 +1,23 @@
 import MarkdownIt from 'markdown-it'
-import hljs from 'highlight.js'
+import { shallowRef } from 'vue'
 import 'highlight.js/styles/github.min.css'
 import { escapeHtml } from './escape.js'
+
+// 只有代码块需要语法库。加载期间先显示转义后的代码，完成后由消息的 computed 重新渲染。
+const highlighter = shallowRef(null)
+let loadingHighlighter = null
 
 const md = new MarkdownIt({
   breaks: true,
   html: false,
   highlight(code, lang) {
+    const hljs = highlighter.value
+    if (!hljs) {
+      loadingHighlighter ??= import('highlight.js')
+        .then(({ default: library }) => { highlighter.value = library })
+        .catch(() => { loadingHighlighter = null })
+      return escapeHtml(code)
+    }
     if (lang && hljs.getLanguage(lang)) {
       try { return hljs.highlight(code, { language: lang }).value } catch {}
     }

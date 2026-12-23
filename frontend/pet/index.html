@@ -427,10 +427,9 @@
       </span>
       <button type="button" id="auto-exec-btn" class="icon-chip auto-on" title="开启后常规桌面操作连续自动执行（高风险仍需确认，动键鼠随时接管）">连续·开</button>
       <select id="channel-select" class="channel-select" aria-label="指令通道">
-        <option value="background">无障碍·虚拟光标</option>
+        <option value="drive">真实鼠标 Drive</option>
         <option value="guide">仅指路 Guide</option>
         <option value="chat">对话 Chat</option>
-        <option value="drive">兼容全桌面</option>
       </select>
     </div>
 
@@ -458,7 +457,7 @@
 
     <div class="input-row">
       <button id="mic-btn" class="mic-btn" title="点击开启/关闭实时语音"><div data-lucide="mic"></div></button>
-      <textarea id="cmd-input" rows="1" maxlength="2000" placeholder="输入桌面操作指令（macOS 无障碍点击 + 模拟虚拟光标动画，不移动物理鼠标）…"></textarea>
+      <textarea id="cmd-input" rows="1" maxlength="2000" placeholder="输入桌面操作指令（真实鼠标执行，可叠加虚拟光标提示动画）…"></textarea>
       <button type="button" id="send-btn">发送</button>
     </div>
   </div>
@@ -532,7 +531,7 @@
 
   var skydiveActive = false;
   var skydivePaused = false;
-  var skydiveMode = 'background';
+  var skydiveMode = 'drive';
   var skydiveAutoExec = true;
   try {
     var savedAuto = localStorage.getItem('skydive_dock_auto_exec');
@@ -545,7 +544,7 @@
   var skydiveWsRetry = null;
 
   function syncVoiceRoute() {
-    var ch = (channelSelectEl && channelSelectEl.value) || 'background';
+    var ch = (channelSelectEl && channelSelectEl.value) || 'drive';
     fetch('/stream/pet/voice/route', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -835,10 +834,8 @@
       cmdInputEl.placeholder = '和桌宠直接对话…';
     } else if (ch === 'guide') {
       cmdInputEl.placeholder = '输入指引指令（只画虚拟指针不点击，如：指出运行按钮位置）…';
-    } else if (ch === 'background') {
-      cmdInputEl.placeholder = '输入桌面操作指令（macOS 无障碍点击 + 模拟虚拟光标动画，不移动物理鼠标）…';
     } else {
-      cmdInputEl.placeholder = '输入桌面操作指令（macOS 下同样仅走无障碍 + 模拟虚拟光标动画）…';
+      cmdInputEl.placeholder = '输入桌面操作指令（真实鼠标执行，可叠加虚拟光标提示动画）…';
     }
     syncVoiceRoute();
     if (ch !== 'chat' && skydiveActive && ch !== skydiveMode) {
@@ -855,9 +852,9 @@
     skydiveActive = !!active;
     skydivePaused = !!(sess && sess.paused);
     if (sess && sess.mode) {
-      skydiveMode = sess.mode;
-      if (channelSelectEl && channelSelectEl.value !== 'chat' && (sess.mode === 'drive' || sess.mode === 'background' || sess.mode === 'guide')) {
-        channelSelectEl.value = sess.mode;
+      skydiveMode = sess.mode === 'background' ? 'drive' : sess.mode;
+      if (channelSelectEl && channelSelectEl.value !== 'chat' && (skydiveMode === 'drive' || skydiveMode === 'guide')) {
+        channelSelectEl.value = skydiveMode;
       }
     }
     pendingApproval = (sess && sess.pending_approval) || null;
@@ -865,7 +862,7 @@
     sessionPillEl.classList.toggle('active', skydiveActive);
     sessionDotEl.classList.toggle('paused', skydivePaused);
     if (skydiveActive) {
-      var modeLabel = skydiveMode === 'background' ? '无障碍' : (skydiveMode === 'drive' ? '全桌面' : (skydiveMode === 'guide' ? '指路' : skydiveMode));
+      var modeLabel = skydiveMode === 'drive' ? '真实鼠标' : (skydiveMode === 'guide' ? '指路' : skydiveMode);
       sessionLabelEl.textContent = skydivePaused
         ? '已暂停'
         : (modeLabel + ' · ' + (sess.step_count || 0) + '步');
@@ -1287,7 +1284,7 @@
   function postMove(body) {
     fetch('/stream/pet/move', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     }).catch(function () {});
   }
@@ -1325,7 +1322,7 @@
   var pollInitialized = false;
   var pageLoadTime = Date.now() / 1000;
   setInterval(function () {
-    fetch('/stream/pet/last-reply', { headers: { 'Accept': 'application/json' } })
+    fetch('/stream/pet/last-reply', { headers: authHeaders() })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         var data = d && d.data;

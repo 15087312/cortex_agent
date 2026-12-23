@@ -189,4 +189,20 @@ describe('WsClient', () => {
     vi.advanceTimersByTime(5000)
     expect(FakeWebSocket.instances.length).toBe(count)
   })
+
+  it('isConnecting 在握手期与重连等待期返回 true，已连接或主动断开后返回 false', async () => {
+    expect(client.isConnecting('s1')).toBe(false)
+    const p = client.connect('s1')
+    expect(client.isConnecting('s1')).toBe(true)
+    const ws = FakeWebSocket.instances[0]
+    ws._open()
+    await p
+    expect(client.isConnecting('s1')).toBe(false)
+    // 意外断开进入重连退避期
+    ws._close()
+    expect(client.isConnecting('s1')).toBe(true)
+    // 主动断开后不再处于连接中
+    client.disconnect('s1')
+    expect(client.isConnecting('s1')).toBe(false)
+  })
 })

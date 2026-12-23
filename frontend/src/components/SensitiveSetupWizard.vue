@@ -197,21 +197,40 @@ function _syncFromStatus() {
   submitSuccess.value = null
 }
 
+let _hydrated = false
+
 watch(() => store.wizardOpen, (open) => {
   lockInputs()
+  _hydrated = false
   if (open) {
     const idx = STEPS.findIndex((s) => s.id === store.initialStep)
     stepIdx.value = idx >= 0 ? idx : 0
-    _syncFromStatus()
+    if (store.status) {
+      _syncFromStatus()
+      _hydrated = true
+    }
     detectBrowserPermissions()
   }
 }, { immediate: true })
 
-watch(() => store.status, () => {
-  if (store.wizardOpen && !submitSuccess.value && !unlocked.value) {
+watch(() => store.status, (st) => {
+  if (store.wizardOpen && st && !_hydrated && !submitSuccess.value && !unlocked.value) {
+    const preservedSamples = ownerSamples.value.some(Boolean) ? [...ownerSamples.value] : null
+    const preservedReplace = replaceExistingOwner.value
     _syncFromStatus()
+    if (preservedSamples) {
+      ownerSamples.value = preservedSamples
+      replaceExistingOwner.value = preservedReplace || Boolean(st.voice?.owner_configured)
+    }
+    _hydrated = true
   }
 })
+
+watch(ownerSamples, (arr) => {
+  if (store.ownerConfigured && !deleteOwnerFlag.value && (arr || []).some(Boolean)) {
+    replaceExistingOwner.value = true
+  }
+}, { deep: true })
 
 const hasReadySamples = computed(() => ownerSamples.value.filter(Boolean).length >= 3)
 const willHaveOwner = computed(() => {

@@ -213,7 +213,7 @@ def test_events_route_registered(repo, monkeypatch):
     assert body["data"]["last_seq"] == 1
 
 
-def test_events_endpoint_degrades_on_error(monkeypatch):
+def test_events_endpoint_returns_error_on_failure(monkeypatch):
     import asyncio
     import modules.thinking.api_stream as api_stream
 
@@ -222,7 +222,9 @@ def test_events_endpoint_degrades_on_error(monkeypatch):
 
     monkeypatch.setattr(se, "get_session_event_repo", _boom)
     body = asyncio.run(api_stream.get_session_events("s1"))
-    assert body == {"success": True, "data": {"events": [], "last_seq": 0}}
+    assert body["success"] is False
+    assert body["error"]["code"] == "STORAGE_ERROR"
+    assert body["data"] == {"events": [], "last_seq": 0}
 
 
 def test_model_runner_tool_event_is_logged(repo, monkeypatch):

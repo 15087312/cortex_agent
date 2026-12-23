@@ -7,14 +7,14 @@
 实际端口写入 ~/.cortex/backend_port.json；前端代理(server.py)/WebSocket/pet 读取。
 """
 import json
+import logging
 import os
 import socket
 import tempfile
-import urllib.request
-from utils.logger import setup_logger
 
 
-logger = setup_logger(__name__)
+# CLI、前端代理和 Qt 都会读取端口，不应为此分别加载后端配置及凭据。
+logger = logging.getLogger(__name__)
 _PORT_FILE = os.path.join(os.path.expanduser("~"), ".cortex", "backend_port.json")
 _HEALTH_TIMEOUT = 0.6
 
@@ -98,6 +98,8 @@ def read_backend_port(default: int = 8080) -> int:
 # @link:block FnUtilsPortDiscoveryProbeHealth_bd2520 = Structure
 def probe_health(port: int, timeout: float = _HEALTH_TIMEOUT) -> bool:
     """探测该端口是否有一个健康的 Cortex 后端（GET /health）"""
+    import urllib.request
+
     try:
         with urllib.request.urlopen(
             f"http://127.0.0.1:{int(port)}/health", timeout=timeout

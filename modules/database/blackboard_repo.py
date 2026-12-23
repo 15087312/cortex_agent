@@ -71,17 +71,18 @@ def load_blackboard(session_id: str, blackboard_id: str) -> Optional[Dict[str, A
 
 
 # @link:block FnModulesDatabaseBlackboardRepoLoadLatestBlackboard_2eea93 = Structure
-def load_latest_blackboard(session_id: str) -> Optional[Dict[str, Any]]:
-    """读取指定会话最近更新的黑板快照（用于中断时兜底捞回 final_response）"""
+def load_latest_blackboard(
+    session_id: str,
+    exclude_blackboard_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    """读取指定会话最近更新的黑板快照（用于中断兜底或跨轮回查上一轮黑板）"""
     try:
         db = get_db_manager()
         with db.get_session() as s:
-            row = (
-                s.query(BlackboardSnapshotRecord)
-                .filter_by(session_id=session_id)
-                .order_by(BlackboardSnapshotRecord.updated_at.desc())
-                .first()
-            )
+            q = s.query(BlackboardSnapshotRecord).filter_by(session_id=session_id)
+            if exclude_blackboard_id:
+                q = q.filter(BlackboardSnapshotRecord.blackboard_id != exclude_blackboard_id)
+            row = q.order_by(BlackboardSnapshotRecord.updated_at.desc()).first()
             if not row:
                 return None
             return json.loads(row.snapshot_json or "{}")

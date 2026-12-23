@@ -54,22 +54,32 @@ def _output_dir() -> Path:
 
 
 _MAX_KEPT_WAVS = 30
+_WAV_CLEANUP_LOCK = __import__("threading").Lock()
+_KOKORO_LOCK = __import__("threading").Lock()
+_SAY_LOCK = __import__("threading").Lock()
 
 
 # @link:block FnModulesDesktopPetVoiceTtsNewWavPath_1ca970 = Structure
 def _new_wav_path() -> Path:
     d = _output_dir()
     d.mkdir(parents=True, exist_ok=True)
-    # 定期清理过旧的 pet_tts_*.wav，防止长驻运行耗尽磁盘
-    try:
-        old = sorted(d.glob("pet_tts_*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
-        for stale in old[_MAX_KEPT_WAVS:]:
-            try:
-                stale.unlink()
-            except OSError as _exc:
-                logger.debug("[_new_wav_path] 忽略 OSError: %s", _exc)
-    except OSError as _exc:
-        logger.debug("[_new_wav_path] 忽略 OSError: %s", _exc)
+    # 定期加锁清理过旧的 pet_tts_*.wav，防止长驻运行耗尽磁盘
+    with _WAV_CLEANUP_LOCK:
+        try:
+            entries = []
+            for p in d.glob("pet_tts_*.wav"):
+                try:
+                    entries.append((p.stat().st_mtime, p))
+                except OSError:
+                    continue
+            entries.sort(key=lambda item: item[0], reverse=True)
+            for _, stale in entries[_MAX_KEPT_WAVS:]:
+                try:
+                    stale.unlink(missing_ok=True)
+                except OSError as _exc:
+                    logger.debug("[_new_wav_path] 忽略 OSError: %s", _exc)
+        except OSError as _exc:
+            logger.debug("[_new_wav_path] 忽略 OSError: %s", _exc)
     return d / f"pet_tts_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.wav"
 
 
@@ -93,23 +103,27 @@ def piper_model() -> Optional[Path]:
     return None
 
 
+_PIPER_LOCK = __import__("threading").Lock()
+
+
 # @link:block FnModulesDesktopPetVoiceTtsPiperVoice_f3e903 = Structure
 def _piper_voice():
     model = piper_model()
     if model is None:
         return None
     key = str(model)
-    if key in _VOICE_CACHE:
-        return _VOICE_CACHE[key]
-    try:
-        from piper import PiperVoice
-        voice = PiperVoice.load(str(model), config_path=str(model) + ".json")
-        _VOICE_CACHE[key] = voice
-        logger.info(f"Piper 语音已加载: {model.name}")
-        return voice
-    except Exception as e:
-        logger.warning(f"Piper 语音加载失败: {e}")
-        return None
+    with _PIPER_LOCK:
+        if key in _VOICE_CACHE:
+            return _VOICE_CACHE[key]
+        try:
+            from piper import PiperVoice
+            voice = PiperVoice.load(str(model), config_path=str(model) + ".json")
+            _VOICE_CACHE[key] = voice
+            logger.info(f"Piper 语音已加载: {model.name}")
+            return voice
+        except Exception as e:
+            logger.warning(f"Piper 语音加载失败: {e}")
+            return None
 
 
 _TTS_LOCK = __import__("threading").Lock()
@@ -122,7 +136,7 @@ def _say_voice() -> Optional[str]:
     global _SAY_VOICE, _SAY_VOICE_PROBED
     if _SAY_VOICE_PROBED:
         return _SAY_VOICE
-    with _TTS_LOCK:
+    with _SAY_LOCK:
         if _SAY_VOICE_PROBED:
             return _SAY_VOICE
         if not shutil.which("say"):
@@ -134,10 +148,16 @@ def _say_voice() -> Optional[str]:
             _SAY_VOICE_PROBED = True
             return None
         names = []
+        re_mod = __import__("re")
         for line in out.splitlines():
             if "zh_CN" not in line:
                 continue
-            name = line.split("(", 1)[0].strip()
+            head = line.split("#", 1)[0].strip()
+            # 优先按 locale 标识截断（macOS `say -v ?` 常见无括号格式: "Tingting            zh_CN    # 你好"）
+            name = re_mod.split(r"\s+[a-z]{2}_[A-Z]{2}\b", head, maxsplit=1)[0].strip()
+            # 兼容带括号 locale 的旧格式/测试 mock（如 "Tingting (zh_CN)"）
+            if name.endswith("(zh_CN)"):
+                name = name[: -len("(zh_CN)")].strip()
             if name:
                 names.append(name)
         if names:
@@ -226,7 +246,7 @@ def _kokoro_pipeline():
     if files is None:
         return None
     key = tuple(str(p) for p in files)
-    with _TTS_LOCK:
+    with _KOKORO_LOCK:
         if _KOKORO_CACHE.get("key") == key:
             if "pipeline" in _KOKORO_CACHE:
                 return _KOKORO_CACHE["pipeline"]
@@ -301,6 +321,12 @@ def _synth_kokoro(text: str) -> Optional[str]:
     pipeline = _kokoro_pipeline()
     if pipeline is None:
         return None
+    with _KOKORO_LOCK:
+        pack = _KOKORO_CACHE.get("voice")
+        cached_pipe = _KOKORO_CACHE.get("pipeline")
+    if pack is None:
+        return None
+    pipeline = cached_pipe or pipeline
     path = _new_wav_path()
     try:
         import soundfile as sf
@@ -312,10 +338,14 @@ def _synth_kokoro(text: str) -> Optional[str]:
         # 需要强制分句时用 PET_TTS_KOKORO_SPLIT=1（旧变量 NO_SPLIT=1 仍然兼容）。
         split = os.environ.get("PET_TTS_KOKORO_SPLIT") == "1" and os.environ.get("PET_TTS_KOKORO_NO_SPLIT") != "1"
         phrases = _split_for_kokoro(normalized) if split else [(normalized, 0.0)]
+        try:
+            speed = float(os.environ.get("PET_TTS_KOKORO_SPEED", "0.95"))
+        except ValueError:
+            speed = 0.95
         for phrase, pause in phrases:
             for _gs, _ps, audio in pipeline(
-                phrase, voice=_KOKORO_CACHE["voice"],
-                speed=float(os.environ.get("PET_TTS_KOKORO_SPEED", "0.95")),
+                phrase, voice=pack,
+                speed=speed,
             ):
                 if audio is None:
                     continue
@@ -402,12 +432,73 @@ def _synth_edge(text: str) -> Optional[str]:
         return None
 
 
+def _api_tts_configured() -> bool:
+    """用户是否显式配置了云端 TTS API（OUTPUT_TTS_BACKEND=api 且有可用 Key）"""
+    try:
+        from config.settings import settings
+        if getattr(settings, "OUTPUT_TTS_BACKEND", "local") != "api":
+            return False
+        url = getattr(settings, "OUTPUT_TTS_API_URL", "") or "https://api.openai.com/v1/audio/speech"
+        key = getattr(settings, "OUTPUT_TTS_API_KEY", "") or (
+            getattr(settings, "OPENAI_API_KEY", "") if url == "https://api.openai.com/v1/audio/speech" else ""
+        )
+        return bool(str(key or "").strip())
+    except Exception:
+        return False
+
+
+def _synth_api(text: str) -> Optional[str]:
+    if not _api_tts_configured():
+        return None
+    try:
+        from modules.output_system.tts import TTSEngine
+        return TTSEngine()._synthesize_api(text)
+    except Exception as e:
+        logger.debug(f"云端 TTS 合成失败，回退本地链路: {e}")
+        return None
+
+
+def warmup_async() -> bool:
+    """后台异步预热 Kokoro 模型，避免首次语音播报冷加载沉默 ~10 秒。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    if _kokoro_files() is None:
+        return False
+    with _KOKORO_LOCK:
+        if _KOKORO_CACHE.get("pipeline") is not None or _KOKORO_CACHE.get("warming") or _KOKORO_CACHE.get("failed"):
+            return False
+        _KOKORO_CACHE["warming"] = True
+
+    def _load() -> None:
+        try:
+            _kokoro_pipeline()
+        finally:
+            with _KOKORO_LOCK:
+                _KOKORO_CACHE.pop("warming", None)
+
+    import threading
+
+    try:
+        threading.Thread(target=_load, daemon=True, name="pet-tts-warmup").start()
+    except RuntimeError:
+        with _KOKORO_LOCK:
+            _KOKORO_CACHE.pop("warming", None)
+        return False
+    return True
+
+
 # @link:block FnModulesDesktopPetVoiceTtsActiveBackend_3b36fb = Structure
 def active_backend() -> str:
-    """当前实际会用的合成后端（给前端显示状态）"""
-    if _kokoro_files() is not None and _kokoro_pipeline() is not None:
-        return "kokoro"
-    if piper_model() is not None and _piper_voice() is not None:
+    """当前实际会用的合成后端（非阻塞探测，不在状态接口里冷加载大模型）。"""
+    if _api_tts_configured():
+        return "api"
+    k_files = _kokoro_files()
+    if k_files is not None:
+        with _KOKORO_LOCK:
+            k_failed = bool(_KOKORO_CACHE.get("failed")) and _KOKORO_CACHE.get("key") == tuple(str(p) for p in k_files)
+        if not k_failed:
+            return "kokoro"
+    if piper_model() is not None:
         return "piper"
     if _say_voice():
         return "say"
@@ -422,13 +513,13 @@ def active_backend() -> str:
 
 # @link:block FnModulesDesktopPetVoiceTtsSynthesize_8a6ee8 = Structure
 def synthesize(text: str) -> Optional[str]:
-    """文本 → 本地音频文件路径（失败返回 None）"""
+    """文本 → 音频文件路径（失败返回 None）"""
     text = (text or "").strip()
     if not text:
         return None
-    for fn in (_synth_kokoro, _synth_piper, _synth_say, _synth_edge):
+    for fn in (_synth_api, _synth_kokoro, _synth_piper, _synth_say, _synth_edge):
         path = fn(text)
         if path:
             return path
-    logger.warning("所有 TTS 后端均不可用（Kokoro/Piper 模型缺失 / say 不可用 / edge-tts 失败）")
+    logger.warning("所有 TTS 后端均不可用（API / Kokoro / Piper / say / edge-tts 均失败）")
     return None

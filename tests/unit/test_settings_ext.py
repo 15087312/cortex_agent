@@ -363,28 +363,28 @@ class TestEffectiveVision:
 # ---------------------------------------------------------------------------
 
 class TestUserConfig:
-    def test_ensure_user_config_creates_template(self, tmp_path, monkeypatch, capsys):
+    def test_ensure_user_config_creates_template(self, tmp_path, monkeypatch, caplog):
         deep = tmp_path / "a" / "b"
         monkeypatch.setattr(Settings, "_USER_CONFIG_PATH", deep / "settings.json")
         monkeypatch.setattr(Settings, "_personas_yaml_path", tmp_path / "personas.yaml")
         monkeypatch.setattr(Settings, "_memory_libs_path", tmp_path / "memory_libs.json")
-        Settings(_env_file=None)
-        err = capsys.readouterr().err
-        assert "已创建用户配置目录" in err
-        assert "已创建用户配置模板" in err
+        with caplog.at_level("INFO", logger="settings"):
+            Settings(_env_file=None)
+        assert "已创建用户配置目录" in caplog.text
+        assert "已创建用户配置模板" in caplog.text
         data = json.loads((deep / "settings.json").read_text(encoding="utf-8"))
         assert data["LARGE_MODEL_API_KEY"] == ""
 
-    def test_load_user_config_applies_and_skips_unknown(self, tmp_path, monkeypatch, capsys):
+    def test_load_user_config_applies_and_skips_unknown(self, tmp_path, monkeypatch, caplog):
         cfg = {"LOG_LEVEL": "DEBUG", "UNKNOWN_KEY": "x", "_private": "y"}
-        s = _new_settings(tmp_path, monkeypatch, user_config=cfg)
+        with caplog.at_level("INFO", logger="settings"):
+            s = _new_settings(tmp_path, monkeypatch, user_config=cfg)
         assert s.LOG_LEVEL == "DEBUG"
         assert not hasattr(s, "UNKNOWN_KEY")
         assert not hasattr(s, "_private")
-        err = capsys.readouterr().err
-        assert "已应用用户配置" in err
-        assert "LOG_LEVEL" in err
-        assert "UNKNOWN_KEY" not in err
+        assert "已应用用户配置" in caplog.text
+        assert "LOG_LEVEL" in caplog.text
+        assert "UNKNOWN_KEY" not in caplog.text
 
     def test_load_user_config_numes_provider_key(self, tmp_path, monkeypatch):
         monkeypatch.delenv("NUMES_API_KEY", raising=False)
@@ -416,13 +416,14 @@ class TestUserConfig:
         assert not hasattr(s, "UNKNOWN")
         assert "已应用用户配置" not in capsys.readouterr().err
 
-    def test_load_user_config_corrupt_json(self, tmp_path, monkeypatch, capsys):
+    def test_load_user_config_corrupt_json(self, tmp_path, monkeypatch, caplog):
         monkeypatch.setattr(Settings, "_USER_CONFIG_PATH", tmp_path / "settings.json")
         monkeypatch.setattr(Settings, "_personas_yaml_path", tmp_path / "personas.yaml")
         monkeypatch.setattr(Settings, "_memory_libs_path", tmp_path / "memory_libs.json")
         (tmp_path / "settings.json").write_text("{broken", encoding="utf-8")
-        s = Settings(_env_file=None)
-        assert "用户配置文件解析失败" in capsys.readouterr().err
+        with caplog.at_level("WARNING", logger="settings"):
+            s = Settings(_env_file=None)
+        assert "用户配置文件解析失败" in caplog.text
         assert s.LOG_LEVEL == "INFO"
 
     def test_save_user_config_default_keys(self, tmp_path, monkeypatch):
@@ -829,6 +830,74 @@ class TestMemoryLibs:
         saved = json.loads((tmp_path / ".cortex" / "memory_libs.json").read_text(encoding="utf-8"))
         assert "默认" in saved["libs"]
         assert saved["current"] == "默认"
+
+    def test_delete_memory_lib_default_is_logical_only(self, tmp_path, monkeypatch):
+        """默认 physical=False，不物理删除任何文件"""
+        from pathlib import Path as _P
+        d = tmp_path / "mem_def"
+        d.mkdir(parents=True, exist_ok=True)
+        files = {
+            "db": str(d / "memory_def.db"),
+            "faiss": str(d / "events_faiss_def.index"),
+            "id_map": str(d / "events_id_map_def.json"),
+        }
+        for f in files.values():
+            _P(f).write_text("data", encoding="utf-8")
+        libs = {"current": "默认", "libs": {"默认": {"db": "/d", "faiss": "/d.f", "id_map": "/d.m"}, "def": files}}
+        s = _new_settings(tmp_path, monkeypatch, memory_libs=libs)
+        monkeypatch.setattr(Settings, "switch_memory_lib", lambda self, n: True)
+        assert s.delete_memory_lib("def") is True
+        for f in files.values():
+            assert _P(f).exists(), f"{f} 在默认删除模式下应保留"
+
+    def test_delete_renamed_default_refuses_to_delete_chat_db(self, tmp_path, monkeypatch):
+        """P0 回归：默认库改名后尝试物理删除，必须拒绝删除 SQLITE_PATH 共享聊天库"""
+        chat_db = tmp_path / "memory.db"
+        chat_db.write_text("chat-sqlite-data", encoding="utf-8")
+        libs = {
+            "current": "默认",
+            "libs": {
+                "默认": {
+                    "db": str(chat_db),
+                    "faiss": str(tmp_path / "events_faiss.index"),
+                    "id_map": str(tmp_path / "events_id_map.json"),
+                },
+                "other": {
+                    "db": str(tmp_path / "other.db"),
+                    "faiss": str(tmp_path / "other.index"),
+                    "id_map": str(tmp_path / "other.json"),
+                },
+            },
+        }
+        s = _new_settings(tmp_path, monkeypatch, memory_libs=libs, SQLITE_PATH=str(chat_db))
+        monkeypatch.setattr(Settings, "switch_memory_lib", lambda self, n: True)
+        assert s.rename_memory_lib("默认", "renamed_default") is True
+        assert s.delete_memory_lib("renamed_default", physical=True) is False
+        assert chat_db.exists()
+        assert chat_db.read_text(encoding="utf-8") == "chat-sqlite-data"
+        saved = json.loads((tmp_path / ".cortex" / "memory_libs.json").read_text(encoding="utf-8"))
+        assert "renamed_default" in saved["libs"]
+
+    def test_delete_memory_lib_unlink_failure_returns_false(self, tmp_path, monkeypatch):
+        """物理删除失败时返回 False 且保留注册项"""
+        d = tmp_path / "mem_fail"
+        d.mkdir(parents=True, exist_ok=True)
+        target = d / "memory_fail.db"
+        target.write_text("data", encoding="utf-8")
+        libs = {
+            "current": "默认",
+            "libs": {
+                "默认": {"db": str(tmp_path / "chat.db"), "faiss": "/d.f", "id_map": "/d.m"},
+                "fail": {"db": str(target), "faiss": str(d / "f.idx"), "id_map": str(d / "m.json")},
+            },
+        }
+        s = _new_settings(tmp_path, monkeypatch, memory_libs=libs, SQLITE_PATH=str(tmp_path / "chat.db"))
+        monkeypatch.setattr(Settings, "switch_memory_lib", lambda self, n: True)
+        monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError("denied")))
+        assert s.delete_memory_lib("fail", physical=True) is False
+        assert target.exists()
+        saved = json.loads((tmp_path / ".cortex" / "memory_libs.json").read_text(encoding="utf-8"))
+        assert "fail" in saved["libs"]
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ from infra.auth import require_api_key
 from fastapi.responses import JSONResponse
 import base64
 import json
+from typing import Optional
 
 from infra.errors import AppError, ErrorCode
 from utils.logger import setup_logger
@@ -39,8 +40,9 @@ ALLOWED_VIDEO_MIME = {
 
 
 # @link:block Validate_Guard = Guard
-def _validate_upload(file: UploadFile, allowed_mime: set, max_size: int = MAX_UPLOAD_SIZE_BYTES) -> None:
+def _validate_upload(file: UploadFile, allowed_mime: set, max_size: Optional[int] = None) -> None:
     """验证上传文件的 MIME 类型与大小，不合法时抛出 AppError"""
+    limit = MAX_UPLOAD_SIZE_BYTES if max_size is None else max_size
     raw_ct = file.content_type or ""
     # 剥离如 "audio/webm;codecs=opus" 中的参数段，兼容浏览器 MediaRecorder
     ct = raw_ct.split(";", 1)[0].strip().lower()
@@ -50,20 +52,21 @@ def _validate_upload(file: UploadFile, allowed_mime: set, max_size: int = MAX_UP
             f"不支持的文件类型: {file.content_type}，允许: {', '.join(sorted(allowed_mime))}"
         )
     # 部分客户端不传 content_type，此时仅做大小限制
-    if file.size is not None and file.size > max_size:
+    if file.size is not None and file.size > limit:
         raise AppError(
             ErrorCode.PAYLOAD_TOO_LARGE,
-            f"文件过大 ({file.size} bytes)，最大允许 {max_size} bytes"
+            f"文件过大 ({file.size} bytes)，最大允许 {limit} bytes"
         )
 
 
 async def _read_upload_bounded(
     file: UploadFile,
     allowed_mime: set,
-    max_size: int = MAX_UPLOAD_SIZE_BYTES,
+    max_size: Optional[int] = None,
 ) -> bytes:
     """校验 MIME 并按块流式读取上传文件，防止无 Content-Length 时的内存撑爆。"""
-    _validate_upload(file, allowed_mime, max_size=max_size)
+    limit = MAX_UPLOAD_SIZE_BYTES if max_size is None else max_size
+    _validate_upload(file, allowed_mime, max_size=limit)
     chunks = []
     total = 0
     chunk_size = 1024 * 1024
@@ -72,10 +75,10 @@ async def _read_upload_bounded(
         if not chunk:
             break
         total += len(chunk)
-        if total > max_size:
+        if total > limit:
             raise AppError(
                 ErrorCode.PAYLOAD_TOO_LARGE,
-                f"文件过大 (>{max_size} bytes)，最大允许 {max_size} bytes",
+                f"文件过大 (>{limit} bytes)，最大允许 {limit} bytes",
             )
         chunks.append(chunk)
     return b"".join(chunks)
@@ -565,13 +568,14 @@ async def draw_ui_elements(
     try:
         from fastapi.responses import Response
 
-        _validate_upload(image_file, ALLOWED_IMAGE_MIME)
-        image_data = await image_file.read()
+        image_data = await _read_upload_bounded(image_file, ALLOWED_IMAGE_MIME)
         elements = json.loads(element_data)
         
         analyzer = await get_default_analyzer()
         result_bytes = analyzer.draw_elements(image_data, elements)
         
         return Response(content=result_bytes, media_type="image/png")
+    except AppError:
+        raise
     except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")

@@ -39,6 +39,11 @@ _CONTROL_CALL_NAMES = frozenset({
     "query_delegation",
     "resume_delegation",
     "inspect_delegation",
+    "spawn_agent",
+    "list_agents",
+    "talk_to_agent",
+    "inspect_agent",
+    "resume_agent",
     "read_context",
     "request_mode_change",
     "ask_user_intent",
@@ -62,6 +67,11 @@ _CONTROL_RESULT_TOOLS = (
     "query_delegation",
     "resume_delegation",
     "inspect_delegation",
+    "spawn_agent",
+    "list_agents",
+    "talk_to_agent",
+    "inspect_agent",
+    "resume_agent",
     "read_context",
     "narrow_my_tools",
     "reset_my_tools",
@@ -184,12 +194,40 @@ class ReActInferenceNode(StreamingNode):
                         last_chunk_len = total
             _safe_emit_bg(ctx, EventType.LLM_TEXT_CHUNK, {"delta": chunk, "turn": turn})
 
+        effective_max_tokens = int(
+            state.get("max_tokens_override")
+            or getattr(self.client, "max_tokens", 40000)
+            or 40000
+        )
         kwargs = {
             "messages": messages,
             "tools": tools,
-            "max_tokens": getattr(self.client, "max_tokens", 4096),
+            "max_tokens": effective_max_tokens,
             "max_retries": 2,
         }
+
+        # 在真正调用模型 API 前捕获最终发送的 messages 与 tools（含摘要压缩后、动态工具变更后、
+        # 模式切换系统通知后的完整 payload），确保上下文预览与真实 API 请求逐条一致。
+        if tier == "large":
+            _sid = str(state.get("session_id") or getattr(runner, "session_id", "") or "")
+            if _sid:
+                try:
+                    from modules.thinking.context.preview import capture_context_snapshot
+                    _sys_text = ""
+                    if messages and getattr(messages[0], "role", "") == "system":
+                        _sys_text = str(getattr(messages[0], "content", "") or "")
+                    else:
+                        _sys_text = str(state.get("system_prompt") or "")
+                    capture_context_snapshot(
+                        _sid,
+                        _sys_text,
+                        tools,
+                        messages=messages,
+                        mode="agent",
+                        turn=turn,
+                    )
+                except Exception as _snap_err:
+                    logger.debug(f"[ReActInferenceNode] 捕获真实请求快照跳过: {_snap_err}")
 
         if self.client and hasattr(self.client, "chat_stream"):
             response = await self.client.chat_stream(
@@ -236,7 +274,8 @@ class ReActInferenceNode(StreamingNode):
 
         logger.info(
             f"[ReActInferenceNode] {model_id} 第 {turn} 轮生成完毕: "
-            f"content_len={len(content)}, tool_calls={len(tool_calls)}"
+            f"content_len={len(content)}, reasoning_len={len(reasoning)}, "
+            f"tool_calls={len(tool_calls)}, max_tokens={effective_max_tokens}"
         )
 
         return {
@@ -244,6 +283,7 @@ class ReActInferenceNode(StreamingNode):
             "current_content": content,
             "current_reasoning": reasoning,
             "current_tool_calls": tool_calls,
+            "last_max_tokens": effective_max_tokens,
             "turn": turn + 1,
         }
 
@@ -260,15 +300,18 @@ class ReActToolDispatchNode(StreamingNode):
     async def execute(self, state: Dict[str, Any], ctx: NodeContext) -> Dict[str, Any]:
         tool_calls = state.get("current_tool_calls") or []
         content = state.get("current_content") or ""
+        reasoning = state.get("current_reasoning") or ""
         tier = state.get("tier", "large")
         turn = max(0, state.get("turn", 1) - 1)
         max_turns = state.get("max_turns", 15)
         rejection_count = state.get("rejection_count", 0)
+        empty_retry_count = int(state.get("empty_retry_count") or 0)
+        cur_max_tokens = int(state.get("last_max_tokens") or state.get("max_tokens_override") or 40000)
         expert_errors = list(state.get("expert_errors") or [])
         messages: List[ChatMessage] = list(state.get("messages", []))
         runner = self.runner_ref
 
-        # 1. 无工具调用时的终止 / 主管拒绝重试
+        # 1. 无工具调用时的终止 / 主管拒绝重试 / 空响应自动扩容重试
         if not tool_calls:
             if tier == "large" and content.strip():
                 if runner and getattr(runner, "_thinker", None):
@@ -285,23 +328,65 @@ class ReActToolDispatchNode(StreamingNode):
             max_rej = getattr(runner, "MAX_NO_TOOL_REJECTIONS", 3) if runner else 3
             if tier == "supervisor" and rejection_count < max_rej and turn < max_turns - 1:
                 rejection_count += 1
-                logger.info(
-                    f"[ReActToolDispatchNode] {state.get('model_id')} 第{turn}轮无工具调用，"
-                    f"注入拒绝指令重试 ({rejection_count}/{max_rej})"
+                is_empty = not content.strip()
+                retry_state: Dict[str, Any] = {
+                    "messages": messages,
+                    "rejection_count": rejection_count,
+                    "needs_retry": True,
+                    "is_finished": False,
+                }
+                if is_empty:
+                    bumped_max = min(max(cur_max_tokens * 2, 40000), 128000)
+                    retry_state["max_tokens_override"] = bumped_max
+                    logger.warning(
+                        f"[ReActToolDispatchNode] {state.get('model_id')} 第{turn}轮空响应"
+                        f"（reasoning_len={len(reasoning)}, max_tokens={cur_max_tokens}->{bumped_max}），"
+                        f"扩容重试 ({rejection_count}/{max_rej})"
+                    )
+                    messages.append(ChatMessage(
+                        role="system",
+                        content=(
+                            f"[系统提示 第{rejection_count}次] 上一轮未输出正文或工具调用"
+                            "（可能是思考过程耗尽了输出长度）。请简短思考并直接调用 "
+                            "delegate_task 或 continue_thinking。"
+                        ),
+                    ))
+                else:
+                    logger.info(
+                        f"[ReActToolDispatchNode] {state.get('model_id')} 第{turn}轮无工具调用，"
+                        f"注入拒绝指令重试 ({rejection_count}/{max_rej})"
+                    )
+                    messages.append(ChatMessage(
+                        role="system",
+                        content=(
+                            f"[系统拒绝 第{rejection_count}次] 纯文本输出不被接受。\n"
+                            "你必须调用 delegate_task 或 continue_thinking 来继续。\n"
+                            "不要调用其他普通工具（如 web_search 等）。\n"
+                            "❌ 错误：输出纯文本或调用无关工具\n"
+                            "✅ 正确：delegate_task 或 continue_thinking"
+                        ),
+                    ))
+                return retry_state
+
+            if not content.strip() and empty_retry_count < 2 and rejection_count == 0 and turn < max_turns - 1:
+                empty_retry_count += 1
+                bumped_max = min(max(cur_max_tokens * 2, 40000), 128000)
+                logger.warning(
+                    f"[ReActToolDispatchNode] {state.get('model_id')} 第{turn}轮空响应"
+                    f"（reasoning_len={len(reasoning)}, max_tokens={cur_max_tokens}->{bumped_max}），"
+                    f"自动扩容重试 ({empty_retry_count}/2)"
                 )
                 messages.append(ChatMessage(
                     role="system",
                     content=(
-                        f"[系统拒绝 第{rejection_count}次] 纯文本输出不被接受。\n"
-                        "你必须调用 delegate_task 或 continue_thinking 来继续。\n"
-                        "不要调用其他普通工具（如 web_search 等）。\n"
-                        "❌ 错误：输出纯文本或调用无关工具\n"
-                        "✅ 正确：delegate_task 或 continue_thinking"
+                        "[系统提示] 上一轮返回空响应（可能是思考内容耗尽了输出长度），"
+                        "请精简思考并直接给出工具调用或最终回复。"
                     ),
                 ))
                 return {
                     "messages": messages,
-                    "rejection_count": rejection_count,
+                    "empty_retry_count": empty_retry_count,
+                    "max_tokens_override": bumped_max,
                     "needs_retry": True,
                     "is_finished": False,
                 }
@@ -311,11 +396,17 @@ class ReActToolDispatchNode(StreamingNode):
             if content and content.strip():
                 response_text = content
             else:
+                reason_hint = (
+                    f"（思考过程 {len(reasoning)} 字耗尽了 max_tokens={cur_max_tokens}）"
+                    if reasoning.strip()
+                    else ""
+                )
                 logger.error(
-                    f"[ReAct] {role_name} 空响应：0字正文 0工具调用，task={task_desc[:80]}"
+                    f"[ReAct] {role_name} 空响应：0字正文 0工具调用"
+                    f"（reasoning_len={len(reasoning)}, max_tokens={cur_max_tokens}），task={task_desc[:80]}"
                 )
                 response_text = (
-                    f"[任务未执行] 模型返回空响应（0 字正文、0 工具调用）。"
+                    f"[任务未执行] 模型返回空响应（0 字正文、0 工具调用）{reason_hint}。"
                     f"任务：{task_desc[:150]} 建议：重试一次或更换模型。"
                 )
             if runner and getattr(runner, "_thinker", None):
@@ -650,6 +741,9 @@ class ReActSubflow:
     async def run(self, initial_state: Dict[str, Any]) -> str:
         """运行 ReAct 子图（含重试与上限保护），返回最终产出文本"""
         runner = self.runner_ref
+        if runner is not None:
+            runner._last_generation_failed = False
+            runner._last_generation_error = ""
         raw_retries = getattr(runner, "GENERATE_RETRIES", 1) if runner else 1
         max_retries = raw_retries if isinstance(raw_retries, int) and raw_retries > 0 else 1
         raw_delay = getattr(runner, "GENERATE_RETRY_DELAY", 1.0) if runner else 1.0
@@ -691,6 +785,8 @@ class ReActSubflow:
                     if runner is not None:
                         runner._status = "error"
                         runner._status_detail = str(e)[:300]
+                        runner._last_generation_failed = True
+                        runner._last_generation_error = str(e)[:500]
                         logger.error(f"[ReActSubflow] {runner.model_id} 工具调用失败: {e}")
 
         if last_error and "503" in str(last_error):
@@ -699,6 +795,13 @@ class ReActSubflow:
             err_out = f"[模型调用失败: {last_error}]"
         else:
             return ""
+        if runner is not None:
+            runner._last_generation_failed = True
+            runner._last_generation_error = err_out[:500]
         if runner and getattr(runner, "_thinker", None):
-            runner._thinker.record_control_decision({"continue": False, "result_summary": err_out})
+            runner._thinker.record_control_decision({
+                "continue": False,
+                "result_summary": err_out,
+                "failed": True,
+            })
         return err_out

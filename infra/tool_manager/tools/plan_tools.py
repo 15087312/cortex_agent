@@ -5,6 +5,7 @@ plan 工具集 — 设计方案管理
 """
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Dict, Any
@@ -15,6 +16,7 @@ from utils.logger import setup_logger
 logger = setup_logger("plan_tools")
 
 PLANS_DIR = Path.home() / ".cortex" / "plans"
+_PLAN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 # @link:block FnInfraToolManagerToolsPlanToolsEnsureDir_47e08d = Structure
@@ -24,7 +26,13 @@ def _ensure_dir():
 
 # @link:block FnInfraToolManagerToolsPlanToolsPlanPath_07f8e8 = Structure
 def _plan_path(plan_id: str) -> Path:
-    return PLANS_DIR / f"{plan_id}.json"
+    if not isinstance(plan_id, str) or not _PLAN_ID_RE.fullmatch(plan_id):
+        raise ValueError(f"非法 plan_id: {plan_id!r}（仅允许 1-64 位字母、数字、下划线或连字符）")
+    base = PLANS_DIR.resolve()
+    target = (base / f"{plan_id}.json").resolve()
+    if not target.is_relative_to(base):
+        raise ValueError(f"非法 plan_id（路径越界）: {plan_id!r}")
+    return target
 
 
 # @link:block FnInfraToolManagerToolsPlanToolsPlan_d187d1 = Structure
@@ -87,7 +95,10 @@ def plan(action: str, plan_id: str = "", title: str = "", content: str = "",
     elif action == "get":
         if not plan_id:
             return {"success": False, "error": "get 需要 plan_id 参数"}
-        p = _plan_path(plan_id)
+        try:
+            p = _plan_path(plan_id)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         if not p.exists():
             return {"success": False, "error": f"方案 {plan_id} 不存在"}
         with open(p, "r", encoding="utf-8") as fh:
@@ -96,7 +107,10 @@ def plan(action: str, plan_id: str = "", title: str = "", content: str = "",
     elif action == "update":
         if not plan_id:
             return {"success": False, "error": "update 需要 plan_id 参数"}
-        p = _plan_path(plan_id)
+        try:
+            p = _plan_path(plan_id)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         if not p.exists():
             return {"success": False, "error": f"方案 {plan_id} 不存在"}
         with open(p, "r", encoding="utf-8") as fh:
@@ -115,7 +129,10 @@ def plan(action: str, plan_id: str = "", title: str = "", content: str = "",
     elif action == "delete":
         if not plan_id:
             return {"success": False, "error": "delete 需要 plan_id 参数"}
-        p = _plan_path(plan_id)
+        try:
+            p = _plan_path(plan_id)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         if not p.exists():
             return {"success": False, "error": f"方案 {plan_id} 不存在"}
         p.unlink()

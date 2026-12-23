@@ -33,6 +33,18 @@ from utils.logger import setup_logger
 
 logger = setup_logger("skydive_vision_stream")
 
+# 视觉模型目标接收分辨率（常规画面 / 高清精确操作画面）
+STANDARD_FRAME_SIZE: Tuple[int, int] = (1022, 664)
+HIGH_RES_FRAME_SIZE: Tuple[int, int] = (1152, 750)
+
+
+def _resize_frame(image: Image.Image, target_size: Tuple[int, int]) -> Image.Image:
+    """将全屏画面缩放到目标分辨率，确保模型接收的常规/高清尺寸严格符合预期。"""
+    tw, th = max(1, int(target_size[0])), max(1, int(target_size[1]))
+    if image.size == (tw, th):
+        return image
+    return image.resize((tw, th), Image.Resampling.LANCZOS)
+
 
 @dataclass
 class ActionFrame:
@@ -85,16 +97,21 @@ def _default_capture() -> Optional[Tuple[Image.Image, Tuple[Optional[str], ...]]
             return frame.image, _normalize_native_window(win)
         if len(win) == 2 and win[1]:
             detector = WindowDetector()
-            if detector.is_available():
-                live_title, live_app, identity = detector.get_active_window_with_identity()
-                if not identity or live_app != win[1] or live_title != win[0]:
-                    # P0：截图与身份查询的窗口标题/应用不一致或缺少真实身份，严禁降级为仅按显示名放行
-                    logger.debug(
-                        f"[VisionStream] 窗口身份校验不一致，已拒绝本帧: capture={win!r}, "
-                        f"live={(live_title, live_app, identity)!r}"
-                    )
-                    return None
-                win = (win[0], win[1], identity)
+            if not detector.is_available():
+                logger.debug("[VisionStream] 窗口检测器不可用，无法验证窗口身份，已拒绝本帧")
+                return None
+            live_title, live_app, identity = detector.get_active_window_with_identity()
+            if not identity or live_app != win[1] or live_title != win[0]:
+                # P0：截图与身份查询的窗口标题/应用不一致或缺少真实身份，严禁降级为仅按显示名放行
+                logger.debug(
+                    f"[VisionStream] 窗口身份校验不一致，已拒绝本帧: capture={win!r}, "
+                    f"live={(live_title, live_app, identity)!r}"
+                )
+                return None
+            win = (win[0], win[1], identity)
+        elif len(win) < 2 or not win[1]:
+            logger.debug(f"[VisionStream] 截图缺少有效窗口身份，已 fail-closed 拒绝本帧: {win!r}")
+            return None
         return frame.image, _normalize_native_window(win)
     except Exception as e:
         logger.debug(f"[VisionStream] 截屏失败: {e}")
@@ -183,6 +200,7 @@ class DualPathVisionStream:
         self._allowed_region: Optional[Tuple[int, int, int, int]] = None
         self._allowed_region_ratio: Optional[Tuple[float, float, float, float]] = None
         self._last_raw_image_size: Tuple[int, int] = (1280, 720)
+        self._last_capture_ts: Optional[float] = None
         self._change_seq: int = 0
         self._last_change_score: float = 0.0
         self._change_event: Optional[asyncio.Event] = None
@@ -267,6 +285,8 @@ class DualPathVisionStream:
 
     def set_privacy_guard(self, guard: Optional[Any]) -> None:
         self._privacy_guard = guard
+        self._pending_storyboard_frames.clear()
+        self._last_blocked_verdict = None
 
     def set_exclude_regions_fn(self, fn: Callable[[], List[Tuple[int, int, int, int]]]) -> None:
         self._exclude_regions_fn = fn
@@ -368,6 +388,10 @@ class DualPathVisionStream:
             return KeyframeDecision(accepted=False, tier="skip", score=0.0, integral=0.0, reason="capture_failed")
 
         raw_img, window = captured
+        if self._capture_fn != self._default_or_sck_capture:
+            self._last_mock_window = window
+        if self._capture_fn == self._default_or_sck_capture:
+            raw_img = _resize_frame(raw_img, STANDARD_FRAME_SIZE)
         self._last_raw_image_size = raw_img.size
         # P0-03：隐私边界前移到统一采集入口，非授权应用画面绝不写入帧缓冲、拼图或模型
         if not self._check_window_privacy(window):
@@ -394,26 +418,31 @@ class DualPathVisionStream:
                 score=decision.score,
                 tag="observation",
             )
-            self._pending_storyboard_frames.append(
-                StoryboardInput(image=img, timestamp=bf.timestamp, tier=decision.tier)
-            )
-            if len(self._pending_storyboard_frames) > 8:
-                self._pending_storyboard_frames = self._pending_storyboard_frames[-8:]
             if self._on_observation is not None:
+                self._pending_storyboard_frames.append(
+                    StoryboardInput(image=img, timestamp=bf.timestamp, tier=decision.tier)
+                )
+                if len(self._pending_storyboard_frames) > 8:
+                    self._pending_storyboard_frames = self._pending_storyboard_frames[-8:]
                 sheet = build_storyboard_sheet(self._pending_storyboard_frames)
                 self._observation_requests += 1
                 await self._on_observation(sheet, bf)
             if decision.reason != "first_frame":
                 self._notify_screen_changed(decision.score)
 
-        # 主动盯屏区域检查：严格受当前分辨率解析后的授权区域与屏幕实际边界交集约束
+        # 主动盯屏区域检查：严格受当前分辨率解析后的授权区域与屏幕实际边界交集约束，并应用排除掩码
         if self._watch is not None and self._watch_selector is not None:
             has_overlap, effective_watch_region = self._intersect_regions(effective_allowed, self._watch.region)
             if has_overlap:
                 w_cropped = self._crop_region(raw_img, effective_watch_region)
                 if w_cropped is not None:
-                    w_img, _ = w_cropped
-                    w_dec = self._watch_selector.evaluate(w_img)
+                    w_img, (wx_off, wy_off) = w_cropped
+                    ox, oy = (effective_allowed[0], effective_allowed[1]) if effective_allowed else (0, 0)
+                    watch_excludes = [
+                        (rx1 + ox - wx_off, ry1 + oy - wy_off, rx2 + ox - wx_off, ry2 + oy - wy_off)
+                        for (rx1, ry1, rx2, ry2) in excludes
+                    ]
+                    w_dec = self._watch_selector.evaluate(w_img, exclude_regions=watch_excludes)
                     now = time.monotonic()
                     if (
                         w_dec.accepted
@@ -435,10 +464,17 @@ class DualPathVisionStream:
 
     async def capture_action_frame(self) -> Optional[ActionFrame]:
         """精确操作通路：前置隐私守卫 + 始终拉取最新高清原始单帧（绝不用多帧拼图）。"""
-        captured = await asyncio.to_thread(self._capture_fn)
+        if self._capture_fn == self._default_or_sck_capture:
+            captured = await asyncio.to_thread(self._default_or_sck_capture, fresh=True)
+        else:
+            captured = await asyncio.to_thread(self._capture_fn)
         if captured is None:
             return None
         raw_img, window = captured
+        if self._capture_fn != self._default_or_sck_capture:
+            self._last_mock_window = window
+        if self._capture_fn == self._default_or_sck_capture:
+            raw_img = _resize_frame(raw_img, HIGH_RES_FRAME_SIZE)
         self._last_raw_image_size = raw_img.size
         if not self._check_window_privacy(window):
             return None
@@ -452,7 +488,10 @@ class DualPathVisionStream:
             )
             return None
         img, offset = cropped
-        ts = time.time()
+        now_ts = time.time()
+        cap_ts = self._last_capture_ts
+        self._last_capture_ts = None
+        ts = cap_ts if (cap_ts is not None and 0.0 <= (now_ts - cap_ts) <= 5.0) else now_ts
         self.frame_buffer.push_frame(img, window=window, tier="high", score=0.0, tag="action_fresh", now=ts)
         return ActionFrame(
             image=img,
@@ -479,16 +518,43 @@ class DualPathVisionStream:
             return self.thinking_interval_s
         return self.idle_interval_s
 
-    def _default_or_sck_capture(self) -> Optional[Tuple[Image.Image, Tuple[Optional[str], ...]]]:
-        """优先读取 ScreenCaptureKit 内存最新帧（毫秒级），未就绪时自动回落原有截图链路。"""
+    def get_live_window(self) -> Optional[Tuple[Optional[str], ...]]:
+        """获取实时前台窗口（自定义/mock capture_fn 下返回最近一次采样到的 mock 窗口，避免误调宿主 API 且不推进状态序列）。"""
+        if self._custom_capture_fn or self._capture_fn != self._default_or_sck_capture:
+            return getattr(self, "_last_mock_window", None)
+        return _get_active_window_tuple()
+
+    def _default_or_sck_capture(
+        self,
+        *,
+        fresh: bool = False,
+    ) -> Optional[Tuple[Image.Image, Tuple[Optional[str], ...]]]:
+        """优先读取 ScreenCaptureKit 内存最新帧（毫秒级），静止或未就绪时走 SCK 单帧/默认截图。"""
         sck = getattr(self, "_sck", None)
-        if sck is not None and sck.running:
-            pkt = sck.get_latest_frame(max_age_s=1.2)
+        if sck is not None and sck.running and self._running:
+            win_before = _get_active_window_tuple()
+            if win_before is None:
+                return None
+            pkt = None
+            if fresh:
+                pkt = sck.get_latest_frame(max_age_s=0.35)
+                if pkt is None and hasattr(sck, "request_fresh_frame"):
+                    pkt = sck.request_fresh_frame(timeout_s=2.5)
+                if pkt is None and self._running and hasattr(sck, "capture_fresh_once"):
+                    pkt = sck.capture_fresh_once(timeout_s=3.5)
+            else:
+                pkt = sck.get_latest_frame(max_age_s=1.5)
             if pkt is not None:
-                win = _get_active_window_tuple()
-                if win is None:
+                win_after = _get_active_window_tuple()
+                if win_after is None or win_after != win_before:
+                    logger.debug(
+                        f"[VisionStream] SCK 抓帧前后窗口发生变化或无法验证，丢弃本帧: {win_before!r} -> {win_after!r}"
+                    )
                     return None
-                return pkt.image, win
+                raw_ts = getattr(pkt, "timestamp", None) or getattr(pkt, "ts", None)
+                if isinstance(raw_ts, (int, float)) and raw_ts > 0:
+                    self._last_capture_ts = float(raw_ts)
+                return pkt.image, win_after
         return _default_capture()
 
     def start(self) -> None:
@@ -500,7 +566,7 @@ class DualPathVisionStream:
                 from modules.desktop_pet.skydive_runtime.native_capture import ScreenCaptureKitStream
 
                 sck = ScreenCaptureKitStream(
-                    max_edge=1280,
+                    max_edge=HIGH_RES_FRAME_SIZE[0],
                     jpeg_quality=0.68,
                     fps=5.0,
                     exclude_pids=_detect_pet_window_pids(),
@@ -528,6 +594,12 @@ class DualPathVisionStream:
 
     def stop(self) -> None:
         self._running = False
+        ev = getattr(self, "_change_event", None)
+        if ev is not None:
+            try:
+                ev.set()
+            except RuntimeError:
+                pass
         if self._task is not None and not self._task.done():
             self._task.cancel()
         self._task = None

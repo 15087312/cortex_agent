@@ -533,3 +533,75 @@ def test_chat_converts_tool_sentinel_to_sse_frame(client, engine):
     assert '"name": "web_search"' in body
     # 哨兵不能作为普通 token 泄漏给前端
     assert "\\u0000TOOL" not in body and "TOOL" not in body.split("event: tool")[0]
+
+
+def test_pet_send_immediate_persists_user_and_emits_sse_without_waiting_llm(store, monkeypatch):
+    """immediate=True 时 POST /stream/pet/send 不阻塞等待模型回复：立刻落盘 user 并推送 SSE message 事件。"""
+    import time
+    from modules.desktop_pet.pet_engine import PetEngine
+
+    async def _run():
+        monkeypatch.setattr(settings, "DESKTOP_PET_ENABLED", True)
+        real_engine = PetEngine(event_bus=None)
+        monkeypatch.setattr(PetEngine, "_instance", real_engine, raising=False)
+        monkeypatch.setattr(real_engine, "start", lambda: setattr(real_engine, "_running", True))
+
+        gate = asyncio.Event()
+        submitted = []
+
+        # 替换 PetTaskQueue.get_instance 为永不立刻完成的任务队列，模拟首轮 ReAct 耗时 30s
+        from modules.desktop_pet import task_queue as tq_mod
+
+        class _FakeQueue:
+            async def submit(self, kind, factory):
+                fut = asyncio.get_running_loop().create_future()
+                submitted.append(kind)
+
+                async def _bg():
+                    await gate.wait()
+                    if not fut.done():
+                        fut.set_result("")
+
+                asyncio.create_task(_bg())
+                return fut
+
+        monkeypatch.setattr(tq_mod.PetTaskQueue, "get_instance", classmethod(lambda cls: _FakeQueue()))
+        real_engine._running = True
+        real_engine._loop_async = asyncio.get_running_loop()
+
+        # 订阅 SSE /stream/pet/events
+        sse_resp = await pet_api.pet_events_stream()
+        agen = sse_resp.body_iterator
+        try:
+            t0 = time.monotonic()
+            resp = await pet_api.pet_unified_send(
+                pet_api.PetChatRequest(text="马上回复我", immediate=True)
+            )
+            elapsed = time.monotonic() - t0
+            assert elapsed < 1.0, f"immediate 发送不应阻塞等待 LLM（实际 {elapsed:.2f}s）"
+            assert resp["success"] is True
+            assert resp["data"]["status"] == "accepted"
+            assert resp["data"]["target"] == "pet_chat"
+            msg_id = resp["data"]["message_id"]
+            assert msg_id > 0
+
+            # user 行已立刻落盘
+            hist = store.get_history(limit=10)
+            assert any(h["id"] == msg_id and h["role"] == "user" and h["content"] == "马上回复我" for h in hist)
+
+            # SSE 立刻收到 message 事件
+            ev = await asyncio.wait_for(agen.__anext__(), timeout=1.0)
+            assert ev["event"] == "message"
+            payload = json.loads(ev["data"])
+            assert payload["id"] == msg_id
+            assert payload["role"] == "user"
+            assert payload["content"] == "马上回复我"
+
+            gate.set()
+            await asyncio.sleep(0.05)
+        finally:
+            await agen.aclose()
+            assert len(real_engine._event_listeners) == 0
+
+    asyncio.run(_run())
+

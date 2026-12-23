@@ -101,7 +101,7 @@ class DirectLoop(PetReactLoop):
         if reply:
             if on_message is not None:
                 on_message(reply)
-            logger.info(f"[Pet] 对话: {text[:40]} → {reply[:40]}")
+            logger.info(f"[Pet] 对话 (input_len={len(text)}, reply_len={len(reply)})")
         return reply
 
 
@@ -404,6 +404,9 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         on_message: Optional[OnMessage] = None,
         extra_system: str = "",
         on_tool: Optional[Callable[[str, dict], None]] = None,
+        max_rounds: Optional[int] = None,
+        skip_initial_wait: bool = False,
+        on_cycle_done: Optional[Callable[[int, str], None]] = None,
     ) -> str:
         cfg = engine.config
 
@@ -416,9 +419,11 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             backoff_cap = float(self.IDLE_BACKOFF_MAX_DEFAULT)
         tools_enabled = bool(cfg.get("tools_enabled", True))
         # max_loop_rounds=0（默认）= 持续思考循环：每次思考之后再次思考，
-        # 直到被外部停止（SSE 断开/取消）、上下文接近 8k 上限。
-        # 空输出不终止循环，触发空拍退避（×2/×4/… 封顶 idle_backoff_max）后继续等待新想法。
-        rounds = int(cfg.get("max_loop_rounds") or 0)
+        # 直到被外部停止（用户新输入抢占 / SSE 断开 / 取消）或上下文接近上限。
+        if max_rounds is not None:
+            rounds = max(1, int(max_rounds))
+        else:
+            rounds = int(cfg.get("max_loop_rounds") or 0)
         max_tokens = max(1, int(cfg.get("max_output_tokens") or 512))
 
         # 2. 上下文：人设 + 历史(8) + 独立记忆/感知 + 用户输入
@@ -463,11 +468,13 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 break
             # 轮间计时：保留永久持续思考节律，从上轮「结束」起算等待时长；
             # 连续空拍同样参与退避，即使 interval=0 也有 1s 地板，避免无休眠热循环烧 API。
+            # 用户主动发新消息（skip_initial_wait=True 或 max_rounds is not None）首轮直接响应，不被上一轮冷却阻塞。
             extra_sleep = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
             self._extra_sleep = 0.0
             eff_streak = max(self._no_reply_streak, empty_cycle_streak)
             backoff = self._idle_backoff_mult(eff_streak, backoff_cap)
-            if interval > 0 or backoff > 1 or extra_sleep > 0 or empty_cycle_streak > 0:
+            skip_first_wait = ((skip_initial_wait or max_rounds is not None) and cycle == 1)
+            if not skip_first_wait and (interval > 0 or backoff > 1 or extra_sleep > 0 or empty_cycle_streak > 0):
                 base = interval if interval > 0 else (1.0 if (backoff > 1 or empty_cycle_streak > 0) else 0.0)
                 if self._last_think_end > 0:
                     wait = self._last_think_end + base * backoff + extra_sleep - time.time()
@@ -508,11 +515,21 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                     f"[Pet] 第{cycle}轮无产出（本轮先不说，连续空拍 {empty_cycle_streak} 次），"
                     f"当前用户连续无回复 {self._no_reply_streak} 次"
                 )
+                if on_cycle_done:
+                    try:
+                        on_cycle_done(cycle, "")
+                    except Exception:
+                        pass
                 continue
             empty_cycle_streak = 0
             # 重复护栏：与上一轮答案完全相同 → 模型陷入复述，终止
             if parts and answer == parts[-1]:
                 logger.info("[Pet] 本轮答案与上一轮重复，停止思考循环")
+                if on_cycle_done:
+                    try:
+                        on_cycle_done(cycle, "")
+                    except Exception:
+                        pass
                 break
             parts.append(answer)
             if on_message:
@@ -520,6 +537,11 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             elif on_token:
                 # 仅当外部未挂 on_message（独立调用 CustomLoop）时补发，避免与 pet_engine.on_message 双重发射
                 on_token("\x00ROUND_DONE\x00")
+            if on_cycle_done:
+                try:
+                    on_cycle_done(cycle, answer)
+                except Exception:
+                    pass
         # 用户回合结算：这轮用户说话，究竟有没有被回应 → 决定下一轮的退避倍率。
         # 注意「有没有回复」以整轮是否有产出判定，而不是单次空拍。
         if is_user_turn:
@@ -534,7 +556,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         # 汇总全部轮次产出（落库由 engine 层 on_message 通道完成，见 PetPersist）
         reply = "\n".join(parts)
         if reply:
-            logger.info(f"[Pet] Custom 循环完成: {text[:30]} → {reply[:60]}")
+            logger.info(f"[Pet] Custom 循环完成 (input_len={len(text)}, reply_len={len(reply)})")
         # @link:block PetEmit = Emit
         return reply
 

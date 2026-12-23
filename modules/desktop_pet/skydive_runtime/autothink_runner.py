@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from modules.desktop_pet.skydive_runtime.planner import PlanStep
 from modules.desktop_pet.skydive_runtime.session import ControlMode
@@ -18,6 +18,22 @@ logger = setup_logger("skydive_orchestrator")
 
 class SkydiveAutothinkMixin:
     """Skydive 编排循环内的 ReAct 工具门控执行与空闲自主思考后台循环。"""
+
+    if TYPE_CHECKING:
+        _auto_think_task: Optional[asyncio.Task[Any]]
+        _auto_think_stop: Optional[asyncio.Event]
+        _auto_think_empty_streak: int
+        _auto_think_last_end: float
+        _auto_think_last_reply: str
+        history_store: Any
+        kv_memory: Any
+        privacy: Any
+        rolling_context: Any
+        session: Any
+        tool_bridge: Any
+        vision: Any
+        def _make_coord_mapper(self, af: ActionFrame) -> Any: ...
+        def _record_chat_summary(self, *args: Any, **kwargs: Any) -> None: ...
 
     # ── 方案 B：Skydive 原生通用 ReAct 工具执行 + 自主调用思考循环 ──
 
@@ -70,7 +86,7 @@ class SkydiveAutothinkMixin:
             return {"status": "blocked", "code": verdict.code, "reason": verdict.message}
 
         needs_confirm = (
-            verdict.requires_confirmation
+            (verdict.requires_confirmation and not getattr(self, "auto_approve_risk", False))
             or (not auto_execute and self.session.mode in (ControlMode.BACKGROUND, ControlMode.DRIVE))
             or (self.session.mode in (ControlMode.GUIDE, ControlMode.DRY_RUN) and tool_name != "sleep")
         )
@@ -102,6 +118,8 @@ class SkydiveAutothinkMixin:
         config: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """在 Skydive 编排循环内直接执行单个常规 ReAct 工具，并将观察回填到共享记忆。"""
+        if not self.session.is_generation_current(gen):
+            return {"status": "cancelled", "reason": "interrupted_before_tool"}
         tool_name = str(step.params.get("tool") or step.params.get("name") or "").strip()
         raw_params = step.params.get("params")
         tool_params = dict(raw_params) if isinstance(raw_params, dict) else {
@@ -119,7 +137,12 @@ class SkydiveAutothinkMixin:
             {"call_id": call_id, "name": tool_name, "args": tool_params, "status": "running"},
         )
         eff_cfg = config if config is not None else self._get_pet_config()
-        out = await self.tool_bridge.execute_tool(tool_name, tool_params, config=eff_cfg)
+        out = await self.tool_bridge.execute_tool(
+            tool_name,
+            tool_params,
+            config=eff_cfg,
+            allow_evolve_self=False,
+        )
         ok = bool(out.get("ok"))
         obs_text = str(out.get("result") or "")
         self.session.emit_event(
@@ -345,7 +368,7 @@ class SkydiveAutothinkMixin:
             eff_base = base_interval if base_interval > 0 else (1.0 if self._auto_think_empty_streak > 0 else 0.0)
             wait_s = 0.0
             if self._auto_think_last_end > 0 and (eff_base > 0 or extra_sleep > 0):
-                wait_s = max(0.0, self._auto_think_last_end + eff_base * backoff + extra_sleep - time.time())
+                wait_s = max(0.0, self._auto_think_last_end + eff_base * backoff + extra_sleep - time.monotonic())
             elif extra_sleep > 0:
                 wait_s = extra_sleep
 
@@ -378,7 +401,9 @@ class SkydiveAutothinkMixin:
                 logger.warning(f"[SkydiveOrchestrator] 自主思考单轮异常: {exc}")
                 reply = ""
 
-            self._auto_think_last_end = time.time()
+            self._auto_think_last_end = time.monotonic()
+            if self.session.is_stopped or (stop_event is not None and stop_event.is_set()):
+                break
             if not reply:
                 self._auto_think_empty_streak += 1
                 self.session.emit_event(
@@ -402,6 +427,8 @@ class SkydiveAutothinkMixin:
             self._auto_think_empty_streak = 0
             self._auto_think_last_reply = reply
             outputs.append(reply)
+            if len(outputs) > 50:
+                del outputs[:-50]
             self.session.emit_event("auto_think_reply", {"cycle": cycle, "text": reply[:400]})
 
         return outputs

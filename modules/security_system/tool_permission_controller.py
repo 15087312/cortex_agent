@@ -580,6 +580,11 @@ class ToolPermissionController:
             tools.append(DELEGATE_TASK_TOOL)
             if DELEGATE_PIPELINE_TOOL is not None:
                 tools.append(DELEGATE_PIPELINE_TOOL)
+            # 连续角色实例工具（仅对 large/supervisor 开放，保持树状归属隔离）
+            for _inst_tool in ("spawn_agent", "list_agents", "talk_to_agent", "inspect_agent", "resume_agent"):
+                _schema = _ct.get(_inst_tool)
+                if _schema is not None:
+                    tools.append(_schema)
             if has_delegations:
                 tools.append(STOP_TASK_TOOL)
                 tools.append(QUERY_DELEGATION_TOOL)

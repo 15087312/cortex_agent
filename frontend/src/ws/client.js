@@ -45,6 +45,13 @@ class WsClient {
     return !!(r && r.conn && r.conn.readyState === WebSocket.OPEN)
   }
 
+  isConnecting(sid) {
+    const r = this._conns[sid]
+    if (!r) return false
+    const connecting = !!(r.conn && r.conn.readyState === WebSocket.CONNECTING)
+    return connecting || r.retryTimerId != null
+  }
+
   connect(sid) {
     if (!sid) return Promise.resolve()
     if (this.isConnected(sid)) return Promise.resolve()

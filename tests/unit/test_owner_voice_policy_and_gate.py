@@ -39,13 +39,29 @@ def _make_silent_wav(duration: float = 1.5, sr: int = 16000) -> bytes:
     return buf.getvalue()
 
 
+class _TestHarmonicEncoder:
+    """单测用确定性频谱编码器：根据主频生成归一化特征向量，无需加载深度学习模型。"""
+
+    accepts_raw_wav = True
+
+    def embed_utterance(self, wav: np.ndarray, sr: int = 16000):
+        arr = np.asarray(wav, dtype=np.float32)
+        if len(arr) < int(sr * 0.3) or float(np.max(np.abs(arr))) <= 1e-6:
+            return None
+        spec = np.abs(np.fft.rfft(arr))
+        freqs = np.fft.rfftfreq(len(arr), d=1.0 / sr)
+        peak_hz = float(freqs[int(np.argmax(spec))])
+        angle = np.clip((peak_hz - 100.0) / 400.0, 0.0, 1.0) * (np.pi / 2.0)
+        return np.array([np.cos(angle), np.sin(angle)], dtype=np.float32)
+
+
 @pytest.mark.asyncio
 async def test_owner_enrollment_quality_consistency_and_replace(tmp_path):
-    from infra.data_process.core.speaker_classifier import SpeakerClassifier, _AcousticSpeakerEncoder
+    from infra.data_process.core.speaker_classifier import SpeakerClassifier
 
     clf = SpeakerClassifier(data_dir=str(tmp_path))
-    clf.encoder = _AcousticSpeakerEncoder()
-    clf.backend = "acoustic_mfcc"
+    clf.encoder = _TestHarmonicEncoder()
+    clf.backend = "campplus_onnx"
     clf._initialized = True
 
     s1 = _make_wav_bytes(freq=180.0, duration=1.5)

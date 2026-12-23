@@ -138,9 +138,12 @@ class ProbeDelegationAdapter:
             probe_id = f"probe_{target_tier}_{identity_key}_{uuid.uuid4().hex[:6]}"
             task_id = request.task_id or f"task_{uuid.uuid4().hex[:8]}"
 
-            # 委托链传播：父委托 / 根任务（由 model_runner 分发时写入 request.metadata）
+            # 委托链传播：父委托 / 根任务 / 断点续跑源委托 / 连续角色实例标识
             parent_delegation_id = (request.metadata or {}).get("parent_delegation_id", "") or ""
             origin_task_id = (request.metadata or {}).get("origin_task_id", "") or task_id
+            resume_from_delegation_id = (request.metadata or {}).get("resume_from_delegation_id", "") or ""
+            instance_id = str((request.metadata or {}).get("instance_id", "") or "").strip()
+            display_name = str((request.metadata or {}).get("display_name", "") or "").strip()
 
             # 委托必须指定下级思考超时（delegate_task 工具 required）。缺省时兜底并告警。
             think_timeout = request.wait_seconds
@@ -161,6 +164,8 @@ class ProbeDelegationAdapter:
                     "probe_id": probe_id,
                     "target_tier": target_tier,
                     "identity_key": identity_key,
+                    "instance_id": instance_id,
+                    "display_name": display_name,
                     "task_description": build_delegation_payload(request.task),
                     "task_full_length": len(str(request.task or "")),
                     "return_to_model_id": request.return_to_model_id or request.caller_model_id,
@@ -173,6 +178,7 @@ class ProbeDelegationAdapter:
                     "think_timeout": int(think_timeout),
                     "parent_delegation_id": parent_delegation_id,
                     "origin_task_id": origin_task_id,
+                    "resume_from_delegation_id": resume_from_delegation_id,
                     "workdir": (request.workdir or "").strip(),
                 },
             )

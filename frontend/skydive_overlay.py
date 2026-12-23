@@ -182,6 +182,8 @@ if _QT_AVAILABLE:
             if not self.isVisible() and normalized.get("kind") not in ("clear", "hide"):
                 self._sync_screen_geometry()
                 self.show()
+            if normalized.get("kind") not in ("clear", "hide") and not self._frame_timer.isActive():
+                self._frame_timer.start()
             self.update()
 
         def _on_tick(self) -> None:
@@ -191,20 +193,26 @@ if _QT_AVAILABLE:
                     self._sync_screen_geometry()
                     self.show()
                 self.update()
-            elif self.isVisible():
-                # 无绘制元素时隐藏透明窗口，避免空闲期持续 60 FPS 全屏重绘消耗 GPU/CPU
-                self.hide()
+            else:
+                if self.isVisible():
+                    # 无绘制元素时隐藏透明窗口，避免空闲期持续 60 FPS 全屏重绘消耗 GPU/CPU
+                    self.hide()
+                if self._frame_timer.isActive():
+                    self._frame_timer.stop()
 
         def _sse_loop(self) -> None:
             url = f"{self.backend_url}/stream/pet/skydive/overlay/stream"
             while self._running:
                 try:
-                    headers = {"Accept": "text/event-stream"}
-                    api_key = _resolve_local_api_key()
-                    if api_key:
-                        headers["X-API-Key"] = api_key
+                    from frontend.pet_bridge import _local_auth_headers, _open_local_url
+
+                    headers = {"Accept": "text/event-stream", **_local_auth_headers()}
+                    if "X-API-Key" not in headers:
+                        api_key = _resolve_local_api_key()
+                        if api_key:
+                            headers["X-API-Key"] = api_key
                     req = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=45) as resp:
+                    with _open_local_url(req, timeout=45) as resp:
                         for raw_line in resp:
                             if not self._running:
                                 break
@@ -212,7 +220,8 @@ if _QT_AVAILABLE:
                             if cmd is not None:
                                 self._command_signal.emit(cmd)
                 except Exception:
-                    time.sleep(1.5)
+                    if self._running:
+                        time.sleep(1.5)
 
         def showEvent(self, event) -> None:
             super().showEvent(event)
@@ -221,6 +230,13 @@ if _QT_AVAILABLE:
                 apply_macos_always_on_top(self, level=27, has_shadow=False)
             except (ImportError, RuntimeError, AttributeError) as _exc:
                 import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用 macOS 置顶层级跳过: %s", _exc)
+
+        def stop(self) -> None:
+            self._running = False
+            self._frame_timer.stop()
+            self.hide()
+            if self._sse_thread is not None and self._sse_thread.is_alive():
+                self._sse_thread.join(timeout=0.5)
 
         def closeEvent(self, event) -> None:
             self._running = False
@@ -234,87 +250,92 @@ if _QT_AVAILABLE:
         def paintEvent(self, event) -> None:
             now = time.monotonic()
             p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            try:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-            # 1) 绘制标注（圆圈 / 矩形 / 箭头 / 文字 / 手绘笔画）
-            for ann in self.engine.annotations:
-                alpha = int(255 * ann.opacity(now))
-                if alpha <= 0:
-                    continue
-                c = QColor(ann.color)
-                c.setAlpha(alpha)
-                lx, ly = self._to_local(ann.x, ann.y)
-                pen = QPen(c, 3.0)
-                p.setPen(pen)
-                fill = QColor(c)
-                fill.setAlpha(int(alpha * 0.14))
-                p.setBrush(QBrush(fill))
+                # 1) 绘制标注（圆圈 / 矩形 / 箭头 / 文字 / 手绘笔画）
+                for ann in self.engine.annotations:
+                    alpha = int(255 * ann.opacity(now))
+                    if alpha <= 0:
+                        continue
+                    c = QColor(ann.color)
+                    if not c.isValid():
+                        c = QColor("#38bdf8")
+                    c.setAlpha(alpha)
+                    lx, ly = self._to_local(ann.x, ann.y)
+                    pen = QPen(c, 3.0)
+                    p.setPen(pen)
+                    fill = QColor(c)
+                    fill.setAlpha(int(alpha * 0.14))
+                    p.setBrush(QBrush(fill))
 
-                if ann.kind == "stroke" and len(ann.points) >= 2:
-                    stroke_pen = QPen(c, ann.stroke_width)
-                    stroke_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                    stroke_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                    p.setPen(stroke_pen)
+                    if ann.kind == "stroke" and len(ann.points) >= 2:
+                        stroke_pen = QPen(c, ann.stroke_width)
+                        stroke_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        stroke_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                        p.setPen(stroke_pen)
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        spath = QPainterPath()
+                        s0x, s0y = self._to_local(ann.points[0][0], ann.points[0][1])
+                        spath.moveTo(s0x, s0y)
+                        for px, py in ann.points[1:]:
+                            lpx, lpy = self._to_local(px, py)
+                            spath.lineTo(lpx, lpy)
+                        p.drawPath(spath)
+                    elif ann.kind == "circle":
+                        p.drawEllipse(QPointF(lx, ly), ann.radius, ann.radius)
+                    elif ann.kind == "rect":
+                        p.drawRoundedRect(QRectF(lx, ly, ann.width, ann.height), 8, 8)
+                    elif ann.kind == "arrow":
+                        ex, ey = self._to_local(ann.end_x, ann.end_y)
+                        p.drawLine(QPointF(lx, ly), QPointF(ex, ey))
+                        angle = math.atan2(ey - ly, ex - lx)
+                        head_len = 14.0
+                        p1 = QPointF(ex - head_len * math.cos(angle - 0.45), ey - head_len * math.sin(angle - 0.45))
+                        p2 = QPointF(ex - head_len * math.cos(angle + 0.45), ey - head_len * math.sin(angle + 0.45))
+                        p.setBrush(QBrush(c))
+                        p.drawPolygon(QPolygonF([QPointF(ex, ey), p1, p2]))
+
+                    if ann.label:
+                        self._draw_tag(p, lx + 14, ly - 24, ann.label, alpha)
+
+                # 2) 绘制 Skydive 渐细发光丝带拖尾（外层柔光 + 内层亮芯）
+                self._draw_ribbon_trail(p, now)
+
+                # 3) 绘制双环点击波纹（外环主题色 + 同步内环亮白细圈）
+                for rip in self.engine.ripples:
+                    prog = rip.progress(now)
+                    fade = (1.0 - prog) ** 1.4
+                    alpha = int(235 * fade)
+                    if alpha <= 0:
+                        continue
+                    rx, ry = self._to_local(rip.x, rip.y)
+                    eased = 1.0 - (1.0 - prog) ** 3
+                    radius = 5.0 + eased * rip.max_radius
+                    c = QColor(rip.color)
+                    if not c.isValid():
+                        c = QColor("#38bdf8")
+                    c.setAlpha(alpha)
+                    stroke_w = max(1.0, 2.8 * (1.0 - prog * 0.65))
+                    p.setPen(QPen(c, stroke_w))
                     p.setBrush(Qt.BrushStyle.NoBrush)
-                    spath = QPainterPath()
-                    s0x, s0y = self._to_local(ann.points[0][0], ann.points[0][1])
-                    spath.moveTo(s0x, s0y)
-                    for px, py in ann.points[1:]:
-                        lpx, lpy = self._to_local(px, py)
-                        spath.lineTo(lpx, lpy)
-                    p.drawPath(spath)
-                elif ann.kind == "circle":
-                    p.drawEllipse(QPointF(lx, ly), ann.radius, ann.radius)
-                elif ann.kind == "rect":
-                    p.drawRoundedRect(QRectF(lx, ly, ann.width, ann.height), 8, 8)
-                elif ann.kind == "arrow":
-                    ex, ey = self._to_local(ann.end_x, ann.end_y)
-                    p.drawLine(QPointF(lx, ly), QPointF(ex, ey))
-                    angle = math.atan2(ey - ly, ex - lx)
-                    head_len = 14.0
-                    p1 = QPointF(ex - head_len * math.cos(angle - 0.45), ey - head_len * math.sin(angle - 0.45))
-                    p2 = QPointF(ex - head_len * math.cos(angle + 0.45), ey - head_len * math.sin(angle + 0.45))
-                    p.setBrush(QBrush(c))
-                    p.drawPolygon(QPolygonF([QPointF(ex, ey), p1, p2]))
+                    p.drawEllipse(QPointF(rx, ry), radius, radius)
 
-                if ann.label:
-                    self._draw_tag(p, lx + 14, ly - 24, ann.label, alpha)
+                    if rip.color.lower() != "#ffffff" and prog < 0.85:
+                        inner_alpha = int(190 * ((1.0 - prog / 0.85) ** 1.6))
+                        inner_r = 3.0 + eased * (rip.max_radius * 0.58)
+                        p.setPen(QPen(QColor(255, 255, 255, inner_alpha), 1.3))
+                        p.drawEllipse(QPointF(rx, ry), inner_r, inner_r)
 
-            # 2) 绘制 Skydive 渐细发光丝带拖尾（外层柔光 + 内层亮芯）
-            self._draw_ribbon_trail(p, now)
+                # 4) 绘制独立虚拟光标（呼吸光晕 + 柔和阴影 + 弧形渐变指针 + 速度倾角 + 按压回弹）
+                if self.engine.visible:
+                    self._draw_skydive_cursor(p, now)
 
-            # 3) 绘制双环点击波纹（外环主题色 + 同步内环亮白细圈）
-            for rip in self.engine.ripples:
-                prog = rip.progress(now)
-                fade = (1.0 - prog) ** 1.4
-                alpha = int(235 * fade)
-                if alpha <= 0:
-                    continue
-                rx, ry = self._to_local(rip.x, rip.y)
-                eased = 1.0 - (1.0 - prog) ** 3
-                radius = 5.0 + eased * rip.max_radius
-                c = QColor(rip.color)
-                c.setAlpha(alpha)
-                stroke_w = max(1.0, 2.8 * (1.0 - prog * 0.65))
-                p.setPen(QPen(c, stroke_w))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(QPointF(rx, ry), radius, radius)
-
-                if rip.color.lower() != "#ffffff" and prog < 0.85:
-                    inner_alpha = int(190 * ((1.0 - prog / 0.85) ** 1.6))
-                    inner_r = 3.0 + eased * (rip.max_radius * 0.58)
-                    p.setPen(QPen(QColor(255, 255, 255, inner_alpha), 1.3))
-                    p.drawEllipse(QPointF(rx, ry), inner_r, inner_r)
-
-            # 4) 绘制独立虚拟光标（呼吸光晕 + 柔和阴影 + 弧形渐变指针 + 速度倾角 + 按压回弹）
-            if self.engine.visible:
-                self._draw_skydive_cursor(p, now)
-
-            # 5) 绘制桌面底部状态字幕
-            if self.engine.subtitle:
-                self._draw_subtitle(p, self.engine.subtitle)
-
-            p.end()
+                # 5) 绘制桌面底部状态字幕
+                if self.engine.subtitle:
+                    self._draw_subtitle(p, self.engine.subtitle)
+            finally:
+                p.end()
 
         def _draw_ribbon_trail(self, p: QPainter, now: float) -> None:
             pts = self.engine.trail
@@ -425,7 +446,10 @@ if _QT_AVAILABLE:
                 self._draw_tag(p, cx + 22, cy + 18, self.engine.label, 248)
 
         def _draw_tag(self, p: QPainter, x: float, y: float, text: str, alpha: int) -> None:
-            font = QFont("PingFang SC, Helvetica Neue, Arial", 11, QFont.Weight.DemiBold)
+            font = QFont()
+            font.setFamilies(["PingFang SC", "Helvetica Neue", "Arial"])
+            font.setPointSize(11)
+            font.setWeight(QFont.Weight.DemiBold)
             p.setFont(font)
             fm = p.fontMetrics()
             w = fm.horizontalAdvance(text) + 22
@@ -451,13 +475,24 @@ if _QT_AVAILABLE:
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
         def _draw_subtitle(self, p: QPainter, text: str) -> None:
-            font = QFont("PingFang SC, Helvetica Neue, Arial", 14, QFont.Weight.Medium)
+            font = QFont()
+            font.setFamilies(["PingFang SC", "Helvetica Neue", "Arial"])
+            font.setPointSize(14)
+            font.setWeight(QFont.Weight.Medium)
             p.setFont(font)
             fm = p.fontMetrics()
-            w = min(self.width() - 80, fm.horizontalAdvance(text) + 36)
+            app = QApplication.instance()
+            prim = app.primaryScreen() if app is not None else None
+            if prim is not None:
+                pg = prim.geometry()
+                lx, ly = self._to_local(pg.x(), pg.y())
+                pw, ph = pg.width(), pg.height()
+            else:
+                lx, ly, pw, ph = 0.0, 0.0, float(self.width()), float(self.height())
+            w = min(max(120.0, pw - 80.0), fm.horizontalAdvance(text) + 36)
             h = fm.height() + 18
-            x = (self.width() - w) / 2
-            y = self.height() - h - 64
+            x = lx + (pw - w) / 2.0
+            y = ly + ph - h - 64.0
             rect = QRectF(x, y, w, h)
             p.setPen(QPen(QColor(125, 211, 252, 200), 1.3))
             p.setBrush(QBrush(QColor(15, 23, 42, 224)))
@@ -475,6 +510,9 @@ else:
             self.engine = VirtualCursorEngine()
 
         def show(self) -> None:
+            pass
+
+        def stop(self) -> None:
             pass
 
         def close(self) -> None:

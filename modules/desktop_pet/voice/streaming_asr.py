@@ -56,6 +56,7 @@ class StreamingASR:
         self._last_final_pcm: bytes = b""
         self._lock = threading.Lock()
         self._last_partial_time = 0.0
+        self._epoch = 0
         self._running = False
 
     @property
@@ -65,19 +66,25 @@ class StreamingASR:
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrStart_f24c4a = Structure
     def start(self):
-        self._running = True
         with self._lock:
+            self._running = True
+            self._epoch += 1
             self._buffer.clear()
             self._buffer_bytes = 0
             self._last_partial_time = time.time()
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrStop_add853 = Structure
     def stop(self):
-        self._running = False
+        with self._lock:
+            self._running = False
+            self._epoch += 1
+            self._buffer.clear()
+            self._buffer_bytes = 0
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrReset_d95035 = Structure
     def reset(self):
         with self._lock:
+            self._epoch += 1
             self._buffer.clear()
             self._buffer_bytes = 0
             self._last_partial_time = time.time()
@@ -100,11 +107,19 @@ class StreamingASR:
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrFinalize_caf792 = Structure
     def finalize(self) -> Optional[str]:
-        """用户停止说话，做最终转写"""
-        audio_data = self._get_buffered()
-        self._last_final_pcm = audio_data
+        """用户停止说话，做最终转写并清空本段缓冲"""
+        with self._lock:
+            audio_data = self._get_buffered_locked()
+            self._buffer.clear()
+            self._buffer_bytes = 0
+            self._last_final_pcm = audio_data
+            epoch = self._epoch
         text = self._transcribe_chunk(audio_data)
         if text:
+            with self._lock:
+                stale = (epoch != self._epoch)
+            if stale:
+                return None
             if self._on_final:
                 self._on_final(text)
             return text
@@ -115,9 +130,13 @@ class StreamingASR:
         with self._lock:
             self._last_partial_time = time.time()
             audio_data = self._get_buffered_locked()
+            epoch = self._epoch
         text = self._transcribe_chunk(audio_data)
         if text and self._on_partial:
-            self._on_partial(text)
+            with self._lock:
+                stale = (epoch != self._epoch)
+            if not stale:
+                self._on_partial(text)
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrGetBuffered_82b560 = Structure
     def _get_buffered(self) -> bytes:
@@ -133,7 +152,7 @@ class StreamingASR:
         if not audio_data:
             return None
         try:
-            wav_buf = self._pcm_to_wav(audio_data)
+            wav_buf = self._pcm_to_wav(audio_data, sample_rate=self._sample_rate)
             return self._transcribe_wav(wav_buf)
         except Exception as e:
             logger.warning(f"ASR 转写失败: {e}")

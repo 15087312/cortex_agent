@@ -1,6 +1,9 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { endpoints } from '@/api.js'
+import { renderMarkdown } from '@/utils/markdown.js'
+import { sanitizeHtml } from '@/utils/sanitize.js'
+import { blobToWav16k } from '@/utils/audioWav.js'
 import { useConfigStore } from '@/stores/config.js'
 import { useSensitiveSetupStore, SENSITIVE_CONFIG_KEYS } from '@/stores/sensitiveSetup.js'
 import { useToastStore } from '@/stores/toast.js'
@@ -218,6 +221,9 @@ async function showLicensesModal() {
 /* ── 法律声明与免责条款（本地工具定位，不提供任何 AI 服务）── */
 const showLegal = ref(false)
 const legalContent = ref('')
+const legalHtml = computed(() =>
+  sanitizeHtml(renderMarkdown(legalContent.value || t('settings.general.legalFallback')))
+)
 async function showLegalModal() {
   try {
     const r = await endpoints.legal()
@@ -559,10 +565,13 @@ async function toggleRecordSpeaker() {
     _speakerRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) _speakerChunks.push(ev.data) }
     _speakerRecorder.onstop = async () => {
       speakerRecording.value = false
-      const blob = new Blob(_speakerChunks, { type: _speakerRecorder?.mimeType || 'audio/webm' })
+      const rawBlob = new Blob(_speakerChunks, { type: _speakerRecorder?.mimeType || 'audio/webm' })
       if (_speakerStream) { _speakerStream.getTracks().forEach(tr => tr.stop()); _speakerStream = null }
       _speakerRecorder = null
-      if (blob.size > 0) await registerSpeakerBlob(blob)
+      if (rawBlob.size > 0) {
+        const wavBlob = await blobToWav16k(rawBlob)
+        await registerSpeakerBlob(wavBlob)
+      }
     }
     _speakerRecorder.start()
     speakerRecording.value = true
@@ -629,9 +638,9 @@ const modelTiers = [
   { key: 'SMALL', labelKey: 'settings.modelTiers.small', hintKey: 'settings.modelTiers.smallHint' },
 ]
 const modelForm = ref({
-  LARGE: { API_KEY: '', API_URL: '', NAME: '', API_FORMAT: '', PROVIDER: '', CONTEXT_LENGTH: 0, SUPPLIER: '', ENABLE_THINKING: true, ENABLE_IMAGE: true },
-  MEDIUM: { API_KEY: '', API_URL: '', NAME: '', PROVIDER: '', CONTEXT_LENGTH: 0, SUPPLIER: '', ENABLE_THINKING: true, ENABLE_IMAGE: true },
-  SMALL: { API_KEY: '', API_URL: '', NAME: '', PROVIDER: '', CONTEXT_LENGTH: 0, SUPPLIER: '', ENABLE_THINKING: true, ENABLE_IMAGE: true },
+  LARGE: { API_KEY: '', API_URL: '', NAME: '', API_FORMAT: '', PROVIDER: '', CONTEXT_LENGTH: 0, MAX_TOKENS: 0, SUPPLIER: '', ENABLE_THINKING: true, ENABLE_IMAGE: true },
+  MEDIUM: { API_KEY: '', API_URL: '', NAME: '', PROVIDER: '', CONTEXT_LENGTH: 0, MAX_TOKENS: 0, SUPPLIER: '', ENABLE_THINKING: true, ENABLE_IMAGE: true },
+  SMALL: { API_KEY: '', API_URL: '', NAME: '', PROVIDER: '', CONTEXT_LENGTH: 0, MAX_TOKENS: 0, SUPPLIER: '', ENABLE_THINKING: true, ENABLE_IMAGE: true },
 })
 const modelSaving = ref(false)
 // 上下文管理：注入口径（ratio 窗口比例 / messages 条数 / tokens 数）
@@ -654,6 +663,7 @@ function loadModelForm() {
     modelForm.value[t.key].NAME = _str(c[t.key + '_MODEL_NAME'], '')
     modelForm.value[t.key].PROVIDER = _str(c[t.key + '_MODEL_PROVIDER'], '')
     modelForm.value[t.key].CONTEXT_LENGTH = Number(c[t.key + '_MODEL_CONTEXT_LENGTH'] ?? 0) || 0
+    modelForm.value[t.key].MAX_TOKENS = Number(c[t.key + '_MODEL_MAX_TOKENS'] ?? 0) || 0
     modelForm.value[t.key].SUPPLIER = _str(c[t.key + '_MODEL_OPENROUTER_SUPPLIER'], '')
     if (t.key === 'LARGE') modelForm.value[t.key].API_FORMAT = _str(c.LARGE_MODEL_API_FORMAT, '')
     modelForm.value[t.key].ENABLE_THINKING = c[t.key + '_MODEL_ENABLE_THINKING'] !== false && c[t.key + '_MODEL_ENABLE_THINKING'] !== 'false'
@@ -697,6 +707,11 @@ async function saveModelForm() {
       const ctxVal = Math.max(0, Math.round(Number(modelForm.value[t.key].CONTEXT_LENGTH) || 0))
       const ctxOld = Math.max(0, Math.round(Number(c[ctxKey]) || 0))
       if (ctxVal !== ctxOld) updates.push([ctxKey, ctxVal])
+      // 最大输出 token：按模型层级独立配置（0 = 回退默认 40000）
+      const outKey = t.key + '_MODEL_MAX_TOKENS'
+      const outVal = Math.max(0, Math.round(Number(modelForm.value[t.key].MAX_TOKENS) || 0))
+      const outOld = Math.max(0, Math.round(Number(c[outKey]) || 0))
+      if (outVal !== outOld) updates.push([outKey, outVal])
       // 布尔字段：ENABLE_THINKING, ENABLE_IMAGE
       for (const boolField of ['ENABLE_THINKING', 'ENABLE_IMAGE']) {
         const key = t.key + '_MODEL_' + boolField
@@ -1064,6 +1079,10 @@ onMounted(async () => {
               <div class="lbl"><div class="t">{{ $t('settings.model.contextLength') }}</div><div class="d">{{ $t('settings.model.contextLengthDesc') }}</div></div>
               <div class="setting-ctl"><input class="input w-160" type="number" min="0" step="1000" v-model.number="modelForm[tier.key].CONTEXT_LENGTH" placeholder="128000" /></div>
             </div>
+            <div class="setting-row">
+              <div class="lbl"><div class="t">{{ $t('settings.model.maxOutputTokens') }}</div><div class="d">{{ $t('settings.model.maxOutputTokensDesc') }}</div></div>
+              <div class="setting-ctl"><input class="input w-160" type="number" min="0" step="1000" v-model.number="modelForm[tier.key].MAX_TOKENS" placeholder="40000" /></div>
+            </div>
             <div v-if="tierIsOpenRouter(tier)" class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.openRouterSupplier') }}</div><div class="d">{{ $t('settings.model.openRouterSupplierDesc') }}</div></div>
               <div class="setting-ctl"><input class="input w-280" v-model="modelForm[tier.key].SUPPLIER" placeholder="DeepInfra, Together, Groq" /></div>
@@ -1330,7 +1349,7 @@ onMounted(async () => {
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voiceprint.threshold') }}</div><div class="d">{{ $t('settings.voiceprint.thresholdDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-110" type="number" min="0.5" max="0.95" step="0.05" v-model.number="voiceprintThreshold" /></div>
+            <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="0.99" step="0.05" v-model.number="voiceprintThreshold" /></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voiceprint.autoRegister') }}</div><div class="d">{{ $t('settings.voiceprint.autoRegisterDesc') }}</div></div>
@@ -1883,7 +1902,7 @@ onMounted(async () => {
         <button class="btn btn-sm" @click="showLegal = false">✕</button>
       </div>
       <div class="modal-body">
-        <pre class="licenses-pre">{{ legalContent }}</pre>
+        <div class="legal-markdown" v-html="legalHtml"></div>
       </div>
     </div>
   </div>
@@ -1943,6 +1962,16 @@ onMounted(async () => {
 .flex-1-muted { flex: 1; min-width: 0; font-size: 12px; color: var(--text-muted); }
 .key-input { flex: 1; min-width: 0; }
 .licenses-pre { white-space: pre-wrap; word-break: break-word; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; color: var(--text-primary); margin: 0; }
+.legal-markdown { font-size: 13px; line-height: 1.7; color: var(--text-primary); word-break: break-word; }
+.legal-markdown :deep(h1) { font-size: 18px; font-weight: 700; margin: 0 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); color: var(--text-primary); }
+.legal-markdown :deep(h2) { font-size: 15px; font-weight: 600; margin: 16px 0 8px; color: var(--text-primary); }
+.legal-markdown :deep(h3) { font-size: 13.5px; font-weight: 600; margin: 12px 0 6px; color: var(--text-primary); }
+.legal-markdown :deep(p) { margin: 0 0 8px; }
+.legal-markdown :deep(ul), .legal-markdown :deep(ol) { margin: 0 0 10px; padding-left: 20px; }
+.legal-markdown :deep(li) { margin: 3px 0; }
+.legal-markdown :deep(hr) { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.legal-markdown :deep(blockquote) { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--border); color: var(--text-secondary); }
+.legal-markdown :deep(strong) { font-weight: 600; }
 .legal-notice-box { margin-top: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-secondary, rgba(128,128,128,0.06)); font-size: 12px; line-height: 1.65; color: var(--text-secondary); text-align: left; max-width: 620px; }
 .key-status { margin-top: 8px; font-size: 12px; }
 .key-unconfigured { color: var(--text-muted); }

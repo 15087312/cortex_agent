@@ -239,83 +239,90 @@ class RealtimeVoicePipeline:
             return
 
         max_pcm_bytes = int(self._sample_rate * 2 * 60)  # 单段上限 60s（~1.92 MB），防 OOM
-        with self._lock:
-            is_speech = self._vad.is_speech(pcm_chunk)
+        is_speech = self._vad.is_speech(pcm_chunk)
 
-            if is_speech:
+        if is_speech:
+            with self._lock:
                 if not self._speech_active:
                     self._speech_active = True
                     self._utterance_pcm.clear()
-                    # B1：Skydive 活跃且处于规划/思考期时，用户开口插话同样立即触发打断
-                    if (
-                        self._turn_manager.state == VoiceState.THINKING
-                        and _get_active_skydive_orchestrator() is not None
-                    ):
-                        self._on_interrupt()
-                    self._turn_manager.on_speech_start()
-                    self._asr.reset()
+                    self._cached_vp = None
+                    need_reset = True
+                else:
+                    need_reset = False
                 if len(self._utterance_pcm) + len(pcm_chunk) > max_pcm_bytes:
                     excess = len(self._utterance_pcm) + len(pcm_chunk) - max_pcm_bytes
                     del self._utterance_pcm[:excess]
                 self._utterance_pcm.extend(pcm_chunk)
-                self._turn_manager.on_speech_chunk()
-                self._asr.feed(pcm_chunk)
-            else:
-                if self._speech_active:
-                    if self._turn_manager.check_silence():
-                        self._speech_active = False
-                        pcm = bytes(self._utterance_pcm)
-                        self._utterance_pcm.clear()
-                        # ASR finalize 前置主人声纹门控：非主人直接丢弃，不触发最终转写
-                        if pcm:
-                            try:
-                                from infra.voiceprint_gate import evaluate_voiceprint
-                                vp = evaluate_voiceprint(
-                                    pcm,
-                                    mode="always_on",
-                                    owner_required=True,
-                                    sample_rate=self._sample_rate,
-                                    is_raw_pcm=True,
-                                )
-                                if not vp.get("allowed"):
-                                    logger.info(
-                                        f"实时语音断句前被声纹门控拦截 (reason={vp.get('reason', 'not_owner')}, "
-                                        f"sim={vp.get('similarity', 0.0):.3f})"
-                                    )
-                                    if self._ws_send:
-                                        try:
-                                            self._ws_send({
-                                                "speaker_rejected": True,
-                                                "reason": vp.get("reason", "not_owner"),
-                                                "similarity": vp.get("similarity", 0.0),
-                                            })
-                                        except (OSError, RuntimeError) as _exc:
-                                            logger.warning("[feed_audio] 推送声纹拒识通知失败: %s", _exc)
-                                    self._asr.reset()
-                                    self._turn_manager.reset()
-                                    return
-                            except Exception as e:
-                                logger.warning(f"[voice] 断句前声纹门控异常，fail-closed 拦截: {e}")
-                                self._asr.reset()
-                                self._turn_manager.reset()
-                                return
-                        self._asr.finalize()
+            if need_reset:
+                # 仅在非 Skydive 思考态或由声纹确认后再触发 Skydive 打断，避免环境噪音/旁人误杀在途规划
+                self._turn_manager.on_speech_start()
+                self._asr.reset()
+            self._turn_manager.on_speech_chunk()
+            self._asr.feed(pcm_chunk)
+        else:
+            with self._lock:
+                active = self._speech_active
+            if active and self._turn_manager.check_silence():
+                with self._lock:
+                    self._speech_active = False
+                    pcm = bytes(self._utterance_pcm)
+                    self._utterance_pcm.clear()
+                # ASR finalize 前置主人声纹门控（锁外执行，避免阻塞 reset()）
+                if pcm:
+                    try:
+                        from infra.voiceprint_gate import evaluate_voiceprint
+                        vp = evaluate_voiceprint(
+                            pcm,
+                            mode="always_on",
+                            owner_required=True,
+                            sample_rate=self._sample_rate,
+                            is_raw_pcm=True,
+                        )
+                        if not vp.get("allowed"):
+                            logger.info(
+                                f"实时语音断句前被声纹门控拦截 (reason={vp.get('reason', 'not_owner')}, "
+                                f"sim={vp.get('similarity', 0.0):.3f})"
+                            )
+                            ws_send = self._ws_send
+                            if ws_send:
+                                try:
+                                    ws_send({
+                                        "speaker_rejected": True,
+                                        "reason": vp.get("reason", "not_owner"),
+                                        "similarity": vp.get("similarity", 0.0),
+                                    })
+                                except (OSError, RuntimeError) as _exc:
+                                    logger.warning("[feed_audio] 推送声纹拒识通知失败: %s", _exc)
+                            self._asr.reset()
+                            self._turn_manager.reset()
+                            return
+                        with self._lock:
+                            self._cached_vp = (pcm, vp)
+                    except Exception as e:
+                        logger.warning(f"[voice] 断句前声纹门控异常，fail-closed 拦截: {e}")
+                        self._asr.reset()
+                        self._turn_manager.reset()
+                        return
+                self._asr.finalize()
 
 # @link:block FnModulesDesktopPetVoicePipelineOnStateChange_e22091 = Structure
     def _on_state_change(self, state: VoiceState):
         """轮次状态变化 → 通知前端"""
-        if self._ws_send:
+        ws_send = self._ws_send
+        if ws_send:
             try:
-                self._ws_send({"state": state.value})
+                ws_send({"state": state.value})
             except Exception as e:
                 logger.warning(f"WS 状态推送失败: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineOnInterrupt_75d593 = Structure
     def _on_interrupt(self):
         """用户打断 TTS → 同时停浏览器播放、后端 afplay 以及 Skydive 2.0 在途视觉推理与动作队列"""
-        if self._ws_send:
+        ws_send = self._ws_send
+        if ws_send:
             try:
-                self._ws_send({"action": "interrupt_tts"})
+                ws_send({"action": "interrupt_tts"})
             except Exception as e:
                 logger.warning(f"WS 打断推送失败: {e}")
         try:
@@ -358,24 +365,30 @@ class RealtimeVoicePipeline:
                 )
                 if not vp.get("allowed"):
                     return
-                active_orch.voice.handle_partial(text, owner_verified=bool(vp.get("is_owner", True)))
+                active_orch.voice.handle_partial(text, owner_verified=(vp.get("is_owner") is True))
             except Exception as e:
                 logger.debug(f"[voice] 转发 partial 给 Skydive 失败: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineOnFinal_af8a24 = Structure
     def _on_final(self, text: str):
-        """ASR 最终转写 → 主人声纹门控（fail-closed） → 发布 SPEECH_DETECTED 事件"""
+        """ASR 最终转写 → 主人声纹门控（fail-closed，复用断句前缓存避免重复推理） → 发布 SPEECH_DETECTED 事件"""
         global _current_pipeline
         try:
-            from infra.voiceprint_gate import evaluate_voiceprint
             pcm = getattr(self._asr, "last_final_pcm", b"") or b""
-            vp_result = evaluate_voiceprint(
-                pcm,
-                mode="always_on",
-                owner_required=True,
-                sample_rate=self._sample_rate,
-                is_raw_pcm=True,
-            )
+            with self._lock:
+                cached = getattr(self, "_cached_vp", None)
+                self._cached_vp = None
+            if cached is not None and pcm and cached[0] == pcm:
+                vp_result = cached[1]
+            else:
+                from infra.voiceprint_gate import evaluate_voiceprint
+                vp_result = evaluate_voiceprint(
+                    pcm,
+                    mode="always_on",
+                    owner_required=True,
+                    sample_rate=self._sample_rate,
+                    is_raw_pcm=True,
+                )
         except Exception as e:
             logger.warning(f"[voice] 声纹校验异常，fail-closed 拦截: {e}")
             vp_result = {"allowed": False, "is_owner": False, "speaker": None, "similarity": 0.0, "reason": "error"}
@@ -385,9 +398,10 @@ class RealtimeVoicePipeline:
                 f"实时语音被声纹门控拦截 (reason={vp_result.get('reason', 'not_owner')}, "
                 f"sim={vp_result.get('similarity', 0.0):.3f})"
             )
-            if self._ws_send:
+            ws_send = self._ws_send
+            if ws_send:
                 try:
-                    self._ws_send({
+                    ws_send({
                         "speaker_rejected": True,
                         "reason": vp_result.get("reason", "not_owner"),
                         "similarity": vp_result.get("similarity", 0.0),
@@ -399,7 +413,7 @@ class RealtimeVoicePipeline:
 
         speaker = vp_result.get("speaker")
         similarity = float(vp_result.get("similarity") or 0.0)
-        is_owner = bool(vp_result.get("is_owner", True))
+        is_owner = vp_result.get("is_owner") is True
         speaker_role = vp_result.get("role") or ("owner" if is_owner else "member")
         with _active_lock:
             _current_pipeline = self  # 本轮回复/TTS 只推给触发它的连接

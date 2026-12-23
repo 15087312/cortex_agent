@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 
 from infra.tool_manager.tool_registry import ToolRegistry
 from utils.logger import setup_logger
@@ -18,43 +18,81 @@ logger = setup_logger("model_runner")
 class RunnerContextPromptMixin:
     """上下文断点保存/摘要压缩、工具作用域收窄与原生工具调用生成能力。"""
 
+    if TYPE_CHECKING:
+        MAX_CHAT_TOOL_TURNS: int
+        _active_skill: Any
+        _pending_guidance: List[str]
+        _task_description: str
+        _thinker: Any
+        activity: Any
+        blackboard: Any
+        @property
+        def context_window_size(self) -> int: ...
+        identity: Any
+        instance: Any
+        model_id: str
+        session_id: str
+        tier: str
+        _resume_context: Any
+        _narrowed_tools: Any
+        def _get_bus_addr(self) -> str: ...
+        def _load_structured_history(self) -> list: ...
+        def _set_active_skill(self, skill: Any) -> None: ...
+        def _strip_dialog_section(self, prompt: str) -> str: ...
+        def _to_chat_role(self, role: str) -> str: ...
+
     def _save_resume_context(self, messages: list, *, turn: int = 0, base_len: int = 0) -> None:
         """保存当前工具循环的 messages 结构化断点快照（供超时/中断后续思考恢复）
 
-        保存带 (version=2, session_id, task_id, model_id, round_num, turn, base_len) 的
-        结构化快照，同步写入黑板 resume_context 并按 (session_id, blackboard_id) 落库，
-        保证超时/重启后可按合并方式安全恢复已完成工具结果。
+        保存带 (version=2, session_id, task_id, model_id, delegation_id, round_num, turn, base_len) 的
+        结构化快照，按 delegation_id（或 model_id）隔离写入黑板并落库，
+        保证超时/中断后 resume_delegation 可按合并方式安全恢复已完成工具结果。
         """
         try:
             from modules.thinking.core.resume_checkpoint import build_checkpoint
             thinker = getattr(self, "_thinker", None)
             round_num = len(getattr(thinker, "history_thoughts", []) or []) if thinker is not None else 0
+            did = str(getattr(self, "_delegation_id", "") or "")
+            cp_key = did or str(getattr(self, "model_id", "") or "")
             checkpoint = build_checkpoint(
                 messages,
                 session_id=str(getattr(self, "session_id", "") or ""),
                 task_id=str(getattr(self, "_task_id", "") or ""),
                 model_id=str(getattr(self, "model_id", "") or ""),
+                delegation_id=did,
                 round_num=round_num,
                 turn=turn,
                 base_len=base_len,
             )
             self._resume_context = checkpoint
             bb = getattr(self, "blackboard", None)
-            if bb is not None and hasattr(bb, "resume_context"):
-                bb.resume_context = checkpoint
-                bb.persist()
+            if bb is not None:
+                if hasattr(bb, "set_resume_checkpoint"):
+                    bb.set_resume_checkpoint(cp_key, checkpoint)
+                if hasattr(bb, "resume_context"):
+                    bb.resume_context = checkpoint
+                if hasattr(bb, "persist"):
+                    bb.persist()
         except Exception as e:
             logger.debug(f"[ModelRunner] 断点快照保存失败 (非致命): {e}")
 
     def _clear_resume_context(self) -> None:
-        """清空本轮已完成任务的消息级断点快照（内存 + 黑板持久化字段）。"""
+        """清空本轮已完成任务的消息级断点快照（按 delegation_id 隔离清理，不误删其他委托断点）。"""
         try:
             self._resume_context = None
             self._resume_requested = False
+            did = str(getattr(self, "_delegation_id", "") or "")
+            cp_key = did or str(getattr(self, "model_id", "") or "")
             bb = getattr(self, "blackboard", None)
-            if bb is not None and getattr(bb, "resume_context", None) is not None:
-                bb.resume_context = None
-                bb.persist()
+            if bb is not None:
+                if hasattr(bb, "clear_resume_checkpoint"):
+                    bb.clear_resume_checkpoint(cp_key)
+                    if hasattr(bb, "persist"):
+                        bb.persist()
+                elif getattr(bb, "resume_context", None) is not None:
+                    bb.resume_context = None
+                    if hasattr(bb, "persist"):
+                        bb.persist()
         except Exception as e:
             logger.debug(f"[ModelRunner] 断点快照清理失败 (非致命): {e}")
 
@@ -786,26 +824,37 @@ class RunnerContextPromptMixin:
 
         # ── 断点续思考：保留最新 system/摘要/历史，按合并方式接入已完成工具增量 ──
         base_msg_count = len(messages)
+        _resume_from_did = str(getattr(self, "_resume_from_delegation_id", "") or "")
         _resume_ctx = getattr(self, "_resume_context", None)
         if not _resume_ctx:
             _bb = getattr(self, "blackboard", None)
-            _bb_cp = getattr(_bb, "resume_context", None) if _bb is not None else None
-            if isinstance(_bb_cp, (dict, list)) and _bb_cp:
-                _resume_ctx = _bb_cp
+            if _bb is not None:
+                _own_did = str(getattr(self, "_delegation_id", "") or "")
+                if _resume_from_did and hasattr(_bb, "get_resume_checkpoint"):
+                    _resume_ctx = _bb.get_resume_checkpoint(_resume_from_did)
+                elif _own_did and hasattr(_bb, "get_resume_checkpoint"):
+                    _resume_ctx = _bb.get_resume_checkpoint(_own_did)
+                if not _resume_ctx and not _resume_from_did:
+                    _bb_cp = getattr(_bb, "resume_context", None)
+                    if isinstance(_bb_cp, (dict, list)) and _bb_cp:
+                        _resume_ctx = _bb_cp
         if getattr(self, "_resume_requested", False) and _resume_ctx:
             try:
                 from modules.thinking.core.resume_checkpoint import merge_resume_messages
+                # 显式跨委托续跑（resume_delegation）：按源委托 ID 精确加载的断点，
+                # 仅校验 session_id，放宽 task_id/model_id（新 runner 可能有新 task_id 或实例后缀）
                 merged = merge_resume_messages(
                     messages,
                     _resume_ctx,
                     session_id=str(getattr(self, "session_id", "") or ""),
-                    task_id=str(getattr(self, "_task_id", "") or ""),
-                    model_id=str(getattr(self, "model_id", "") or ""),
+                    task_id="" if _resume_from_did else str(getattr(self, "_task_id", "") or ""),
+                    model_id="" if _resume_from_did else str(getattr(self, "model_id", "") or ""),
                 )
                 if merged:
                     messages = merged
                     logger.info(
-                        f"[ModelRunner] {self.model_id} 从断点续思考（合并恢复），"
+                        f"[ModelRunner] {self.model_id} 从断点续思考（合并恢复"
+                        f"{f', from={_resume_from_did}' if _resume_from_did else ''}），"
                         f"合并后上下文 {len(messages)} 条消息"
                     )
                 self._resume_requested = False
@@ -813,30 +862,47 @@ class RunnerContextPromptMixin:
                 logger.warning(f"[ModelRunner] 断点恢复失败，保留当前新鲜上下文继续: {e}")
                 self._resume_requested = False
 
-        # 记录本次真实请求的 system prompt / 工具清单，供「下一轮上下文预览」复用。
-        # 必须在工具循环追加 assistant/tool 消息之前捕获，保持初始请求口径；
+        # 记录本次真实请求的 system prompt / 工具清单 / 初始 messages，供「上下文预览」复用。
         # 只记录 large（主 agent）的口径，避免主管/专家 runner 覆盖同一会话快照。
         if self.tier == "large":
             try:
                 from modules.thinking.context.preview import capture_context_snapshot
-                capture_context_snapshot(self.session_id or "", system_prompt, tools_with_control)
+                capture_context_snapshot(
+                    self.session_id or "",
+                    system_prompt,
+                    tools_with_control,
+                    messages=messages,
+                    mode="agent",
+                    turn=0,
+                )
             except Exception as e:
                 logger.debug(f"[ModelRunner] 上下文快照记录失败 (非致命): {e}")
 
-        # 追踪完整上下文大小：system prompt + tools + structured history + user prompt。
-        # 此前只统计 system+user+tools，漏掉结构化历史与滚动摘要，长会话时前端
-        # contextPressure 严重低估（占比条几乎不动），容量检查失去意义。
+        # 追踪完整上下文大小：与 context_preview 共用同一套工具 schema 序列化与 token 计数口径，
+        # 确保前端容量条 contextPressure 与上下文预览 total_tokens 一致。
         try:
-            from modules.thinking.context.compression import get_compression_engine
-            engine = get_compression_engine()
-            full_context = system_prompt + "\n\n" + user_prompt
-            for t in tools_with_control:
-                full_context += "\n" + str(t.get("function", {}).get("description", ""))  # type: ignore[union-attr]  # tools_with_control 混合 str/dict
-            total_tokens = engine.estimate_tokens(full_context)  # type: ignore[union-attr]
-            if summary_text:
-                total_tokens += engine.estimate_tokens(summary_text)  # type: ignore[union-attr]
-            for m in structured_history:
-                total_tokens += engine.estimate_tokens(str(m.content or ""))  # type: ignore[union-attr]
+            from modules.thinking.context.preview import serialize_tools_for_tokens
+            _, _tools_schema_text = serialize_tools_for_tokens(tools_with_control)
+            try:
+                from modules.thinking.context.controller import get_context_controller
+                _ctrl = get_context_controller()
+                _msg_dicts = [
+                    {
+                        "role": str(getattr(m, "role", "") or ""),
+                        "content": str(getattr(m, "content", "") or ""),
+                    }
+                    for m in messages
+                ]
+                total_tokens = int(_ctrl.count_messages_tokens(_msg_dicts))
+                if _tools_schema_text:
+                    total_tokens += int(_ctrl.count_tokens(_tools_schema_text))
+            except Exception:
+                from modules.thinking.context.compression import get_compression_engine
+                engine = get_compression_engine()
+                full_context = "\n\n".join(str(getattr(m, "content", "") or "") for m in messages)
+                if _tools_schema_text:
+                    full_context += "\n" + _tools_schema_text
+                total_tokens = engine.estimate_tokens(full_context)  # type: ignore[union-attr]
             if self._thinker is not None:
                 self._thinker._context_tokens = total_tokens  # type: ignore[union-attr]
         except Exception as e:
@@ -934,10 +1000,13 @@ class RunnerContextPromptMixin:
         """构建本轮 prompt"""
         parts = []
 
-        # 身份注入
+        # 身份注入（被唤醒续跑时 _task_description 已拼入唤醒反馈，此处只展示原始任务避免与主任务块重复）
         identity = self.identity
+        task_display = self._task_description
+        if isinstance(task_display, str) and task_display.startswith("【原始任务】"):
+            task_display = getattr(self, "_original_task_description", "") or task_display
         parts.append(
-            f"【你的任务】\n{self._task_description}\n"
+            f"【你的任务】\n{task_display}\n"
             f"你是 {identity.name}（{identity.tier} 层 / {identity.role}）。"
         )
 

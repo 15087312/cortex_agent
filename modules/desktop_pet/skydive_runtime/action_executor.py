@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from modules.desktop_pet.skydive_runtime.frame_buffer import ActionSnapshot
 from modules.desktop_pet.skydive_runtime.kv_memory import (
@@ -26,6 +26,28 @@ logger = setup_logger("skydive_orchestrator")
 class SkydiveActionExecutorMixin:
     """二次确认审批复核、动作执行与视觉验证、执行器通道分发能力。"""
 
+    if TYPE_CHECKING:
+        auto_execute_default: bool
+        capture_timeout_s: float
+        cursor_click_anim_s: float
+        frame_buffer: Any
+        history_store: Any
+        kv_memory: Any
+        physical: Any
+        privacy: Any
+        rolling_context: Any
+        scheduler: Any
+        session: Any
+        state_manager: Any
+        verifier: Any
+        vision: Any
+        voice: Any
+        async def _capture_post_action_frame(self, *args: Any, **kwargs: Any) -> Any: ...
+        async def _execute_tool_step(self, step: PlanStep, gen: int, **kwargs: Any) -> Dict[str, Any]: ...
+        def _launch_goal_loop(self, gen: int, *, auto_execute: bool = True) -> Optional[asyncio.Task[Any]]: ...
+        def _make_coord_mapper(self, af: ActionFrame) -> Any: ...
+        def _record_action_signature(self, action: str, params: Dict[str, Any]) -> None: ...
+
     async def approve_pending(self, token: str, *, continue_loop: bool = False) -> Dict[str, Any]:
         """用户二次确认提案后执行：强制重新采集最新帧、复核隐私边界与窗口/画面一致性（恢复 V1 安全校验）。"""
         pending = self.session.consume_approval(token)
@@ -41,8 +63,14 @@ class SkydiveActionExecutorMixin:
         )
         proposal_af: Optional[ActionFrame] = pending.get("proposal_frame")
 
-        # P0-04：绝不直接复用旧帧！强制重新拉取最新画面
-        fresh_af = await self.vision.capture_action_frame()
+        # P0-04：绝不直接复用旧帧！强制重新拉取最新画面（带超时保护）
+        cap_timeout = float(getattr(self, "capture_timeout_s", 5.0) or 5.0)
+        try:
+            fresh_af = await asyncio.wait_for(self.vision.capture_action_frame(), timeout=cap_timeout)
+        except TimeoutError:
+            return {"status": "failed", "code": "CAPTURE_TIMEOUT", "reason": "获取最新画面超时，已取消执行"}
+        if not self.session.is_generation_current(pending["generation"]):
+            return {"status": "cancelled", "reason": "interrupted_during_approval_capture"}
         if fresh_af is None:
             blocked = self.vision.last_blocked_verdict
             if blocked is not None and not blocked.allowed:
@@ -57,13 +85,8 @@ class SkydiveActionExecutorMixin:
 
         mapper = self._make_coord_mapper(fresh_af)
         full_params = mapper.map_action_params_to_full_image(step.params)
-        target_window_for_check = (
-            (str(step.params.get("app") or "").strip(), "")
-            if step.action == "focus_app"
-            else fresh_af.window
-        )
         verdict = self.privacy.check_all(
-            window=target_window_for_check,
+            window=fresh_af.window,
             action=step.action,
             params=full_params,
             reason=step.reason,
@@ -98,10 +121,10 @@ class SkydiveActionExecutorMixin:
                 }
 
         self._last_action_frame = fresh_af
+        if self.session.step_count >= self.session.max_steps:
+            self.session.stop("max_steps_reached")
+            return {"status": "finished", "reason": "已达到最大任务步数上限"}
         if step.action in ("tool", "call_tool"):
-            if self.session.step_count >= self.session.max_steps:
-                self.session.stop("max_steps_reached")
-                return {"status": "finished", "reason": "已达到最大任务步数上限"}
             res = await self._execute_tool_step(step, pending["generation"])
         else:
             res = await self._execute_and_verify(step, fresh_af, pending["generation"])
@@ -111,11 +134,14 @@ class SkydiveActionExecutorMixin:
 
     async def _execute_and_verify(self, step: PlanStep, af: ActionFrame, gen: int) -> Dict[str, Any]:
         mapper = self._make_coord_mapper(af)
+        sm = getattr(self, "state_manager", None)
         metadata: Dict[str, Any] = {
             "target_window": af.window,
             "region_offset": af.region_offset,
             "full_image_size": af.full_image_size,
             "model_meta": dict(step.model_meta),
+            "focus_generation": sm.focus_generation if sm is not None else None,
+            "action_frame": af,
         }
         if "x" in step.params and "y" in step.params:
             sx, sy = mapper.model_to_screen(step.params["x"], step.params["y"])
@@ -131,19 +157,57 @@ class SkydiveActionExecutorMixin:
             params=step.params,
             generation=gen,
             reason=step.reason,
-            requires_physical=(self.session.mode == ControlMode.DRIVE and not self.mac_ax_only),
+            requires_physical=(self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)),
             window=str(af.window[0] or ""),
             metadata=metadata,
         )
         exec_started_at = time.monotonic()
         res = await self.scheduler.execute_one(item)
         if not res.ok:
+            try:
+                self.history_store.log_action(
+                    self.session.step_count,
+                    action=step.action,
+                    params=step.params,
+                    reason=step.reason,
+                    ok=False,
+                    executor=res.executor,
+                    elapsed_ms=float((step.model_meta or {}).get("elapsed_ms") or 0.0),
+                    ttft_ms=(step.model_meta or {}).get("ttft_ms"),
+                    detail=res.message,
+                )
+            except (OSError, ValueError, RuntimeError) as _exc:
+                logger.warning("[_execute_and_verify] 写入失败动作历史失败: %s", _exc)
+            self.kv_memory.append_user(
+                f"[ACTION_NOT_EXECUTED] {step.action} ({res.status}/{res.executor}): {res.message}",
+                frame=None,
+                tag=f"skip_{step.action}",
+            )
+            self.kv_memory.append_assistant("Understood — I will re-observe the current screen.", tag=f"ack_skip_{step.action}")
             return {
                 "status": res.status,
                 "ok": False,
                 "executor": res.executor,
                 "reason": res.message,
             }
+
+        # 消费非流式步骤的 todo_meta（完成项标记与动态重排）
+        replan_override: Optional[Dict[str, Any]] = None
+        _tmeta = (step.model_meta or {}).get("todo_meta") if isinstance(step.model_meta, dict) else None
+        if isinstance(_tmeta, dict):
+            if _tmeta.get("done_steps"):
+                _mark = getattr(self, "_mark_checklist_done", None)
+                if callable(_mark):
+                    _mark(_tmeta["done_steps"])
+            if _tmeta.get("replan_todo"):
+                replan_override = {
+                    "status": "replan_todo",
+                    "ok": True,
+                    "tier": step.tier,
+                    "reason": step.reason,
+                    "steps": list(_tmeta.get("todo_steps") or []),
+                    "model_meta": step.model_meta,
+                }
 
         # Guide / Dry-Run 不改动真实画面，直接返回并语音解释
         if self.session.mode in (ControlMode.GUIDE, ControlMode.DRY_RUN):
@@ -252,6 +316,10 @@ class SkydiveActionExecutorMixin:
                 "verification": verification.to_dict() if verification else None,
             },
         )
+        if replan_override is not None:
+            replan_override["verification"] = verification.to_dict() if verification else None
+            replan_override["post_action_wait"] = fresh_meta
+            return replan_override
         return {
             "status": "executed",
             "ok": True,
@@ -266,79 +334,14 @@ class SkydiveActionExecutorMixin:
         }
 
     async def _dispatch_action(self, item: ScheduledAction) -> ExecutionResult:
-        """按当前模式与统一坐标映射路由到后台浏览器 / 系统无障碍控件 / 真实键鼠。"""
-        af = self._last_action_frame
+        """统一坐标映射后直接通过真实鼠标/键盘执行器执行（可叠加虚拟光标提示动画）。"""
+        bound_af = item.metadata.get("action_frame") if isinstance(item.metadata, dict) else None
+        af = bound_af if bound_af is not None else self._last_action_frame
         if af is None:
             return ExecutionResult(ok=False, status="failed", executor="none", message="缺少当前精确画面")
 
         mapper = self._make_coord_mapper(af)
         screen_params = mapper.map_action_params_to_screen(item.params)
-        screen_item = ScheduledAction(
-            action=item.action,
-            params=screen_params,
-            generation=item.generation,
-            reason=item.reason,
-            executor_hint=item.executor_hint,
-            requires_physical=item.requires_physical,
-            is_partial_preview=item.is_partial_preview,
-            window=item.window,
-            metadata=dict(
-                item.metadata,
-                target_window=af.window,
-                allow_cross_app=(not self.session.allowed_apps),
-            ),
-        )
-
-        if self.session.mode == ControlMode.BACKGROUND or self.mac_ax_only:
-            # macOS 无障碍模式 / 后台模式：先播放模拟虚拟光标滑行与按压点击动画，再仅通过 macOS 无障碍控件（AXUIElement）执行，绝不移动物理鼠标
-            if "x" in screen_params and "y" in screen_params:
-                is_click = item.action in ("click", "double")
-                self.session.emit_overlay(
-                    OverlayCommand(
-                        kind="cursor_click" if is_click else "cursor_move",
-                        payload={
-                            "x": int(screen_params["x"]),
-                            "y": int(screen_params["y"]),
-                            "label": item.reason,
-                            "duration": 0.18,
-                            "clicks": 2 if item.action == "double" else 1,
-                            "glide_then_click": True,
-                            "coord_space": "screen",
-                        },
-                        ttl_ms=2200,
-                        generation=item.generation,
-                    )
-                )
-                if is_click and self.cursor_click_anim_s > 0:
-                    await asyncio.sleep(self.cursor_click_anim_s)
-                    if not self.session.is_generation_current(item.generation):
-                        return ExecutionResult(ok=False, status="cancelled", executor="accessibility_macos", message="虚拟光标点击动画期间被打断")
-            if (not self._explicit_mac_ax_only) and self.browser.is_available() and self.browser.is_browser_window(af.window):
-                res = await self.browser.execute(screen_item)
-                if res.ok:
-                    return res
-                # P0：CDP 因标签页歧义/未命中目标页等安全原因拒绝时，严禁回退系统无障碍误点当前页面
-                if res.status == "rejected" or res.data.get("fallback_needed") is False:
-                    return res
-            res = await self.accessibility.execute(screen_item)
-            if res.ok:
-                return res
-            return ExecutionResult(
-                ok=False,
-                status="failed",
-                executor=res.executor,
-                message=f"macOS 无障碍模式无法操作此控件（已播放虚拟光标动画，未移动物理鼠标）：{res.message}",
-                data={"moved_physical_mouse": False, "fallback_needed": True, "mac_ax_only": self.mac_ax_only},
-            )
-
-        # P1-08：若上一步物理点击无效果且验证器建议切无障碍控件，优先尝试一次 Accessibility
-        if self._prefer_accessibility_next and self.accessibility.is_available():
-            self._prefer_accessibility_next = False
-            ax_res = await self.accessibility.execute(screen_item)
-            if ax_res.ok:
-                return ax_res
-
-        # DRIVE 模式：使用真实键鼠（带完整图像坐标系还原、桌面预期坐标与接管防护）
         full_params = mapper.map_action_params_to_full_image(item.params)
         full_item = ScheduledAction(
             action=item.action,
@@ -351,23 +354,132 @@ class SkydiveActionExecutorMixin:
             window=item.window,
             metadata=dict(item.metadata, screen_x=screen_params.get("x"), screen_y=screen_params.get("y")),
         )
+        if item.requires_physical:
+            sm = getattr(self, "state_manager", None)
+            live_fn = getattr(self.vision, "get_live_window", None)
+            live_window = live_fn() if callable(live_fn) else None
+            if sm is not None:
+                ok, code, reason = sm.validate_pre_action(
+                    expected_window=af.window,
+                    expected_focus_gen=item.metadata.get("focus_generation"),
+                    current_window=live_window,
+                    frame_ts=af.timestamp,
+                )
+                if not ok:
+                    self.session.record_audit(
+                        action=item.action,
+                        executor="focus_guard",
+                        status="cancelled",
+                        reason=f"[{code}] {reason}",
+                        window=str((live_window or af.window)[0] or ""),
+                    )
+                    return ExecutionResult(
+                        ok=False,
+                        status="cancelled",
+                        executor="focus_guard",
+                        message=f"[{code}] {reason}",
+                    )
+            if getattr(self, "privacy", None) is not None:
+                if live_window is None:
+                    self.session.record_audit(
+                        action=item.action,
+                        executor="focus_guard",
+                        status="cancelled",
+                        reason="[LIVE_WINDOW_UNVERIFIED] 无法读取实时前台窗口，已 fail-closed 拒绝执行物理动作",
+                        window=str(af.window[0] or ""),
+                    )
+                    return ExecutionResult(
+                        ok=False,
+                        status="cancelled",
+                        executor="focus_guard",
+                        message="[LIVE_WINDOW_UNVERIFIED] 无法读取实时前台窗口，已 fail-closed 拒绝执行物理动作",
+                    )
+                win_v = self.privacy.check_window(live_window)
+                if not win_v.allowed:
+                    self.session.record_audit(
+                        action=item.action,
+                        executor="privacy_guard",
+                        status="rejected",
+                        reason=win_v.message,
+                        window=str(live_window[0] or ""),
+                    )
+                    return ExecutionResult(
+                        ok=False,
+                        status="blocked",
+                        executor="privacy_guard",
+                        message=win_v.message,
+                    )
         if "x" in screen_params and "y" in screen_params:
+            is_click = item.action in ("click", "double")
             self.session.emit_overlay(
                 OverlayCommand(
-                    kind="cursor_click" if item.action in ("click", "double") else "cursor_move",
+                    kind="cursor_click" if is_click else "cursor_move",
                     payload={
                         "x": int(screen_params["x"]),
                         "y": int(screen_params["y"]),
                         "label": item.reason,
+                        "duration": 0.18,
+                        "clicks": 2 if item.action == "double" else 1,
+                        "glide_then_click": True,
                         "coord_space": "screen",
                     },
-                    ttl_ms=1500,
+                    ttl_ms=2200,
                     generation=item.generation,
                 )
             )
-        return await self.physical.execute(
-            full_item,
-            image=af.full_image or af.image,
-            window=af.window,
-            cancelled=lambda: not self.session.is_generation_current(item.generation),
-        )
+            if is_click and self.cursor_click_anim_s > 0:
+                await asyncio.sleep(self.cursor_click_anim_s)
+                if not self.session.is_generation_current(item.generation):
+                    return ExecutionResult(ok=False, status="cancelled", executor="physical", message="虚拟光标点击动画期间被打断")
+        held = getattr(self, "held_inputs", None)
+        held_buttons: list[str] = []
+        held_mods: list[str] = []
+        if held is not None:
+            if item.action == "drag":
+                held.press_button("left")
+                held_buttons.append("left")
+            elif item.action == "hotkey":
+                for raw_k in item.params.get("keys") or []:
+                    nk = str(raw_k).strip().lower()
+                    if nk in ("command", "cmd", "super"):
+                        norm_mod = "command"
+                    elif nk in ("control", "ctrl"):
+                        norm_mod = "ctrl"
+                    elif nk in ("option", "alt"):
+                        norm_mod = "alt"
+                    elif nk == "shift":
+                        norm_mod = "shift"
+                    else:
+                        continue
+                    held.press_modifier(norm_mod)
+                    held_mods.append(norm_mod)
+
+        try:
+            res = await self.physical.execute(
+                full_item,
+                image=af.full_image or af.image,
+                window=af.window,
+                cancelled=lambda: not self.session.is_generation_current(item.generation),
+            )
+        except BaseException:
+            if held is not None and (held_buttons or held_mods):
+                rel = getattr(self, "_release_held_inputs_with_nack", None)
+                if callable(rel):
+                    rel(f"exception_during_{item.action}")
+                else:
+                    held.release_all()
+            raise
+
+        if held is not None and (held_buttons or held_mods):
+            if res.ok:
+                for btn in held_buttons:
+                    held.release_button(btn)
+                for mod in held_mods:
+                    held.release_modifier(mod)
+            else:
+                rel = getattr(self, "_release_held_inputs_with_nack", None)
+                if callable(rel):
+                    rel(f"{res.status}_during_{item.action}")
+                else:
+                    held.release_all()
+        return res

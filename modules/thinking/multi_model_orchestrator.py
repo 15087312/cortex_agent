@@ -322,7 +322,7 @@ class MultiModelOrchestrator:
         start_time = time.time()
         trace_id = str(uuid.uuid4())
         # 透传事件回调（后续被 ContinuousThinker 使用）
-        logger.info(f"[编排器] 接收输入: {user_input}...")
+        logger.info(f"[编排器] 接收输入 (len={len(user_input or '')})")
 
         # 通知差异检测器有活动
         try:
@@ -842,6 +842,14 @@ class MultiModelOrchestrator:
             t_total = time.time() - start
             timings["总耗时"] = (t_total, "完整流程耗时")
             self._log_thinking_timings(session_id, timings, t_total)
+            # 确保本轮结束时黑板快照落库（含 dialog_entries/delegations/expert_findings/observations），
+            # 供下一轮跨轮追问通过 read_context / inspect_delegation 回查。
+            if blackboard is not None and hasattr(blackboard, "persist"):
+                try:
+                    blackboard.persist()
+                except Exception as _persist_err:
+                    logger.debug(f"[编排器] 本轮黑板收尾持久化失败 (非致命): {_persist_err}")
+
             _advance_turn_state(turn_context, TurnState.INTEGRATING, session_id or "")
 
             return {

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils.logger import setup_logger
@@ -21,6 +22,8 @@ logger = setup_logger("system_permissions")
 _UNSET = object()
 _objc_meta_registered = False
 _notification_probe_ok = False
+_ax_guide_lock = threading.Lock()
+_last_ax_guide_ts = 0.0
 
 SETTINGS_URLS: Dict[str, str] = {
     "microphone": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
@@ -357,7 +360,7 @@ def accessibility_status() -> Dict[str, Any]:
         )
 
 
-def request_accessibility() -> Dict[str, Any]:
+def request_accessibility(*, open_settings_if_denied: bool = True) -> Dict[str, Any]:
     cur = accessibility_status()
     if cur["state"] == "granted" or sys.platform != "darwin":
         return cur
@@ -365,22 +368,99 @@ def request_accessibility() -> Dict[str, Any]:
         ok = _check_ax_trusted(prompt=True)
         if ok:
             return _make_perm("granted", can_request=False, restart_required=False, permission="accessibility", message="辅助功能权限已授予")
-        return _make_perm(
+        settings_opened = open_system_settings("accessibility") if open_settings_if_denied else False
+        msg = (
+            "已触发系统辅助功能授权提示，并为你直接打开「系统设置 → 隐私与安全性 → 辅助功能」；勾选启动应用并重启后生效"
+            if settings_opened
+            else "已触发系统辅助功能授权提示；请在 系统设置 → 隐私与安全性 → 辅助功能 中开启并重启应用"
+        )
+        res = _make_perm(
             "denied",
             can_request=True,
             restart_required=True,
             permission="accessibility",
-            message="已触发系统辅助功能授权提示；请在系统设置中开启并重启应用",
+            message=msg,
         )
+        res["settings_opened"] = settings_opened
+        return res
     except Exception as e:
         logger.debug(f"[permissions] 申请辅助功能权限失败: {e}")
-        return _make_perm(
+        settings_opened = open_system_settings("accessibility") if open_settings_if_denied else False
+        res = _make_perm(
             "unknown",
             can_request=True,
             restart_required=True,
             permission="accessibility",
-            message="请在 系统设置 → 隐私与安全性 → 辅助功能 中手动授权",
+            message=(
+                "已为你打开「系统设置 → 隐私与安全性 → 辅助功能」，请手动勾选启动应用并重启后生效"
+                if settings_opened
+                else "请在 系统设置 → 隐私与安全性 → 辅助功能 中手动授权"
+            ),
         )
+        res["settings_opened"] = settings_opened
+        return res
+
+
+def guide_accessibility_permission(
+    *,
+    open_settings: bool = True,
+    prompt_system: bool = True,
+    cooldown_s: float = 30.0,
+) -> Dict[str, Any]:
+    """统一引导 macOS 辅助功能权限（带节流保护，避免重复弹出系统设置）。"""
+    global _last_ax_guide_ts
+
+    cur = accessibility_status()
+    if cur["state"] == "granted" or sys.platform != "darwin":
+        return {**cur, "granted": True, "settings_opened": False, "throttled": False}
+
+    now = time.monotonic()
+    with _ax_guide_lock:
+        throttled = _last_ax_guide_ts > 0.0 and (now - _last_ax_guide_ts) < max(0.0, float(cooldown_s))
+        if not throttled:
+            _last_ax_guide_ts = now
+
+    if throttled:
+        return {
+            **cur,
+            "granted": False,
+            "settings_opened": False,
+            "throttled": True,
+            "message": "未授予「辅助功能」权限，请在 系统设置 → 隐私与安全性 → 辅助功能 中勾选启动应用并重启后生效",
+        }
+
+    settings_opened = False
+    if prompt_system:
+        try:
+            if _check_ax_trusted(prompt=True):
+                return _make_perm(
+                    "granted",
+                    can_request=False,
+                    restart_required=False,
+                    permission="accessibility",
+                    message="辅助功能权限已授予",
+                ) | {"granted": True, "settings_opened": False, "throttled": False}
+        except Exception as exc:
+            logger.debug("[permissions] 触发辅助功能系统提示跳过: %s", exc)
+    if open_settings:
+        settings_opened = open_system_settings("accessibility")
+
+    msg = (
+        "未授予「辅助功能」权限，已为你打开「系统设置 → 隐私与安全性 → 辅助功能」；请勾选启动 Cortex 的应用（Terminal / Python / Cortex）并重启后生效"
+        if settings_opened
+        else "未授予「辅助功能」权限，请打开 系统设置 → 隐私与安全性 → 辅助功能 勾选启动应用并重启后生效"
+    )
+    res = _make_perm(
+        cur["state"],
+        can_request=True,
+        restart_required=True,
+        permission="accessibility",
+        message=msg,
+    )
+    res["granted"] = False
+    res["settings_opened"] = settings_opened
+    res["throttled"] = False
+    return res
 
 
 def notification_status() -> Dict[str, Any]:

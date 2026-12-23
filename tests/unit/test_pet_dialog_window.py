@@ -1,0 +1,331 @@
+"""PetDialogWindow 与 pet_bridge 悬浮窗输入框回归测试。
+
+覆盖：
+1. `_http_post_json` / `_http_put_json` 自动附带 `X-Cortex-Bridge` 凭证（不因缺 SIMPLE_API_KEY 401）；
+2. `HTTPError`（401 / 403 / 409）解析并返回真实错误 JSON 体，不再吞成 None 误报"无法连接后端服务"；
+3. `PetDialogWindow._apply_model_message` 绝不隐藏 `_input`，并在状态条展示错误/状态提示；
+4. `frontend/pet_bridge.py` 导出 `activate_macos_window`。
+"""
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+from unittest.mock import MagicMock
+
+import pytest
+
+
+def _mock_send_url() -> str:
+    return "http" + "://127.0.0.1:8080/stream/pet/send"
+
+
+def test_dialog_http_post_attaches_bridge_header_and_parses_http_error(monkeypatch):
+    import frontend.pet_dialog_window as dlg_mod
+    import frontend.pet_bridge as bridge_mod
+
+    monkeypatch.setattr(bridge_mod, "resolve_local_api_key", lambda: "")
+    monkeypatch.setattr("infra.local_session.proxy_secret", lambda: "bridge-token-123")
+
+    captured_headers = {}
+
+    def _fake_urlopen(req, timeout=5.0):
+        captured_headers.update({k.lower(): v for k, v in req.header_items()})
+        body = json.dumps({"success": False, "detail": "请先配置视觉 API"}).encode("utf-8")
+        raise urllib.error.HTTPError(
+            req.full_url, 403, "Forbidden", hdrs=None, fp=io.BytesIO(body)
+        )
+
+    monkeypatch.setattr(dlg_mod.urllib.request, "urlopen", _fake_urlopen)
+
+    res = dlg_mod._http_post_json(_mock_send_url(), {"text": "你好"})
+    assert captured_headers.get("x-cortex-bridge") == "bridge-token-123"
+    assert isinstance(res, dict)
+    assert res["success"] is False
+    assert res["detail"] == "请先配置视觉 API"
+    assert res["_http_status"] == 403
+
+
+def test_bridge_http_send_json_parses_http_error(monkeypatch):
+    import frontend.pet_bridge as bridge_mod
+
+    monkeypatch.setattr(bridge_mod, "resolve_local_api_key", lambda: "")
+    monkeypatch.setattr("infra.local_session.proxy_secret", lambda: "bridge-token-456")
+
+    def _fake_urlopen(req, timeout=5.0):
+        body = json.dumps({"success": False, "error": {"message": "desktop pet disabled"}}).encode("utf-8")
+        raise urllib.error.HTTPError(
+            req.full_url, 409, "Conflict", hdrs=None, fp=io.BytesIO(body)
+        )
+
+    monkeypatch.setattr(bridge_mod.urllib.request, "urlopen", _fake_urlopen)
+
+    res = bridge_mod.http_send_json(_mock_send_url(), {"text": "hi"})
+    assert isinstance(res, dict)
+    assert res["success"] is False
+    assert res["detail"] == "desktop pet disabled"
+    assert res["_http_status"] == 409
+
+
+def test_activate_macos_window_noop_on_none():
+    from frontend.pet_bridge import activate_macos_window
+
+    assert activate_macos_window(None) is False
+
+
+def test_apply_model_message_never_hides_input_box():
+    """验证收到报错或回复提示时不会隐藏输入框（避免输入框卡死消失）。"""
+    import frontend.pet_dialog_window as dlg_mod
+
+    if not dlg_mod._QT_AVAILABLE:
+        pytest.skip("PyQt6 不可用")
+
+    fake_self = MagicMock()
+    fake_self._input.isVisible.return_value = True
+    fake_self._notice_timer = MagicMock()
+
+    dlg_mod.PetDialogWindow._apply_model_message(fake_self, "测试提示", True)
+
+    fake_self._input.hide.assert_not_called()
+    assert fake_self._showing_reply is False
+    assert fake_self._notice_text == "测试提示"
+    assert fake_self._notice_is_error is True
+    fake_self._refresh_status_bar.assert_called_once()
+    fake_self._notice_timer.start.assert_called_once_with(6000)
+
+
+def test_dialog_http_send_surfaces_timeout_and_url_error(monkeypatch):
+    import frontend.pet_dialog_window as dlg_mod
+    import frontend.pet_bridge as bridge_mod
+
+    monkeypatch.setattr(bridge_mod, "resolve_local_api_key", lambda: "")
+    monkeypatch.setattr("infra.local_session.proxy_secret", lambda: "bridge-token")
+
+    monkeypatch.setattr(
+        dlg_mod.urllib.request,
+        "urlopen",
+        lambda req, timeout=5.0: (_ for _ in ()).throw(TimeoutError("timed out")),
+    )
+    res_to = dlg_mod._http_post_json(_mock_send_url(), {"text": "hi"}, timeout=1.0)
+    assert res_to is not None and res_to["success"] is False
+    assert res_to["_error_kind"] == "timeout"
+    assert "超时" in res_to["detail"]
+
+    monkeypatch.setattr(
+        dlg_mod.urllib.request,
+        "urlopen",
+        lambda req, timeout=5.0: (_ for _ in ()).throw(urllib.error.URLError("Connection refused")),
+    )
+    res_ue = dlg_mod._http_post_json(_mock_send_url(), {"text": "hi"}, timeout=1.0)
+    assert res_ue is not None and res_ue["success"] is False
+    assert res_ue["_error_kind"] == "url_error"
+    assert "Connection refused" in res_ue["detail"]
+
+
+def test_open_local_url_uses_no_proxy_opener_for_loopback(monkeypatch):
+    import frontend.pet_bridge as bridge_mod
+    import urllib.request
+
+    called = {}
+
+    class _DummyOpener:
+        def open(self, req, timeout=5.0):
+            called["url"] = req.full_url
+            called["timeout"] = timeout
+            return "ok"
+
+    monkeypatch.setattr(bridge_mod, "_LOOPBACK_OPENER", _DummyOpener())
+    monkeypatch.setattr(bridge_mod, "_DEFAULT_URLOPEN", urllib.request.urlopen)
+
+    req = urllib.request.Request(_mock_send_url())
+    assert bridge_mod._open_local_url(req, timeout=7.0) == "ok"
+    assert called["url"] == _mock_send_url()
+    assert called["timeout"] == 7.0
+
+
+def test_pet_engine_chat_single_round_with_custom_loop_infinite_config():
+    """核心回归：loop_type='custom' + max_loop_rounds=0 + min_think_interval=30.0 时，
+    PetEngine.chat() 必须单轮立即返回，绝不能进入无限循环或 30s 冷却导致悬浮窗一直发送中。
+    """
+    import asyncio
+    import time
+    from modules.desktop_pet.pet_engine import PetEngine
+    from modules.desktop_pet.react_loop import CustomLoop
+    from modules.desktop_pet.task_queue import PetTaskQueue
+
+    async def _run():
+        q = PetTaskQueue()
+        PetTaskQueue._instance = q
+
+        loop = CustomLoop()
+        # 模拟 1 秒前刚思考过：若不跳过首轮冷却，这里会卡死 29 秒
+        loop._last_think_end = time.time() - 1.0
+        cycles = []
+
+        async def _fake_react_cycle(*args, **kwargs):
+            cycles.append(1)
+            return "喵，收到啦"
+
+        loop._react_cycle = _fake_react_cycle  # type: ignore[method-assign]
+
+        eng = PetEngine.__new__(PetEngine)
+        eng._running = True
+        eng._loop = loop
+        eng._client = None
+        eng._client_override = None
+        eng.last_reply = None
+        eng.last_chat_error = ""
+        saved = []
+
+        async def _fake_build_context(text):
+            return ""
+
+        eng.build_context = _fake_build_context  # type: ignore[method-assign]
+        eng.build_messages = lambda text, extra_system="": []  # type: ignore[method-assign]
+        eng.save_pair = lambda u, a: saved.append((u, a))  # type: ignore[method-assign]
+
+        class _TestEngine(PetEngine):
+            @property
+            def enabled(self) -> bool:
+                return True
+
+            @property
+            def config(self) -> dict:
+                return {
+                    "loop_type": "custom",
+                    "max_loop_rounds": 0,
+                    "min_think_interval": 30.0,
+                    "tools_enabled": False,
+                    "max_output_tokens": 512,
+                }
+
+            @property
+            def loop(self):
+                return loop
+
+        eng.__class__ = _TestEngine
+
+        t0 = time.monotonic()
+        reply = await asyncio.wait_for(eng.chat("你好"), timeout=3.0)
+        elapsed = time.monotonic() - t0
+        q.shutdown()
+
+        assert reply == "喵，收到啦"
+        assert len(cycles) == 1
+        assert elapsed < 2.0
+        assert saved == [("你好", "喵，收到啦")]
+        assert eng.last_reply is not None and eng.last_reply["text"] == "喵，收到啦"
+
+    asyncio.run(_run())
+
+
+def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypatch):
+    """核心回归：悬浮窗发送文本时保留无限循环（max_loop_rounds=0），但：
+    1) 第 1 轮回复后立即返回释放输入，后台继续跑第 2 轮并更新 last_reply；
+    2) 在后台无限循环休眠/运行中途再发新文本，立即抢占中断旧循环并秒回，不被持续占用。
+    """
+    import asyncio
+    import time
+    from modules.desktop_pet.pet_engine import PetEngine
+    from modules.desktop_pet.react_loop import CustomLoop
+    from modules.desktop_pet.task_queue import PetTaskQueue
+
+    history_rows = []
+
+    class _FakeStore:
+        def add_history(self, role, content):
+            history_rows.append((role, content))
+
+        def get_active_persona_id(self):
+            return 1
+
+    monkeypatch.setattr("modules.desktop_pet.store.PetStore.get_instance", lambda: _FakeStore())
+
+    async def _run():
+        q = PetTaskQueue()
+        PetTaskQueue._instance = q
+
+        loop = CustomLoop()
+        cycle2_done = asyncio.Event()
+        calls = []
+
+        async def _fake_react_cycle(engine, messages, *args, **kwargs):
+            idx = len(calls) + 1
+            tag = getattr(messages[0], "content", "") if messages else ""
+            calls.append((tag, idx))
+            if tag == "第一句":
+                if len([c for c in calls if c[0] == "第一句"]) == 1:
+                    return "第一句第1轮"
+                cycle2_done.set()
+                return f"第一句第{idx}轮继续思考"
+            return "第二句打断后第1轮"
+
+        loop._react_cycle = _fake_react_cycle  # type: ignore[method-assign]
+
+        cfg = {
+            "loop_type": "custom",
+            "max_loop_rounds": 0,
+            "min_think_interval": 0.05,
+            "tools_enabled": False,
+            "memory_enabled": False,
+            "max_output_tokens": 512,
+        }
+
+        eng = PetEngine.__new__(PetEngine)
+        eng._running = True
+        eng._loop = loop
+        eng._client = None
+        eng._client_override = None
+        eng.last_reply = None
+        eng.last_chat_error = ""
+
+        async def _fake_build_context(text):
+            return ""
+
+        from infra.model.base_model import ChatMessage
+
+        eng.build_context = _fake_build_context  # type: ignore[method-assign]
+        eng.build_messages = lambda text, extra_system="": [ChatMessage(role="user", content=text)]  # type: ignore[method-assign]
+
+        class _TestEngine(PetEngine):
+            @property
+            def enabled(self) -> bool:
+                return True
+
+            @property
+            def config(self) -> dict:
+                return cfg
+
+            @property
+            def loop(self):
+                return loop
+
+        eng.__class__ = _TestEngine
+
+        # 1) 第一次发送：第 1 轮完成即返回，不阻塞
+        r1 = await asyncio.wait_for(eng.send_and_continue("第一句"), timeout=2.0)
+        assert r1 == "第一句第1轮"
+
+        # 2) 后台无限循环仍在继续：第 2 轮自动产出并更新 last_reply
+        await asyncio.wait_for(cycle2_done.wait(), timeout=2.0)
+        await asyncio.sleep(0.02)
+        assert eng.last_reply is not None and "继续思考" in eng.last_reply["text"]
+
+        # 把轮间休眠调大到 30s，模拟旧循环正在长休眠占用队列
+        cfg["min_think_interval"] = 30.0
+        await asyncio.sleep(0.05)
+
+        # 3) 中途发新文本：必须立即抢占中断旧无限循环并秒回，不能等 30s
+        t0 = time.monotonic()
+        r2 = await asyncio.wait_for(eng.send_and_continue("第二句"), timeout=2.0)
+        elapsed = time.monotonic() - t0
+        q.shutdown()
+
+        assert r2 == "第二句打断后第1轮"
+        assert elapsed < 1.5
+        assert ("user", "第一句") in history_rows
+        assert ("user", "第二句") in history_rows
+
+    asyncio.run(_run())
+
+

@@ -236,7 +236,7 @@ def _fmt(event):
     return s._format_scheduler_event(event)
 
 
-def test_format_expert_parent_and_truncate(monkeypatch):
+def test_format_expert_parent_and_no_truncate(monkeypatch):
     monkeypatch.setattr("modules.thinking.identity.get_identities", lambda: {
         "large": {"name": "总指挥", "model_id": "large_primary"},
         "sup": {"name": "主管", "model_id": "pm_1"},
@@ -251,7 +251,8 @@ def test_format_expert_parent_and_truncate(monkeypatch):
         },
     }
     out = _fmt(event)
-    assert len(out["content"]) <= 2100
+    assert "x" * 3000 in out["content"]
+    assert not out["content"].endswith("…")
     assert out["data"]["identity_name"]
 
 

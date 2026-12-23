@@ -317,6 +317,8 @@ class PetWindowSupervisor:
             except (ImportError, OSError, RuntimeError) as _exc:
                 logger.debug("[stop] 注销进程登记表跳过: %s", _exc)
             self._clear_pid_file_locked(pid)
+        stopped = True
+        stop_error = ""
         if proc is not None:
             try:
                 if proc.poll() is None:
@@ -330,18 +332,28 @@ class PetWindowSupervisor:
                         except subprocess.TimeoutExpired as _exc:
                             logger.debug("[stop] 忽略 subprocess.TimeoutExpired: %s", _exc)
                 exit_code = proc.poll()
+                if exit_code is None:
+                    stopped = False
+                    stop_error = f"桌宠进程 pid={pid} 未能在超时内退出"
                 with self._lock:
                     self._last_exit_code = exit_code
             except Exception as e:
+                stopped = False
+                stop_error = str(e)
                 logger.warning(f"[PetWindow] 停止进程异常: {e}")
         elif pid is not None:
             # 二次核验 PID 仍为桌宠进程，防止 PID 复用误杀无关进程
             if _pid_is_pet(pid):
-                _terminate_pid(pid)
+                if not _terminate_pid(pid):
+                    stopped = False
+                    stop_error = f"桌宠进程 pid={pid} 未能终止"
             with self._lock:
                 self._last_exit_code = None
         else:
             return {"ok": True, "already_stopped": True}
+        if not stopped:
+            logger.error(f"[PetWindow] 停止桌宠窗口进程失败 pid={pid}: {stop_error}")
+            return {"ok": False, "pid": pid, "reason": stop_error}
         logger.info(f"[PetWindow] 已停止桌宠窗口进程 pid={pid}")
         return {"ok": True, "pid": pid}
 

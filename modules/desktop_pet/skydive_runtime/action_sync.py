@@ -19,7 +19,6 @@ _STATE_CHANGING_ACTIONS = frozenset(
     {
         "open_app",
         "switch_app",
-        "focus_app",
         "hotkey",
         "shortcut",
         "key_combo",

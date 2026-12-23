@@ -172,8 +172,8 @@ def test_annotate_pointer_marker_draws_red_crosshair_without_mutating_source():
 
 
 @pytest.mark.asyncio
-async def test_post_action_reflector_rejects_premature_done_and_drives_corrective_ax_step():
-    from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+async def test_post_action_reflector_rejects_premature_done_and_drives_corrective_physical_step():
+    from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.kv_memory import PostActionReflector
     from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
@@ -182,7 +182,7 @@ async def test_post_action_reflector_rejects_premature_done_and_drives_correctiv
     from modules.desktop_pet.skydive_runtime.vision_stream import DualPathVisionStream
 
     seen_goals = []
-    ax_clicks = []
+    phys_clicks = []
     plan_seq = [
         {"action": "done", "reason": "我以为完成了"},
         {"action": "click", "x": 400, "y": 220, "reason": "按反思计划点击确认按钮"},
@@ -200,7 +200,7 @@ async def test_post_action_reflector_rejects_premature_done_and_drives_correctiv
     async def fake_reflect(jpeg, size, prompt):
         return reflect_seq.pop(0)
 
-    sess = SkydiveSession(goal="点击确认按钮并完成保存", mode=ControlMode.BACKGROUND)
+    sess = SkydiveSession(goal="点击确认按钮并完成保存", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
         sess,
@@ -210,14 +210,12 @@ async def test_post_action_reflector_rejects_premature_done_and_drives_correctiv
             capture_fn=lambda: (Image.new("RGB", (1280, 720), (45, 45, 45)), ("PyCharm", "Dialog", "com.jetbrains.pycharm")),
         ),
         planner=HybridPlanner(fast_plan_fn=fake_plan),
-        accessibility_executor=AccessibilityExecutor(
-            platform_override="darwin",
-            macos_backend=lambda act, params: (ax_clicks.append((act, params)) or True, "ok"),
+        physical_executor=PhysicalExecutor(
+            execute_fn=lambda f, dec, cancelled: phys_clicks.append((dec.action, dec.model_dump())),
         ),
         reflector=PostActionReflector(fake_reflect),
         post_action_wait_s=0.0,
         cursor_click_anim_s=0.0,
-        mac_ax_only=True,
     )
     orch.voice._enable_real_tts = False
 
@@ -226,7 +224,7 @@ async def test_post_action_reflector_rejects_premature_done_and_drives_correctiv
     assert results[0]["reflection"]["task_completed"] is False
     assert results[2]["reflection"]["task_completed"] is True
     assert any("反思纠偏计划" in g for g in seen_goals)
-    assert len(ax_clicks) == 1 and ax_clicks[0][0] == "click"
+    assert len(phys_clicks) == 1 and phys_clicks[0][0] == "click"
     assert orch.kv_memory.stats()["turns"] >= 2
 
 
@@ -267,10 +265,10 @@ async def test_full_fast_slow_escalate_recall_history_and_cross_restart_memory_e
 
     from modules.desktop_pet.skydive_api import router as skydive_router
     from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
-    from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+    from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
-    from modules.desktop_pet.skydive_runtime.kv_memory import KVScreenFrame
+    from modules.desktop_pet.skydive_runtime.kv_memory import KVScreenFrame, PostActionReflector
     from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
     from modules.desktop_pet.skydive_runtime.session import ControlMode, SkydiveSession
     from modules.desktop_pet.skydive_runtime.vision_stream import DualPathVisionStream
@@ -328,10 +326,10 @@ async def test_full_fast_slow_escalate_recall_history_and_cross_restart_memory_e
         http_client=http_client,
     )
 
-    ax_calls = []
-    sess = SkydiveSession(goal="点运行按钮", mode=ControlMode.BACKGROUND)
+    phys_calls = []
+    sess = SkydiveSession(goal="点运行按钮", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
-    # 注意：故意不传 planner 和 reflector，验证生产默认自动接线！
+    # 显式传入 Slow 反思器（默认关闭以加快实时响应），验证 Fast/Slow 协作与跨重启持久化记忆链路
     orch = SkydiveOrchestrator(
         sess,
         frame_buffer=buf,
@@ -339,23 +337,22 @@ async def test_full_fast_slow_escalate_recall_history_and_cross_restart_memory_e
             buf,
             capture_fn=lambda: (Image.new("RGB", (1280, 720), (35, 35, 35)), ("PyCharm", "Main", "com.jetbrains.pycharm")),
         ),
-        accessibility_executor=AccessibilityExecutor(
-            platform_override="darwin",
-            macos_backend=lambda act, params: (ax_calls.append((act, params)) or True, "ok"),
+        physical_executor=PhysicalExecutor(
+            execute_fn=lambda f, dec, cancelled: phys_calls.append((dec.action, dec.model_dump())),
         ),
         dual_llm=dual_llm,
         history_store=store,
+        reflector=PostActionReflector(dual_llm=dual_llm),
         post_action_wait_s=0.0,
         cursor_click_anim_s=0.0,
-        mac_ax_only=True,
     )
     orch.voice._enable_real_tts = False
-    assert orch.reflector is not None, "默认运行时必须自动挂载 Slow PostActionReflector"
+    assert orch.reflector is not None
 
     try:
         results = await orch.run_goal_loop(auto_execute=True, max_loop_steps=5)
         assert [r["status"] for r in results] == ["escalated", "executed", "done"]
-        assert len(ax_calls) == 1 and ax_calls[0][0] == "click"
+        assert len(phys_calls) == 1 and phys_calls[0][0] == "click"
 
         # 校验真实发出的 HTTP 载荷：既有 Fast (enable_thinking=False)，又有 Slow (enable_thinking=True, reasoning_effort=low)
         fast_reqs = [p for p in recorded_payloads if p.get("stream") is True]
@@ -401,11 +398,17 @@ async def test_full_fast_slow_escalate_recall_history_and_cross_restart_memory_e
         assert any("PERSISTENT COMPUTER MEMORY" in str(m["content"]) for m in msgs2 if m["role"] == "user")
 
         # 校验 /v2/memory/recall HTTP 端点可直接检索持久化记忆
+        from modules.desktop_pet import skydive_api as _sapi
         app = FastAPI()
         app.include_router(skydive_router, prefix="/stream/pet")
         app.state.skydive_v2 = orch
         client = TestClient(app)
-        r_mem = client.get("/stream/pet/skydive/v2/memory/recall", params={"q": "last 10m PyCharm"})
+        _orig_check = _sapi._check_v2_access
+        _sapi._check_v2_access = lambda **_kw: None
+        try:
+            r_mem = client.get("/stream/pet/skydive/v2/memory/recall", params={"q": "last 10m PyCharm"})
+        finally:
+            _sapi._check_v2_access = _orig_check
         assert r_mem.status_code == 200
         d = r_mem.json()["data"]
         assert d["matched_lines"] >= 1
@@ -485,8 +488,8 @@ def test_regression_history_store_recall_window_end_only(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_regression_orchestrator_resume_respects_mac_ax_only():
-    """回归：mac_ax_only=True 时 resume_session 不得启动物理键鼠接管监听。"""
+async def test_regression_orchestrator_resume_restarts_takeover_monitor():
+    """回归：已移除无障碍纯模式，DRIVE 模式下 resume_session 必须重新启动物理键鼠接管监听。"""
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
     from modules.desktop_pet.skydive_runtime.session import ControlMode, SkydiveSession
@@ -506,12 +509,12 @@ async def test_regression_orchestrator_resume_respects_mac_ax_only():
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=lambda: None),
         takeover_monitor=mon,
-        mac_ax_only=True,
         post_action_wait_s=0.0,
     )
     orch.pause_session("test")
-    orch.resume_session()
     assert mon._running is False
+    orch.resume_session()
+    assert mon._running is True
     orch.stop("test_done")
 
 
@@ -553,51 +556,6 @@ def test_regression_v1_frame_matches_clamps_edge_coordinates():
     assert f1.matches(f2, Pointer(action="click", x=63, y=63, reason="bottom-right")) is True
 
 
-@pytest.mark.asyncio
-async def test_regression_accessibility_missing_copy_attr_and_keyboard_actions(monkeypatch):
-    """回归：AXUIElementCopyAttributeValue 缺失时安全返回 False；macOS AX 支持 press 和白名单 hotkey。"""
-    import types
-    from infra.tool_manager.tool_registry import ToolRegistry
-    from modules.desktop_pet.skydive_runtime.executors.accessibility import AccessibilityExecutor
-    from modules.desktop_pet.skydive_runtime.scheduler import ScheduledAction
-    from modules.output_system.input_controller import input_controller
-
-    fake_ax = types.SimpleNamespace(
-        AXIsProcessTrusted=lambda: True,
-        AXUIElementCopyElementAtPosition=lambda *a: (0, object()),
-        AXUIElementCreateApplication=lambda pid: object(),
-        AXUIElementCreateSystemWide=lambda: object(),
-        AXUIElementGetPid=lambda el, _: (0, 100),
-        AXUIElementPerformAction=lambda el, act: 0,
-        AXUIElementSetAttributeValue=lambda *a: 0,
-    )
-    monkeypatch.setitem(sys.modules, "ApplicationServices", fake_ax)
-    monkeypatch.setattr(ToolRegistry, "is_tool_enabled", lambda name: True)
-    monkeypatch.setattr(input_controller, "get_status", lambda: {"paused": False, "controller_available": True})
-    pressed = []
-    hotkeys = []
-    monkeypatch.setattr(input_controller, "press", lambda k: pressed.append(k) or True)
-    monkeypatch.setattr(input_controller, "hotkey", lambda *ks: hotkeys.append(ks) or True)
-
-    ax = AccessibilityExecutor(platform_override="darwin")
-    res_scroll = await ax.execute(ScheduledAction(action="scroll", params={"x": 10, "y": 10, "clicks": -3}, generation=1))
-    assert res_scroll.ok is False
-    assert "AXUIElementCopyAttributeValue" in res_scroll.message
-
-    res_press = await ax.execute(ScheduledAction(action="press", params={"key": "enter"}, generation=1))
-    assert res_press.ok is True
-    assert pressed == ["enter"]
-
-    res_hk = await ax.execute(ScheduledAction(action="hotkey", params={"keys": ["command", "l"]}, generation=1))
-    assert res_hk.ok is True
-    assert hotkeys == [("command", "l")]
-
-    res_bad_hk = await ax.execute(ScheduledAction(action="hotkey", params={"keys": ["command", "q"]}, generation=1))
-    assert res_bad_hk.ok is False
-    assert "白名单" in res_bad_hk.message
-
-
-
 def test_incremental_action_stream_parser_ndjson_array_and_wrapper():
     from modules.desktop_pet.skydive_runtime.planner import IncrementalActionStreamParser
 
@@ -631,7 +589,7 @@ async def test_streaming_multi_action_dispatch_executes_before_stream_ends(tmp_p
     """第 1 项：Fast SSE 流式吐出多步动作时，第 1 个动作在流结束前即已异步执行。"""
     import asyncio
     from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
-    from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+    from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
     from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
@@ -659,15 +617,14 @@ async def test_streaming_multi_action_dispatch_executes_before_stream_ends(tmp_p
             yield json.dumps({"action": "press", "key": "enter", "reason": "按回车"}, ensure_ascii=False)
             timeline.append("stream_end")
 
-    def _ax_backend(act, params):
-        timeline.append(f"exec:{act}")
-        if act == "click":
+    def _phys_backend(frame_obj, decision, cancelled):
+        timeline.append(f"exec:{decision.action}")
+        if decision.action == "click":
             first_action_done.set()
-        return True, "ok"
 
     frames = [
         (Image.new("RGB", (1280, 720), (30, 30, 30)), ("Safari", "Search", "com.apple.Safari")),
-        (Image.new("RGB", (1280, 720), (90, 90, 90)), ("Safari", "Results", "com.apple.Safari")),
+        (Image.new("RGB", (1280, 720), (35, 35, 35)), ("Safari", "Search", "com.apple.Safari")),
     ]
     idx = {"i": 0}
 
@@ -676,19 +633,18 @@ async def test_streaming_multi_action_dispatch_executes_before_stream_ends(tmp_p
         idx["i"] += 1
         return cur
 
-    sess = SkydiveSession(goal="搜索 hello 并回车", mode=ControlMode.BACKGROUND)
+    sess = SkydiveSession(goal="搜索 hello 并回车", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     store = SkydiveHistoryStore(runs_dir=tmp_path / "stream_mem", session_id="stream_e2e", include_legacy_sessions=False)
     orch = SkydiveOrchestrator(
         sess,
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=_cap),
-        accessibility_executor=AccessibilityExecutor(platform_override="darwin", macos_backend=_ax_backend),
+        physical_executor=PhysicalExecutor(execute_fn=_phys_backend),
         dual_llm=_ChunkedDualLLM(base_url="http://127.0.0.1:19999/v1", api_key="k", fast_model="m"),
         history_store=store,
         post_action_wait_s=0.0,
         cursor_click_anim_s=0.0,
-        mac_ax_only=True,
     )
     orch.voice._enable_real_tts = False
 
@@ -704,7 +660,7 @@ async def test_streaming_multi_action_dispatch_executes_before_stream_ends(tmp_p
 async def test_thinking_time_frames_and_post_action_fresh_frame_polling(tmp_path):
     """第 2 项：思考期间持续采帧并附带给下一轮；动作后轮询拿到新画面即刻提前返回。"""
     import asyncio
-    from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+    from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore
     from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
@@ -713,10 +669,10 @@ async def test_thinking_time_frames_and_post_action_fresh_frame_polling(tmp_path
     from modules.desktop_pet.skydive_runtime.vision_stream import DualPathVisionStream
 
     seq_imgs = [
-        (Image.new("RGB", (640, 360), (20, 20, 20)), ("App", "T0", "com.test.app")),
-        (Image.new("RGB", (640, 360), (140, 40, 40)), ("App", "T1_mid_think", "com.test.app")),
-        (Image.new("RGB", (640, 360), (140, 40, 40)), ("App", "T1_same", "com.test.app")),
-        (Image.new("RGB", (640, 360), (40, 180, 40)), ("App", "T2_fresh", "com.test.app")),
+        (Image.new("RGB", (640, 360), (20, 20, 20)), ("App", "Doc", "com.test.app")),
+        (Image.new("RGB", (640, 360), (140, 40, 40)), ("App", "Doc", "com.test.app")),
+        (Image.new("RGB", (640, 360), (140, 40, 40)), ("App", "Doc", "com.test.app")),
+        (Image.new("RGB", (640, 360), (40, 180, 40)), ("App", "Doc", "com.test.app")),
     ]
     pos = {"i": 0}
 
@@ -729,7 +685,7 @@ async def test_thinking_time_frames_and_post_action_fresh_frame_polling(tmp_path
         await asyncio.sleep(0.06)
         return {"action": "click", "x": 100, "y": 100, "reason": "点一下"}
 
-    sess = SkydiveSession(goal="测试思考期采帧", mode=ControlMode.BACKGROUND)
+    sess = SkydiveSession(goal="测试思考期采帧", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     store = SkydiveHistoryStore(runs_dir=tmp_path / "think_mem", session_id="think_e2e", include_legacy_sessions=False)
     orch = SkydiveOrchestrator(
@@ -737,7 +693,7 @@ async def test_thinking_time_frames_and_post_action_fresh_frame_polling(tmp_path
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=_cap),
         planner=HybridPlanner(fast_plan_fn=_slow_plan),
-        accessibility_executor=AccessibilityExecutor(platform_override="darwin", macos_backend=lambda a, p: (True, "ok")),
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, d, c: None),
         history_store=store,
         thinking_frame_interval_s=0.02,
         max_thinking_frames=2,
@@ -745,7 +701,6 @@ async def test_thinking_time_frames_and_post_action_fresh_frame_polling(tmp_path
         post_action_fresh_timeout_s=0.40,
         post_action_poll_interval_s=0.02,
         cursor_click_anim_s=0.0,
-        mac_ax_only=True,
     )
     orch.voice._enable_real_tts = False
 
@@ -846,7 +801,7 @@ async def test_kv_idle_rollover_85_ephemeral_user_and_background_prefill():
 @pytest.mark.asyncio
 async def test_action_cycle_detection_and_slow_escalation():
     """第 4 项：1/2/3 步动作死循环签名检测 + run_goal_loop 自动升级 Slow 反思器换策略。"""
-    from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+    from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.kv_memory import PostActionReflector
     from modules.desktop_pet.skydive_runtime.orchestrator import (
@@ -892,7 +847,7 @@ async def test_action_cycle_detection_and_slow_escalation():
             return json.dumps({"task_completed": False, "should_continue": True, "next_action_plan": "停止重复点左侧，改为点击 (700, 400)"})
         return json.dumps({"task_completed": True, "should_continue": False, "next_action_plan": ""})
 
-    sess = SkydiveSession(goal="完成提交", mode=ControlMode.BACKGROUND)
+    sess = SkydiveSession(goal="完成提交", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
         sess,
@@ -902,11 +857,11 @@ async def test_action_cycle_detection_and_slow_escalation():
             capture_fn=lambda: (Image.new("RGB", (1280, 720), (40, 40, 40)), ("App", "Win", "com.test.app")),
         ),
         planner=HybridPlanner(fast_plan_fn=_plan),
-        accessibility_executor=AccessibilityExecutor(platform_override="darwin", macos_backend=lambda a, p: (True, "ok")),
+        physical_executor=PhysicalExecutor(execute_fn=lambda f, d, c: None),
         reflector=PostActionReflector(_reflect),
+        enable_cycle_detection=True,
         post_action_wait_s=0.0,
         cursor_click_anim_s=0.0,
-        mac_ax_only=True,
     )
     orch.voice._enable_real_tts = False
 
@@ -938,79 +893,6 @@ def test_parse_v2_decision_accepts_type_with_coords_floats_aliases_and_ndjson():
         (1280, 832),
     )
     assert d3["action"] == "click" and d3["x"] == 1279 and d3["y"] == 0 and d3["target_label"] == "发送按钮"
-
-
-def test_macos_ax_disambiguates_multi_python_pid_enables_web_tree_and_focuses_textarea(monkeypatch):
-    """回归：多 python3 窗口按标题+坐标消歧、开启 Chromium/QtWebEngine 无障碍树、下钻 AXWebArea 并聚焦 AXTextArea。"""
-    import types
-    from modules.desktop_pet.skydive_runtime.executors import accessibility as ax_mod
-
-    fake_quartz = types.SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
-        kCGWindowListExcludeDesktopElements=16,
-        kCGNullWindowID=0,
-        CGWindowListCopyWindowInfo=lambda opts, wid: [
-            {"kCGWindowOwnerName": "python3", "kCGWindowName": "pet_dock", "kCGWindowOwnerPID": 111, "kCGWindowAlpha": 1.0, "kCGWindowLayer": 0, "kCGWindowBounds": {"X": 400, "Y": 700, "Width": 400, "Height": 150}},
-            {"kCGWindowOwnerName": "python3", "kCGWindowName": "cortex", "kCGWindowOwnerPID": 222, "kCGWindowAlpha": 1.0, "kCGWindowLayer": 0, "kCGWindowBounds": {"X": 50, "Y": 40, "Width": 1300, "Height": 700}},
-        ],
-    )
-    monkeypatch.setitem(sys.modules, "Quartz", fake_quartz)
-    pid = ax_mod._resolve_macos_target_pid("python3", target_title="cortex", point=(919, 560))
-    assert pid == 222
-
-    # 模拟 QtWebEngine：AXUIElementCopyElementAtPosition 先命中外层 AXWebArea，子元素为 AXTextArea
-    web_area = {"id": "web_area", "role": "AXWebArea", "pos": types.SimpleNamespace(x=100, y=100), "size": types.SimpleNamespace(width=1100, height=600)}
-    text_area = {"id": "text_area", "role": "AXTextArea", "pos": types.SimpleNamespace(x=700, y=520), "size": types.SimpleNamespace(width=450, height=70), "parent": web_area}
-    web_area["children"] = [text_area]
-
-    set_attrs = []
-    performed = []
-
-    def _copy_attr(el, attr, _unused):
-        if isinstance(el, dict):
-            if attr == "AXRole":
-                return (0, el.get("role"))
-            if attr == "AXChildren":
-                return (0, el.get("children", []))
-            if attr == "AXPosition":
-                return (0, el.get("pos"))
-            if attr == "AXSize":
-                return (0, el.get("size"))
-            if attr == "AXParent":
-                return (0, el.get("parent"))
-        return (-25212, None)
-
-    def _set_attr(el, attr, val):
-        set_attrs.append((el.get("id") if isinstance(el, dict) else el, attr, val))
-        if attr == "AXFocused":
-            return 0
-        if attr in ("AXEnhancedUserInterface", "AXManualAccessibility"):
-            return 0
-        return -25200
-
-    def _perform(el, act):
-        performed.append((el.get("id") if isinstance(el, dict) else el, act))
-        return -25200  # 模拟 textarea 不支持 AXPress，仅靠 AXFocused=True 聚焦
-
-    fake_ax = types.SimpleNamespace(
-        AXIsProcessTrusted=lambda: True,
-        AXUIElementCreateApplication=lambda p: {"id": f"app:{p}", "pid": p},
-        AXUIElementCreateSystemWide=lambda: {"id": "system"},
-        AXUIElementCopyElementAtPosition=lambda root, x, y, _u: (0, web_area),
-        AXUIElementGetPid=lambda el, _u: (0, 222),
-        AXUIElementCopyAttributeValue=_copy_attr,
-        AXUIElementCopyActionNames=lambda el, _u: (0, []),
-        AXUIElementSetAttributeValue=_set_attr,
-        AXUIElementPerformAction=_perform,
-    )
-    monkeypatch.setitem(sys.modules, "ApplicationServices", fake_ax)
-
-    ex = ax_mod.AccessibilityExecutor(platform_override="darwin")
-    ok, msg = ex._run_macos_ax("click", {"x": 919, "y": 560, "_target_app": "python3", "_target_title": "cortex"})
-    assert ok is True, msg
-    assert ("app:222", "AXEnhancedUserInterface", True) in set_attrs
-    assert ("app:222", "AXManualAccessibility", True) in set_attrs
-    assert ("text_area", "AXFocused", True) in set_attrs
 
 
 @pytest.mark.asyncio
@@ -1047,7 +929,7 @@ async def test_streaming_approval_refreshes_proposal_frame_after_prior_actions()
     """E2E 回归：流式连发 click -> type -> press(enter) 时，前两步改了画面，第 3 步等待审批必须用执行后的新画面作基准帧，批准时不可误判 FRAME_CHANGED。"""
     import httpx
     from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
-    from modules.desktop_pet.skydive_runtime.executors import AccessibilityExecutor
+    from modules.desktop_pet.skydive_runtime.executors import PhysicalExecutor
     from modules.desktop_pet.skydive_runtime.frame_buffer import SessionFrameBuffer
     from modules.desktop_pet.skydive_runtime.orchestrator import SkydiveOrchestrator
     from modules.desktop_pet.skydive_runtime.session import ControlMode, SkydiveSession
@@ -1056,16 +938,20 @@ async def test_streaming_approval_refreshes_proposal_frame_after_prior_actions()
     ui = {"step": 0, "sent": False}
 
     def _capture():
-        # 前两步执行后画面颜色从 (30,30,30) 变为 (190,190,220)，模拟输入框聚焦并出现文字
-        color = (30, 30, 30) if ui["step"] == 0 else (190, 190, 220)
+        # click 产生轻微聚焦变化 (diff=4 < 12)，type 输入文字后画面显著变化 (190,190,220)
+        if ui["step"] == 0:
+            color = (30, 30, 30)
+        elif ui["step"] == 1:
+            color = (34, 34, 34)
+        else:
+            color = (190, 190, 220)
         return (Image.new("RGB", (1280, 720), color), ("python3", "cortex", ""))
 
-    def _ax_backend(action, params):
-        if action in ("click", "type"):
+    def _phys_backend(frame_obj, decision, cancelled):
+        if decision.action in ("click", "type"):
             ui["step"] += 1
-        elif action == "press" and params.get("key") == "enter":
+        elif decision.action == "press" and decision.key == "enter":
             ui["sent"] = True
-        return True, "ok"
 
     ndjson = "\n".join(
         [
@@ -1088,17 +974,17 @@ async def test_streaming_approval_refreshes_proposal_frame_after_prior_actions()
         dialect="openai",
         http_client=client,
     )
-    sess = SkydiveSession(goal="输入你好并发送", mode=ControlMode.BACKGROUND)
+    sess = SkydiveSession(goal="输入你好并发送", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
         sess,
         frame_buffer=buf,
         vision_stream=DualPathVisionStream(buf, capture_fn=_capture),
-        accessibility_executor=AccessibilityExecutor(platform_override="darwin", macos_backend=_ax_backend),
+        physical_executor=PhysicalExecutor(execute_fn=_phys_backend),
         dual_llm=dual,
+        auto_approve_risk=False,
         post_action_wait_s=0.0,
         cursor_click_anim_s=0.0,
-        mac_ax_only=True,
     )
     orch.voice._enable_real_tts = False
     try:
@@ -1113,71 +999,6 @@ async def test_streaming_approval_refreshes_proposal_frame_after_prior_actions()
     finally:
         orch.stop("test_done")
         await client.aclose()
-
-
-def test_macos_ax_chinese_type_uses_verified_paste_and_never_lies_on_noop(monkeypatch):
-    """回归：QtWebEngine/Chromium 中 AXValue 写入可能返回 0 但值不变；中文输入必须优先 Cmd+V 粘贴并回读校验，且全失败时返回 False。"""
-    import types
-    from modules.desktop_pet.skydive_runtime.executors import accessibility as ax_mod
-
-    web_area = {"id": "web_area", "role": "AXWebArea", "parent": None}
-    text_area = {"id": "ta", "role": "AXTextArea", "parent": web_area, "value": ""}
-    calls = []
-
-    def _copy_attr(el, attr, _u):
-        if isinstance(el, dict):
-            if attr == "AXRole":
-                return (0, el.get("role"))
-            if attr == "AXParent":
-                return (0, el.get("parent"))
-            if attr == "AXValue":
-                return (0, el.get("value"))
-            if attr == "AXFocusedUIElement":
-                return (0, text_area)
-        return (-25212, None)
-
-    def _set_attr(el, attr, val):
-        calls.append(("set_attr", attr, val))
-        # 模拟 QtWebEngine 忽略 AXValue 写入却错误返回 kAXErrorSuccess(0)
-        return 0
-
-    fake_ax = types.SimpleNamespace(
-        AXIsProcessTrusted=lambda: True,
-        AXUIElementCreateApplication=lambda p: {"id": f"app:{p}"},
-        AXUIElementCreateSystemWide=lambda: {"id": "system"},
-        AXUIElementCopyElementAtPosition=lambda *a: (0, text_area),
-        AXUIElementGetPid=lambda el, _u: (0, 222),
-        AXUIElementCopyAttributeValue=_copy_attr,
-        AXUIElementSetAttributeValue=_set_attr,
-        AXUIElementPerformAction=lambda *a: 0,
-    )
-    monkeypatch.setitem(sys.modules, "ApplicationServices", fake_ax)
-    monkeypatch.setattr(ax_mod, "_resolve_macos_target_pid", lambda *a, **kw: 222)
-    monkeypatch.setattr(ax_mod, "_activate_macos_target_window", lambda *a, **kw: None)
-    monkeypatch.setattr(ax_mod.time, "sleep", lambda _s: None)
-
-    # 场景 1：Cmd+V 粘贴生效（回读 AXValue 变为 "你好"） -> 优先走 Cmd+V 并验证成功
-    def _fake_paste_ok(txt):
-        calls.append(("paste", txt))
-        text_area["value"] = txt
-        return True, "paste_cmd_v"
-
-    monkeypatch.setattr(ax_mod, "_paste_text_via_clipboard_cmd_v", _fake_paste_ok)
-    monkeypatch.setattr(ax_mod, "_type_unicode_via_cgevent", lambda txt: (calls.append(("unicode", txt)) or True, "cgevent_unicode"))
-
-    ex = ax_mod.AccessibilityExecutor(platform_override="darwin")
-    ok1, msg1 = ex._run_macos_ax("type", {"text": "你好", "_target_app": "python3", "_target_title": "cortex"})
-    assert ok1 is True and "Cmd+V" in msg1 and "回读校验" in msg1
-    assert not any(c[0] == "set_attr" and c[1] in ("AXValue", "AXSelectedText") for c in calls)
-    assert ("paste", "你好") in calls
-
-    # 场景 2：Cmd+V / Unicode / AXValue 全都未真正改变 AXValue -> 必须诚实返回 False（绝不假报 OK）
-    text_area["value"] = ""
-    calls.clear()
-    monkeypatch.setattr(ax_mod, "_paste_text_via_clipboard_cmd_v", lambda txt: (True, "paste_cmd_v"))
-    monkeypatch.setattr(ax_mod, "_type_unicode_via_cgevent", lambda txt: (True, "cgevent_unicode"))
-    ok2, msg2 = ex._run_macos_ax("type", {"text": "你好", "_target_app": "python3", "_target_title": "cortex"})
-    assert ok2 is False and "未生效" in msg2
 
 
 def test_dual_llm_openrouter_uses_reasoning_enabled_false():
@@ -1208,171 +1029,3 @@ def test_dual_llm_openrouter_uses_reasoning_enabled_false():
     l_fast = local_llm.build_fast_action_payload([{"role": "user", "content": "hi"}])
     assert l_fast["chat_template_kwargs"]["enable_thinking"] is False
     assert "reasoning" not in l_fast
-
-
-def test_macos_ax_cross_app_clicks_menubar_and_dock_without_trapping_in_python3(monkeypatch):
-    """回归：全局无限制模式下点击菜单栏(y=14)或 Dock 图标时，不锁死在前景 python3，自动走 SystemWide 并使用命中控件真实 PID。"""
-    import types
-    from modules.desktop_pet.skydive_runtime.executors import accessibility as ax_mod
-
-    menu_el = {"id": "menu_win", "pid": 415}
-    dock_el = {"id": "dock_wechat", "pid": 500}
-    pressed = []
-
-    def _copy_at_pos(root, x, y, _u):
-        if root.get("id") == "system":
-            if y <= 36:
-                return (0, menu_el)
-            return (0, dock_el)
-        # 模拟 python3 窗口不覆盖菜单栏与 Dock
-        return (-25212, None)
-
-    fake_ax = types.SimpleNamespace(
-        AXIsProcessTrusted=lambda: True,
-        AXUIElementCreateApplication=lambda p: {"id": f"app:{p}", "pid": p},
-        AXUIElementCreateSystemWide=lambda: {"id": "system"},
-        AXUIElementCopyElementAtPosition=_copy_at_pos,
-        AXUIElementGetPid=lambda el, _u: (0, el.get("pid", 0)),
-        AXUIElementCopyAttributeValue=lambda el, attr, _u: (-25212, None),
-        AXUIElementCopyActionNames=lambda el, _u: (0, ["AXPress"]),
-        AXUIElementSetAttributeValue=lambda *a: 0,
-        AXUIElementPerformAction=lambda el, act: (pressed.append((el["id"], act)) or 0),
-    )
-    monkeypatch.setitem(sys.modules, "ApplicationServices", fake_ax)
-    monkeypatch.setattr(ax_mod, "_resolve_macos_target_pid", lambda *a, **kw: 222)
-    monkeypatch.setattr(ax_mod, "_activate_macos_target_window", lambda *a, **kw: None)
-
-    ex = ax_mod.AccessibilityExecutor(platform_override="darwin")
-    # 1) 点击菜单栏
-    ok_m, msg_m = ex._run_macos_ax("click", {"x": 225, "y": 14, "_target_app": "python3", "_allow_cross_app": True})
-    assert ok_m is True and "system_cross_app" in msg_m and "pid=415" in msg_m
-    # 2) 点击 Dock 微信图标
-    ok_d, msg_d = ex._run_macos_ax("click", {"x": 825, "y": 800, "_target_app": "python3", "_allow_cross_app": True})
-    assert ok_d is True and "system_cross_app" in msg_d and "pid=500" in msg_d
-    assert pressed == [("menu_win", "AXPress"), ("dock_wechat", "AXPress")]
-
-    # 3) 受限模式（_allow_cross_app=False）绝不允许越权点到 Dock
-    ok_s, _ = ex._run_macos_ax("click", {"x": 825, "y": 800, "_target_app": "python3", "_allow_cross_app": False})
-    assert ok_s is False
-
-
-def test_macos_pid_level_click_double_drag_scroll_never_touch_physical_mouse(monkeypatch):
-    """回归：纯 AX 无法双击/拖拽/滚网页/点自绘控件时，统一走 CGEventPostToPid（绝不调 CGEventPost kCGHIDEventTap），并严格校验坐标与 Helper 降权。"""
-    import types
-    from modules.desktop_pet.skydive_runtime.executors import accessibility as ax_mod
-
-    posted_to_pid = []
-    hid_posts = []
-
-    class _FakeNSPoint:
-        def __init__(self, x, y):
-            self.x, self.y = x, y
-
-    class _FakeNSEvent:
-        def __init__(self, etype, loc, wn, click_state, pressure):
-            self.etype, self.loc, self.wn, self.click_state, self.pressure = etype, loc, wn, click_state, pressure
-
-        def CGEvent(self):
-            return {"ev": self.etype, "loc": (self.loc.x, self.loc.y), "wn": self.wn, "cs": self.click_state}
-
-    fake_appkit = types.SimpleNamespace(
-        NSPoint=_FakeNSPoint,
-        NSEventTypeLeftMouseDown=1,
-        NSEventTypeLeftMouseUp=2,
-        NSEventTypeLeftMouseDragged=6,
-        NSProcessInfo=types.SimpleNamespace(processInfo=lambda: types.SimpleNamespace(systemUptime=lambda: 123.4)),
-        NSEvent=types.SimpleNamespace(
-            mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_=lambda et, loc, mf, ts, wn, ctx, en, cs, pr: _FakeNSEvent(et, loc, wn, cs, pr)
-        ),
-    )
-    fake_quartz = types.SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
-        kCGWindowListExcludeDesktopElements=16,
-        kCGNullWindowID=0,
-        kCGScrollEventUnitPixel=0,
-        kCGScrollWheelEventIsContinuous=88,
-        kCGHIDEventTap=0,
-        CGWindowListCopyWindowInfo=lambda *a: [
-            # 模拟透明覆盖层（应跳过）
-            {"kCGWindowOwnerPID": 999, "kCGWindowNumber": 1, "kCGWindowAlpha": 1.0, "kCGWindowLayer": 100, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 1470, "Height": 956}},
-            # 模拟 macOS 程序坞(Dock) 全屏 layer=20 alpha=1.0 占位窗口（必须跳过！）
-            {"kCGWindowOwnerPID": 767, "kCGWindowOwnerName": "程序坞", "kCGWindowName": "Dock", "kCGWindowNumber": 40, "kCGWindowAlpha": 1.0, "kCGWindowLayer": 20, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 1470, "Height": 956}},
-            # 真实 cortex 主窗口
-            {"kCGWindowOwnerPID": 222, "kCGWindowOwnerName": "python3", "kCGWindowName": "cortex", "kCGWindowNumber": 77, "kCGWindowAlpha": 1.0, "kCGWindowLayer": 0, "kCGWindowBounds": {"X": 100, "Y": 50, "Width": 1200, "Height": 700}},
-        ],
-        CGEventCreateScrollWheelEvent2=lambda src, unit, count, dy, dx, dz: {"ev": "scroll", "dy": dy},
-        CGEventSetIntegerValueField=lambda ev, field, val: ev.__setitem__(field, val),
-        CGEventSetLocation=lambda ev, pt: ev.__setitem__("loc", pt),
-        CGEventPostToPid=lambda pid, ev: posted_to_pid.append((pid, ev)),
-        CGEventPost=lambda tap, ev: hid_posts.append((tap, ev)),
-    )
-    fake_ax = types.SimpleNamespace(
-        AXIsProcessTrusted=lambda: True,
-        AXUIElementCreateApplication=lambda p: {"id": f"app:{p}", "pid": p},
-        AXUIElementCreateSystemWide=lambda: {"id": "system"},
-        AXUIElementCopyElementAtPosition=lambda *a: (-25212, None),  # 模拟自绘控件/网页对 AX 不可见
-        AXUIElementGetPid=lambda el, _u: (0, 222),
-        AXUIElementCopyAttributeValue=lambda *a: (-25212, None),
-        AXUIElementCopyActionNames=lambda *a: (0, []),
-        AXUIElementSetAttributeValue=lambda *a: 0,
-        AXUIElementPerformAction=lambda *a: -25200,
-    )
-    monkeypatch.setitem(sys.modules, "AppKit", fake_appkit)
-    monkeypatch.setitem(sys.modules, "Quartz", fake_quartz)
-    monkeypatch.setitem(sys.modules, "ApplicationServices", fake_ax)
-    monkeypatch.setattr(ax_mod, "_resolve_macos_target_pid", lambda *a, **kw: 222)
-    monkeypatch.setattr(ax_mod.time, "sleep", lambda _s: None)
-
-    ex = ax_mod.AccessibilityExecutor(platform_override="darwin")
-
-    # 1) 双击：真实 clickState=1 -> 2，窗口局部坐标 (800-100, 700-(300-50)) = (700, 450)
-    ok_dbl, msg_dbl = ex._run_macos_ax("double", {"x": 800, "y": 300, "_target_app": "python3", "_allow_cross_app": True})
-    assert ok_dbl is True and "双击" in msg_dbl
-    assert [e["cs"] for p, e in posted_to_pid if p == 222] == [1, 1, 2, 2]
-    assert posted_to_pid[0][1]["loc"] == (700.0, 450.0) and posted_to_pid[0][1]["wn"] == 77
-
-    # 2) 滚轮（无 AXScrollArea）：3 帧平滑像素滚轮事件，合计 dy = 6 * 45 = 270
-    posted_to_pid.clear()
-    ok_sc, msg_sc = ex._run_macos_ax("scroll", {"x": 800, "y": 300, "clicks": 6, "_target_app": "python3", "_allow_cross_app": True})
-    assert ok_sc is True and "滚轮滑动成功" in msg_sc
-    assert len(posted_to_pid) == 3
-    assert sum(e["dy"] for _p, e in posted_to_pid) == 270
-    assert all(e["loc"] == (800.0, 300.0) for _p, e in posted_to_pid)
-
-    # 3) 拖拽：down -> 6 drag -> up
-    posted_to_pid.clear()
-    ok_dr, msg_dr = ex._run_macos_ax("drag", {"x": 200, "y": 200, "end_x": 500, "end_y": 400, "_target_app": "python3", "_allow_cross_app": True})
-    assert ok_dr is True and "拖拽成功" in msg_dr
-    assert [e["ev"] for _p, e in posted_to_pid] == [1, 6, 6, 6, 6, 6, 6, 2]
-
-    # 4) 全局无物理鼠标调用
-    assert hid_posts == []
-
-    # 5) Helper 降权：即使自动填充/Helper 排在前面，也要选中主应用“微信”
-    class _FakeApp:
-        def __init__(self, n, b):
-            self._n, self._b = n, b
-        def localizedName(self): return self._n
-        def bundleIdentifier(self): return self._b
-        def activate(self): return True
-        def activateWithOptions_(self, _o): return True
-
-    ws_mod = types.SimpleNamespace(
-        NSWorkspace=types.SimpleNamespace(
-            sharedWorkspace=lambda: types.SimpleNamespace(
-                runningApplications=lambda: [
-                    _FakeApp("自动填充 (微信)", "com.apple.SafariPlatformSupport.Helper"),
-                    _FakeApp("WeChatAppEx Helper (Renderer)", "com.tencent.flue.helper.renderer"),
-                    _FakeApp("微信", "com.tencent.xinWeChat"),
-                ]
-            )
-        ),
-        NSApplicationActivateAllWindows=1,
-        NSApplicationActivateIgnoringOtherApps=2,
-    )
-    monkeypatch.setitem(sys.modules, "AppKit", ws_mod)
-    import subprocess
-    ran_cmds = []
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (ran_cmds.append(cmd) or types.SimpleNamespace(returncode=0, stderr="")))
-    ok_f, _ = ax_mod._focus_macos_app_via_ax("WeChat")
-    assert ok_f is True and ran_cmds == [["open", "-a", "微信"]]

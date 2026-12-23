@@ -14,6 +14,7 @@ import time
 import random
 from typing import Any, List, Optional, Tuple
 from dataclasses import dataclass
+from .input_controller import input_controller
 from utils.logger import setup_logger
 
 logger = setup_logger("ui_interactor")
@@ -404,4 +405,5 @@ class UIInteractor:
         return self.controller.scroll(clicks, element.center_x, element.center_y)
 
 
-ui_interactor = UIInteractor()
+# 全局实例复用输出 API 的惰性控制器，避免挂载路由时初始化桌面硬件。
+ui_interactor = UIInteractor(controller=input_controller)

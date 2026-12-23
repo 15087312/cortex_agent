@@ -31,6 +31,7 @@ class ContextSlicer:
         bb: CognitiveBlackboard,
         round_start: int = 0,
         round_end: int = 0,
+        active_runners: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """
         为 Large 模型生成上下文
@@ -78,15 +79,72 @@ class ContextSlicer:
             risk_text = self._format_risks(bb.risks)
             parts.append(f"【风险摘要】\n{risk_text}")
 
+        # 3.5 当前活跃执行者（防止总指挥在主管/专家仍在运行时误判提前终止）
+        live_sub_runners = self._filter_live_runners(active_runners, exclude_tiers=("large",))
+        if live_sub_runners:
+            active_text = self._format_active_runners(live_sub_runners)
+            parts.append(
+                f"【当前活跃执行者（仍在运行中）】\n{active_text}\n"
+                "⚠️ 注意：以上下级执行者仍在运行中，请勿仅凭历史失败记录提前停止任务或仓促下结论。"
+            )
+
         # 4. 委托状态
         if bb.delegations:
             dlg_status = self._format_delegations(bb.delegations)
             parts.append(f"【委托状态】\n{dlg_status}")
 
         # 5. 专家发现
+        seen_team_texts = set()
         if bb.expert_findings:
             findings_text = self._format_findings(bb.expert_findings)
             parts.append(f"【专家发现】\n{findings_text}")
+            for f in bb.expert_findings.values():
+                fc = f.get("content", "") if isinstance(f, dict) else getattr(f, "content", "")
+                if str(fc or "").strip():
+                    seen_team_texts.add(str(fc).strip())
+
+        # 6. 专家分析观察（写入 blackboard.observations 且 tier=='expert' 的结果）
+        expert_observations = [
+            o for o in bb.observations
+            if getattr(o, "tier", "") == "expert"
+            and str(getattr(o, "content", "") or "").strip()
+            and not (
+                live_sub_runners
+                and (
+                    (isinstance(getattr(o, "metadata", None), dict) and o.metadata.get("failed"))
+                    or "[模型调用失败:" in str(getattr(o, "content", ""))
+                )
+            )
+        ][-10:]
+        if expert_observations:
+            exp_obs_text = "\n\n".join(
+                str(o.content).strip() for o in expert_observations
+            )
+            parts.append(f"【专家分析结果】\n{exp_obs_text}")
+            for o in expert_observations:
+                seen_team_texts.add(str(o.content).strip())
+
+        # 7. 本轮团队协作记录（独立于【对话记录】，多轮原生 tool-chat 去重时不会被误删）
+        if dialog:
+            team_entries = [
+                e for e in dialog
+                if e.get("tier") in ("supervisor", "expert")
+                and str(e.get("content", "") or "").strip()
+                and str(e.get("content", "")).strip() not in seen_team_texts
+            ]
+            if team_entries:
+                # 保留全部主管/专家最终回复 + 最近 5 条过程思考，按原时间顺序输出
+                thought_indices = [
+                    idx for idx, e in enumerate(team_entries)
+                    if e.get("type") != "response"
+                ]
+                keep_thought_idx = set(thought_indices[-5:])
+                selected_team = [
+                    e for idx, e in enumerate(team_entries)
+                    if e.get("type") == "response" or idx in keep_thought_idx
+                ]
+                if selected_team:
+                    parts.append(f"【团队协作记录】\n{self._format_dialog(selected_team)}")
 
         return "\n\n".join(parts)
 
@@ -97,6 +155,7 @@ class ContextSlicer:
         delegation_id: Optional[str] = None,
         round_start: int = 0,
         round_end: int = 0,
+        active_runners: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """
         为 Supervisor 模型生成上下文
@@ -104,6 +163,7 @@ class ContextSlicer:
         包含：
         - 具体的任务描述
         - 背景目标
+        - 活跃专家与委托状态
         - 可用工具
         """
         parts = []
@@ -124,6 +184,37 @@ class ContextSlicer:
         # 目标背景
         if bb.goal:
             parts.append(f"【总体目标】\n{bb.goal}")
+
+        # 活跃专家与委托状态（便于主管判断续跑或等待）
+        live_experts = self._filter_live_runners(active_runners, exclude_tiers=("large", "supervisor"))
+        if live_experts:
+            parts.append(f"【当前活跃执行者（仍在运行中）】\n{self._format_active_runners(live_experts)}")
+
+        if bb.delegations:
+            parts.append(f"【委托状态】\n{self._format_delegations(bb.delegations)}")
+
+        # 专家发现与专家分析结果（供主管汇总反馈给总指挥）
+        if bb.expert_findings:
+            findings_text = self._format_findings(bb.expert_findings)
+            parts.append(f"【专家发现】\n{findings_text}")
+
+        expert_observations = [
+            o for o in bb.observations
+            if getattr(o, "tier", "") == "expert"
+            and str(getattr(o, "content", "") or "").strip()
+            and not (
+                live_experts
+                and (
+                    (isinstance(getattr(o, "metadata", None), dict) and o.metadata.get("failed"))
+                    or "[模型调用失败:" in str(getattr(o, "content", ""))
+                )
+            )
+        ][-10:]
+        if expert_observations:
+            exp_obs_text = "\n\n".join(
+                str(o.content).strip() for o in expert_observations
+            )
+            parts.append(f"【专家分析结果】\n{exp_obs_text}")
 
         # 工具列表
         if bb.runtime_state.get("available_tools"):
@@ -188,7 +279,7 @@ class ContextSlicer:
             r = e.get("round", 0)
             t = e.get("type", "thought")
             m = e.get("model_id", "")
-            content = str(e.get("content", ""))[:300]
+            content = str(e.get("content", ""))
             lines.append(f"[轮{r} {t} {m}] {content}")
         return "\n".join(lines) if lines else "(无对话)"
 
@@ -201,15 +292,69 @@ class ContextSlicer:
             lines.append(f"{i}. {step_str}")
         return "\n".join(lines) if lines else "(无计划)"
 
+    def _filter_live_runners(
+        self,
+        active_runners: Optional[List[Dict[str, Any]]],
+        exclude_tiers: tuple = ("large",),
+    ) -> List[Dict[str, Any]]:
+        """筛选仍在运行/等待中的下级执行者"""
+        if not active_runners:
+            return []
+        live = []
+        for r in active_runners:
+            if not isinstance(r, dict):
+                continue
+            tier = str(r.get("tier", "") or "")
+            status = str(r.get("status", "") or "")
+            if tier in exclude_tiers:
+                continue
+            if status in ("stopped", "completed", "error", "failed"):
+                continue
+            live.append(r)
+        return live
+
+    def _format_active_runners(self, runners: List[Dict[str, Any]]) -> str:
+        """格式化当前仍在运行中的执行者"""
+        lines = []
+        for r in runners:
+            mid = r.get("model_id", "?")
+            tier = r.get("tier", "?")
+            status = r.get("status", "?")
+            did = r.get("delegation_id", "")
+            extra = f", delegation_id={did}" if did else ""
+            lines.append(f"- {mid} (tier={tier}, status={status}{extra})")
+        return "\n".join(lines) if lines else "(无活跃执行者)"
+
 # @link:block FnModulesThinkingCognitionContextSlicerFormatDelegations_688dd1 = Structure
     def _format_delegations(self, delegations: Dict[str, Any]) -> str:
         """格式化委托状态"""
         lines = []
         for dlg_id, dlg in delegations.items():
-            status = dlg.get("status", "?") if isinstance(dlg, dict) else dlg.status
-            role = dlg.get("role", "?") if isinstance(dlg, dict) else dlg.role
-            task = dlg.get("task", "?") if isinstance(dlg, dict) else dlg.task
-            lines.append(f"- [{status}] {role}: {task}")
+            if isinstance(dlg, dict):
+                status = dlg.get("status", "?")
+                role = dlg.get("role", "?")
+                task = dlg.get("task", "?")
+                target = dlg.get("target_model_id", "") or ""
+                progress = dlg.get("progress", "") or ""
+                meta = dlg.get("metadata", {}) or {}
+            else:
+                status = dlg.status
+                role = dlg.role
+                task = dlg.task
+                target = getattr(dlg, "target_model_id", "") or ""
+                progress = getattr(dlg, "progress", "") or ""
+                meta = getattr(dlg, "metadata", {}) or {}
+            head = f"- [{status}] {role}: {task}"
+            parts_line = [head]
+            id_meta = f"id={dlg_id}" + (f", target={target}" if target else "")
+            parts_line.append(f"({id_meta})")
+            if status == "superseded" and meta.get("resumed_by"):
+                parts_line.append(f"[已由 {meta['resumed_by']} 续跑]")
+            elif status == "failed" and meta.get("has_resume_checkpoint"):
+                parts_line.append("[保留有断点，可用 resume_delegation 续跑]")
+            if progress:
+                parts_line.append(f"| 最新进展: {str(progress)[:160]}")
+            lines.append(" ".join(parts_line))
         return "\n".join(lines) if lines else "(无委托)"
 
 # @link:block FnModulesThinkingCognitionContextSlicerFormatRisks_910994 = Structure
@@ -226,7 +371,7 @@ class ContextSlicer:
     def _format_findings(self, findings: Dict[str, Any]) -> str:
         """格式化专家发现"""
         lines = []
-        for finding_id, finding in list(findings.items())[-3:]:  # 只显示最近3条
+        for finding_id, finding in list(findings.items())[-10:]:  # 保留最近10条
             role = finding.get("role", "?") if isinstance(finding, dict) else finding.role
             content = finding.get("content", "?") if isinstance(finding, dict) else finding.content
             lines.append(f"- [{role}] {content}")

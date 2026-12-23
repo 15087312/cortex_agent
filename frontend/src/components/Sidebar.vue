@@ -16,6 +16,7 @@ const navSections = [
       { route: '/dashboard', labelKey: 'nav.dashboard', icon: 'dashboard' },
       { route: '/chat', labelKey: 'nav.chat', icon: 'message' },
       { route: '/pet', labelKey: 'nav.pet', icon: 'bot' },
+      { route: '/skydive', labelKey: 'nav.skydive', icon: 'monitor' },
       { route: '/memory', labelKey: 'nav.memory', icon: 'file' },
       { route: '/tasks', labelKey: 'nav.tasks', icon: 'circle' },
       { route: '/settings', labelKey: 'nav.settings', icon: 'settings' },
