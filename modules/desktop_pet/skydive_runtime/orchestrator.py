@@ -1642,10 +1642,10 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         # set_goal() 会解除暂停态，真实键鼠模式（DRIVE/BACKGROUND）必须重启接管监听
         if self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND) and not self.session.is_stopped:
             self.takeover.start()
+        cur_task = asyncio.current_task()
+        if cur_task is not None:
+            self.session.register_task(cur_task)
         if continuous:
-            cur_task = asyncio.current_task()
-            if cur_task is not None:
-                self.session.register_task(cur_task)
             steps = await self.run_goal_loop(generation=gen, auto_execute=auto_execute)
             return steps[-1] if steps else {"status": "cancelled", "reason": "no_step_executed"}
         return await self.run_step(generation=gen, auto_execute=auto_execute)
