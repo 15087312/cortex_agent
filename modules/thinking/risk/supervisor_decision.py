@@ -138,7 +138,24 @@ async def decide_after_dm(
             duplicate=not created,
         )
 
-    # 4. 决策去重（同一 message + recipient 只允许判定一次）
+    # 4. 决策去重（同一 message + recipient 只允许判定一次；先查已有记录避免重复消耗 LLM 调用）
+    get_existing = getattr(private_repo, "get_decision", None)
+    if callable(get_existing):
+        existing = get_existing(
+            thread_id=ctx.thread_id,
+            message_id=ctx.message_id,
+            recipient_id=ctx.recipient.member_id,
+        )
+        if existing:
+            prev_choice = _parse_choice(existing.get("decision"))
+            return SupervisorDecisionResult(
+                decision=prev_choice,
+                accepted=False,
+                reason="duplicate_decision",
+                decision_id=str(existing.get("decision_id", "")),
+                duplicate=True,
+            )
+
     raw_proposal: Dict[str, Any] = {}
     if decision_fn is not None:
         raw_proposal = await decision_fn(ctx) or {}

@@ -195,8 +195,9 @@ class PrivateTurnCoordinator:
                 "reason": dec.reason,
                 "duplicate": dec.duplicate,
             })
-            self._pair_exchanges[pk] = done_cnt + 1
-            outcome.exchanges_completed = self._pair_exchanges[pk]
+            if not dec.duplicate:
+                self._pair_exchanges[pk] = done_cnt + 1
+            outcome.exchanges_completed = self._pair_exchanges.get(pk, done_cnt)
 
             if dec.decision == PrivateDecisionChoice.DECLINE:
                 outcome.stop_reason = f"declined:{dec.reason}"
@@ -244,7 +245,8 @@ class PrivateTurnCoordinator:
                 if auto_res.private_reply:
                     reply_text = auto_res.private_reply
                 next_has_clue = auto_res.has_new_clue
-                depth += 1
+                if auto_res.executed:
+                    depth += 1
 
             if not reply_text:
                 outcome.stop_reason = "no_reply"

@@ -46,19 +46,20 @@ AutonomousRunnerFn = Callable[
 
 
 def _sanitize_objective(objective: str, private_body: str) -> str:
-    """防止私聊原文或其敏感片段直接作为下级任务参数或公共黑板正文。"""
+    """防止私聊原文或其敏感片段直接作为下级任务参数或公共黑板正文（忽略大小写，含短数字验证码）。"""
     import re
     obj = (objective or "").strip()
     priv = (private_body or "").strip()
     if not priv or not obj:
         return obj or "核查当前用户目标相关的只读事实与证据"
-    if priv in obj:
-        obj = obj.replace(priv, "[已脱敏的私聊线索]")
-    # 同时脱敏私聊中的独立片段/标识（长度 >= 6 的非空白子段）
-    segments = [s.strip() for s in re.split(r"[\s，。；：、,:;!?！？()（）\[\]{}\"'<>]+", priv) if len(s.strip()) >= 6]
+    obj = re.sub(re.escape(priv), "[已脱敏的私聊线索]", obj, flags=re.IGNORECASE)
+    segments = [
+        s.strip()
+        for s in re.split(r"[\s，。；：、,:;!?！？()（）\[\]{}\"'<>]+", priv)
+        if len(s.strip()) >= 6 or (len(s.strip()) >= 4 and s.strip().isdigit())
+    ]
     for seg in sorted(set(segments), key=len, reverse=True):
-        if seg in obj:
-            obj = obj.replace(seg, "[已脱敏]")
+        obj = re.sub(re.escape(seg), "[已脱敏]", obj, flags=re.IGNORECASE)
     return obj.strip() or "核查当前用户目标相关的只读事实与证据"
 
 
@@ -108,29 +109,7 @@ async def execute_autonomous_task(
                 reason=perm_reason,
             )
 
-    # 2. 原子登记配额、跨轮去重与连锁深度
-    reserved, res_reason, _ = repo.reserve_autonomous_action(
-        run_id=run_id,
-        action_id=action_id,
-        round_no=round_no,
-        supervisor_id=supervisor.member_id,
-        assignment_id=assignment_id or f"self_{supervisor.member_id}",
-        scope_version=scope_version,
-        operation_key=operation_key,
-        check_kind=check_kind,
-        max_per_supervisor=settings.max_autonomous_tasks_per_supervisor,
-        autonomy_depth=autonomy_depth,
-        max_autonomy_depth=settings.max_autonomy_depth,
-    )
-    if not reserved:
-        return AutonomousTaskResult(
-            action_id=action_id,
-            executed=False,
-            status="rejected",
-            reason=res_reason,
-        )
-
-    # 3. 剩余时间与共享预算预占
+    # 2. 先校验剩余时间与共享预算，避免后续失败白白扣减自主任务配额
     rem = settings.round_timeout_s
     if deadline is not None:
         rem = min(rem, (deadline - _utcnow()).total_seconds())
@@ -149,6 +128,29 @@ async def execute_autonomous_task(
             executed=False,
             status="rejected",
             reason=b_reason or "budget_exhausted",
+        )
+
+    # 3. 原子登记配额、跨轮去重与连锁深度；若被拒绝则归还预占预算
+    reserved, res_reason, _ = repo.reserve_autonomous_action(
+        run_id=run_id,
+        action_id=action_id,
+        round_no=round_no,
+        supervisor_id=supervisor.member_id,
+        assignment_id=assignment_id or f"self_{supervisor.member_id}",
+        scope_version=scope_version,
+        operation_key=operation_key,
+        check_kind=check_kind,
+        max_per_supervisor=settings.max_autonomous_tasks_per_supervisor,
+        autonomy_depth=autonomy_depth,
+        max_autonomy_depth=settings.max_autonomy_depth,
+    )
+    if not reserved:
+        budget.settle(rsv_id, actual_tokens=0)
+        return AutonomousTaskResult(
+            action_id=action_id,
+            executed=False,
+            status="rejected",
+            reason=res_reason,
         )
 
     safe_objective = _sanitize_objective(objective, private_body_to_redact)

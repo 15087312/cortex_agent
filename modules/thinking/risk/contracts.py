@@ -166,6 +166,10 @@ class RiskSettingsModel(BaseModel):
     def _validate_combinations(self) -> "RiskSettingsModel":
         if self.round_policy == "adaptive" and self.min_rounds > self.rounds:
             raise ValueError(f"自适应模式下 min_rounds ({self.min_rounds}) 不能大于 rounds ({self.rounds})")
+        if self.round_timeout_s > self.run_timeout_s:
+            raise ValueError(
+                f"round_timeout_s ({self.round_timeout_s}) 不能大于 run_timeout_s ({self.run_timeout_s})"
+            )
         if self.recall_items > self.recall_candidates:
             raise ValueError(
                 f"recall_items ({self.recall_items}) 不能大于 recall_candidates ({self.recall_candidates})"
@@ -199,7 +203,7 @@ class RiskSettingsModel(BaseModel):
     def estimate_calls(self, supervisor_count: Optional[int] = None) -> Dict[str, int]:
         """返回保存前预估调用量明细。"""
         s = (
-            max(1, int(supervisor_count))
+            min(max(1, int(supervisor_count)), self.max_supervisors)
             if supervisor_count is not None
             else (
                 min(len(self.supervisor_ids), self.max_supervisors)
@@ -217,14 +221,24 @@ class RiskSettingsModel(BaseModel):
         min_required = self.estimate_min_calls(
             self.rounds if self.round_policy == "fixed" else self.min_rounds, s
         )
+        upper = base_discussion + reserve_final + max_private
+        shortfall = max(0, upper - self.max_model_calls)
+        warning = (
+            f"当前总调用预算 {self.max_model_calls} 低于理论上限 {upper}（主讨论 {base_discussion} + 收尾 {reserve_final} + 私聊上限 {max_private}），"
+            f"运行时将优先预留主讨论与收尾额度，私聊/自主任务使用剩余 {max(0, self.max_model_calls - (base_discussion + reserve_final))} 次。"
+            if shortfall > 0
+            else ""
+        )
         return {
             "supervisor_count": s,
             "base_discussion_calls": base_discussion,
             "reserve_final_calls": reserve_final,
             "max_private_calls": max_private,
-            "estimated_total_upper": base_discussion + reserve_final + max_private,
+            "estimated_total_upper": upper,
             "min_required_calls": min_required,
             "headroom_after_base": max(0, self.max_model_calls - (base_discussion + reserve_final)),
+            "budget_shortfall_for_full_private": shortfall,
+            "private_budget_warning": warning,
         }
 
     def effective_limits(self, *, private_isolation_ok: bool = True, deep_recall_ok: bool = True) -> Dict[str, Any]:
