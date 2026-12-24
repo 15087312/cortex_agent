@@ -132,7 +132,7 @@ def parse_image_dataurl(dataurl: str) -> tuple:
             head, b64 = dataurl.split(",", 1)
             media_type = head[5:].split(";", 1)[0] or "image/jpeg"
             return media_type, b64
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             return "image/jpeg", dataurl
     return "image/jpeg", dataurl
 

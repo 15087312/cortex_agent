@@ -91,7 +91,7 @@ def sum_numbers(numbers: str) -> str:
         nums = [float(x.strip()) for x in numbers.split(",")]
         result = sum(nums)
         return f"sum({nums}) = {result}"
-    except Exception as e:
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
         return f"解析错误: {str(e)}"
 
 
@@ -107,7 +107,7 @@ def avg_numbers(numbers: str) -> str:
         nums = [float(x.strip()) for x in numbers.split(",")]
         result = sum(nums) / len(nums)
         return f"avg({nums}) = {result}"
-    except Exception as e:
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
         return f"解析错误: {str(e)}"
 
 

@@ -78,7 +78,7 @@ def find_ffmpeg_tool(tool: str) -> Optional[str]:
         cfg = (getattr(_cfg, "VIDEO_FFMPEG_PATH", "") or "").strip()
         if cfg:
             custom_dirs.append(cfg)
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError):
         custom_dirs = []
     env_dir = (os.environ.get("VIDEO_FFMPEG_PATH", "") or "").strip()
     if env_dir:

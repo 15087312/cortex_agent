@@ -224,7 +224,7 @@ def tools_search(
     for score, name, info in ranked:
         try:
             params = list((info.get("params") or {}).keys())
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             params = []
         results.append({
             "name": name,

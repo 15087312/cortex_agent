@@ -331,7 +331,7 @@ def _prune_old_snapshots():
             for old in dirs[: len(dirs) - _MAX_SNAPSHOTS]:
                 shutil.rmtree(old, ignore_errors=True)
                 logger.debug(f"[安全快照] 清理旧快照: {old.name}")
-    except Exception as e:
+    except (OSError, UnicodeError, ValueError, TypeError) as e:
         logger.debug(f"[安全快照] 清理失败 (非致命): {e}")
 
 
@@ -356,11 +356,11 @@ def _kill_process_group(proc) -> None:
         logger.warning(f"[exec_command] killpg 失败，回退 proc.kill pid={proc.pid}: {e}")
         try:
             proc.kill()
-        except Exception as e2:
+        except (OSError, subprocess.SubprocessError, ValueError) as e2:
             logger.error(f"[exec_command] 进程组无法清理，可能残留 pid={proc.pid}: {e2}", exc_info=True)
     try:
         proc.wait(timeout=5)
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
         logger.warning(f"[exec_command] 子进程回收等待超时 pid={proc.pid}: {e}")
 
 
@@ -729,7 +729,7 @@ def rollback_snapshot(snapshot_id: str, dry_run: bool = False) -> Dict[str, Any]
 
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         return {"error": f"快照元数据损坏: {e}", "success": False}
 
     backed_up = meta.get("backed_up_files", [])

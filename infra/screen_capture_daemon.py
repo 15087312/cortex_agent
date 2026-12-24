@@ -477,7 +477,7 @@ def main():
         try:
             from infra.watchdog import bind_backend
             bind_backend()
-        except Exception as _swallowed_err:
+        except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as _swallowed_err:
             logger.debug(f"[main] ignored Exception: {_swallowed_err}")
 
     threading.Thread(target=_bg_bind, name="daemon-watchdog-bind", daemon=True).start()

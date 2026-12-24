@@ -57,7 +57,7 @@ def _get_api_keys(provider: str) -> List[str]:
         try:
             from config.settings import settings
             raw = getattr(settings, f"SEARCH_{provider.upper()}_KEY", "") or ""
-        except Exception as _swallowed_err:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
             logger.debug(f"[_get_api_keys] ignored Exception: {_swallowed_err}")
     return [k.strip() for k in raw.split(",") if k.strip()]
 
@@ -262,7 +262,7 @@ def _parse_html_results(html: str, limit: int, parser_class=None) -> List[Dict[s
     parser = (parser_class or _DDGHTMLParser)()
     try:
         parser.feed(html)
-    except Exception as e:
+    except (ValueError, TypeError, AttributeError, RuntimeError) as e:
         logger.debug(f"HTML 解析异常: {e}")
     results = parser.results
     # 只在默认解析器且 0 结果时兜底：显式 parser_class 是调用方的明确选择，
@@ -460,7 +460,7 @@ def _search_sogou(query: str, limit: int) -> List[Dict[str, str]]:
     parser = _SogouParser()
     try:
         parser.feed(resp.text)
-    except Exception as e:
+    except (ValueError, TypeError, AttributeError, RuntimeError) as e:
         logger.debug(f"搜狗 HTML 解析异常，回退正则提取: {e}")
     results = parser.results[:limit]
 
@@ -576,7 +576,7 @@ def _search_bing_cn(query: str, limit: int) -> List[Dict[str, str]]:
     parser = _BingCNParser()
     try:
         parser.feed(resp.text)
-    except Exception as e:
+    except (ValueError, TypeError, AttributeError, RuntimeError) as e:
         logger.debug(f"必应 HTML 解析异常，回退正则提取: {e}")
     results = parser.results[:limit]
 
@@ -676,7 +676,7 @@ def _search_baidu(query: str, limit: int) -> List[Dict[str, str]]:
     parser = _BaiduParser()
     try:
         parser.feed(resp.text)
-    except Exception as e:
+    except (ValueError, TypeError, AttributeError, RuntimeError) as e:
         logger.debug(f"百度 HTML 解析异常，回退正则提取: {e}")
     results = parser.results[:limit]
 

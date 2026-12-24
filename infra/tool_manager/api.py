@@ -225,7 +225,7 @@ async def list_ai_tools():
                 rec = persisted.get(name)
                 if rec and isinstance(rec, dict):
                     ai_tools[name]["code"] = rec.get("code", "")
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         # 持久化代码读不到会把工具代码当成空串返回，回写时可能覆盖真实代码
         logger.warning(f"[list_ai_tools] 读取持久化代码失败: {e}", exc_info=True)
     return {"success": True, "data": {"tools": ai_tools, "count": len(ai_tools)}}

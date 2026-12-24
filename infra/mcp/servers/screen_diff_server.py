@@ -382,7 +382,7 @@ def main():
             sys.path.insert(0, _root)
         from infra.watchdog import bind_backend
         bind_backend(fail_after=0)
-    except Exception as _swallowed_err:
+    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as _swallowed_err:
         logger.debug(f"[main] ignored Exception: {_swallowed_err}")
     if not _available:
         error_msg = json.dumps({

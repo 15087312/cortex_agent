@@ -135,7 +135,7 @@ class MemoryMatchEngine:
             # 归一化到 [0, 1]（余弦相似度范围是 [-1, 1]）
             return (cosine_sim + 1) / 2
             
-        except Exception as e:
+        except (ImportError, ValueError, TypeError, ArithmeticError, AttributeError, RuntimeError) as e:
             self.logger.error(f"计算语义相似度失败: {e}")
             return 0.0
     

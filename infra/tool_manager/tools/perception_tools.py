@@ -151,7 +151,7 @@ def _get_active_window() -> str:
                 buf = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 return buf.value
-        except Exception as _swallowed_err:
+        except (ImportError, OSError, AttributeError, TypeError, ValueError) as _swallowed_err:
             logger.debug(f"[_get_active_window] ignored Exception: {_swallowed_err}")
 
     # Linux
