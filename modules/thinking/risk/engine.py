@@ -153,6 +153,7 @@ async def run_risk_session(
     final_message_id_factory: Optional[Callable[[str], str]] = None,
     output_reviewer: Optional[Callable[[str], Awaitable[str]]] = None,
     recall_stats: Optional[Dict[str, Any]] = None,
+    defer_finalize: bool = False,
 ) -> Dict[str, Any]:
     """执行一次完整的 Risk 多轮协作运行。"""
     db = repo or get_risk_repo()
@@ -234,6 +235,7 @@ async def run_risk_session(
             generation=spec.generation,
         )
         if not created:
+            registry.unregister(spec.session_id, spec.run_id)
             return run_rec
 
         # 登记成员
@@ -665,6 +667,29 @@ async def run_risk_session(
                 get_risk_private_repo().purge_run(spec.session_id, spec.run_id)
             except Exception as _pe:
                 logger.debug("[risk_engine] 0天私聊清理失败 (非致命): %s", _pe)
+
+    if defer_finalize:
+        return {
+            "run_id": spec.run_id,
+            "session_id": spec.session_id,
+            "state": terminal_state.value,
+            "stop_reason": stop_reason.value,
+            "completed_rounds": completed_rounds,
+            "attempted_rounds": attempted_rounds,
+            "final_response": final_text,
+            "usage": budget.snapshot(),
+            "pending_finalization": {
+                "run_id": spec.run_id,
+                "session_id": spec.session_id,
+                "terminal_state": terminal_state.value,
+                "stop_reason": stop_reason.value,
+                "final_response": final_text,
+                "completed_rounds": completed_rounds,
+                "attempted_rounds": attempted_rounds,
+                "usage": budget.snapshot(),
+                "generation": spec.generation,
+            },
+        }
 
     final_msg_id = (
         final_message_id_factory(final_text) if final_message_id_factory else ""

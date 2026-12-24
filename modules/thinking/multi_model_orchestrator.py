@@ -295,6 +295,10 @@ class MultiModelOrchestrator:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         session_id: Optional[str] = None,
         model_id: str = "large_primary",
+        risk_spec: Optional[Any] = None,
+        risk_caller: Optional[Any] = None,
+        risk_event_emitter: Optional[Any] = None,
+        risk_repo: Optional[Any] = None,
     ) -> Dict:
         """
         处理用户输入 — 主入口（纯异步）
@@ -336,6 +340,61 @@ class MultiModelOrchestrator:
         if not security_passed:
             logger.warning(f"[安全拦截] {security_error}")
             return self._build_security_error(security_error, start_time)
+
+        # ---- 1.5 Risk 模式策略分支（安全验证通过后执行） ----
+        if risk_spec is not None:
+            from modules.thinking.risk.engine import run_risk_session
+            from modules.thinking.risk.model_caller import RealRiskModelCaller
+
+            caller = risk_caller or RealRiskModelCaller()
+
+            async def _risk_review(text: str) -> str:
+                return await self._review_output(text, user_input, None, None)
+
+            risk_res = await run_risk_session(
+                spec=risk_spec,
+                user_input=user_input,
+                caller=caller,
+                repo=risk_repo,
+                emit_event=risk_event_emitter,
+                output_reviewer=_risk_review,
+                defer_finalize=True,
+            )
+            final_response = str(risk_res.get("final_response") or "")
+            elapsed_ms = (time.time() - start_time) * 1000
+            return {
+                "response": final_response,
+                "focus": "risk",
+                "active_modules": ["risk"],
+                "sleep_modules": [],
+                "degraded": False,
+                "module_results": [
+                    {
+                        "module": "risk",
+                        "success": risk_res.get("state") == "completed",
+                        "output": {
+                            "run_id": risk_res.get("run_id", ""),
+                            "state": risk_res.get("state", ""),
+                            "stop_reason": risk_res.get("stop_reason", ""),
+                            "completed_rounds": risk_res.get("completed_rounds", 0),
+                            "attempted_rounds": risk_res.get("attempted_rounds", 0),
+                        },
+                        "latency_ms": elapsed_ms,
+                    }
+                ],
+                "decisions": {
+                    "priority_weights": {},
+                    "related_memory": [],
+                    "context_related": [],
+                    "probe_signals": [],
+                },
+                "resource_status": {},
+                "security_passed": True,
+                "elapsed_ms": elapsed_ms,
+                "trace_id": trace_id,
+                "risk_pending_finalization": risk_res.get("pending_finalization"),
+                "risk_conflict": risk_res.get("state") == "conflict",
+            }
 
         # ---- 2. 设置执行模式 ----
         try:

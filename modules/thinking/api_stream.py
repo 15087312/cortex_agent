@@ -351,14 +351,26 @@ async def create_session():
 
 
 # @link:block FnModulesThinkingApiStreamSafeThink_6504b4 = Structure
-async def _safe_think(system, session_id: str, user_input: str, callback=None) -> None:
+async def _safe_think(
+    system,
+    session_id: str,
+    user_input: str,
+    callback=None,
+    mode: Optional[str] = None,
+    client_request_id: str = "",
+) -> None:
     """包一层 think 调用：调度抛异常时也保存一条错误回复，保证会话历史有记录。
 
     think 任务通过 asyncio.create_task 独立于 WebSocket/SSE 连接运行，
     连接断开不影响处理；此处兜底异常，避免"思考失败但会话无任何记录"。
     """
     try:
-        await system.think(session_id, user_input, callback=callback)
+        think_kwargs: Dict[str, Any] = {"callback": callback}
+        if mode:
+            think_kwargs["mode"] = mode
+        if client_request_id:
+            think_kwargs["client_request_id"] = client_request_id
+        await system.think(session_id, user_input, **think_kwargs)
     except asyncio.CancelledError:
         raise
     except Exception as e:
@@ -455,7 +467,7 @@ async def _augment_agent_web_search(session_id: str, query: str) -> None:
 
 # @link:block FnModulesThinkingApiStreamWebsocketChat_8f8309 = Structure
 @router.websocket("/ws/{session_id}")
-async def websocket_chat(websocket: WebSocket, session_id: str):
+async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[str] = None):
     """
     WebSocket 实时聊天
 
@@ -594,9 +606,18 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                         await _augment_agent_web_search(session_id, user_content)
 
 # @link:block FnModulesThinkingApiStreamRunTurn_b79704 = Structure
+                    _req_id = str(msg_data.get("client_request_id") or "")
+                    _turn_mode = mode
+
                     async def _run_turn():
                         try:
-                            await _safe_think(system, session_id, user_content)
+                            await _safe_think(
+                                system,
+                                session_id,
+                                user_content,
+                                mode=_turn_mode,
+                                client_request_id=_req_id,
+                            )
                         finally:
                             try:
                                 clear_session_turn_images(session_id)
@@ -611,7 +632,11 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
                     asyncio.create_task(_run_turn())
 
             elif msg_type == "stop":
-                await system.stop(session_id)
+                _stop_run_id = str(msg_data.get("run_id") or "")
+                if _stop_run_id:
+                    await system.stop(session_id, run_id=_stop_run_id)
+                else:
+                    await system.stop(session_id)
                 await connection_manager.send_json(
                     session_id,
                     _build_event(
@@ -765,6 +790,8 @@ async def _stream_sse(
     *,
     last_event_id: Optional[str] = None,
     request: Any = None,
+    mode: Optional[str] = None,
+    client_request_id: str = "",
 ):
     # 1) SSE 断点续传：客户端重连携带 Last-Event-ID（对应 session_events.seq）时，
     #    先从持久化事件日志无损补发断连期间遗漏的全部事件。
@@ -832,7 +859,16 @@ async def _stream_sse(
     except Exception as e:
         logger.debug(f"[SSE] 补发投影/待办失败 (非致命): {e}")
 
-    task = asyncio.create_task(_safe_think(system, session_id, question, callback=callback))
+    task = asyncio.create_task(
+        _safe_think(
+            system,
+            session_id,
+            question,
+            callback=callback,
+            mode=mode,
+            client_request_id=client_request_id,
+        )
+    )
 
     try:
         while True:
@@ -909,6 +945,8 @@ async def sse_session_get(
     question: str = "",
     last_event_id: str = "",
     request: Request = None,  # type: ignore[assignment]
+    mode: Optional[str] = None,
+    client_request_id: str = "",
 ):
     """SSE 流式响应（GET；支持 HTTP Last-Event-ID 断点续传与客户端断开级联取消）"""
     hdr_last_id = request.headers.get("Last-Event-ID", "") if request is not None else ""
@@ -921,6 +959,8 @@ async def sse_session_get(
             question,
             last_event_id=effective_last_id or None,
             request=request,
+            mode=mode,
+            client_request_id=client_request_id,
         )
     )
 
@@ -1214,9 +1254,13 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
 async def stop_thinking(body: dict = None, session_id: str = ""):
     """停止当前思考（HTTP 入口，内部转发到 WebSocket stop）"""
     session_id = session_id or (body or {}).get("session_id", "")
+    run_id = str((body or {}).get("run_id") or "")
     system = get_thinking_system()
     if session_id:
-        await system.stop(session_id)
+        if run_id:
+            await system.stop(session_id, run_id=run_id)
+        else:
+            await system.stop(session_id)
     else:
         # 先在锁内快照 session_id 列表，释放锁后再逐个 stop（避免持非重入 asyncio.Lock 调 stop 死锁）
         async with system._lock:

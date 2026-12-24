@@ -168,6 +168,30 @@ def _get_chat_session_repo():
 
 
 # @link:block FnModulesThinkingChatGatewayClearSessionEvents_87f8e1 = Structure
+def _cleanup_session_risk_data(session_id: str) -> None:
+    """清理会话关联的 Risk 公共运行记录、私聊数据、窗口授权与活跃任务槽位。"""
+    try:
+        from modules.thinking.risk.rounds import get_active_risk_run_registry
+        get_active_risk_run_registry().stop(session_id)
+    except Exception as e:
+        logger.debug(f"[Risk] 停止会话活跃任务失败 (非致命): {e}")
+    try:
+        from modules.thinking.risk.access import get_private_view_grant_store
+        get_private_view_grant_store().revoke_session(session_id)
+    except Exception as e:
+        logger.debug(f"[Risk] 撤销会话私聊凭证失败 (非致命): {e}")
+    try:
+        from modules.database.risk_repo import get_risk_repo
+        get_risk_repo().delete_session_runs(session_id)
+    except Exception as e:
+        logger.debug(f"[Risk] 删除会话运行记录失败 (非致命): {e}")
+    try:
+        from modules.database.risk_private_repo import get_risk_private_repo
+        get_risk_private_repo().delete_session_private_data(session_id)
+    except Exception as e:
+        logger.debug(f"[Risk] 删除会话私聊数据失败 (非致命): {e}")
+
+
 def _clear_session_events(session_id: str) -> None:
     """删除会话的事件日志（会话/消息被清空时同步清理，避免旧轨迹被回放）。"""
     try:
@@ -844,11 +868,15 @@ async def websocket_chat(websocket: WebSocket, session_id: str):
     if not _ws_auth_ok(websocket):
         await websocket.close(code=4401, reason="未授权访问：缺少或无效的 API Key")
         return
-    if _resolve_mode() == "chatonly":
+    frozen_mode = _resolve_mode()
+    if frozen_mode == "chatonly":
         await _chatonly_ws(websocket, session_id)
         return
     from modules.thinking import api_stream
-    await api_stream.websocket_chat(websocket, session_id)
+    if frozen_mode == "risk":
+        await api_stream.websocket_chat(websocket, session_id, mode="risk")
+    else:
+        await api_stream.websocket_chat(websocket, session_id)
 
 
 # @link:block FnModulesThinkingChatGatewaySseSessionGet_532e11 = Structure
@@ -859,18 +887,22 @@ async def sse_session_get(
     last_event_id: str = "",
     request: Request = None,  # type: ignore[assignment]
 ):
-    if _resolve_mode() == "chatonly":
+    frozen_mode = _resolve_mode()
+    if frozen_mode == "chatonly":
         if not question:
             from infra.errors import AppError, ErrorCode
             raise AppError(ErrorCode.BAD_REQUEST, "question 不能为空")
         from sse_starlette.sse import EventSourceResponse
         return EventSourceResponse(_chatonly_sse(session_id, question))
     from modules.thinking import api_stream
+    extra: Dict[str, Any] = {}
+    if frozen_mode == "risk":
+        extra["mode"] = "risk"
     if last_event_id or request is not None:
         return await api_stream.sse_session_get(
-            session_id, question, last_event_id=last_event_id, request=request
+            session_id, question, last_event_id=last_event_id, request=request, **extra
         )
-    return await api_stream.sse_session_get(session_id, question)
+    return await api_stream.sse_session_get(session_id, question, **extra)
 
 
 # @link:block FnModulesThinkingChatGatewayGetContext_c4d637 = Structure
@@ -934,6 +966,7 @@ async def close_session(session_id: str):
     _get_chat_session_repo().delete_session(session_id)
     _clear_session_events(session_id)
     _clear_session_projections(session_id)
+    _cleanup_session_risk_data(session_id)
     # 2️⃣ 关键修复：清理跨模块的进程内存缓存，防止重新打开/请求时仍加载旧数据
     try:
         # 修正：此前误 import 了不存在的 modules.thinking.model_runner，
@@ -974,6 +1007,7 @@ async def batch_delete_sessions(body: dict = None):
             continue
         _clear_session_events(sid)
         _clear_session_projections(sid)
+        _cleanup_session_risk_data(sid)
         if removed is not False:
             deleted.append(sid)
     data = {"deleted": deleted, "count": len(deleted)}
@@ -989,6 +1023,7 @@ async def clear_session_messages(session_id: str):
     _get_chat_session_repo().clear_messages(session_id)
     _clear_session_events(session_id)
     _clear_session_projections(session_id)
+    _cleanup_session_risk_data(session_id)
     # chatonly：DB 为唯一真源，清空 DB 即生效，无需同步内存缓存
     if _resolve_mode() != "chatonly":
         try:

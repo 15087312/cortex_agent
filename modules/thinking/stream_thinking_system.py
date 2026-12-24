@@ -128,7 +128,20 @@ class StreamThinkingSystem:
         return None
 
 # @link:block FnModulesThinkingApiStreamStop_88e990 = Structure
-    async def stop(self, session_id: str = ""):
+    async def stop(self, session_id: str = "", run_id: str = ""):
+        if session_id:
+            # 若携带 run_id，先按活跃 Risk 任务精确核对：旧 stop 不得误停新任务
+            try:
+                from modules.thinking.risk.rounds import get_active_risk_run_registry
+                reg = get_active_risk_run_registry()
+                active_risk = reg.get(session_id)
+                if active_risk is not None:
+                    stopped = reg.stop(session_id, run_id=run_id or None)
+                    if run_id and not stopped:
+                        logger.info(f"[stop] 忽略过期 run_id={run_id} 停止请求 (current={active_risk.run_id})")
+                        return
+            except Exception as _re:
+                logger.debug(f"[stop] Risk 停止检查跳过: {_re}")
         async with self._lock:
             if session_id:
                 if session_id in self.sessions:
@@ -516,7 +529,16 @@ class StreamThinkingSystem:
             busy_msg_id = await self._append_message(session_id, "user", user_input)
         except Exception as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
-        interjected = await self._inject_user_interjection(session_id, user_input)
+        interjected = False
+        try:
+            from modules.thinking.risk.rounds import get_active_risk_run_registry
+            active_risk = get_active_risk_run_registry().get(session_id)
+            if active_risk is not None and not active_risk.cancel_event.is_set():
+                interjected = active_risk.enqueue_interjection(busy_msg_id, user_input)
+        except Exception as _re:
+            logger.debug(f"[think] Risk 插话投递跳过: {_re}")
+        if not interjected:
+            interjected = await self._inject_user_interjection(session_id, user_input)
         await self._emit(
             session_id,
             _build_event(
@@ -863,8 +885,26 @@ class StreamThinkingSystem:
             session_id: str,
             user_input: str,
             callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+            mode: Optional[str] = None,
+            client_request_id: str = "",
+            risk_spec: Optional[Any] = None,
+            risk_caller: Optional[Any] = None,
+            risk_repo: Optional[Any] = None,
     ) -> str:
         """执行真实调度链并按事件流输出"""
+        import os as _os
+        if risk_spec is not None:
+            effective_mode = "risk"
+        elif mode:
+            effective_mode = str(mode).strip().lower()
+        else:
+            try:
+                from config.settings import settings as _cfg
+                raw_mode = _os.environ.get("CORTEX_MODE") or getattr(_cfg, "CORTEX_MODE", "agent") or "agent"
+            except Exception:
+                raw_mode = _os.environ.get("CORTEX_MODE") or "agent"
+            effective_mode = str(raw_mode).strip().lower()
+
         if session_id not in self.sessions:
             await self.start(session_id)
 
@@ -954,6 +994,49 @@ class StreamThinkingSystem:
             except Exception as e:
                 logger.debug(f"[api_stream] 对话握手失败 (非致命): {e}")
 
+            active_risk_spec = risk_spec
+            risk_event_emitter = None
+            if effective_mode == "risk":
+                async def _emit_risk_event(ev: Dict[str, Any]) -> None:
+                    await self._emit(session_id, ev, callback)
+
+                risk_event_emitter = _emit_risk_event
+                if active_risk_spec is None:
+                    try:
+                        from modules.thinking.risk.model_caller import build_risk_run_spec
+                        async with self._lock:
+                            sess = self.sessions.get(session_id) or {}
+                            gen = int(sess.get("_risk_generation", 0) or 0) + 1
+                            sess["_risk_generation"] = gen
+                        active_risk_spec = build_risk_run_spec(
+                            session_id=session_id,
+                            user_message_id=user_msg_id,
+                            client_request_id=client_request_id,
+                            generation=gen,
+                        )
+                    except Exception as _spec_err:
+                        err_text = f"无法启动 Risk 模式：{type(_spec_err).__name__}: {_spec_err}"
+                        logger.error(f"[think] {err_text}")
+                        await self._emit(
+                            session_id,
+                            _build_event(
+                                session_id=session_id,
+                                msg_type="error",
+                                event="risk_start_failed",
+                                content=err_text,
+                                role="system",
+                            ),
+                            callback,
+                        )
+                        return ""
+
+            orch_kwargs: Dict[str, Any] = {"model_id": model_id}
+            if active_risk_spec is not None:
+                orch_kwargs["risk_spec"] = active_risk_spec
+                orch_kwargs["risk_caller"] = risk_caller
+                orch_kwargs["risk_event_emitter"] = risk_event_emitter
+                orch_kwargs["risk_repo"] = risk_repo
+
             scheduler_task = asyncio.create_task(
                 self._orchestrator.process(
                     user_input,
@@ -961,7 +1044,7 @@ class StreamThinkingSystem:
                     short_term_memory,
                     scheduler_event_callback,
                     session_id,
-                    model_id=model_id,
+                    **orch_kwargs,
                 )
             )
             self.sessions[session_id]["scheduler_task"] = scheduler_task
@@ -1066,16 +1149,82 @@ class StreamThinkingSystem:
                     callback,
                 )
 
+            if result.get("risk_conflict"):
+                await self._emit(
+                    session_id,
+                    _build_event(
+                        session_id=session_id,
+                        msg_type="ack",
+                        event="busy",
+                        content="当前会话已有进行中的 Risk 任务，请等待或停止后再试",
+                        role="system",
+                        data={"conflict": True},
+                    ),
+                    callback,
+                )
+                return ""
+
             large_identity = _resolve_active_identity_name()
-            await self._append_message(
-                session_id, "assistant", final_response,
-                identity_name=large_identity,
-            )
-            assistant_msg_id = ""
-            async with self._lock:
-                msgs = self.sessions.get(session_id, {}).get("messages", [])
-                if msgs and msgs[-1].get("id"):
-                    assistant_msg_id = msgs[-1]["id"]
+            risk_pending = result.get("risk_pending_finalization")
+            if isinstance(risk_pending, dict):
+                from modules.database.risk_repo import get_risk_repo
+                from modules.thinking.risk.rounds import get_active_risk_run_registry
+                rrepo = risk_repo or get_risk_repo()
+                reg = get_active_risk_run_registry()
+                run_id = str(risk_pending.get("run_id") or "")
+                assistant_msg_id = await self._append_message(
+                    session_id, "assistant", final_response,
+                    identity_name=large_identity,
+                )
+                committed = False
+                try:
+                    committed = bool(rrepo.finalize_run_once(
+                        run_id,
+                        terminal_state=str(risk_pending.get("terminal_state") or "completed"),
+                        stop_reason=str(risk_pending.get("stop_reason") or "fixed_completed"),
+                        final_response=final_response,
+                        final_message_id=assistant_msg_id,
+                        completed_rounds=int(risk_pending.get("completed_rounds") or 0),
+                        attempted_rounds=int(risk_pending.get("attempted_rounds") or 0),
+                        usage=risk_pending.get("usage") or {},
+                        expected_generation=int(risk_pending.get("generation") or 1),
+                    ))
+                finally:
+                    if run_id:
+                        reg.unregister(session_id, run_id)
+                if not committed:
+                    logger.warning(f"[think] Risk run_id={run_id} 终态已被其他路径提交，跳过重复完成事件")
+                    return final_response
+                await self._emit(
+                    session_id,
+                    {
+                        "type": "risk",
+                        "event": "run.finished",
+                        "event_id": f"rev_{uuid.uuid4().hex[:12]}",
+                        "session_id": session_id,
+                        "run_id": run_id,
+                        "round_no": int(risk_pending.get("completed_rounds") or 0),
+                        "data": {
+                            "state": str(risk_pending.get("terminal_state") or "completed"),
+                            "stop_reason": str(risk_pending.get("stop_reason") or "fixed_completed"),
+                            "completed_rounds": int(risk_pending.get("completed_rounds") or 0),
+                            "attempted_rounds": int(risk_pending.get("attempted_rounds") or 0),
+                            "final_message_id": assistant_msg_id,
+                            "usage": risk_pending.get("usage") or {},
+                        },
+                    },
+                    callback,
+                )
+            else:
+                await self._append_message(
+                    session_id, "assistant", final_response,
+                    identity_name=large_identity,
+                )
+                assistant_msg_id = ""
+                async with self._lock:
+                    msgs = self.sessions.get(session_id, {}).get("messages", [])
+                    if msgs and msgs[-1].get("id"):
+                        assistant_msg_id = msgs[-1]["id"]
 
             if output_mode == "output":
                 meta = self._build_response_meta(session_id, model_id)
