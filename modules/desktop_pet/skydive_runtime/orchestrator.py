@@ -2112,9 +2112,13 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             self.timing_recorder.record_speculative_discard()
             return None, fresh_af
         for s in draft.steps:
+            roi_points: List[Tuple[Any, Any]] = []
             if "x" in s.params and "y" in s.params:
+                roi_points.append((s.params["x"], s.params["y"]))
+            if s.action == "drag" and "end_x" in s.params and "end_y" in s.params:
+                roi_points.append((s.params["end_x"], s.params["end_y"]))
+            for rx, ry in roi_points:
                 try:
-                    rx, ry = s.params["x"], s.params["y"]
                     if isinstance(rx, bool) or isinstance(ry, bool):
                         raise TypeError("bool coord")
                     px, py = int(round(float(rx))), int(round(float(ry)))
@@ -2133,6 +2137,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             draft.kv_frame.seq = self.kv_memory.next_seq()
         self.kv_memory.append_user(draft.user_prompt, frame=draft.kv_frame, tag="fast_action_speculative")
         self.kv_memory.append_assistant(draft.raw_reply or "", tag="fast_action_speculative_reply")
+        self.kv_memory.prune_old_images(keep_recent_frames=2)
         if draft.usage:
             self.kv_memory.record_usage(draft.usage)
         self.timing_recorder.record_speculative_hit(saved_ms=draft.elapsed_ms)
