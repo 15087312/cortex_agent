@@ -19,7 +19,7 @@ try:
     )
 
     _QT_AVAILABLE = True
-except Exception:
+except ImportError:
     _QT_AVAILABLE = False
     QWidget = object  # type: ignore[assignment,misc]
 

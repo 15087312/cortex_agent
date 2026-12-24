@@ -71,7 +71,7 @@ class ValueSystem:
         try:
             with open(self.values_file, "r", encoding="utf-8") as f:
                 return f.read()
-        except Exception as e:
+        except (OSError, UnicodeError, ValueError, TypeError) as e:
             logger.error(f"加载价值观失败: {e}")
             return ""
 

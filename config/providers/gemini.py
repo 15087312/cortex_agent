@@ -240,7 +240,7 @@ class GeminiProvider(ProviderBase):
             for p in thought:
                 if "thought" in p:
                     return p["thought"]
-        except Exception as _swallowed_err:
+        except (TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
             logger.debug(f"[_extract_reasoning] ignored Exception: {_swallowed_err}")
         return None
 

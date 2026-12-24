@@ -182,7 +182,7 @@ def _next_seq(session_id: str) -> int:
 def _dumps(value: Any) -> str:
     try:
         payload = json.dumps(value if value is not None else {}, ensure_ascii=False, default=str)
-    except Exception as e:
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
         logger.warning(f"[Projection] 投影值无法序列化，已存占位符: {e}")
         payload = json.dumps({"_unserializable": str(value)[:500]}, ensure_ascii=False)
     if len(payload) > _MAX_VALUE_CHARS:
@@ -199,7 +199,7 @@ def _loads(raw: Any) -> Any:
         return {}
     try:
         return json.loads(raw)
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return {}
 
 

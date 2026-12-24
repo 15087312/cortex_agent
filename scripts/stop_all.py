@@ -30,7 +30,7 @@ def _find_pids_on_port(port: int) -> list:
             )
             if result.stdout:
                 pids = [p.strip() for p in result.stdout.strip().split('\n') if p.strip()]
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         print(f"Error finding PIDs on port {port}: {e}")
     return pids
 

@@ -78,7 +78,7 @@ class ApiLogStore:
             if self._conn:
                 try:
                     self.flush()
-                except Exception as e:
+                except (OSError, RuntimeError, AttributeError, ValueError) as e:
                     logger.warning(f"[ApiLog] 停止时最终 flush 失败，日志可能丢失: {e}")
                 self._conn.close()
         except Exception as e:
@@ -130,7 +130,7 @@ class ApiLogStore:
             time.sleep(_FLUSH_INTERVAL)
             try:
                 self.flush()
-            except Exception as e:
+            except (OSError, RuntimeError, AttributeError, ValueError) as e:
                 # flush 循环死了之后不再有日志入库，但 store 仍报可用
                 logger.warning(f"[ApiLog] flush 循环异常，日志可能中断: {e}", exc_info=True)
 

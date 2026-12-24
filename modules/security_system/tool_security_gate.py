@@ -219,7 +219,7 @@ class ToolSecurityGate:
         try:
             from config.settings import settings
             return settings.effective_execution_mode
-        except Exception as e:
+        except ImportError as e:
             logger.warning(f"[安全门控] 执行模式读取失败，回退 edit: {e}", exc_info=True)
             return "edit"
 

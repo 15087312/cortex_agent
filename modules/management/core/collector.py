@@ -184,7 +184,7 @@ class StatusCollector:
                 ],
                 "available": True
             }
-        except Exception:  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):  # pragma: no cover - 纯字面量 try 体不可能抛异常，防御性兜底
             return {"status": "error", "error": "Resource collection failed"}
     
 # @link:block FnModulesManagementCoreCollectorCollectInfoProcess_8feaa9 = Structure

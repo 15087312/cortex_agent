@@ -66,7 +66,7 @@ def save_backend_port(port: int) -> None:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"port": int(port)}, f)
-        except Exception:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
             try:
                 os.close(fd)
             except OSError as _exc:
@@ -91,7 +91,7 @@ def read_backend_port(default: int = 8080) -> int:
     try:
         with open(_PORT_FILE, "r", encoding="utf-8") as f:
             return int(json.load(f).get("port") or default)
-    except Exception:
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
         return default
 
 

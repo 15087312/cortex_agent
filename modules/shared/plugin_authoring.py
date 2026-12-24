@@ -452,7 +452,7 @@ class AuthoredPluginStore:
         try:
             with self._lock:
                 data = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception as e:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
             logger.warning(f"[plugin] 自制插件存储读取失败: {e}")
             if raise_on_corrupt:
                 raise

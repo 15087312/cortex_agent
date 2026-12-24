@@ -76,7 +76,7 @@ def extract_bubble_coords(meta: Optional[dict[str, Any]]) -> tuple[Optional[floa
         return None, None, coord_space
     try:
         return float(raw_x), float(raw_y), coord_space
-    except Exception:
+    except (TypeError, ValueError, KeyError, AttributeError):
         return None, None, coord_space
 
 
@@ -86,7 +86,7 @@ try:
     from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QWidget
 
     _QT_AVAILABLE = True
-except Exception:
+except ImportError:
     _QT_AVAILABLE = False
     QWidget = object  # type: ignore[assignment,misc]
 

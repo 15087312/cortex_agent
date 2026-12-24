@@ -230,7 +230,7 @@ class FileHistory:
             Path(file_path).parent.mkdir(parents=True, exist_ok=True)
             Path(file_path).write_text(content, encoding="utf-8")
             return content
-        except Exception:
+        except (OSError, ValueError):
             return None
 
 # @link:block FnModulesCortexFileHistoryRollbackSession_0afc92 = Structure
@@ -248,7 +248,7 @@ class FileHistory:
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
                 Path(path).write_text(initial["content"], encoding="utf-8")
                 results[path] = "restored"
-            except Exception as e:
+            except (OSError, ValueError) as e:
                 results[path] = f"error: {e}"
         return results
 

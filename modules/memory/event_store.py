@@ -159,7 +159,7 @@ class EventStore:
             if not os.path.exists(self._db_path):
                 try:
                     self._conn.close()
-                except Exception as _swallowed_err:
+                except (OSError, ValueError) as _swallowed_err:
                     logger.debug(f"[_get_conn] ignored Exception: {_swallowed_err}")
                 self._conn = None
                 return self._get_conn()
@@ -678,5 +678,5 @@ class EventStore:
             return
         try:
             self.close()
-        except Exception as _swallowed_err:
+        except (OSError, RuntimeError, AttributeError, ValueError) as _swallowed_err:
             logger.debug(f"[__del__] ignored Exception: {_swallowed_err}")

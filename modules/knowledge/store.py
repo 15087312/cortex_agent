@@ -158,7 +158,7 @@ class KnowledgeStore:
             if self._conn is not None:
                 try:
                     self._conn.close()
-                except Exception as e:
+                except (OSError, ValueError) as e:
                     logger.debug(f"[knowledge] 关闭连接失败: {e}")
                 self._conn = None
             self._index = None

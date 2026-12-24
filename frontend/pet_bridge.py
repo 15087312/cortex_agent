@@ -42,7 +42,7 @@ def resolve_local_api_key() -> str:
         from config.settings import settings
 
         return str(getattr(settings, "SIMPLE_API_KEY", "") or "").strip()
-    except Exception as exc:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError) as exc:
         logger.debug("[pet_bridge] 读取 settings.SIMPLE_API_KEY 失败: %s", exc)
         return ""
 
@@ -90,7 +90,7 @@ def http_send_json(url: str, payload: dict, method: str = "POST", timeout: float
             logger.debug("[pet_bridge] 读取 HTTPError 正文跳过: %s", _exc)
         try:
             parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             parsed = {}
         if not isinstance(parsed, dict):
             parsed = {}
@@ -148,7 +148,7 @@ try:
     from PyQt6.QtCore import QObject, pyqtSignal
 
     _QT_AVAILABLE = True
-except Exception:
+except ImportError:
     _QT_AVAILABLE = False
     QObject = object  # type: ignore[assignment,misc]
 

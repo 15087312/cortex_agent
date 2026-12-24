@@ -56,7 +56,7 @@ try:
     from modules.memory.causal_graph import CausalGraph, CausalNode, CausalEdge
     from modules.memory.event_retrieval import EventRetrieval
     from modules.memory.depth_recall import DepthRecallScheduler, should_trigger_deep_recall
-except Exception:  # pragma: no cover
+except ImportError:  # pragma: no cover
     traceback.print_exc()
     sys.exit(1)
 
@@ -523,7 +523,7 @@ def run_causal_edit_demo(graph, retrieval, scheduler):
     print("  场景: AI 认为「评审返工多 → 项目延期」这条因果是错的，用工具删除")
     try:
         from infra.tool_manager.tools import causal_graph_edit
-    except Exception as e:  # pragma: no cover
+    except ImportError as e:  # pragma: no cover
         print(f"  !! 工具导入失败: {e}")
         return
 

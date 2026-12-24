@@ -42,7 +42,7 @@ def apply(enabled: bool) -> bool:
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 logger.info("[防休眠] 已启用 (caffeinate)")
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
                 logger.warning(f"[防休眠] 启动失败: {e}")
                 _proc = None
                 return False

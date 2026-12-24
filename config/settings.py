@@ -477,7 +477,7 @@ class Settings(BaseSettings):
         try:
             old = json.loads(self.PERSONA_PROMPTS or "{}")
             return (old.get(role) or "").strip()
-        except Exception:
+        except (TypeError, ValueError):
             return ""
 
 # @link:block FnConfigSettingsComposePersona_fbfdbf = Structure
@@ -713,7 +713,7 @@ class Settings(BaseSettings):
         try:
             import modules.thinking.identity as _ident
             _ident._merged_identities = None
-        except Exception as e:
+        except ImportError as e:
             # YAML 已写入但缓存没失效 → 新 agent/persona 要重启才生效
             logger.warning(f"[_invalidate_identity_cache] 身份缓存未失效，本次变更可能不生效: {e}", exc_info=True)
 
@@ -880,11 +880,11 @@ class Settings(BaseSettings):
         try:
             tmp.write_text(content, encoding="utf-8")
             os.replace(tmp, path)
-        except Exception:
+        except (OSError, UnicodeError, ValueError, TypeError):
             # 写入失败 → 清理残留 tmp 文件，防止下次读到半写
             try:
                 tmp.unlink(missing_ok=True)
-            except Exception as _swallowed_err:
+            except (OSError, RuntimeError, AttributeError, ValueError) as _swallowed_err:
                 logger.debug(f"[_save_personas_yaml] ignored Exception: {_swallowed_err}")
             raise
         return True
@@ -1477,14 +1477,14 @@ class Settings(BaseSettings):
         try:
             import modules.memory.event_store as es_mod
             es_mod.EventStore._instance = None
-        except Exception as e:
+        except ImportError as e:
             logger.warning(f"[_reset_memory_singletons] 重置记忆单例失败，该组件可能仍指向旧库: {e}", exc_info=True)
         try:
             import modules.memory.event_retrieval as er_mod
             er_mod.EventRetrieval._instance = None
             # 检索单例只剩这一份（get_event_retrieval() 与类访问器同一个对象），
             # 以前那套模块级 _retrieval_instance 已经并进来，不用再各重置一次
-        except Exception as e:
+        except ImportError as e:
             logger.warning(f"[_reset_memory_singletons] 重置记忆单例失败，该组件可能仍指向旧库: {e}", exc_info=True)
         # Embedding 模型与记忆库无关（同一个模型），切库保留实例，避免反复重载模型
         # （旧 backend 时代因两套单例需重置；合并后唯一单例可复用）
@@ -1492,13 +1492,13 @@ class Settings(BaseSettings):
         try:
             import modules.memory.event_reducer as red_mod
             red_mod._reducer_instance = None
-        except Exception as e:
+        except ImportError as e:
             logger.warning(f"[_reset_memory_singletons] 重置记忆单例失败，该组件可能仍指向旧库: {e}", exc_info=True)
         # 因果图跟记忆库走：切换库后重置 CausalGraph 单例，按新 CAUSAL_DB_PATH 重新加载
         try:
             import modules.memory.causal_graph as cg_mod
             cg_mod.CausalGraph._instance = None
-        except Exception as e:
+        except ImportError as e:
             logger.warning(f"[_reset_memory_singletons] 重置记忆单例失败，该组件可能仍指向旧库: {e}", exc_info=True)
 
 # @link:block FnConfigSettingsSwitchMemoryLib_57f78c = Structure
@@ -1628,7 +1628,7 @@ class Settings(BaseSettings):
                 if path.exists() and path.is_file():
                     try:
                         path.unlink()
-                    except Exception as e:
+                    except (OSError, RuntimeError, AttributeError, ValueError) as e:
                         logger.error("[memory_lib] 物理删除文件失败 %s: %s", path, e)
                         return False
 

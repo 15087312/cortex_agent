@@ -58,7 +58,7 @@ class SkydivePermissionPrefs:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(data)
             os.replace(tmp_name, target)
-        except Exception:
+        except (OSError, UnicodeError, ValueError, TypeError):
             try:
                 os.unlink(tmp_name)
             except OSError:
@@ -87,7 +87,7 @@ try:
     )
 
     _QT_AVAILABLE = True
-except Exception:
+except ImportError:
     _QT_AVAILABLE = False
     QWidget = object  # type: ignore[assignment,misc]
 

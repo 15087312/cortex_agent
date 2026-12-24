@@ -599,7 +599,7 @@ def request_notification() -> Dict[str, Any]:
                 permission="notifications",
                 message="系统通知发送被拦截，请在 系统设置 → 通知 中允许脚本编辑器/终端发送通知",
             )
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
             logger.debug(f"[permissions] osascript 测试通知失败: {e}")
 
     return notification_status()
@@ -640,6 +640,6 @@ def open_system_settings(permission: str) -> bool:
     try:
         subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         logger.debug(f"[permissions] 打开系统设置失败 ({permission}): {e}")
         return False

@@ -38,7 +38,7 @@ def _jload(raw: str | None, default: Any) -> Any:
         return default
     try:
         return json.loads(raw)
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return default
 
 

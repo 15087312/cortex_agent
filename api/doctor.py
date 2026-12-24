@@ -113,7 +113,7 @@ def _check_resemblyzer() -> Dict[str, Any]:
         import resemblyzer  # noqa: F401
         ver = getattr(resemblyzer, "__version__", "")
         return {"ok": True, "severity": "optional", "detail": f"神经声纹编码器已就绪: resemblyzer {ver}".strip()}
-    except Exception as e:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
         logger.debug("[doctor] resemblyzer 不可用: %s", e)
         return {
             "ok": False,

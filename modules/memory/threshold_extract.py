@@ -23,7 +23,7 @@ def get_threshold() -> int:
     try:
         from config.settings import settings as cfg
         return max(5, int(getattr(cfg, "MEMORY_EXTRACT_THRESHOLD", 30) or 30))
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return 30
 
 

@@ -46,7 +46,7 @@ def format_cn_instance_suffix(num: int) -> str:
 def _row_to_instance(row: AgentInstanceRecord) -> Dict[str, Any]:
     try:
         meta = json.loads(row.metadata_json or "{}")
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         meta = {}
     return {
         "instance_id": row.instance_id,
@@ -72,7 +72,7 @@ def _row_to_instance(row: AgentInstanceRecord) -> Dict[str, Any]:
 def _row_to_message(row: AgentMessageRecord) -> Dict[str, Any]:
     try:
         meta = json.loads(row.metadata_json or "{}")
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         meta = {}
     return {
         "id": row.id,
@@ -197,7 +197,7 @@ def update_instance(instance_id: str, **fields: Any) -> bool:
             if k == "metadata" and isinstance(v, dict):
                 try:
                     cur = json.loads(row.metadata_json or "{}")
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     cur = {}
                 cur.update(v)
                 row.metadata_json = json.dumps(cur, ensure_ascii=False, default=str)

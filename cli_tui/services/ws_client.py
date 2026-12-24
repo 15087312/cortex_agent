@@ -149,7 +149,7 @@ class WSClient:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     try:
                         event = json.loads(msg.data)
-                    except Exception as e:
+                    except (json.JSONDecodeError, TypeError, ValueError) as e:
                         logger.debug("Failed to parse WS message as JSON: %s", e)
                         event = {"type": "error", "content": str(msg.data)[:200]}
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):

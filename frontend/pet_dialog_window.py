@@ -40,7 +40,7 @@ def _resolve_local_api_key() -> str:
         from config.settings import settings
 
         return str(getattr(settings, "SIMPLE_API_KEY", "") or "").strip()
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return ""
 
 
@@ -86,7 +86,7 @@ def _http_send_json(url: str, payload: dict, method: str = "POST", timeout: floa
             _logging.getLogger(__name__).debug("[pet_dialog_window] 读取 HTTPError 正文跳过: %s", _exc)
         try:
             parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             parsed = {}
         if not isinstance(parsed, dict):
             parsed = {}
@@ -146,7 +146,7 @@ try:
     )
 
     _QT_AVAILABLE = True
-except Exception:
+except ImportError:
     _QT_AVAILABLE = False
     QWidget = object  # type: ignore[assignment,misc]
 

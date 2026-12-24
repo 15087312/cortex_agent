@@ -128,7 +128,7 @@ class DiskCache:
                 return full_key in self._cache
             else:
                 return full_key in self._memory_store
-        except Exception:
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             return False
     
 # @link:block FnModulesDatabaseDiskCacheLpush_13cff6 = Structure

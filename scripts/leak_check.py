@@ -31,7 +31,7 @@ def _rss_mb(pid: int) -> float:
     try:
         out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)]).decode().strip()
         return int(out) / 1024.0
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return 0.0
 
 

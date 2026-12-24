@@ -129,7 +129,7 @@ class SessionEventRepository:
         """写入一条事件，返回其 seq（seq 冲突时按库内最大值重试一次）。"""
         try:
             payload = json.dumps(data or {}, ensure_ascii=False, default=str)
-        except Exception as e:
+        except (json.JSONDecodeError, TypeError, ValueError) as e:
             # 序列化失败会存占位符，回放时前端看到的是垃圾帧
             logger.warning(f"[SessionEvent] data 无法序列化，已存占位符: {e}")
             payload = json.dumps({"_unserializable": str(data)[:500]}, ensure_ascii=False)
@@ -256,7 +256,7 @@ def _loads(raw: Any) -> Dict[str, Any]:
         return {}
     try:
         value = json.loads(raw)
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {"value": value}
 

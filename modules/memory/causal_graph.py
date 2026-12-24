@@ -916,5 +916,5 @@ class CausalGraph:
             return
         try:
             self.close()
-        except Exception as _swallowed_err:
+        except (OSError, RuntimeError, AttributeError, ValueError) as _swallowed_err:
             logger.debug(f"[__del__] ignored Exception: {_swallowed_err}")

@@ -34,7 +34,7 @@ def _resolve_local_api_key() -> str:
         from config.settings import settings
 
         return str(getattr(settings, "SIMPLE_API_KEY", "") or "").strip()
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return ""
 
 
@@ -66,7 +66,7 @@ try:
     from PyQt6.QtWidgets import QApplication, QWidget
 
     _QT_AVAILABLE = True
-except Exception:
+except ImportError:
     _QT_AVAILABLE = False
     QWidget = object  # type: ignore[assignment,misc]
 

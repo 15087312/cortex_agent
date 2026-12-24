@@ -863,7 +863,7 @@ async def sensitive_setup_apply(
         return JSONResponse({"success": False, "message": "需要重新授权保存"}, status_code=403)
     try:
         parsed = json.loads(payload) if payload else {}
-    except Exception as e:
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
         return JSONResponse(
             status_code=422,
             content={"success": False, "code": "INVALID_JSON", "message": f"payload JSON 解析失败: {e}"},
