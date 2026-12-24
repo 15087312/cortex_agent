@@ -845,7 +845,7 @@ class StreamThinkingSystem:
         try:
             from modules.thinking.core.model_runner import _session_memory_context
             meta["event_memory"] = _session_memory_context.get(session_id, "") or ""
-        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
+        except (ImportError, RuntimeError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.multi_model_orchestrator import (
@@ -853,7 +853,7 @@ class StreamThinkingSystem:
             )
             with _session_dialog_history_lock:
                 meta["conversation_history"] = _session_dialog_history.get(session_id, "") or ""
-        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
+        except (ImportError, RuntimeError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         return meta
 

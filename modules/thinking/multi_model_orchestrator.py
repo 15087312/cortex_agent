@@ -539,7 +539,7 @@ class MultiModelOrchestrator:
             if forced:
                 logger.info(f"[编排器] 强制技能生效: {forced}")
                 return forced
-        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
             logger.debug(f"[编排器] 读取强制技能失败 (非致命): {e}")
         try:
             from modules.thinking.skills import get_skill_manager
@@ -679,16 +679,19 @@ class MultiModelOrchestrator:
                     history_lines.append(f"[{role}]: {content[:500]}")
             if history_lines:
                 history_text = "【对话历史】\n" + "\n".join(history_lines)
-                blackboard.add_observation(
-                    tier="system",
-                    content=history_text,
-                    metadata={"context_type": "conversation_history"},
-                )
+                try:
+                    blackboard.add_observation(
+                        tier="system",
+                        content=history_text,
+                        metadata={"context_type": "conversation_history"},
+                    )
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _obs_err:
+                    logger.debug(f"[_inject_blackboard_context] 写入对话历史到黑板失败 (非致命): {_obs_err}")
                 try:
                     global _session_dialog_history, _session_dialog_history_lock
                     with _session_dialog_history_lock:
                         _session_dialog_history[session_id or ""] = history_text
-                except (AttributeError, KeyError, IndexError, TypeError, ValueError) as _swallowed_err:
+                except (RuntimeError, AttributeError, KeyError, IndexError, TypeError, ValueError) as _swallowed_err:
                     logger.debug(f"[_inject_blackboard_context] ignored Exception: {_swallowed_err}")
                 logger.info(f"[编排器] 注入对话历史到黑板: {len(history_lines)} 条, {len(history_text)} 字符")
         else:

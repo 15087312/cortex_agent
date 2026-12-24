@@ -100,7 +100,7 @@ def _ws_auth_ok(websocket: WebSocket) -> bool:
         from config.settings import settings as _cfg
         expected = getattr(_cfg, "SIMPLE_API_KEY", "") or ""
         fail_closed = bool(getattr(_cfg, "AUTH_FAIL_CLOSED", False))
-    except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
+    except (ImportError, RuntimeError, TypeError, ValueError, KeyError, AttributeError) as e:
         # 配置读取异常绝不能等价于"没配 key"→ 否则整条 WS 链路变成免鉴权。
         logger.warning(f"[ws_auth] 读取 SIMPLE_API_KEY 失败，拒绝握手: {e}", exc_info=True)
         return False
@@ -249,7 +249,7 @@ def _resolve_context_window(tier: str = "large") -> int:
     try:
         from config.settings import settings as _cfg
         return int(_cfg.get_context_length(tier) or 0)
-    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, OSError):
         return 0
 
 

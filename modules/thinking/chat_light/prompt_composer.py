@@ -40,7 +40,8 @@ class PromptComposer:
         try:
             base_path = PROMPTS_DIR / "base.yaml"
             mtime = base_path.stat().st_mtime
-            if self._base_mtime != mtime:
+            base_mtime = getattr(self, "_base_mtime", None)
+            if base_mtime is not None and base_mtime != mtime:
                 with open(base_path, "r", encoding="utf-8") as f:
                     data = yaml.safe_load(f)
                 self._identity = data.get("identity", "")
