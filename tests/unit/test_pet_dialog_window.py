@@ -558,6 +558,128 @@ def test_pet_show_dialog_tool_schema_and_execution(monkeypatch):
     assert broadcasts[3]["kind"] == "dialog_hide"
 
 
+def test_pet_custom_loop_e2e_show_dialog_tool_call(monkeypatch):
+    """端到端回归：模拟模型在 CustomLoop 中通过原生 tool_calls 调用 show_dialog，验证广播、工具回执与最终回复完整闭环。"""
+    import asyncio
+    from types import SimpleNamespace
+    from infra.model.base_model import ChatMessage
+    from infra.tool_manager.tool_manager import ToolManager
+    from modules.desktop_pet.react_loop import CustomLoop
+    from modules.desktop_pet.skydive_runtime.session import get_session_manager
+
+    monkeypatch.setattr(
+        ToolManager,
+        "list_available_tools",
+        lambda self: {"calc": {"description": "计算器", "params": {}}},
+    )
+
+    step_calls = []
+
+    class _MockClient:
+        async def chat_stream(self, *, messages, max_tokens=512, on_token=None, on_reasoning=None, tools=None):
+            step_calls.append({"messages": list(messages), "tools": tools})
+            if len(step_calls) == 1:
+                tc = SimpleNamespace(
+                    id="call_show_dlg_1",
+                    name="show_dialog",
+                    arguments=json.dumps({"text": "休息一下喝口水吧", "ttl_ms": 5000}, ensure_ascii=False),
+                )
+                return SimpleNamespace(message=SimpleNamespace(content="", reasoning_content="", tool_calls=[tc]))
+            return SimpleNamespace(
+                message=SimpleNamespace(content="已经弹窗提醒你啦", reasoning_content="", tool_calls=None)
+            )
+
+    class _FakeEngine:
+        config = {
+            "tools_enabled": True,
+            "self_exploration_enabled": False,
+            "max_output_tokens": 512,
+            "min_think_interval": 0,
+        }
+        client = _MockClient()
+
+        async def build_context(self, text):
+            return ""
+
+        def build_messages(self, text, extra_system=""):
+            return [ChatMessage(role="user", content=text)]
+
+    async def _run():
+        mgr = get_session_manager()
+        q = mgr.subscribe_global_overlay()
+        try:
+            loop = CustomLoop()
+            reply = await loop.run(_FakeEngine(), "帮我弹个窗提醒喝水", skip_initial_wait=True)
+            cmd = await asyncio.wait_for(q.get(), timeout=1.0)
+            return reply, cmd
+        finally:
+            mgr.unsubscribe_global_overlay(q)
+
+    reply, cmd = asyncio.run(_run())
+
+    assert reply == "已经弹窗提醒你啦"
+    assert len(step_calls) == 2
+    assert any(t["function"]["name"] == "show_dialog" for t in (step_calls[0]["tools"] or []))
+    # 第 2 步必须收到 show_dialog 的工具回执
+    tool_msgs = [m for m in step_calls[1]["messages"] if getattr(m, "role", "") == "tool"]
+    assert len(tool_msgs) == 1
+    assert "最上层让用户看见" in tool_msgs[0].content
+    # 全局 overlay 通道收到对应的 dialog_message
+    assert cmd["kind"] == "dialog_message"
+    assert cmd["payload"]["text"] == "休息一下喝口水吧"
+    assert cmd["ttl_ms"] == 5000
+
+
+def test_frosted_dialog_real_qt_widget_lifecycle():
+    """真实 PyQt6 控件实测：非 cocoa QPA 下不触发 objc 段错误，Tool+WA_ShowWithoutActivating+ClickFocus 生效且 dialog_message/hide 闭环。"""
+    import frontend.pet_dialog_window as dlg_mod
+
+    if not dlg_mod._QT_AVAILABLE:
+        pytest.skip("PyQt6 不可用")
+
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+
+    class _DummyBridge:
+        class _Sig:
+            def connect(self, fn):
+                pass
+
+        voice_status_changed = _Sig()
+        session_status_changed = _Sig()
+        permissions_changed = _Sig()
+        overlay_event = _Sig()
+
+        def report_exclude_region(self, *a, **kw):
+            pass
+
+    dlg = dlg_mod.SkydiveDialogWindow(bridge=_DummyBridge())
+    try:
+        assert bool(dlg.windowFlags() & Qt.WindowType.Tool)
+        assert dlg.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        assert dlg._input.focusPolicy() == Qt.FocusPolicy.ClickFocus
+        assert not dlg.isVisible()
+
+        dlg._on_overlay_event({
+            "kind": "dialog_message",
+            "payload": {"text": "实时测试弹窗", "sticky": False},
+            "ttl_ms": 3000,
+        })
+        app.processEvents()
+        assert dlg.isVisible() is True
+        assert dlg._input.hasFocus() is False
+        assert dlg._status_text.text() == "实时测试弹窗"
+
+        dlg._on_overlay_event({"kind": "dialog_hide", "payload": {}, "ttl_ms": 0})
+        app.processEvents()
+        assert dlg.isVisible() is False
+    finally:
+        dlg.close()
+
+
+
 
 
 

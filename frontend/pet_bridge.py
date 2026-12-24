@@ -433,6 +433,13 @@ def apply_macos_always_on_top(
     if sys.platform != "darwin" or widget is None:
         return False
     try:
+        from PyQt6.QtGui import QGuiApplication
+        pname = (QGuiApplication.platformName() or "").strip().lower()
+        if pname and pname != "cocoa":
+            return False
+    except Exception:
+        pass
+    try:
         import ctypes
         from ctypes import c_void_p, c_char_p, c_long, c_ulong, c_bool
 
@@ -491,6 +498,13 @@ def activate_macos_window(widget) -> bool:
     import sys
     if sys.platform != "darwin" or widget is None:
         return False
+    try:
+        from PyQt6.QtGui import QGuiApplication
+        pname = (QGuiApplication.platformName() or "").strip().lower()
+        if pname and pname != "cocoa":
+            return False
+    except Exception:
+        pass
     try:
         import ctypes
         from ctypes import c_void_p, c_char_p, c_bool
