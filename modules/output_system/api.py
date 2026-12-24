@@ -292,7 +292,7 @@ async def ui_screenshot(
             import base64
             return {"success": True, "data": base64.b64encode(screenshot).decode(), "format": "base64_png"}
         return {"success": False, "message": "截图失败"}
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 

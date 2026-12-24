@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from contextlib import contextmanager
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session, declarative_base
 from sqlalchemy.pool import NullPool
 from utils.logger import setup_logger
@@ -116,7 +117,7 @@ class DatabaseManager:
                     )
                     conn.commit()
                     logger.info(f"迁移: {table}.{column} 已添加")
-            except Exception as e:
+            except (SQLAlchemyError, OSError, ValueError, TypeError) as e:
                 msg = str(e)
                 # 新库还没有这张表、或重复执行已加过列，都是良性；其它失败会让查询缺列
                 if "no such table" in msg or "duplicate column" in msg or "already exists" in msg:
@@ -137,7 +138,7 @@ class DatabaseManager:
                 with self._engine.connect() as conn:
                     conn.execute(text(sql))
                     conn.commit()
-            except Exception as e:
+            except (SQLAlchemyError, OSError, ValueError, TypeError) as e:
                 if "no such table" in str(e):
                     logger.debug(f"[DB迁移] 索引跳过 (表不存在): {sql}")
                 else:

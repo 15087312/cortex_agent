@@ -11,6 +11,7 @@ def _utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 from typing import List, Optional, Dict, Any
 from sqlalchemy import desc, and_, or_
+from sqlalchemy.exc import SQLAlchemyError
 
 from modules.database.connection import get_db_manager
 from modules.database.chat_models import (
@@ -542,7 +543,7 @@ class SessionRepository:
                     "model_id": row.model_id or "",
                     "updated_at": row.updated_at.isoformat() if row.updated_at else "",
                 }
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[SessionRepo] 读取上下文摘要失败 (非致命): {e}")
             return None
 
@@ -578,7 +579,7 @@ class SessionRepository:
                 row.model_id = model_id or ""
                 row.updated_at = _utcnow()
                 return True
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[SessionRepo] 保存上下文摘要失败 session={session_id}: {e}", exc_info=True)
             return False
 
@@ -589,7 +590,7 @@ class SessionRepository:
             s.query(SessionContextSummary).filter_by(
                 session_id=session_id
             ).delete(synchronize_session=False)
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             # 摘要没删掉会随下次 prompt 注入旧内容；删除/更新消息却仍报成功
             logger.warning(f"[SessionRepo] 清除上下文摘要失败 session={session_id}，旧摘要可能残留: {e}", exc_info=True)
 
@@ -627,7 +628,7 @@ class SessionRepository:
                     {"sid": session_id, "payload": payload, "ts": _time.time()},
                 )
             return True
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[SessionRepo] 保存上下文快照失败 (非致命): {e}")
             return False
 
@@ -648,7 +649,7 @@ class SessionRepository:
                     return None
                 data = _json.loads(row[0])
                 return data if isinstance(data, dict) else None
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[SessionRepo] 读取上下文快照失败 (非致命): {e}")
             return None
 
@@ -665,7 +666,7 @@ class SessionRepository:
                     {"sid": session_id},
                 )
             return True
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[SessionRepo] 删除上下文快照失败 (非致命): {e}")
             return False
 

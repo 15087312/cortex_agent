@@ -587,7 +587,7 @@ async def _run_setup_side_effects(
         try:
             from modules.thinking.model_factory import get_model_factory
             await get_model_factory().reload_from_config()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[sensitive_setup] 模型工厂热重载跳过: {e}")
     if any(k.startswith(("MEMORY_MODEL_", "VISION_API_")) for k in settings_updates):
         try:

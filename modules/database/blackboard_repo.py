@@ -6,6 +6,7 @@ agent 的 CognitiveBlackboard 内存仅保留 MAX_OBSERVATIONS(200) 条（优先
 import json
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
+from sqlalchemy.exc import SQLAlchemyError
 
 from modules.database.connection import get_db_manager
 from modules.database.chat_models import BlackboardObservation, BlackboardSnapshotRecord
@@ -42,7 +43,7 @@ def save_blackboard(state: Dict[str, Any]) -> bool:
                     updated_at=now,
                 ))
         return True
-    except Exception as e:
+    except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(
             f"[blackboard_repo] 黑板快照落库失败 session={state.get('session_id', '')} "
             f"bb={state.get('blackboard_id', '')}: {e}", exc_info=True,
@@ -65,7 +66,7 @@ def load_blackboard(session_id: str, blackboard_id: str) -> Optional[Dict[str, A
             if not row:
                 return None
             return json.loads(row.snapshot_json or "{}")
-    except Exception as e:
+    except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[blackboard_repo] 黑板快照读取失败: {e}")
         return None
 
@@ -86,7 +87,7 @@ def load_latest_blackboard(
             if not row:
                 return None
             return json.loads(row.snapshot_json or "{}")
-    except Exception as e:
+    except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[blackboard_repo] 读取最新黑板快照失败: {e}")
         return None
 
@@ -112,7 +113,7 @@ def save_observation(session_id: str, obs) -> bool:
         with db.get_session() as s:
             s.add(row)
         return True
-    except Exception as e:
+    except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[blackboard_repo] 观察落库失败 session={session_id}: {e}", exc_info=True)
         return False
 
@@ -138,12 +139,12 @@ def query_observations(
             if start:
                 try:
                     q = q.filter(BlackboardObservation.created_at >= datetime.fromisoformat(start))
-                except Exception as _swallowed_err:
+                except (ValueError, TypeError, OverflowError, OSError) as _swallowed_err:
                     logger.debug(f"[query_observations] ignored Exception: {_swallowed_err}")
             if end:
                 try:
                     q = q.filter(BlackboardObservation.created_at <= datetime.fromisoformat(end))
-                except Exception as _swallowed_err:
+                except (ValueError, TypeError, OverflowError, OSError) as _swallowed_err:
                     logger.debug(f"[query_observations] ignored Exception: {_swallowed_err}")
             if query:
                 q = q.filter(BlackboardObservation.content.like(f"%{query}%"))
@@ -156,6 +157,6 @@ def query_observations(
                 "created_at": r.created_at.isoformat() if r.created_at else "",
                 "metadata": json.loads(r.metadata_json or "{}"),
             } for r in rows]
-    except Exception as e:
+    except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[blackboard_repo] 查询观察失败: {e}")
         return []

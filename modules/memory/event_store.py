@@ -399,7 +399,7 @@ class EventStore:
             if deleted:
                 try:
                     self.remove_embedding(event_id)
-                except Exception as e:
+                except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as e:
                     logger.warning(f"[EventStore] 删除事件 {event_id} 的 FAISS 向量失败: {e}")
             return deleted
 
@@ -501,7 +501,7 @@ class EventStore:
                 faiss.write_index(self._faiss_index, self._faiss_index_path)
                 with _open(self._id_map_path, "w") as f:
                     json.dump(self._id_map, f)
-            except Exception as e:
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as e:
                 self.logger.warning(f"[EventStore] 保存 FAISS 索引失败: {e}")
 
 # @link:block FnModulesMemoryEventStoreAddEmbedding_51f620 = Structure
@@ -529,7 +529,7 @@ class EventStore:
             self._faiss_index.add(vec)
             self._id_map.append(event_id)
             self._save_faiss()
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as e:
             self.logger.warning(f"[EventStore] 添加向量失败: {e}")
 
 # @link:block FnModulesMemoryEventStoreRemoveEmbedding_9c73aa = Structure
@@ -571,7 +571,7 @@ class EventStore:
                 self._faiss_index = faiss.IndexFlatIP(self._embedding_dim)
             self._id_map = new_id_map
             self._save_faiss()
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as e:
             self.logger.warning(f"[EventStore] 移除向量失败: {e}")
 
 # @link:block FnModulesMemoryEventStoreSearchByVector_7ee5f7 = Structure
@@ -591,7 +591,7 @@ class EventStore:
                 if idx >= 0 and idx < len(self._id_map):
                     results.append((self._id_map[idx], float(score)))
             return results
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as e:
             self.logger.warning(f"[EventStore] 向量搜索失败: {e}")
             return []
 

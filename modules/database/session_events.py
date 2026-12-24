@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import Column, DateTime, Index, Integer, String, Text, func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from modules.database.connection import Base, get_db_manager
 from utils.logger import setup_logger
@@ -244,7 +244,7 @@ class SessionEventRepository:
                 return int(s.query(SessionEvent).filter(
                     SessionEvent.session_id == session_id
                 ).delete(synchronize_session=False) or 0)
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError) as e:
             # 返回 0 与"本来就没事件"无法区分：会话重建后会回放旧工具卡片
             logger.warning(f"[SessionEvent] 清理事件失败，旧事件可能被回放 session={session_id}: {e}", exc_info=True)
             return 0

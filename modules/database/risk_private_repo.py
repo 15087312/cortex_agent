@@ -127,7 +127,7 @@ class RiskPrivateRepository:
             return False
         try:
             return datetime.fromisoformat(expires_at_iso) <= _utcnow()
-        except Exception:
+        except (ValueError, TypeError, OverflowError, OSError):
             return False
 
     def get_or_create_thread(

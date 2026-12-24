@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy import Column, DateTime, Integer, String, Text, func
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 
 from modules.database.connection import Base, get_db_manager
 from utils.logger import setup_logger
@@ -117,7 +118,7 @@ class ProjectionRepository:
                 return repo.bump_seq_at_least(session_id, target)
             seq = repo.next_seq(session_id)
             return max(seq, target)
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
             logger.debug(f"[Projection] 申请 seq 失败，退回时间戳: {e}")
             import time
             return max(target, int(time.time() * 1000))
@@ -161,7 +162,7 @@ class ProjectionRepository:
                 return int(s.query(SessionProjection).filter(
                     SessionProjection.session_id == session_id
                 ).delete(synchronize_session=False) or 0)
-        except Exception as e:
+        except (SQLAlchemyError, OSError, ValueError, TypeError) as e:
             logger.warning(f"[Projection] 清理投影失败，旧快照可能复活 session={session_id}: {e}", exc_info=True)
             return 0
 
@@ -172,7 +173,7 @@ def _next_seq(session_id: str) -> int:
     try:
         from modules.database.session_events import get_session_event_repo
         return get_session_event_repo().next_seq(session_id)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
         logger.debug(f"[Projection] 申请 seq 失败，退回时间戳: {e}")
         import time
         return int(time.time() * 1000)
