@@ -179,6 +179,8 @@ class DualPathVisionStream:
         else:
             self._enable_native_sck = bool(enable_native_sck) and (not self._custom_capture_fn)
         self._sck: Optional[Any] = None
+        self._sck_owner: str = f"vision_stream:{id(self)}"
+        self._sck_acquired_shared: bool = False
         self.selector = selector or KeyframeSelector()
         self.idle_interval_s = max(0.05, float(idle_interval_s))
         self.active_interval_s = max(0.05, float(active_interval_s))
@@ -563,17 +565,19 @@ class DualPathVisionStream:
         self._running = True
         if self._enable_native_sck and self._sck is None:
             try:
-                from modules.desktop_pet.skydive_runtime.native_capture import ScreenCaptureKitStream
+                from modules.desktop_pet.skydive_runtime.native_capture import acquire_shared_sck_stream
 
-                sck = ScreenCaptureKitStream(
+                sck = acquire_shared_sck_stream(
+                    self._sck_owner,
                     max_edge=HIGH_RES_FRAME_SIZE[0],
                     jpeg_quality=0.68,
                     fps=5.0,
                     exclude_pids=_detect_pet_window_pids(),
                 )
-                if sck.start():
+                if sck is not None:
                     self._sck = sck
-                    logger.info("[VisionStream] 已启用 macOS ScreenCaptureKit 原生高频采集流")
+                    self._sck_acquired_shared = True
+                    logger.info("[VisionStream] 已接入共享 macOS ScreenCaptureKit 原生高频采集流")
             except Exception as exc:
                 logger.debug(f"[VisionStream] ScreenCaptureKit 启用失败，回落默认截图: {exc}")
         try:
@@ -604,7 +608,16 @@ class DualPathVisionStream:
             self._task.cancel()
         self._task = None
         sck, self._sck = self._sck, None
-        if sck is not None:
+        acquired_shared = bool(getattr(self, "_sck_acquired_shared", False))
+        self._sck_acquired_shared = False
+        if acquired_shared:
+            try:
+                from modules.desktop_pet.skydive_runtime.native_capture import release_shared_sck_stream
+
+                release_shared_sck_stream(self._sck_owner)
+            except (OSError, RuntimeError) as _exc:
+                logger.warning("[stop] 释放共享 ScreenCaptureKit 采集流失败: %s", _exc)
+        elif sck is not None:
             try:
                 sck.stop()
             except (OSError, RuntimeError) as _exc:

@@ -420,3 +420,95 @@ class ScreenCaptureKitStream:
                 "latest_size": [pkt.width, pkt.height] if pkt else None,
                 "last_error": self.last_error,
             }
+
+
+# ── 进程级共享 ScreenCaptureKit 单实例管理器（Skydive 与桌宠共用同一采集流，绝不开两个实例） ──
+
+_SHARED_SCK_LOCK = threading.Lock()
+_SHARED_SCK_STREAM: Optional[ScreenCaptureKitStream] = None
+_SHARED_SCK_OWNERS: set[str] = set()
+
+
+def acquire_shared_sck_stream(
+    owner: str,
+    *,
+    max_edge: int = 1152,
+    jpeg_quality: float = 0.72,
+    fps: float = 5.0,
+    exclude_pids: Optional[Iterable[int]] = None,
+    helper_bin: Optional[Path] = None,
+    stream_cls: Optional[type] = None,
+) -> Optional[ScreenCaptureKitStream]:
+    """获取或启动进程级唯一的 ScreenCaptureKitStream，按 owner 引用计数共享生命周期。"""
+    global _SHARED_SCK_STREAM
+    tag = str(owner or "default").strip() or "default"
+    with _SHARED_SCK_LOCK:
+        cur = _SHARED_SCK_STREAM
+        if cur is not None and cur.running:
+            _SHARED_SCK_OWNERS.add(tag)
+            return cur
+        if cur is not None:
+            try:
+                cur.stop()
+            except Exception as exc:
+                logger.debug("[shared-sck] 清理已停止的旧共享采集流异常: %s", exc)
+            _SHARED_SCK_STREAM = None
+            _SHARED_SCK_OWNERS.clear()
+        cls = stream_cls or ScreenCaptureKitStream
+        eff_edge = max(1152, int(max_edge))
+        sck = cls(
+            max_edge=eff_edge,
+            jpeg_quality=jpeg_quality,
+            fps=fps,
+            exclude_pids=exclude_pids,
+            helper_bin=helper_bin,
+        )
+        if sck.start():
+            _SHARED_SCK_STREAM = sck
+            _SHARED_SCK_OWNERS.add(tag)
+            logger.info(
+                "[shared-sck] 启动共享 ScreenCaptureKit 单实例 (owner=%s, max_edge=%s, fps=%.1f)",
+                tag,
+                eff_edge,
+                float(fps),
+            )
+            return sck
+        return None
+
+
+def release_shared_sck_stream(owner: str) -> None:
+    """释放某个 owner 对共享 ScreenCaptureKitStream 的引用；仅在最后一个 owner 退出时停止子进程。"""
+    global _SHARED_SCK_STREAM
+    tag = str(owner or "default").strip() or "default"
+    to_stop: Optional[ScreenCaptureKitStream] = None
+    with _SHARED_SCK_LOCK:
+        _SHARED_SCK_OWNERS.discard(tag)
+        if not _SHARED_SCK_OWNERS and _SHARED_SCK_STREAM is not None:
+            to_stop = _SHARED_SCK_STREAM
+            _SHARED_SCK_STREAM = None
+    if to_stop is not None:
+        try:
+            to_stop.stop()
+            logger.info("[shared-sck] 所有使用者已释放，停止共享 ScreenCaptureKit 单实例")
+        except Exception as exc:
+            logger.debug("[shared-sck] 停止共享采集流异常: %s", exc)
+
+
+def get_shared_sck_stream() -> Optional[ScreenCaptureKitStream]:
+    """只读获取当前正在运行的共享 ScreenCaptureKitStream（不主动创建新实例）。"""
+    with _SHARED_SCK_LOCK:
+        cur = _SHARED_SCK_STREAM
+        return cur if (cur is not None and cur.running) else None
+
+
+def shared_sck_status() -> Dict[str, Any]:
+    """返回共享 ScreenCaptureKit 单实例当前状态与活跃使用者列表。"""
+    with _SHARED_SCK_LOCK:
+        cur = _SHARED_SCK_STREAM
+        owners = sorted(_SHARED_SCK_OWNERS)
+        return {
+            "running": bool(cur is not None and cur.running),
+            "owners": owners,
+            "stats": cur.stats() if cur is not None else None,
+        }
+

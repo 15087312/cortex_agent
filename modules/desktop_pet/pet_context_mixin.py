@@ -83,23 +83,95 @@ class PetContextMixin:
         except Exception:
             return False
 
-# @link:block FnModulesDesktopPetPetEngineCaptureScreenImageDataurl_91b4c2 = Structure
-    def capture_screen_image_dataurl(self, max_width: int = 1024) -> Optional[str]:
-        """优先通过 Skydive ScreenCaptureKit 内存流截屏并编码为 JPEG dataURL，失败时回落 capture_screen_bytes；含隐私守卫与并发锁。"""
+    _PET_SCK_OWNER = "pet_engine"
+    _PET_MAX_THINKING_FRAMES = 2
+
+    def _acquire_shared_sck(self, max_width: int = 1152):
+        """接入进程级共享 ScreenCaptureKit 单实例（与 Skydive 共用，绝不另起第二个截图进程）。"""
+        import sys
+
+        if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+        from modules.desktop_pet.skydive_runtime.native_capture import acquire_shared_sck_stream
+        from modules.desktop_pet.skydive_runtime.vision_stream import _detect_pet_window_pids
+
+        sck = acquire_shared_sck_stream(
+            self._PET_SCK_OWNER,
+            max_edge=max(1152, int(max_width)),
+            jpeg_quality=0.72,
+            fps=5.0,
+            exclude_pids=_detect_pet_window_pids(),
+        )
+        self._sck_stream = sck
+        return sck
+
+    def _release_shared_sck(self) -> None:
+        """释放桌宠对共享 ScreenCaptureKit 单实例的引用（若 Skydive 仍在运行则不中断它）。"""
+        self._sck_stream = None
+        try:
+            from modules.desktop_pet.skydive_runtime.native_capture import release_shared_sck_stream
+
+            release_shared_sck_stream(self._PET_SCK_OWNER)
+        except Exception as exc:
+            logger.debug("[Pet] 释放共享 ScreenCaptureKit 引用失败: %s", exc)
+
+    def _get_pet_rolling_visual(self, max_images: int = 3):
+        rv = getattr(self, "_pet_rolling_visual", None)
+        if rv is None:
+            from modules.desktop_pet.skydive_runtime.planner import RollingVisualContext
+
+            rv = RollingVisualContext(max_images=max(1, int(max_images)), max_timeline=24, thumb_max_width=768)
+            self._pet_rolling_visual = rv
+        return rv
+
+    def _get_pet_keyframe_selector(self):
+        sel = getattr(self, "_pet_keyframe_selector", None)
+        if sel is None:
+            from modules.desktop_pet.skydive_runtime.keyframes import KeyframeSelector
+
+            sel = KeyframeSelector(cut_threshold=0.10, integral_threshold=0.22, min_keyframe_interval_s=0.35)
+            self._pet_keyframe_selector = sel
+        return sel
+
+    def reset_continuous_visual_context(self) -> None:
+        """清空桌宠滚动多帧上下文与思考期暂存帧，并释放共享 SCK 引用。"""
+        rv = getattr(self, "_pet_rolling_visual", None)
+        if rv is not None:
+            rv.clear()
+        pending = getattr(self, "_pet_pending_thinking_frames", None)
+        if isinstance(pending, list):
+            pending.clear()
+        self._pet_keyframe_selector = None
+        self._screen_img_cache = {"time": 0.0, "dataurl": ""}
+        self._release_shared_sck()
+
+    @staticmethod
+    def _encode_image_dataurl(img, *, quality: int = 80, max_width: int = 0) -> str:
+        import base64
+        import io
+        from PIL import Image
+
+        rgb = img.convert("RGB")
+        if max_width > 0 and rgb.width > max_width:
+            ratio = max_width / float(rgb.width)
+            rgb = rgb.resize((max_width, max(1, int(rgb.height * ratio))), Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=quality)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    def capture_screen_frame_with_window(self, max_width: int = 1024):
+        """优先从共享 ScreenCaptureKit 单实例抓帧并返回 `(PIL.Image, window_tuple, ts)`；含隐私守卫。"""
+        import io
         import threading as _threading
+        from PIL import Image
 
         lock = getattr(self, "_sck_lock", None)
         if lock is None:
             lock = _threading.Lock()
             self._sck_lock = lock
-        now = time.monotonic()
-        cache = getattr(self, "_screen_img_cache", None)
-        if cache and cache.get("dataurl") and (now - cache.get("time", 0.0) < self._SCREEN_IMG_CACHE_TTL):
-            return cache["dataurl"]
         try:
-            # 隐私守卫：敏感应用（1Password/钥匙串/系统设置等）或无法确认窗口时不上传截图
             from modules.desktop_pet.skydive_runtime.privacy import PrivacyAndRiskGuard
-            from modules.desktop_pet.skydive_runtime.vision_stream import _detect_pet_window_pids, _get_active_window_tuple
+            from modules.desktop_pet.skydive_runtime.vision_stream import _get_active_window_tuple
 
             win = _get_active_window_tuple()
             if win is None:
@@ -109,46 +181,25 @@ class PetContextMixin:
                 logger.debug("[Pet] 当前窗口命中隐私黑名单，跳过自动截屏")
                 return None
 
-            import base64
-            import io
-            import sys
-            from PIL import Image
-
             img = None
-            if sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
-                try:
-                    from modules.desktop_pet.skydive_runtime.native_capture import ScreenCaptureKitStream
-                    with lock:
-                        sck = getattr(self, "_sck_stream", None)
-                        if sck is not None and not sck.running:
-                            try:
-                                sck.stop()
-                            except Exception:
-                                pass
-                            self._sck_stream = None
-                            sck = None
-                        if sck is None:
-                            sck = ScreenCaptureKitStream(
-                                max_edge=max_width,
-                                jpeg_quality=0.8,
-                                fps=4.0,
-                                exclude_pids=_detect_pet_window_pids(),
-                            )
-                            if sck.start():
-                                self._sck_stream = sck
-                            else:
-                                sck = None
-                    if sck is not None and sck.running:
-                        pkt = sck.get_latest_frame(max_age_s=1.2)
-                        if pkt is not None and pkt.image is not None:
-                            win_after = _get_active_window_tuple()
-                            if win_after is not None and win_after == win:
-                                img = pkt.image.convert("RGB")
-                except Exception as _sck_err:
-                    logger.debug(f"[Pet] ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")
+            frame_ts = time.time()
+            try:
+                with lock:
+                    sck = self._acquire_shared_sck(max_width=max(1152, int(max_width)))
+                if sck is not None and sck.running:
+                    pkt = sck.get_latest_frame(max_age_s=1.2)
+                    if pkt is not None and pkt.image is not None:
+                        win_after = _get_active_window_tuple()
+                        if win_after is not None and win_after == win:
+                            img = pkt.image.convert("RGB")
+                            if getattr(pkt, "timestamp", 0):
+                                frame_ts = float(pkt.timestamp)
+            except Exception as _sck_err:
+                logger.debug(f"[Pet] 共享 ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")
 
             if img is None:
                 from utils.screen_capture import capture_screen_bytes
+
                 raw = capture_screen_bytes(max_width=max_width)
                 if not raw:
                     return None
@@ -156,15 +207,135 @@ class PetContextMixin:
                 if win_after is None or win_after != win or not PrivacyAndRiskGuard().check_window(win_after).allowed:
                     return None
                 img = Image.open(io.BytesIO(raw)).convert("RGB")
+                frame_ts = time.time()
 
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=80)
-            dataurl = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-            self._screen_img_cache = {"time": time.monotonic(), "dataurl": dataurl}
-            return dataurl
+            if max_width > 0 and img.width > max_width:
+                ratio = max_width / float(img.width)
+                img = img.resize((max_width, max(1, int(img.height * ratio))), Image.Resampling.BILINEAR)
+            return img, win, frame_ts
         except Exception as e:
-            logger.debug(f"[Pet] 同 API 屏幕截屏编码失败: {e}")
+            logger.debug(f"[Pet] 共享截屏获取失败: {e}")
             return None
+
+    def sample_mid_think_frame(self, max_width: int = 768) -> bool:
+        """Skydive 同款思考期变化帧采样：复用共享截图实例，仅在画面发生实质变化时暂存。"""
+        captured = self.capture_screen_frame_with_window(max_width=max_width)
+        if captured is None:
+            return False
+        img, win, ts = captured
+        sel = self._get_pet_keyframe_selector()
+        dec = sel.evaluate(img, now=ts)
+        if not dec.accepted or dec.reason == "first_frame":
+            return False
+        dataurl = self._encode_image_dataurl(img, quality=68, max_width=max_width)
+        pending = getattr(self, "_pet_pending_thinking_frames", None)
+        if not isinstance(pending, list):
+            pending = []
+            self._pet_pending_thinking_frames = pending
+        pending.append(
+            {
+                "dataurl": dataurl,
+                "ts": ts,
+                "app": str(win[0] or "") if len(win) >= 1 else "",
+                "title": str(win[1] or "") if len(win) >= 2 else "",
+                "score": round(float(dec.score or 0.0), 3),
+            }
+        )
+        if len(pending) > self._PET_MAX_THINKING_FRAMES:
+            del pending[: -self._PET_MAX_THINKING_FRAMES]
+        return True
+
+    def collect_continuous_visual_injection(
+        self,
+        *,
+        round_idx: int = 1,
+        max_width: int = 1024,
+        max_images: int = 3,
+    ) -> Dict[str, Any]:
+        """Skydive 同款持续多帧注入：共享单截图实例 + RollingVisualContext 滑动多图 + 思考期变化帧。"""
+        import base64
+
+        captured = self.capture_screen_frame_with_window(max_width=max_width)
+        if captured is None:
+            return {"images": [], "timeline_note": ""}
+        img, win, ts = captured
+        sel = self._get_pet_keyframe_selector()
+        dec = sel.evaluate(img, now=ts)
+
+        pending = getattr(self, "_pet_pending_thinking_frames", None)
+        think_items = list(pending) if isinstance(pending, list) else []
+        if isinstance(pending, list):
+            pending.clear()
+
+        # ReAct 后续工具步（round_idx > 1）：仅在思考/工具期间画面确实发生变化时增量注入，静止画面零额外开销
+        if round_idx > 1 and not think_items and (not dec.accepted or dec.reason == "first_frame"):
+            return {"images": [], "timeline_note": ""}
+
+        rv = self._get_pet_rolling_visual(max_images=max_images)
+        extra_jpegs, frame_meta, _ = rv.build_comparison_payload(current_ts=ts)
+        current_dataurl = self._encode_image_dataurl(img, quality=80)
+        self._screen_img_cache = {"time": time.monotonic(), "dataurl": current_dataurl}
+        rv.record_frame(
+            img,
+            window=(win[0] if len(win) >= 1 else None, win[1] if len(win) >= 2 else None),
+            timestamp=ts,
+            summary=f"round={round_idx}",
+        )
+
+        # 组装滑动窗口图像：[近期对比帧..., 思考期变化帧..., 当前最新帧]，总张数不超过 max_images 且最后一张始终为最新帧
+        prior_dataurls: list[str] = [
+            "data:image/jpeg;base64," + base64.b64encode(jb).decode("ascii")
+            for jb in extra_jpegs
+            if jb
+        ]
+        think_dataurls: list[str] = [
+            str(it.get("dataurl") or "")
+            for it in think_items
+            if it.get("dataurl")
+        ]
+        cap = max(1, int(max_images))
+        history_slots = max(0, cap - 1)
+        combined_prior = (prior_dataurls + think_dataurls)[-history_slots:] if history_slots > 0 else []
+        images = combined_prior + [current_dataurl]
+
+        ts_str = rv._fmt_ts(ts)
+        app_name = str(win[0] or "") if len(win) >= 1 else ""
+        win_title = str(win[1] or "")[:60] if len(win) >= 2 else ""
+        win_desc = f"{app_name} — {win_title}".strip(" —")
+        parts = [f"【持续视觉画面】当前时刻 {ts_str}"]
+        if win_desc:
+            parts.append(f"窗口：{win_desc}")
+        if len(images) > 1:
+            parts.append(
+                f"共附 {len(images)} 张按时间顺序排列的屏幕画面（前 {len(images) - 1} 张为近期历史/变化对比帧，最后 1 张为当前最新画面）"
+            )
+        if think_items:
+            parts.append(f"含 {len(think_items)} 张思考期间捕获的画面变化帧")
+        timeline_lines = []
+        for fm in frame_meta[-4:]:
+            t_label = fm.get("t") or ""
+            w_label = " / ".join(x for x in (fm.get("app"), fm.get("title")) if x)
+            if t_label or w_label:
+                timeline_lines.append(f"- [{t_label}] {w_label}".strip())
+        timeline_note = "；".join(parts)
+        if timeline_lines:
+            timeline_note += "\n近期帧时间线：\n" + "\n".join(timeline_lines)
+        return {"images": images, "timeline_note": timeline_note}
+
+# @link:block FnModulesDesktopPetPetEngineCaptureScreenImageDataurl_91b4c2 = Structure
+    def capture_screen_image_dataurl(self, max_width: int = 1024) -> Optional[str]:
+        """优先通过共享 ScreenCaptureKit 单实例截屏并编码为 JPEG dataURL，失败时回落 capture_screen_bytes；含隐私守卫。"""
+        now = time.monotonic()
+        cache = getattr(self, "_screen_img_cache", None)
+        if cache and cache.get("dataurl") and (now - cache.get("time", 0.0) < self._SCREEN_IMG_CACHE_TTL):
+            return cache["dataurl"]
+        captured = self.capture_screen_frame_with_window(max_width=max_width)
+        if captured is None:
+            return None
+        img, _, _ = captured
+        dataurl = self._encode_image_dataurl(img, quality=80)
+        self._screen_img_cache = {"time": time.monotonic(), "dataurl": dataurl}
+        return dataurl
 
 # @link:block FnModulesDesktopPetPetEngineBuildMessages_d7f109 = Structure
     def build_messages(self, text: str, extra_system: str = ""):

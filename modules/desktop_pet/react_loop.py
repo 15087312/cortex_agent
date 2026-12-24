@@ -589,10 +589,17 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
 
     @staticmethod
     def _capture_watch_frame():
-        """抓取低分辨率当前帧（供变化驱动等待使用；失败返回 None）。"""
+        """抓取低分辨率当前帧（优先复用共享 ScreenCaptureKit 单实例，失败回落 capture_screen_bytes）。"""
         try:
             import io
             from PIL import Image
+            from modules.desktop_pet.skydive_runtime.native_capture import get_shared_sck_stream
+
+            sck = get_shared_sck_stream()
+            if sck is not None and sck.running:
+                pkt = sck.get_latest_frame(max_age_s=1.2)
+                if pkt is not None and pkt.image is not None:
+                    return pkt.image.convert("RGB")
             from utils.screen_capture import capture_screen_bytes
 
             raw = capture_screen_bytes(max_width=640)
@@ -778,27 +785,64 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             has_obs_text = any("【工具观察】" in (getattr(m, "content", "") or "") for m in recent)
             if not has_tool and not has_obs_text:
                 msgs.append(_tool_message(f"【工具观察】{obs}"))
-        # 同 API 多模态直传：仅在「自主探索开启」且视觉 API 与桌宠当前文本 API 一致时，
-        # 在本轮首步将当前屏幕按标准多模态格式随 user 消息一并发送（不额外调独立视觉模型）；
-        # 关闭自主探索时绝不自动截屏；视觉 API 不一致时也不截屏，除非模型调用已放行的工具。
-        if round_idx == 1 and exploration_on and callable(getattr(engine, "is_vision_same_as_text_api", None)):
+        # Skydive 同款持续多帧视觉注入（共用同一 ScreenCaptureKit 单实例）：
+        # - 自主探索关闭：绝不自动截屏，并释放桌宠对共享截屏流的引用；
+        # - 自主探索开启且视觉 API == 文本 API：首步附「历史对比帧 + 思考期变化帧 + 当前最新帧」，
+        #   后续工具步仅在画面变化时增量附新帧；思考期间后台同步采样变化帧供下一轮使用。
+        visual_inject_active = False
+        if not exploration_on:
+            if getattr(engine, "_sck_stream", None) is not None or getattr(engine, "_pet_rolling_visual", None) is not None:
+                reset_fn = getattr(engine, "reset_continuous_visual_context", None)
+                if callable(reset_fn):
+                    try:
+                        reset_fn()
+                    except Exception:
+                        pass
+        elif callable(getattr(engine, "is_vision_same_as_text_api", None)):
             try:
                 if engine.is_vision_same_as_text_api():
-                    screen_dataurl = await asyncio.to_thread(engine.capture_screen_image_dataurl)
-                    if screen_dataurl:
+                    visual_inject_active = True
+                    collect_fn = getattr(engine, "collect_continuous_visual_injection", None)
+                    injected_images: list = []
+                    timeline_note = ""
+                    if callable(collect_fn):
+                        pack = await asyncio.to_thread(collect_fn, round_idx=round_idx)
+                        if isinstance(pack, dict):
+                            injected_images = list(pack.get("images") or [])
+                            timeline_note = str(pack.get("timeline_note") or "").strip()
+                    elif round_idx == 1 and callable(getattr(engine, "capture_screen_image_dataurl", None)):
+                        screen_dataurl = await asyncio.to_thread(engine.capture_screen_image_dataurl)
+                        if screen_dataurl:
+                            injected_images = [screen_dataurl]
+                    if injected_images:
                         from infra.model.base_model import ChatMessage
-                        for idx in range(len(msgs) - 1, -1, -1):
-                            if getattr(msgs[idx], "role", "") == "user":
-                                target = msgs[idx]
-                                msgs[idx] = ChatMessage(
+                        if round_idx > 1 and msgs and getattr(msgs[-1], "role", "") == "tool":
+                            msgs.append(
+                                ChatMessage(
                                     role="user",
-                                    content=getattr(target, "content", None),
-                                    name=getattr(target, "name", None),
-                                    images=list(getattr(target, "images", None) or []) + [screen_dataurl],
+                                    content=timeline_note or "（工具执行期间桌面画面发生变化，附最新画面供继续判断。）",
+                                    images=injected_images,
                                 )
-                                break
+                            )
+                        else:
+                            for idx in range(len(msgs) - 1, -1, -1):
+                                if getattr(msgs[idx], "role", "") == "user":
+                                    target = msgs[idx]
+                                    base_content = getattr(target, "content", None) or ""
+                                    merged_content = (
+                                        f"{base_content}\n\n{timeline_note}".strip()
+                                        if timeline_note
+                                        else base_content
+                                    )
+                                    msgs[idx] = ChatMessage(
+                                        role="user",
+                                        content=merged_content,
+                                        name=getattr(target, "name", None),
+                                        images=list(getattr(target, "images", None) or []) + injected_images,
+                                    )
+                                    break
             except Exception as _img_err:
-                logger.debug(f"[Pet] 同 API 多模态附图跳过: {_img_err}")
+                logger.debug(f"[Pet] 持续多帧视觉注入跳过: {_img_err}")
         collected: list = []
 
 # @link:block FnModulesDesktopPetReactLoopEmitToken_ae3620 = Structure
@@ -807,16 +851,44 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             if on_token:
                 on_token(t)
 
+        # 思考期间持续采样变化帧（与 Skydive _record_frames_during_think 对齐，共用单截图实例）
+        mid_think_task = None
+        sample_fn = getattr(engine, "sample_mid_think_frame", None)
+        if visual_inject_active and callable(sample_fn):
+            import os as _os
+            if not _os.environ.get("PYTEST_CURRENT_TEST") or getattr(engine, "_enable_mid_think_sampling", False):
+                interval_s = max(0.05, float(getattr(engine, "_mid_think_sample_interval_s", 0.8) or 0.8))
+
+                async def _mid_think_sampler() -> None:
+                    try:
+                        for _ in range(4):
+                            await asyncio.sleep(interval_s)
+                            await asyncio.to_thread(sample_fn)
+                    except asyncio.CancelledError:
+                        return
+                    except Exception:
+                        return
+
+                mid_think_task = asyncio.create_task(_mid_think_sampler())
+
         # 正文 token 实时转发到前端（与 DirectLoop 一致），边生成边显示。
         # 若最终判定为工具调用，JSON 片段已可见但下一轮会续接同一气泡，
         # 体验远优于"等半天突然冒出一整句"。
-        response = await engine.client.chat_stream(
-            messages=msgs,
-            max_tokens=max_tokens,
-            on_token=_emit_token,
-            on_reasoning=on_reasoning,
-            tools=tools or None,
-        )
+        try:
+            response = await engine.client.chat_stream(
+                messages=msgs,
+                max_tokens=max_tokens,
+                on_token=_emit_token,
+                on_reasoning=on_reasoning,
+                tools=tools or None,
+            )
+        finally:
+            if mid_think_task is not None and not mid_think_task.done():
+                mid_think_task.cancel()
+                try:
+                    await mid_think_task
+                except (asyncio.CancelledError, Exception):
+                    pass
         raw = (response.message.content or "").strip() if response and response.message else ""
         # spark 系模型 content 恒空（输出全在 reasoning_content），兜底取之
         if not raw and response is not None and getattr(response, "message", None) is not None:

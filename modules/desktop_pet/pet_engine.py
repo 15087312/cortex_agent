@@ -212,13 +212,10 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 player.stop()
             except (OSError, RuntimeError) as _exc:
                 logger.debug("[stop] 停止播放器失败: %s", _exc)
-        sck = getattr(self, "_sck_stream", None)
-        if sck is not None:
-            try:
-                sck.stop()
-            except Exception as _sck_err:
-                logger.debug("[stop] 停止 ScreenCaptureKit 失败: %s", _sck_err)
-            self._sck_stream = None
+        try:
+            self.reset_continuous_visual_context()
+        except Exception as _sck_err:
+            logger.debug("[stop] 清理桌宠持续视觉上下文与共享 SCK 失败: %s", _sck_err)
         if self._event_bus and self._sub_id:
             try:
                 self._event_bus.unsubscribe(self._sub_id)
