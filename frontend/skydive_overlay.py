@@ -205,8 +205,9 @@ if _QT_AVAILABLE:
                     items = self.engine.flattened_annotations
                 else:
                     items = pending
+                now = time.monotonic()
                 for ann in items:
-                    self._render_annotation(p, ann, 1.0)
+                    self._render_annotation(p, ann, ann.opacity(now))
             finally:
                 p.end()
 

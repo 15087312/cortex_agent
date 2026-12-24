@@ -10,9 +10,12 @@
 from __future__ import annotations
 
 import io
+import logging
 import sys
 import threading
 import time
+
+_logger = logging.getLogger(__name__)
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
@@ -166,8 +169,12 @@ class SoftwareVirtualDisplay:
                 with self._lock:
                     self._last_error = verdict.message
                 return False, verdict.message
-        except Exception:
-            pass
+        except Exception as exc:
+            msg = f"隐私校验异常，已拒绝在虚拟屏启动应用: {type(exc).__name__}"
+            _logger.warning("[SoftwareVirtualDisplay] %s", msg)
+            with self._lock:
+                self._last_error = msg
+            return False, msg
 
         with self._lock:
             if not self._active:
@@ -196,10 +203,13 @@ class SoftwareVirtualDisplay:
         """将透明标注层 PNG 合成到当前虚拟屏快照上，便于预览与视觉模型联合分析。"""
         if not png_bytes:
             return False
+        try:
+            layer = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+        except (OSError, ValueError):
+            return False
         with self._lock:
             if not self._active or self._surface is None:
                 return False
-            layer = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
             if layer.size != self._surface.size:
                 layer = layer.resize(self._surface.size, Image.Resampling.BILINEAR)
             self._surface = Image.alpha_composite(self._surface, layer)

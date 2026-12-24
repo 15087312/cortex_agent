@@ -51,7 +51,7 @@ class SkydivePermissionPrefs:
     def save(self, path: Optional[Path] = None) -> Path:
         target = Path(path or DEFAULT_PREFS_PATH)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".json.tmp")
+        tmp = target.with_name(f"{target.name}.tmp")
         tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, target)
         return target

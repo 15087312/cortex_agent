@@ -130,6 +130,44 @@ def test_virtual_display_software_backend_and_privacy_guard():
     preview = mgr.get_preview_jpeg(max_width=320, quality=70)
     assert preview is not None and preview[:2] == b"\xff\xd8"
 
+    # Bug 4a: 损坏的 PNG 字节应返回 False 而非抛异常
+    assert mgr.backend.overlay_annotation_png(b"not-a-valid-png") is False
+
     mgr.stop()
     assert mgr.status().active is False
     assert mgr.get_preview_jpeg() is None
+
+
+def test_regression_sanitize_and_privacy_fail_closed():
+    # Bug 3e: 中文“密码是/为”脱敏
+    assert "123456" not in sanitize_text("我的密码是123456")
+    assert "abc999" not in sanitize_text("验证码为abc999")
+    # Bug 3f: 带分隔符的手机号脱敏
+    assert "138-1234-5678" not in sanitize_text("联系 138-1234-5678 确认")
+    assert "138 1234 5678" not in sanitize_text("电话 138 1234 5678")
+
+    # Bug 4c: PrivacyAndRiskGuard 抛异常时必须 fail-closed 拒绝启动应用
+    import sys
+    import types
+
+    vd = SoftwareVirtualDisplay(display_id="vd-fail-closed")
+    vd.start(VirtualDisplaySpec(width=320, height=240))
+    mod_name = "modules.desktop_pet.skydive_runtime.privacy"
+    old_mod = sys.modules.get(mod_name)
+    fake_mod = types.ModuleType(mod_name)
+
+    class _BoomGuard:
+        def check_window(self, _info):
+            raise RuntimeError("guard unavailable")
+
+    fake_mod.PrivacyAndRiskGuard = _BoomGuard
+    sys.modules[mod_name] = fake_mod
+    try:
+        ok, msg = vd.open_app("Safari")
+        assert ok is False
+        assert "隐私校验异常" in msg
+    finally:
+        if old_mod is not None:
+            sys.modules[mod_name] = old_mod
+        else:
+            sys.modules.pop(mod_name, None)

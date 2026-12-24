@@ -146,3 +146,25 @@ def test_smooth_polyline_segments_and_color_and_pointer_mode():
     engine.move_to(10, 10, now=1.0)
     engine.move_to(300, 200, duration=0.4, now=1.1)
     assert (engine.x, engine.y) == (300.0, 200.0)
+
+
+def test_regression_audit_fixes_cursor():
+    # Bug 1a: 空批注时 clear_annotations 不应无谓置 backing_dirty=True
+    e = VirtualCursorEngine()
+    assert e.backing_dirty is False
+    e.clear_annotations()
+    assert e.backing_dirty is False
+
+    # Bug 1d: 矩形批注内部与边缘均可被橡皮擦命中
+    e.add_annotation("rect", 100, 100, width=200, height=120, persistent=True, now=1.0)
+    assert e.erase_at(200, 160, radius=10) == 1
+    assert e.total_annotation_count() == 0
+
+    # Bug 1g: move_to 直接防御 NaN/Inf 坐标
+    e.move_to(50, 60, now=1.0)
+    e.move_to(float("nan"), float("inf"), now=1.1)
+    assert (e.x, e.y) == (50.0, 60.0)
+
+    # Bug 1b: 持久荧光笔 opacity 返回 0.42 而非 1.0
+    hl = e.add_annotation("stroke", 0, 0, points=[(0, 0), (10, 10)], stroke_mode="highlighter", persistent=True, now=1.0)
+    assert abs(hl.opacity(999.0) - 0.42) < 1e-6

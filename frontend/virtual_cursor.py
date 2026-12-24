@@ -286,15 +286,17 @@ class VirtualCursorEngine:
         now: Optional[float] = None,
     ) -> None:
         t = time.monotonic() if now is None else now
-        eff_dur = 0.0 if self.pointer_mode == POINTER_MODE_SPEED else max(0.0, float(duration))
+        tx = _finite_float(x, self.x)
+        ty = _finite_float(y, self.y)
+        eff_dur = 0.0 if self.pointer_mode == POINTER_MODE_SPEED else max(0.0, _finite_float(duration, 0.26))
         if not self.visible:
-            self.x, self.y = float(x), float(y)
+            self.x, self.y = tx, ty
             self._anim_start_x, self._anim_start_y = self.x, self.y
             self.vx, self.vy, self.tilt_deg = 0.0, 0.0, 0.0
         else:
             self._anim_start_x, self._anim_start_y = self.x, self.y
-        self._anim_target_x = float(x)
-        self._anim_target_y = float(y)
+        self._anim_target_x = tx
+        self._anim_target_y = ty
         self._anim_started_at = t
         self._anim_duration = eff_dur
         self.visible = True
@@ -460,6 +462,11 @@ class VirtualCursorEngine:
             )
         if ann.kind == "arrow":
             return _point_to_segment_distance(ex, ey, ann.x, ann.y, ann.end_x, ann.end_y) <= r
+        if ann.kind == "rect":
+            return (
+                (ann.x - r) <= ex <= (ann.x + max(0.0, ann.width) + r)
+                and (ann.y - r) <= ey <= (ann.y + max(0.0, ann.height) + r)
+            )
         return math.hypot(ann.x - ex, ann.y - ey) <= (r + max(0.0, ann.radius if ann.kind == "circle" else 0.0))
 
     def erase_at(
@@ -499,11 +506,13 @@ class VirtualCursorEngine:
 
     def clear_annotations(self) -> None:
         """一键清空所有批注与底图，但保留虚拟光标和底部字幕状态。"""
+        had_flattened = self.has_flattened_content or bool(self.flattened_annotations)
         self.annotations.clear()
         self._pending_flatten.clear()
         self.flattened_annotations.clear()
         self.has_flattened_content = False
-        self.backing_dirty = True
+        if had_flattened:
+            self.backing_dirty = True
 
     def clear(self) -> None:
         self.visible = False
