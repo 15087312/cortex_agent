@@ -396,10 +396,13 @@ class RealRiskModelCaller:
         ) or "（无有效报告）"
         miss_text = ", ".join(missing_members) if missing_members else "无"
         board_text = _format_board(board_posts)
+        mem_text = _extract_memory_section(board_posts)
         user_prompt = (
             f"本轮问题：\n{question}\n\n主管报告：\n{rep_text}\n\n未回报成员：{miss_text}\n\n"
             f"公共黑板：\n{board_text}"
         )
+        if mem_text:
+            user_prompt = f"【相关记忆（仅当前角色可见）】\n{mem_text}\n\n{user_prompt}"
         raw, usage = await self._invoke("large", sys_prompt, user_prompt)
         return _to_turn_result(raw, usage)
 

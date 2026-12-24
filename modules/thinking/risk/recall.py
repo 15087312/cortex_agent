@@ -226,8 +226,9 @@ class RiskMemoryRecaller:
                 private_filtered += 1
                 continue
             ev_owner = str(getattr(ev, "owner_id", "") or "").strip()
-            if ev_owner and ev_owner != oid:
-                # 严防检索器忽略 owner_id 导致跨 owner 泄漏
+            if not ev_owner or ev_owner != oid:
+                # 严格拒绝无归属记忆及跨 owner 记忆泄漏
+                private_filtered += 1 if not ev_owner else 0
                 continue
             ev_id = str(getattr(ev, "id", "") or "").strip()
             if ev_id:

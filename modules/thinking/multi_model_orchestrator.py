@@ -299,6 +299,10 @@ class MultiModelOrchestrator:
         risk_caller: Optional[Any] = None,
         risk_event_emitter: Optional[Any] = None,
         risk_repo: Optional[Any] = None,
+        risk_recaller: Optional[Any] = None,
+        risk_private_repo: Optional[Any] = None,
+        risk_decision_fn: Optional[Any] = None,
+        risk_autonomous_runner_fn: Optional[Any] = None,
     ) -> Dict:
         """
         处理用户输入 — 主入口（纯异步）
@@ -359,6 +363,10 @@ class MultiModelOrchestrator:
                 emit_event=risk_event_emitter,
                 output_reviewer=_risk_review,
                 defer_finalize=True,
+                recaller=risk_recaller,
+                private_repo=risk_private_repo,
+                decision_fn=risk_decision_fn,
+                autonomous_runner_fn=risk_autonomous_runner_fn,
             )
             final_response = str(risk_res.get("final_response") or "")
             elapsed_ms = (time.time() - start_time) * 1000

@@ -890,6 +890,10 @@ class StreamThinkingSystem:
             risk_spec: Optional[Any] = None,
             risk_caller: Optional[Any] = None,
             risk_repo: Optional[Any] = None,
+            risk_recaller: Optional[Any] = None,
+            risk_private_repo: Optional[Any] = None,
+            risk_decision_fn: Optional[Any] = None,
+            risk_autonomous_runner_fn: Optional[Any] = None,
     ) -> str:
         """执行真实调度链并按事件流输出"""
         import os as _os
@@ -1036,6 +1040,10 @@ class StreamThinkingSystem:
                 orch_kwargs["risk_caller"] = risk_caller
                 orch_kwargs["risk_event_emitter"] = risk_event_emitter
                 orch_kwargs["risk_repo"] = risk_repo
+                orch_kwargs["risk_recaller"] = risk_recaller
+                orch_kwargs["risk_private_repo"] = risk_private_repo
+                orch_kwargs["risk_decision_fn"] = risk_decision_fn
+                orch_kwargs["risk_autonomous_runner_fn"] = risk_autonomous_runner_fn
 
             scheduler_task = asyncio.create_task(
                 self._orchestrator.process(

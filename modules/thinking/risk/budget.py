@@ -43,6 +43,7 @@ class RiskBudgetTracker:
         self._active_tokens = 0
         self._settled_calls = 0
         self._settled_tokens = 0
+        self._protected_required_calls = 0
 
     def reserve(
         self,
@@ -65,7 +66,11 @@ class RiskBudgetTracker:
 
             protected = 0
             if category != "required":
-                protected = max(self.reserve_final_calls, max(0, int(remaining_required_calls)))
+                protected = max(
+                    self.reserve_final_calls,
+                    self._protected_required_calls,
+                    max(0, int(remaining_required_calls)),
+                )
 
             if used_calls + 1 + protected > self.max_model_calls:
                 return False, "call_budget_exhausted", rid
@@ -80,6 +85,11 @@ class RiskBudgetTracker:
             self._active_calls += 1
             self._active_tokens += est
             return True, "reserved", rid
+
+    def set_remaining_required_calls(self, count: int) -> None:
+        """动态更新主讨论+收尾必需预留调用数（优先保护主流程不被私聊/自主任务挤占）。"""
+        with self._lock:
+            self._protected_required_calls = max(self.reserve_final_calls, max(0, int(count)))
 
     def mark_dispatched(self, reservation_id: str) -> bool:
         """标记调用已真实发起；此后严禁退款，失败必须保守结算。"""
