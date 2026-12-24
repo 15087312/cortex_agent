@@ -413,12 +413,21 @@ def create_pet_bridge(backend_url: str = "http://127.0.0.1:8080", parent=None) -
     return PetBackendBridge(backend_url=backend_url, parent=parent)
 
 
-def apply_macos_always_on_top(widget, *, level: int = 25, has_shadow: bool = False) -> bool:
+def apply_macos_always_on_top(
+    widget,
+    *,
+    level: int = 25,
+    has_shadow: bool = False,
+    non_activating: bool = False,
+    order_front: bool = False,
+) -> bool:
     """使用原生 AppKit/objc 强制 macOS 窗口真正常驻最上层、失焦不隐藏、无矩形边框阴影。
 
     仅在 darwin 上生效；使用 stdlib ctypes 调用 libobjc，零外部依赖。
     - level: 3=NSFloatingWindowLevel, 25=NSStatusWindowLevel（默认 25 稳压常规与全屏辅助窗口）
     - collectionBehavior: CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary
+    - non_activating: 为 NSPanel 开启 NonactivatingPanel + becomesKeyOnlyIfNeeded，弹窗绝不抢占当前输入焦点
+    - order_front: 调用 orderFrontRegardless 无激活置顶，替代可能抢焦点的 Qt raise_()
     """
     import sys
     if sys.platform != "darwin" or widget is None:
@@ -439,6 +448,9 @@ def apply_macos_always_on_top(widget, *, level: int = 25, has_shadow: bool = Fal
         msg_bool = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_bool)(("objc_msgSend", objc))
         msg_long = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_long)(("objc_msgSend", objc))
         msg_ulong = ctypes.CFUNCTYPE(None, c_void_p, c_void_p, c_ulong)(("objc_msgSend", objc))
+        msg_ret_bool_sel = ctypes.CFUNCTYPE(c_bool, c_void_p, c_void_p, c_void_p)(("objc_msgSend", objc))
+        msg_ret_ulong = ctypes.CFUNCTYPE(c_ulong, c_void_p, c_void_p)(("objc_msgSend", objc))
+        msg_void = ctypes.CFUNCTYPE(None, c_void_p, c_void_p)(("objc_msgSend", objc))
 
         ns_win = msg_id(c_void_p(view_ptr), objc.sel_registerName(b"window"))
         if not ns_win:
@@ -455,6 +467,19 @@ def apply_macos_always_on_top(widget, *, level: int = 25, has_shadow: bool = Fal
         msg_ulong(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), behavior)
         # 允许作为背景常驻透明窗，不强制透明底色填充
         msg_bool(ns_win, objc.sel_registerName(b"setOpaque:"), False)
+
+        if non_activating:
+            sel_becomes = objc.sel_registerName(b"setBecomesKeyOnlyIfNeeded:")
+            if msg_ret_bool_sel(ns_win, objc.sel_registerName(b"respondsToSelector:"), sel_becomes):
+                msg_bool(ns_win, sel_becomes, True)
+                cur_mask = msg_ret_ulong(ns_win, objc.sel_registerName(b"styleMask"))
+                # NSWindowStyleMaskNonactivatingPanel = 1 << 7 (128)
+                if not (cur_mask & (1 << 7)):
+                    msg_ulong(ns_win, objc.sel_registerName(b"setStyleMask:"), cur_mask | (1 << 7))
+
+        if order_front:
+            # 仅置顶显示，绝不激活 Qt 应用或抢夺其他应用的键盘/输入法焦点
+            msg_void(ns_win, objc.sel_registerName(b"orderFrontRegardless"))
         return True
     except Exception as exc:
         logger.warning("[pet_bridge] apply_macos_always_on_top 失败: %s", exc)

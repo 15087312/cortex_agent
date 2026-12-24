@@ -289,8 +289,10 @@ if _QT_AVAILABLE:
         PAD_BOTTOM = 24
 
         def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None, bridge=None):
+            # 使用 Qt.WindowType.Tool（macOS 上对应 NSPanel，支持 NonactivatingPanel + becomesKeyOnlyIfNeeded）
+            # 配合 WA_ShowWithoutActivating，确保被动弹窗时绝不抢占用户正在输入的前台应用焦点
             flags = (
-                Qt.WindowType.Window
+                Qt.WindowType.Tool
                 | Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
             )
@@ -334,7 +336,8 @@ if _QT_AVAILABLE:
 
             self._input = QLineEdit(self._pill)
             self._input.setPlaceholderText("Control computer")
-            self._input.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            # ClickFocus 防止窗口弹出时 Qt 自动将焦点切入输入框并抢走前台输入法焦点
+            self._input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
             self._input.setFont(QFont("SF Pro Text, PingFang SC, Helvetica Neue, Arial", 17, QFont.Weight.DemiBold))
             self._input.setStyleSheet(
                 """
@@ -503,22 +506,40 @@ if _QT_AVAILABLE:
             super().showEvent(event)
             try:
                 from frontend.pet_bridge import apply_macos_always_on_top
-                apply_macos_always_on_top(self, level=26, has_shadow=False)
+                apply_macos_always_on_top(
+                    self,
+                    level=26,
+                    has_shadow=False,
+                    non_activating=True,
+                    order_front=True,
+                )
             except (ImportError, RuntimeError, AttributeError) as _exc:
                 import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用 macOS 置顶层级跳过: %s", _exc)
 
         def show_on_top(self) -> None:
-            """弹窗到屏幕最上层（即使此前被点 × 关掉也重新呼出）。"""
+            """弹窗到屏幕最上层（即使此前被点 × 关掉也重新呼出），绝不抢占当前前台输入焦点。"""
             if not self._has_placed:
                 self._place_default()
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
             if not self.isVisible():
                 self.show()
-            self.raise_()
+            ordered = False
             try:
                 from frontend.pet_bridge import apply_macos_always_on_top
-                apply_macos_always_on_top(self, level=26, has_shadow=False)
+                ordered = bool(
+                    apply_macos_always_on_top(
+                        self,
+                        level=26,
+                        has_shadow=False,
+                        non_activating=True,
+                        order_front=True,
+                    )
+                )
             except (ImportError, RuntimeError, AttributeError) as _exc:
                 import logging as _logging; _logging.getLogger(__name__).debug("[show_on_top] 应用 macOS 置顶层级跳过: %s", _exc)
+            # macOS 下由 orderFrontRegardless 无激活置顶；非 macOS 回退 raise_() 避免激活抢焦点
+            if not ordered:
+                self.raise_()
             self._report_exclude_region()
 
         def _on_close_clicked(self) -> None:

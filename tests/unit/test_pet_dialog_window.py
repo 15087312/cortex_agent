@@ -435,5 +435,129 @@ def test_black_bubble_window_disabled_on_pet_widget_and_bridge():
             assert "bubble_received.emit" not in src
 
 
+def test_frosted_dialog_show_on_top_never_steals_focus(monkeypatch):
+    """回归：毛玻璃弹窗被动弹出时绝不激活窗口、不抢占用户当前输入焦点，macOS 下用 orderFrontRegardless 替代 raise_()。"""
+    import inspect
+    import frontend.pet_bridge as bridge_mod
+    import frontend.pet_dialog_window as dlg_mod
+
+    if not dlg_mod._QT_AVAILABLE:
+        pytest.skip("PyQt6 不可用")
+
+    # 1) 初始化标志必须采用 Qt.WindowType.Tool（macOS NSPanel）+ ClickFocus（防止 show() 自动抢焦点）
+    init_src = inspect.getsource(dlg_mod.SkydiveDialogWindow.__init__)
+    assert "Qt.WindowType.Tool" in init_src
+    assert "WA_ShowWithoutActivating" in init_src
+    assert "Qt.FocusPolicy.ClickFocus" in init_src
+    assert "Qt.FocusPolicy.StrongFocus" not in init_src
+
+    # 2) macOS 场景：apply_macos_always_on_top 返回 True 时走 non_activating+order_front，绝不调 raise_/activateWindow/setFocus
+    calls = []
+
+    def _fake_apply(widget, *, level=25, has_shadow=False, non_activating=False, order_front=False):
+        calls.append((level, has_shadow, non_activating, order_front))
+        return True
+
+    monkeypatch.setattr(bridge_mod, "apply_macos_always_on_top", _fake_apply)
+
+    fake_self = MagicMock()
+    fake_self._has_placed = True
+    fake_self.isVisible.return_value = False
+
+    dlg_mod.SkydiveDialogWindow.show_on_top(fake_self)
+
+    fake_self.setAttribute.assert_called_once_with(dlg_mod.Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    fake_self.show.assert_called_once()
+    fake_self.raise_.assert_not_called()
+    fake_self.activateWindow.assert_not_called()
+    fake_self._input.setFocus.assert_not_called()
+    assert calls == [(26, False, True, True)]
+
+    # 3) 非 macOS 回退：apply_macos_always_on_top 返回 False 时才回退 raise_()
+    monkeypatch.setattr(bridge_mod, "apply_macos_always_on_top", lambda *a, **kw: False)
+    fake_self.reset_mock()
+    fake_self._has_placed = True
+    fake_self.isVisible.return_value = True
+
+    dlg_mod.SkydiveDialogWindow.show_on_top(fake_self)
+
+    fake_self.raise_.assert_called_once()
+    fake_self.activateWindow.assert_not_called()
+
+
+def test_pet_show_dialog_tool_schema_and_execution(monkeypatch):
+    """回归：毛玻璃对话框作为桌宠内置工具 show_dialog 暴露，描述明示会弹窗到最上层让用户看见，并可展示/常驻/收起。"""
+    import asyncio
+    from modules.desktop_pet.react_loop import CustomLoop
+    from modules.desktop_pet.skydive_runtime import session as sess_mod
+
+    # 1) 在白名单且不属于 EXPLORATION_TOOLS（关闭自主探索时也可用）
+    assert "show_dialog" in CustomLoop.PET_TOOL_WHITELIST
+    assert "show_dialog" in CustomLoop.PET_BUILTIN_TOOLS
+    assert "show_dialog" not in CustomLoop.EXPLORATION_TOOLS
+    allowed_private = CustomLoop._allowed_tools({"self_exploration_enabled": False})
+    assert "show_dialog" in allowed_private
+
+    # 2) 文本工具清单与原生 OpenAI tools schema 均显式告知会弹窗到最上层让用户看见
+    from infra.tool_manager.tool_manager import ToolManager
+
+    monkeypatch.setattr(CustomLoop, "_run_allowed_tools", allowed_private)
+    monkeypatch.setattr(
+        ToolManager,
+        "list_available_tools",
+        lambda self: {"calc": {"description": "计算器", "params": {}}},
+    )
+    listing = CustomLoop._tool_listing()
+    assert "show_dialog" in listing
+    assert "最上层让用户看见" in listing
+
+    native = CustomLoop._native_tools()
+    sd_spec = next((t for t in native if t["function"]["name"] == "show_dialog"), None)
+    assert sd_spec is not None
+    assert "最上层让用户看见" in sd_spec["function"]["description"]
+    assert set(sd_spec["function"]["parameters"]["properties"].keys()) >= {"text", "mode", "ttl_ms"}
+
+    # 3) 执行 show_dialog：带文本 / 常驻 / 空文本弹出 / hide 收起均广播正确的 OverlayCommand
+    broadcasts = []
+
+    class _FakeMgr:
+        def broadcast_overlay(self, payload):
+            broadcasts.append(payload)
+
+    monkeypatch.setattr(sess_mod, "get_session_manager", lambda: _FakeMgr())
+
+    loop = CustomLoop()
+    fake_engine = MagicMock()
+    fake_engine.config = {"self_exploration_enabled": False}
+
+    async def _run():
+        r1 = await loop._run_tool(fake_engine, "show_dialog", {"text": "记得喝水", "ttl_ms": 5000})
+        r2 = await loop._run_tool(fake_engine, "show_dialog", {"text": "重要提醒", "ttl_ms": 0})
+        r3 = await loop._run_tool(fake_engine, "show_dialog", {})
+        r4 = await loop._run_tool(fake_engine, "show_dialog", {"mode": "hide"})
+        return r1, r2, r3, r4
+
+    r1, r2, r3, r4 = asyncio.run(_run())
+
+    assert "最上层让用户看见" in r1 and "记得喝水" in r1
+    assert "常驻显示" in r2
+    assert "最上层让用户看见" in r3
+    assert "收起" in r4
+
+    assert len(broadcasts) == 4
+    assert broadcasts[0]["kind"] == "dialog_message"
+    assert broadcasts[0]["payload"]["text"] == "记得喝水"
+    assert broadcasts[0]["payload"]["sticky"] is False
+    assert broadcasts[0]["ttl_ms"] == 5000
+
+    assert broadcasts[1]["kind"] == "dialog_message"
+    assert broadcasts[1]["payload"]["sticky"] is True
+    assert broadcasts[1]["ttl_ms"] == 0
+
+    assert broadcasts[2]["kind"] == "dialog_show"
+    assert broadcasts[3]["kind"] == "dialog_hide"
+
+
+
 
 

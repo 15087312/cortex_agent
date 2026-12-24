@@ -162,8 +162,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         "find_definition", "find_references", "get_function_signature",
         "list_dependencies", "mcp_discover", "mcp_server_status",
         "blackboard_history", "memory_match", "memory_score", "tools_search",
-        # 桌宠自主节奏控制与自我演化（追加习惯/人设/可见记忆）与给主人发邮件
-        "sleep", "evolve_self", "send_owner_email",
+        # 桌宠自主节奏控制、自我演化、给主人发邮件与主动弹出/收起顶层毛玻璃对话框
+        "sleep", "evolve_self", "send_owner_email", "show_dialog",
     }
 
     # 自主探索类工具：屏幕/窗口/剪贴板、本地文件、代码检索、知识库、网络搜索。
@@ -243,6 +243,28 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 "content": {
                     "type": "string",
                     "description": "必填：具体内容（简明自然，≤120 字）",
+                },
+            },
+        },
+        "show_dialog": {
+            "description": (
+                "弹出桌面毛玻璃对话框到所有窗口最上层让用户看见（不会抢占用户输入焦点）。"
+                "仅在确有重要提醒、想主动让用户看到一句话或需要收起对话框时调用；"
+                "支持 mode='show'（弹出并显示 text，可设 ttl_ms 自动消失或 0 常驻）与 mode='hide'（收起）。"
+            ),
+            "params": {
+                "text": {
+                    "type": "string",
+                    "description": "要展示在毛玻璃对话框中的简短文字（mode='show' 时建议填写，≤80 字最佳）。",
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["show", "hide"],
+                    "description": "可选，默认 show（弹出到最上层让用户看见）；传 hide 收起毛玻璃对话框。",
+                },
+                "ttl_ms": {
+                    "type": "number",
+                    "description": "可选，消息自动消失毫秒数（默认 8000，设 0 表示常驻不自动消失）。",
                 },
             },
         },

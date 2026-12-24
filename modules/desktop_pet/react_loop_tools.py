@@ -88,6 +88,8 @@ class CustomLoopToolsMixin:
                 return self._handle_sleep_tool(safe_params)
             if tool_name == "evolve_self":
                 return self._handle_evolve_self_tool(safe_params)
+            if tool_name == "show_dialog":
+                return self._handle_show_dialog_tool(engine, safe_params)
             from infra.tool_manager.tool_manager import ToolManager
             tm = ToolManager()
             info = tm.get_tool_info(tool_name)
@@ -234,6 +236,54 @@ class CustomLoopToolsMixin:
             f"[sleep 结果] 已设置本轮结束后额外休眠 {sec:g} 秒"
             f"（累计额外休眠 {self._extra_sleep:g} 秒，将在用户设定的基础思考间隔之上叠加）{reason_part}。"
         )
+
+    def _handle_show_dialog_tool(self, engine: Optional["PetEngine"], params: Optional[Dict]) -> str:
+        """处理桌宠主动弹出/收起顶层毛玻璃对话框工具（广播至桌面覆盖层 SSE，不抢占用户输入焦点）。"""
+        params = params or {}
+        mode = str(params.get("mode") or "show").strip().lower()
+        if mode not in ("show", "hide"):
+            mode = "show"
+        text = str(params.get("text") or "").replace("\r", " ").replace("\n", " ").strip()[:300]
+        raw_ttl = params.get("ttl_ms", 8000)
+        if raw_ttl is None:
+            ttl_ms = 8000
+        elif isinstance(raw_ttl, bool):
+            ttl_ms = 0
+        else:
+            try:
+                ttl_val = int(round(float(raw_ttl)))
+            except (TypeError, ValueError, OverflowError):
+                ttl_val = 8000
+            ttl_ms = 0 if ttl_val <= 0 else max(1000, min(60000, ttl_val))
+
+        from modules.desktop_pet.skydive_runtime.session import OverlayCommand, get_session_manager
+
+        mgr = get_session_manager()
+        if mode == "hide":
+            cmd = OverlayCommand(kind="dialog_hide", payload={}, ttl_ms=0)
+            mgr.broadcast_overlay(cmd.to_dict())
+            logger.info("[Pet] 桌宠调用 show_dialog(hide) 收起毛玻璃对话框")
+            return "[show_dialog 结果] 已收起桌面毛玻璃对话框。"
+
+        if text:
+            cmd = OverlayCommand(
+                kind="dialog_message",
+                payload={"text": text, "sticky": ttl_ms == 0, "source": "desktop_pet"},
+                ttl_ms=ttl_ms,
+            )
+            mgr.broadcast_overlay(cmd.to_dict())
+            ttl_desc = "常驻显示" if ttl_ms == 0 else f"约 {ttl_ms / 1000.0:g} 秒后自动淡出"
+            logger.info("[Pet] 桌宠调用 show_dialog 弹出毛玻璃对话框到最上层 (%s): %s", ttl_desc, text)
+            return f"[show_dialog 结果] 已将毛玻璃对话框弹出到最上层让用户看见（{ttl_desc}）：{text}"
+
+        cmd = OverlayCommand(
+            kind="dialog_show",
+            payload={"source": "desktop_pet"},
+            ttl_ms=ttl_ms,
+        )
+        mgr.broadcast_overlay(cmd.to_dict())
+        logger.info("[Pet] 桌宠调用 show_dialog 弹出空毛玻璃对话框到最上层")
+        return "[show_dialog 结果] 已将毛玻璃对话框弹出到最上层让用户看见。"
 
 # @link:block FnModulesDesktopPetReactLoopFmtResult_5f0ee3 = Structure
     @staticmethod
