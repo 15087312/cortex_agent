@@ -36,6 +36,7 @@ class AutonomousTaskResult:
     private_reply: str = ""
     has_new_clue: bool = False
     tokens_used: Optional[int] = None
+    tool_trace: tuple = ()
 
 
 # 复用现有 Runner 的执行回调：(supervisor, objective, target_expert, check_kind) -> dict
@@ -220,4 +221,5 @@ async def execute_autonomous_task(
         private_reply=priv_rep,
         has_new_clue=bool(out.get("has_new_clue", False)),
         tokens_used=out.get("tokens_used") if isinstance(out.get("tokens_used"), int) else None,
+        tool_trace=tuple(out.get("tool_trace") or ()),
     )

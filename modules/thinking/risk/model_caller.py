@@ -196,7 +196,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
     try:
         from modules.thinking.multi_model_orchestrator import resolve_active_large_role
         large_role = resolve_active_large_role()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         large_role = "orchestrator"
     roster.append(
         MemberSpec(
@@ -545,8 +545,24 @@ def make_default_decision_fn(
 
 def make_default_autonomous_runner_fn(
     caller: Any,
+    *,
+    enable_tools: bool = True,
+    tool_executor: Optional[Any] = None,
+    security_check: Optional[Any] = None,
+    max_tool_steps: int = 3,
 ) -> Callable[[MemberSpec, str, Optional[MemberSpec], str], Any]:
-    """构建默认自主任务执行回调（复用 caller 客户端执行脱敏只读核查并汇报）。"""
+    """构建默认自主任务执行回调（默认启用受权限约束的真实只读工具执行）。"""
+    if enable_tools:
+        from modules.thinking.risk.autonomous_executor import (
+            make_tool_enabled_autonomous_runner_fn,
+        )
+
+        return make_tool_enabled_autonomous_runner_fn(
+            caller,
+            tool_executor=tool_executor,
+            security_check=security_check,
+            max_tool_steps=max_tool_steps,
+        )
 
     async def _run(
         supervisor: MemberSpec,
