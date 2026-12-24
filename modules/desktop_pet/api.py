@@ -295,7 +295,13 @@ async def pet_unified_send(body: PetChatRequest):
 
             visible, _ = split_speech(reply)
             clean_reply = (visible or reply).strip()
-            if clean_reply:
+            prev = getattr(engine, "last_reply", None)
+            already_same = (
+                isinstance(prev, dict)
+                and str(prev.get("text") or "").strip() == clean_reply
+                and (_time.time() - float(prev.get("time") or 0)) < 5.0
+            )
+            if clean_reply and not already_same:
                 engine.last_reply = {"time": _time.time(), "text": clean_reply}
         except (ImportError, AttributeError) as _exc:
             logger.debug("[pet_unified_send] 同步桌宠 last_reply 跳过: %s", _exc)

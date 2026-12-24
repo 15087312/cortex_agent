@@ -522,9 +522,19 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                         pass
                 continue
             empty_cycle_streak = 0
-            # 重复护栏：与上一轮答案完全相同 → 模型陷入复述，终止
-            if parts and answer == parts[-1]:
-                logger.info("[Pet] 本轮答案与上一轮重复，停止思考循环")
+            # 重复护栏：与上一轮答案或库内最近一条助手回复完全相同（忽略 <say> 与空白差异）→ 停止循环
+            from modules.desktop_pet.pet_context_mixin import PetContextMixin
+            norm_answer = PetContextMixin._normalize_reply_text(answer)
+            same_as_prev_part = bool(parts and norm_answer and norm_answer == PetContextMixin._normalize_reply_text(parts[-1]))
+            same_as_db_last = False
+            if not same_as_prev_part and (not is_user_turn or cycle > 1):
+                try:
+                    from modules.desktop_pet.store import PetStore
+                    same_as_db_last = PetContextMixin._last_assistant_same_as(None, answer, PetStore.get_instance())
+                except Exception:
+                    same_as_db_last = False
+            if same_as_prev_part or same_as_db_last:
+                logger.info("[Pet] 本轮答案与上一条重复，停止思考循环")
                 if on_cycle_done:
                     try:
                         on_cycle_done(cycle, "")

@@ -140,6 +140,8 @@ class PetStore:
                     content TEXT NOT NULL,
                     persona_id INTEGER NOT NULL DEFAULT 1,
                     source TEXT NOT NULL DEFAULT 'chat',
+                    thinking TEXT NOT NULL DEFAULT '',
+                    tool_calls TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS pet_personas (
@@ -182,6 +184,10 @@ class PetStore:
             conn.execute("ALTER TABLE pet_history ADD COLUMN persona_id INTEGER NOT NULL DEFAULT 1")
         if "source" not in hcols:
             conn.execute("ALTER TABLE pet_history ADD COLUMN source TEXT NOT NULL DEFAULT 'chat'")
+        if "thinking" not in hcols:
+            conn.execute("ALTER TABLE pet_history ADD COLUMN thinking TEXT NOT NULL DEFAULT ''")
+        if "tool_calls" not in hcols:
+            conn.execute("ALTER TABLE pet_history ADD COLUMN tool_calls TEXT NOT NULL DEFAULT ''")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_pet_history_persona ON pet_history(persona_id, id)"
         )
@@ -561,14 +567,24 @@ class PetStore:
         content: str,
         persona_id: Optional[int] = None,
         source: str = "chat",
+        thinking: str = "",
+        tool_calls: Optional[List[Dict[str, Any]]] = None,
     ) -> int:
         pid = int(persona_id) if persona_id else self.get_active_persona_id()
         src = str(source or "chat").strip() or "chat"
+        thinking_text = str(thinking or "")
+        tools_json = ""
+        if isinstance(tool_calls, list) and tool_calls:
+            try:
+                tools_json = json.dumps(tool_calls, ensure_ascii=False)
+            except Exception:
+                tools_json = ""
         conn = self._connect()
         try:
             cur = conn.execute(
-                "INSERT INTO pet_history (role, content, persona_id, source, created_at) VALUES (?, ?, ?, ?, ?)",
-                (role, content, pid, src, time.time()),
+                "INSERT INTO pet_history (role, content, persona_id, source, thinking, tool_calls, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (role, content, pid, src, thinking_text, tools_json, time.time()),
             )
             conn.commit()
             return int(cur.lastrowid or 0)
@@ -582,7 +598,7 @@ class PetStore:
         persona_id: Optional[int] = None,
         include_sources: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """某个人设的最近对话（默认当前人设），含 id/source 供前端展示、去重与逐条删除。
+        """某个人设的最近对话（默认当前人设），含 id/source/thinking/tool_calls 供前端展示、去重与逐条删除。
 
         取最新的 limit 条（ORDER BY id DESC 内层筛选，外层 ASC 还原时间正序）。
         """
@@ -598,14 +614,30 @@ class PetStore:
             params.append(max(1, int(limit)))
             rows = conn.execute(
                 "SELECT * FROM ("
-                "  SELECT id, role, content, source FROM pet_history"
+                "  SELECT id, role, content, source, thinking, tool_calls FROM pet_history"
                 f"  WHERE persona_id = ?{src_sql} ORDER BY id DESC LIMIT ?"
                 ") ORDER BY id ASC",
                 params,
             ).fetchall()
         finally:
             conn.close()
-        return [dict(r) for r in rows]
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["thinking"] = str(d.get("thinking") or "")
+            raw_tc = d.get("tool_calls") or ""
+            if isinstance(raw_tc, str) and raw_tc.strip():
+                try:
+                    parsed_tc = json.loads(raw_tc)
+                    d["tool_calls"] = parsed_tc if isinstance(parsed_tc, list) else []
+                except Exception:
+                    d["tool_calls"] = []
+            elif isinstance(raw_tc, list):
+                d["tool_calls"] = raw_tc
+            else:
+                d["tool_calls"] = []
+            out.append(d)
+        return out
 
 # @link:block FnModulesDesktopPetStoreDeleteHistory_8c406f = Structure
     def get_last_history_id(self, persona_id: Optional[int] = None) -> int:

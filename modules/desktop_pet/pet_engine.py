@@ -451,6 +451,10 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 clean = (visible or m).strip()
                 if not clean:
                     return
+                # 主动思考或后续轮次防重：与库内最近一条助手回复一致则跳过落库与广播
+                if (not clean_user or first_reply_holder["reply"]) and PetEngine._last_assistant_same_as(None, clean, store):
+                    logger.info("[Pet] 持续循环产出与上一条重复，跳过落库与广播")
+                    return
                 now_ts = time.time()
                 aid = store.add_history("assistant", clean)
                 self.last_reply = {"time": now_ts, "text": clean}
@@ -677,6 +681,8 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         persisted = False
         emitted = False
         memory_scheduled = False
+        round_thinking_parts: list = []
+        round_tools: list = []
         self._client_override = None
         self.last_fallback_reason = ""
         clean_user = (text or "").strip()
@@ -740,13 +746,18 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 from modules.desktop_pet.speech import split_speech
                 visible, _ = split_speech(m)
                 m = visible or m
-                if not clean_user:
-                    if PetEngine._last_assistant_same_as(None, m, store):
-                        logger.info("[Pet] 主动思考产出与上一条重复，跳过落库")
-                        # 跳过 assistant 落库，但任由用户历史（如有）不受影响
-                        return
+                if (not clean_user or persisted) and PetEngine._last_assistant_same_as(None, m, store):
+                    logger.info("[Pet] 主动思考或续轮产出与上一条重复，跳过落库")
+                    round_thinking_parts.clear()
+                    round_tools.clear()
+                    # 跳过 assistant 落库，但任由用户历史（如有）不受影响
+                    return
+                round_thinking = "".join(round_thinking_parts).strip()
+                saved_tools = list(round_tools)
+                round_thinking_parts.clear()
+                round_tools.clear()
                 now_ts = time.time()
-                aid = store.add_history("assistant", m)
+                aid = store.add_history("assistant", m, thinking=round_thinking, tool_calls=saved_tools)
                 persisted = True
                 self.last_reply = {"time": now_ts, "text": m}
                 self._emit_pet_event(
@@ -756,6 +767,8 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         "role": "assistant",
                         "content": m,
                         "source": "chat",
+                        "thinking": round_thinking,
+                        "tool_calls": saved_tools,
                         "created_at": now_ts,
                     },
                 )
@@ -779,11 +792,54 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 logger.error(f"[Pet] 持久化失败: {ex}")
 
 # @link:block FnModulesDesktopPetPetEngineRunOnce_4a7c08 = Structure
+        def _wrapped_on_reasoning(chunk: str) -> None:
+            if chunk:
+                round_thinking_parts.append(str(chunk))
+            if on_reasoning is not None:
+                on_reasoning(chunk)
+
+        def _wrapped_on_tool(kind: str, info: dict) -> None:
+            if isinstance(info, dict):
+                cid = str(info.get("call_id") or info.get("callId") or "")
+                view = info.get("view")
+                if view is None:
+                    try:
+                        from modules.thinking.tool_view import present_call, present_result
+                        tname = info.get("name", "")
+                        targs = info.get("args", {})
+                        if kind == "tool_call":
+                            view = present_call(tname, targs)
+                        else:
+                            view = present_result(
+                                tname, targs, {"result": info.get("preview", "")},
+                                info.get("status", "ok"),
+                            )
+                    except Exception:
+                        view = None
+                if kind == "tool_call":
+                    round_tools.append({
+                        "callId": cid,
+                        "name": str(info.get("name") or ""),
+                        "args": info.get("args") or {},
+                        "status": "running",
+                        "view": view,
+                        "preview": "",
+                    })
+                elif kind == "tool_result":
+                    matched = next((t for t in reversed(round_tools) if t.get("callId") == cid), None)
+                    if matched is not None:
+                        matched["status"] = str(info.get("status") or "ok")
+                        matched["preview"] = str(info.get("preview") or "")
+                        if view is not None:
+                            matched["view"] = view
+            if on_tool is not None:
+                on_tool(kind, info)
+
         async def _run_once():
             # 桌宠独立页面形态：SSE 请求即连接存在，不做 WS 握手检查
             loop = self.loop
             run_kwargs = dict(
-                on_token=_on_token, on_reasoning=on_reasoning,
+                on_token=_on_token, on_reasoning=_wrapped_on_reasoning,
                 on_message=on_message, extra_system=extra_system,
             )
             # 仅在循环支持 on_tool 时传入（兼容测试桩/旧循环实现）
@@ -793,7 +849,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             except Exception:
                 accepts_on_tool = False
             if accepts_on_tool:
-                run_kwargs["on_tool"] = on_tool
+                run_kwargs["on_tool"] = _wrapped_on_tool
             return await loop.run(self, text, **run_kwargs)
 
         try:

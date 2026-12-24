@@ -311,7 +311,10 @@ class PetContextMixin:
             # 开关打开后，每次文本输出都朗读（包括自主思考的回复）；
             # 显式 <say> 标记仍然优先，只朗读标记内容。
             spoken = visible if (user_turn or auto_speak) else ""
-        self.last_reply = {"time": time.time(), "text": visible or reply}
+        reply_text = (visible or reply).strip()
+        prev = getattr(self, "last_reply", None)
+        if not (isinstance(prev, dict) and str(prev.get("text") or "").strip() == reply_text and (time.time() - float(prev.get("time") or 0)) < 5.0):
+            self.last_reply = {"time": time.time(), "text": reply_text}
         tts_text = clean_for_tts(spoken)
 
         # 实时语音：把状态机从 THINKING 推进到 SPEAKING，并在 TTS 就绪时推 URL 给前端。
@@ -355,6 +358,16 @@ class PetContextMixin:
 
 # @link:block FnModulesDesktopPetPetEngineLastAssistantSameAs_6f3911 = Structure
     @staticmethod
+    def _normalize_reply_text(message: str) -> str:
+        """归一化回复文本（剥离 <say> 标签并折叠空白），用于精确防重。"""
+        import re as _re
+        from modules.desktop_pet.speech import split_speech
+        raw = str(message or "")
+        visible, _ = split_speech(raw)
+        text = visible or raw
+        return _re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
     def _last_assistant_same_as(engine_self, message: str, store) -> bool:
         """主动思考防重轴缘：库内最近一条 assistant 是否与 message 内容一致
 
@@ -362,6 +375,9 @@ class PetContextMixin:
         基于最新一条 assistant 做比对（get_history 已改为取最新 N 条）。
         """
         try:
+            norm_msg = PetContextMixin._normalize_reply_text(message)
+            if not norm_msg:
+                return False
             rows = store.get_history(limit=10, include_sources=["chat"])
             if not rows:
                 return False
@@ -372,6 +388,6 @@ class PetContextMixin:
                     break
             if not last_assistant:
                 return False
-            return last_assistant.strip() == message.strip()
+            return PetContextMixin._normalize_reply_text(last_assistant) == norm_msg
         except Exception:
             return False

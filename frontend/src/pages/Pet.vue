@@ -16,16 +16,35 @@ const toast = useToastStore()
 const sensitiveSetup = useSensitiveSetupStore()
 const confirm = useConfirm()
 
+// ── 页面 UI 状态持久化（切走/重进桌宠页不丢失 Tab、草稿、停止状态与搜索过滤）──
+const _PET_UI_STORAGE_KEY = 'cortex_pet_page_state_v1'
+function _readPetUiState() {
+  try {
+    const raw = localStorage.getItem(_PET_UI_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch { return {} }
+}
+function _patchPetUiState(patch) {
+  try {
+    const next = { ..._readPetUiState(), ...patch }
+    localStorage.setItem(_PET_UI_STORAGE_KEY, JSON.stringify(next))
+  } catch { /* 静默 */ }
+}
+const _savedUi = _readPetUiState()
+
 // ── Tab ──
-const tab = ref('chat')
-watch(tab, () => {
+const tab = ref(['chat', 'settings', 'memory'].includes(_savedUi.tab) ? _savedUi.tab : 'chat')
+watch(tab, (val) => {
+  _patchPetUiState({ tab: val })
   if (recording.value) stopRecording()
 })
 
 // ── 对话 ──
 let _uid = 0                      // 工具气泡本地 id 计数
 const messages = ref([])          // {role, content}
-const input = ref('')
+const input = ref(typeof _savedUi.input === 'string' ? _savedUi.input : '')
+watch(input, (val) => { _patchPetUiState({ input: val }) })
 const sending = ref(false)
 const sleeping = ref(false)
 let currentStreamIsAuto = false
@@ -33,7 +52,11 @@ let currentRoundCount = 0
 const abortCtl = ref(null)
 const messagesWrap = ref(null)
 let autoTimer = null // 连续思考模式的下一轮定时器
-let stopAuto = false // 用户点「停止」后终止本页的持续思考
+let stopAuto = _savedUi.stopAuto === true // 用户点「停止」后终止本页的持续思考（持久化）
+function setStopAuto(v) {
+  stopAuto = !!v
+  _patchPetUiState({ stopAuto })
+}
 let autoStartTimer = null // 开启总开关后延迟启动自动回复（等首屏历史/配置就绪）
 const sendQueue = [] // 排队等待发送的消息（AI 输出中用户新发的消息）
 
@@ -130,13 +153,53 @@ function scrollDown({ force = false } = {}) {
   })
 }
 
+function _normalizeToolTrace(tc, fallbackId) {
+  if (!tc || typeof tc !== 'object') return null
+  return {
+    callId: tc.callId || tc.call_id || fallbackId,
+    name: tc.name || '',
+    args: tc.args || {},
+    status: tc.status || 'ok',
+    view: tc.view || null,
+    durationMs: Number(tc.durationMs || 0),
+    error: tc.error || '',
+    preview: tc.preview || '',
+  }
+}
+
 let lastSeenHistoryId = 0
 async function loadHistory() {
   try {
     const r = await endpoints.petHistory(100)
-    const items = (r?.data?.items || []).map((m) => ({ id: m.id, role: m.role, content: m.content, source: m.source || 'chat', thinking: '' }))
+    const rawItems = r?.data?.items || []
+    const items = []
+    let maxId = 0
+    for (const m of rawItems) {
+      const mid = Number(m.id || 0)
+      if (mid > maxId) maxId = mid
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        m.tool_calls.forEach((tc, idx) => {
+          const trace = _normalizeToolTrace(tc, `hist_${mid}_${idx}`)
+          if (trace) {
+            items.push({
+              _id: `ht_${mid}_${idx}`,
+              role: 'assistant',
+              content: '',
+              thinking: '',
+              tool: trace,
+            })
+          }
+        })
+      }
+      items.push({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        source: m.source || 'chat',
+        thinking: m.thinking || '',
+      })
+    }
     messages.value = items
-    const maxId = items.reduce((mx, m) => Math.max(mx, Number(m.id || 0)), 0)
     if (maxId > 0) lastSeenHistoryId = maxId
     scrollDown()
   } catch { /* 后端未就绪时静默 */ }
@@ -404,7 +467,7 @@ async function send(autoText, queuedText = '') {
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
   if (isAuto && (stopAuto || sending.value)) return
   if (!isAuto) {
-    stopAuto = false // 手动发消息 = 重新唤醒桌宠（自动续聊链路恢复）
+    setStopAuto(false) // 手动发消息 = 重新唤醒桌宠（自动续聊链路恢复并持久化）
   }
   const text = isAuto ? '' : (queuedText ? String(queuedText).trim() : input.value.trim())
   if (!isAuto && !text) return
@@ -552,7 +615,7 @@ function onInputEnter() {
 
 function stopSend() {
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
-  stopAuto = true // 停止按钮同时终止持续思考链
+  setStopAuto(true) // 停止按钮同时终止持续思考链并持久化
   stopPetAudio() // 同时停止语音播放
   if (voiceClient && voiceFullDuplex.value) {
     try { voiceClient.sendCommand('tts_done') } catch { /* */ }
@@ -582,7 +645,8 @@ const cfg = ref({
 })
 // 工具勾选：候选 = 全部工具；已选 = cfg.tools_whitelist
 const allTools = ref([])   // [{name, description}]
-const toolSearch = ref('')
+const toolSearch = ref(typeof _savedUi.toolSearch === 'string' ? _savedUi.toolSearch : '')
+watch(toolSearch, (val) => { _patchPetUiState({ toolSearch: val }) })
 async function loadAllTools() {
   try {
     const r = await endpoints.tools()
@@ -649,20 +713,21 @@ async function loadMasterEnabled() {
 function stopAutoLoop() {
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
   if (autoStartTimer) { clearTimeout(autoStartTimer); autoStartTimer = null }
-  stopAuto = true
+  setStopAuto(true)
   if (abortCtl.value) abortCtl.value.abort()
   stopPetAudio()
 }
 
-function startAutoLoop() {
+function startAutoLoop({ force = false } = {}) {
   if (!masterEnabled.value) return
-  stopAuto = false
+  if (!force && (stopAuto || cfg.value.max_loop_rounds !== 0)) return
+  if (force) setStopAuto(false)
   if (autoTimer) { clearTimeout(autoTimer); autoTimer = null }
   if (autoStartTimer) clearTimeout(autoStartTimer)
   // 等首屏历史/配置加载完再开始，避免与初始渲染竞态
   autoStartTimer = setTimeout(() => {
     autoStartTimer = null
-    if (masterEnabled.value && !sending.value) send('')
+    if (masterEnabled.value && !stopAuto && !sending.value && cfg.value.max_loop_rounds === 0) send('')
   }, 200)
 }
 
@@ -692,7 +757,7 @@ async function setMasterEnabled(v) {
       if (abortCtl.value) abortCtl.value.abort() // 关闭时中断当前思考
     }
     masterEnabled.value = v
-    if (v) startAutoLoop()
+    if (v) startAutoLoop({ force: true })
     else stopAutoLoop()
     await loadWindowStatus()
     return true
@@ -981,10 +1046,40 @@ function applyIncomingMessage(msg) {
     return
   }
   if (msg.role === 'assistant') {
-    // 桌宠页自己正在流式吐字的用户手动回复不重复插入，避免闪烁
-    if (sending.value && !currentStreamIsAuto) return
+    const normIncoming = stripSay(content)
+    // 若末尾近期已有同文助手气泡（含本页正在流式输出或刚流完尚未补 id 的气泡），原位补齐 id/thinking，绝不重复插入
+    for (let i = messages.value.length - 1; i >= Math.max(0, messages.value.length - 6); i--) {
+      const m = messages.value[i]
+      if (m.role === 'assistant' && !m.tool && stripSay(m.content) === normIncoming) {
+        if (mid > 0 && !m.id) m.id = mid
+        if (msg.thinking && !m.thinking) m.thinking = msg.thinking
+        return
+      }
+    }
+    // 桌宠页自身正在流式接收（无论手动对话还是主动思考）均由 pumpSse 直接渲染，避免与 /stream/pet/events 双重显示
+    if (sending.value) return
     popTrailingEmptyAssistants()
-    messages.value.push({ id: mid || undefined, role: 'assistant', content, source: msg.source || 'chat', thinking: '' })
+    if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+      msg.tool_calls.forEach((tc, idx) => {
+        const trace = _normalizeToolTrace(tc, `ev_${mid || Date.now()}_${idx}`)
+        if (trace) {
+          messages.value.push({
+            _id: `et_${++_uid}`,
+            role: 'assistant',
+            content: '',
+            thinking: '',
+            tool: trace,
+          })
+        }
+      })
+    }
+    messages.value.push({
+      id: mid || undefined,
+      role: 'assistant',
+      content,
+      source: msg.source || 'chat',
+      thinking: msg.thinking || '',
+    })
     scrollDown()
   }
 }
@@ -1094,8 +1189,10 @@ async function loadVoiceStatus() {
 
 // ── 记忆 ──
 const memories = ref([])
-const memKind = ref('fact')
-const memText = ref('')
+const memKind = ref(['fact', 'preference', 'event'].includes(_savedUi.memKind) ? _savedUi.memKind : 'fact')
+const memText = ref(typeof _savedUi.memText === 'string' ? _savedUi.memText : '')
+watch(memKind, (val) => { _patchPetUiState({ memKind: val }) })
+watch(memText, (val) => { _patchPetUiState({ memText: val }) })
 const memLoading = ref(false)
 
 const MEM_KINDS = [

@@ -481,6 +481,12 @@
     { dir: 'ren', file: 'Ren.model3.json', name: 'Ren' },
   ];
   var curModelIdx = 0;
+  try {
+    var savedModelIdx = parseInt(localStorage.getItem('pet_model_idx') || '0', 10);
+    if (!isNaN(savedModelIdx) && savedModelIdx >= 0 && savedModelIdx < MODELS.length) {
+      curModelIdx = savedModelIdx;
+    }
+  } catch (e) {}
   var model = null;
   var app = null;
   var live2d = null;
@@ -745,6 +751,7 @@
   function loadModel(idx) {
     if (!live2d || !app) return;
     curModelIdx = idx % MODELS.length;
+    try { localStorage.setItem('pet_model_idx', String(curModelIdx)); } catch (e) {}
     var cfg = MODELS[curModelIdx];
     live2d.Live2DModel.from('models/' + cfg.dir + '/' + cfg.file, { autoInteract: false })
       .then(function (m) {

@@ -858,7 +858,7 @@ if _QT_AVAILABLE:
                                 self._overlay_cmd_signal.emit(cmd)
                             elif kind == "subtitle":
                                 txt = str((cmd.get("payload") or {}).get("text") or "").strip()
-                                if txt:
+                                if txt and (self._session_active or self.isVisible()):
                                     self._show_message_signal.emit(txt, False)
                 except Exception:
                     time.sleep(1.5)

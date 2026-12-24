@@ -175,7 +175,9 @@ if _QT_AVAILABLE:
             self._running = True
             self._started_at = time.time()
             self._poll_initialized = False
+            self._reply_lock = threading.Lock()
             self._last_reply_time = 0.0
+            self._last_reply_text = ""
             self._last_perm_pair = ("", "")
             self._last_pet_enabled: Optional[bool] = None
             self._poll_tick = 0
@@ -238,16 +240,21 @@ if _QT_AVAILABLE:
                 if rdata and rdata.get("time"):
                     t = float(rdata["time"])
                     txt = str(rdata.get("text") or "").strip()
-                    if not self._poll_initialized:
-                        self._poll_initialized = True
-                        self._last_reply_time = t
-                        if t > self._started_at and txt:
-                            meta = {k: rdata[k] for k in ("x", "y", "coord_space") if k in rdata}
-                            meta["source"] = "reply"
-                            self.reply_received.emit(txt, t)
-                            self.bubble_received.emit(txt, meta)
-                    elif t != self._last_reply_time and txt:
-                        self._last_reply_time = t
+                    should_emit = False
+                    with self._reply_lock:
+                        if not self._poll_initialized:
+                            self._poll_initialized = True
+                            self._last_reply_time = t
+                            self._last_reply_text = txt
+                            if t > self._started_at and txt:
+                                should_emit = True
+                        elif txt and t != self._last_reply_time:
+                            dup_recent = (txt == self._last_reply_text and abs(t - self._last_reply_time) < 5.0)
+                            self._last_reply_time = t
+                            self._last_reply_text = txt
+                            if not dup_recent:
+                                should_emit = True
+                    if should_emit:
                         meta = {k: rdata[k] for k in ("x", "y", "coord_space") if k in rdata}
                         meta["source"] = "reply"
                         self.reply_received.emit(txt, t)
@@ -311,9 +318,16 @@ if _QT_AVAILABLE:
                             if ev_name == "reply" and data.get("text"):
                                 t = float(data.get("time") or time.time())
                                 txt = str(data.get("text") or "").strip()
-                                if txt and t != self._last_reply_time:
-                                    self._poll_initialized = True
-                                    self._last_reply_time = t
+                                should_emit = False
+                                with self._reply_lock:
+                                    if txt and t != self._last_reply_time:
+                                        dup_recent = (txt == self._last_reply_text and abs(t - self._last_reply_time) < 5.0)
+                                        self._poll_initialized = True
+                                        self._last_reply_time = t
+                                        self._last_reply_text = txt
+                                        if not dup_recent:
+                                            should_emit = True
+                                if should_emit:
                                     meta = {k: data[k] for k in ("x", "y", "coord_space") if k in data}
                                     meta["source"] = "reply"
                                     self.reply_received.emit(txt, t)
