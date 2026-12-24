@@ -279,42 +279,33 @@ export const endpoints = {
   },
   // ── Risk 双人私聊只读观察窗（短期内存凭证 + no-store，严禁持久化 token） ──
   riskViewGrant: async (sessionId, runId, windowId, signal) => {
-    const r = await fetch(
-      BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/grant',
-      {
-        method: 'POST',
-        cache: 'no-store',
-        headers: { ..._headers(), 'X-Risk-Window-Id': String(windowId || 'default') },
-        signal,
-      }
-    )
+    const r = await fetch(BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/grant', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { ..._headers(), 'X-Risk-Window-Id': String(windowId || 'default') },
+      signal,
+    })
     const body = await r.json().catch(() => ({}))
     if (!r.ok) { const e = { status: r.status, body }; throw e }
     return body
   },
   riskViewThreads: async (sessionId, runId, token, windowId, signal) => {
-    const r = await fetch(
-      BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/threads',
-      {
-        method: 'GET',
-        cache: 'no-store',
-        headers: {
-          ..._headers(),
-          'X-Risk-View-Token': String(token || ''),
-          'X-Risk-Window-Id': String(windowId || 'default'),
-        },
-        signal,
-      }
-    )
+    const r = await fetch(BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/threads', {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        ..._headers(),
+        'X-Risk-View-Token': String(token || ''),
+        'X-Risk-Window-Id': String(windowId || 'default'),
+      },
+      signal,
+    })
     const body = await r.json().catch(() => ({}))
     if (!r.ok) { const e = { status: r.status, body }; throw e }
     return body
   },
   riskViewMessages: async (sessionId, runId, threadId, token, windowId, { afterSeq = 0, limit = 100 } = {}, signal) => {
-    const p = '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId)
-      + '/threads/' + encodeURIComponent(threadId)
-      + '/messages?after_seq=' + (afterSeq || 0) + '&limit=' + (limit || 100)
-    const r = await fetch(BASE + p, {
+    const r = await fetch(BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/threads/' + encodeURIComponent(threadId) + '/messages?after_seq=' + (afterSeq || 0) + '&limit=' + (limit || 100), {
       method: 'GET',
       cache: 'no-store',
       headers: {
@@ -330,19 +321,15 @@ export const endpoints = {
   },
   riskViewDeleteThread: async (sessionId, runId, threadId, signal) => {
     // 后端拒绝携带只读凭证 X-Risk-View-Token 的删除请求；仅传独立确认头
-    const r = await fetch(
-      BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId)
-        + '/threads/' + encodeURIComponent(threadId),
-      {
-        method: 'DELETE',
-        cache: 'no-store',
-        headers: {
-          ..._headers(),
-          'X-Risk-Delete-Confirm': 'confirmed',
-        },
-        signal,
-      }
-    )
+    const r = await fetch(BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/threads/' + encodeURIComponent(threadId), {
+      method: 'DELETE',
+      cache: 'no-store',
+      headers: {
+        ..._headers(),
+        'X-Risk-Delete-Confirm': 'confirmed',
+      },
+      signal,
+    })
     const body = await r.json().catch(() => ({}))
     if (!r.ok) { const e = { status: r.status, body }; throw e }
     return body

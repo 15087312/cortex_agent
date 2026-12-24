@@ -682,7 +682,7 @@ async def test_stream_sse_flow(monkeypatch):
     s.start = AsyncMock()
     events_seen = []
 
-    async def fake_safe_think(system, sid, q, callback=None):
+    async def fake_safe_think(system, sid, q, callback=None, **kwargs):
         await callback(_build_event(session_id=sid, msg_type="message", event="assistant_message",
                                     content="回答", role="main"))
 
@@ -702,7 +702,7 @@ async def test_stream_sse_error(monkeypatch):
     s = _system()
     s.start = AsyncMock()
 
-    async def boom(system, sid, q, callback=None):
+    async def boom(system, sid, q, callback=None, **kwargs):
         raise RuntimeError("think fail")
 
     monkeypatch.setattr(stream, "get_thinking_system", lambda: s)
