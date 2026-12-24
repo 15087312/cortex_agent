@@ -46,7 +46,8 @@ def _patch_page(page):
 
 def test_open_returns_snapshot():
     page, _ = _fake_page()
-    with patch.object(bc, "_get_page", return_value=page):
+    with patch("infra.tool_manager.tools.web_fetch._is_private_ip", return_value=False), \
+            patch.object(bc, "_get_page", return_value=page):
         r = bc.browser_open("https://ex.com")
     assert r["title"] == "Ex"
     assert "e1" in r["snapshot"]

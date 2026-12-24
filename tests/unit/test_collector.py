@@ -26,7 +26,13 @@ def test_registry_get_and_update():
     assert len(r.get_all_modules()) == len(r.modules)
 
 
-def test_status_collector_collect_all():
+def test_status_collector_collect_all(monkeypatch):
+    import modules.thinking.model_factory as mf_mod
+
+    fake_factory = MagicMock()
+    fake_factory.get_client.return_value = MagicMock()
+    monkeypatch.setattr(mf_mod, "get_model_factory", lambda: fake_factory)
+
     r = ModuleRegistry()
     sc = StatusCollector(r)
     results = sc.collect_all()

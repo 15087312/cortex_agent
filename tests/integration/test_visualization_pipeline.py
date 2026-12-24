@@ -52,9 +52,18 @@ def frames(monkeypatch):
 
 
 @pytest.fixture
-def client(db):
-    from api.main import app
-    return TestClient(app, raise_server_exceptions=False)
+def client(db, monkeypatch):
+    import api.main as api_main
+    from config.settings import settings
+
+    secret = "test-viz-key"
+    monkeypatch.setattr(settings, "SIMPLE_API_KEY", secret)
+    monkeypatch.setattr(api_main, "_SIMPLE_API_KEY", secret)
+    return TestClient(
+        api_main.app,
+        headers={"X-API-Key": secret},
+        raise_server_exceptions=False,
+    )
 
 
 def _record(sid, msg_type, event, data=None, content=""):

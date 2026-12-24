@@ -238,7 +238,7 @@ def test_analyze_initializes_when_needed(monkeypatch):
     async def fake_init():
         inst._initialized = True
 
-    async def fake_oa(data, prompt):
+    async def fake_oa(data, prompt, extra_images=None, **kwargs):
         return {"description": "ok", "format": "openai"}
 
     inst._init_openai = fake_init
@@ -342,7 +342,7 @@ def test_analyze_openai_deepseek_format_inline(monkeypatch):
     monkeypatch.setattr(settings, "VISION_API_URL", "https://api.example.com/v1")
     monkeypatch.setattr(settings, "VISION_API_KEY", "sk")
     monkeypatch.setattr(settings, "VISION_API_MODEL", "deepseek-vl")
-    monkeypatch.setattr(settings, "VISION_API_FORMAT", "dashscope")
+    monkeypatch.setattr(settings, "VISION_API_FORMAT", "deepseek")
     captured = {}
     _patch_openai_analyze(monkeypatch, captured)
     asyncio.run(inst._analyze_openai(_png(), "描述"))

@@ -318,6 +318,12 @@ class TestLogging:
         monkeypatch.setattr("infra.model.base_model.logger.info", info)
         return info
 
+    def _debug(self, monkeypatch):
+        from unittest.mock import MagicMock
+        debug = MagicMock()
+        monkeypatch.setattr("infra.model.base_model.logger.debug", debug)
+        return debug
+
     def test_log_request(self, monkeypatch):
         info = self._info(monkeypatch)
         _client()._log_request("POST", "http://u", 10)
@@ -326,28 +332,37 @@ class TestLogging:
 
     def test_log_payload_no_tools(self, monkeypatch):
         info = self._info(monkeypatch)
+        debug = self._debug(monkeypatch)
         _client()._log_payload({"a": 1})
-        assert '"a": 1' in info.call_args.args[0]
+        assert "messages=0 tools=0" in info.call_args.args[0]
+        assert '"a": 1' not in info.call_args.args[0]
+        assert '"a": 1' in debug.call_args.args[0]
 
     def test_log_payload_short_tools(self, monkeypatch):
         info = self._info(monkeypatch)
+        debug = self._debug(monkeypatch)
         _client()._log_payload({"tools": [{"function": {"name": "f"}}]})
-        text = info.call_args.args[0]
-        assert '"tools":' in text and '"f"' in text
+        assert "tools=1" in info.call_args.args[0]
+        dtext = debug.call_args.args[0]
+        assert '"tools":' in dtext and '"f"' in dtext
 
     def test_log_payload_long_tools(self, monkeypatch):
         info = self._info(monkeypatch)
+        debug = self._debug(monkeypatch)
         long_tools = [{"function": {"name": "f", "parameters": {"x": "y" * 300}}}]
         _client()._log_payload({"tools": long_tools})
-        text = info.call_args.args[0]
-        assert "..." in text and "1 tools" in text
+        assert "tools=1" in info.call_args.args[0]
+        dtext = debug.call_args.args[0]
+        assert "..." in dtext and "1 tools" in dtext
 
     def test_log_response_body(self, monkeypatch):
         info = self._info(monkeypatch)
+        debug = self._debug(monkeypatch)
         _client()._log_response_body(200, 12.5, "ok", tokens=3)
         text = info.call_args.args[0]
-        assert "status=200" in text and "elapsed=12ms" in text and "tokens=3" in text
-        assert text.endswith("ok")
+        assert "status=200" in text and "elapsed=12ms" in text and "tokens=3" in text and "len=2" in text
+        assert not text.endswith("ok")
+        assert debug.call_args.args[0].endswith("ok")
 
 
 class TestAsyncContextManager:

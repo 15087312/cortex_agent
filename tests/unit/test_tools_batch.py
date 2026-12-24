@@ -221,7 +221,9 @@ def test_scan_dependencies(monkeypatch):
 # ── file_history_tools（mock get_file_history）───────────────────────────────
 
 @pytest.fixture
-def fh(monkeypatch):
+def fh(monkeypatch, tmp_path):
+    monkeypatch.setattr(file_history_tools, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path)
     hist = MagicMock()
     hist.record_initial.return_value = "v1"
     # 工具层经能力端口获取 file_history；通过注册表注入 mock 实现
@@ -240,12 +242,12 @@ def test_record_before(fh, tmp_path):
     fh.record_initial.assert_called_once()
 
 
-def test_record_after_requires_content(fh):
-    r = file_history_tools.record_file_change("after", "/x.py")
+def test_record_after_requires_content(fh, tmp_path):
+    r = file_history_tools.record_file_change("after", str(tmp_path / "x.py"))
     assert r["success"] is False
     assert "content" in r["error"]
 
 
-def test_record_unknown_action(fh):
-    r = file_history_tools.record_file_change("bogus", "/x.py")
+def test_record_unknown_action(fh, tmp_path):
+    r = file_history_tools.record_file_change("bogus", str(tmp_path / "x.py"))
     assert r["success"] is False

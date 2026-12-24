@@ -81,6 +81,7 @@ class TestGetMCPToolService:
             coro.close()
             return MagicMock()
 
+        monkeypatch.setattr(asyncio, "get_running_loop", lambda: MagicMock())
         monkeypatch.setattr(asyncio, "create_task", fake_create_task)
         s1 = get_mcp_tool_service()
         s2 = get_mcp_tool_service()

@@ -8,7 +8,10 @@ from infra.tool_manager.tools import file_history_tools as fh
 
 
 @pytest.fixture
-def hist(monkeypatch):
+def hist(monkeypatch, tmp_path):
+    """隔离工作区根到 tmp_path（不绕过真实 _validate_workspace_path 守卫）。"""
+    monkeypatch.setattr(fh, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path)
     h = MagicMock()
     h.record_initial.return_value = "v1"
     h.record_version.return_value = "v2"
@@ -29,13 +32,13 @@ class TestRecordFileChange:
         assert r["success"] is True
         assert r["version_id"] == "v1"
         assert r["action"] == "recorded_initial"
-        hist.record_initial.assert_called_once_with("default", str(p), "code")
+        hist.record_initial.assert_called_once_with("default", str(p.resolve()), "code")
 
     def test_before_missing_file(self, hist, tmp_path):
         p = tmp_path / "missing.py"
         r = fh.record_file_change("before", str(p))
         assert r["success"] is True
-        hist.record_initial.assert_called_once_with("default", str(p), "")
+        hist.record_initial.assert_called_once_with("default", str(p.resolve()), "")
 
     def test_before_exception(self, hist, tmp_path):
         hist.record_initial.side_effect = OSError("boom")
@@ -43,21 +46,28 @@ class TestRecordFileChange:
         assert r["success"] is False
         assert "boom" in r["error"]
 
-    def test_after_requires_content(self, hist):
-        r = fh.record_file_change("after", "/x.py")
+    def test_after_requires_content(self, hist, tmp_path):
+        r = fh.record_file_change("after", str(tmp_path / "x.py"))
         assert r["success"] is False
         assert "content" in r["error"]
 
-    def test_after_success(self, hist):
-        r = fh.record_file_change("after", "/x.py", content="new")
+    def test_after_success(self, hist, tmp_path):
+        p = tmp_path / "x.py"
+        r = fh.record_file_change("after", str(p), content="new")
         assert r["success"] is True
         assert r["action"] == "recorded_version"
-        hist.record_version.assert_called_once_with("default", "/x.py", "new")
+        hist.record_version.assert_called_once_with("default", str(p.resolve()), "new")
 
-    def test_unknown_action(self, hist):
-        r = fh.record_file_change("bogus", "/x.py")
+    def test_unknown_action(self, hist, tmp_path):
+        r = fh.record_file_change("bogus", str(tmp_path / "x.py"))
         assert r["success"] is False
         assert "未知操作" in r["error"]
+
+    def test_outside_workspace_rejected(self, hist):
+        """证伪检查：工作区外路径必须被真实 _validate_workspace_path 拒绝。"""
+        r = fh.record_file_change("before", "/etc/hosts")
+        assert r["success"] is False
+        assert "禁止访问工作区外的文件" in r["error"]
 
     def test_service_not_registered(self):
         original = get_capability("file_history")
@@ -161,7 +171,7 @@ class TestListFileVersions:
         ]
         r = fh.list_file_versions(str(p))
         assert r["success"] is True
-        assert r["path"] == str(p)
+        assert r["path"] == str(p.resolve())
         assert r["versions"][0]["content_length"] == 3
         assert r["versions"][1]["version"] == 2
 

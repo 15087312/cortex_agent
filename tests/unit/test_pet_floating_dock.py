@@ -68,8 +68,17 @@ def test_pet_window_layout_loopback_auth_in_main_app(monkeypatch):
     monkeypatch.setattr(api_main_mod, "_SIMPLE_API_KEY", "dock-secret-key")
 
     client = TestClient(main_app)
+    auth = {"X-API-Key": "dock-secret-key"}
+    # 统一 fail-closed 策略：已配置 SIMPLE_API_KEY 时，未带凭据的本机回环请求也必须 401
+    r_local_noauth = client.post(
+        "/stream/pet/window/layout",
+        json={"width": 420, "height": 116, "display_mode": "bar_only"},
+    )
+    assert r_local_noauth.status_code == 401
+
     r_local = client.post(
         "/stream/pet/window/layout",
+        headers=auth,
         json={"width": 420, "height": 116, "display_mode": "bar_only"},
     )
     assert r_local.status_code == 200
@@ -81,12 +90,11 @@ def test_pet_window_layout_loopback_auth_in_main_app(monkeypatch):
     )
     assert r_remote.status_code == 401
 
-    # /stream/pet/window/start 同样仅本机回环放行，确保 Qt 启动拉起桌宠不因 SIMPLE_API_KEY 401 失败
     from unittest.mock import MagicMock
     fake_sup = MagicMock()
     fake_sup.start.return_value = {"ok": True, "pid": 4321, "already_running": False}
     monkeypatch.setattr("modules.desktop_pet.window_supervisor.get_pet_window_supervisor", lambda: fake_sup)
-    r_win_local = client.post("/stream/pet/window/start", json={})
+    r_win_local = client.post("/stream/pet/window/start", headers=auth, json={})
     assert r_win_local.status_code == 200
     assert r_win_local.json()["data"]["pid"] == 4321
     r_win_remote = client.post("/stream/pet/window/start", headers={"X-Forwarded-For": "8.8.8.8"}, json={})
@@ -100,6 +108,9 @@ def test_toggle_desktop_pet_enabled_auto_starts_and_stops_window(monkeypatch):
     from api.main import app as main_app
     from config.settings import settings
 
+    monkeypatch.setattr(settings, "SIMPLE_API_KEY", "dock-toggle-key")
+    monkeypatch.setattr(api_main_mod, "_SIMPLE_API_KEY", "dock-toggle-key")
+
     fake_sup = MagicMock()
     fake_sup.start.return_value = {"ok": True, "pid": 5555, "already_running": False}
     fake_sup.stop.return_value = {"ok": True, "pid": 5555}
@@ -111,12 +122,13 @@ def test_toggle_desktop_pet_enabled_auto_starts_and_stops_window(monkeypatch):
     monkeypatch.setattr(type(settings), "save_user_config", lambda self, *a, **kw: None)
 
     client = TestClient(main_app)
-    r_on = client.put("/config/DESKTOP_PET_ENABLED", json={"value": True})
+    auth = {"X-API-Key": "dock-toggle-key"}
+    r_on = client.put("/config/DESKTOP_PET_ENABLED", headers=auth, json={"value": True})
     assert r_on.status_code == 200
     assert fake_engine.start.called
     assert fake_sup.start.called
 
-    r_off = client.put("/config/DESKTOP_PET_ENABLED", json={"value": False})
+    r_off = client.put("/config/DESKTOP_PET_ENABLED", headers=auth, json={"value": False})
     assert r_off.status_code == 200
     assert fake_sup.stop.called
     assert fake_engine.stop.called

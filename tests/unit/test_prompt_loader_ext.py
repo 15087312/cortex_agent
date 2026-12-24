@@ -47,10 +47,11 @@ class TestPromptLoader:
         (tmp_path / "empty.yaml").write_text("", encoding="utf-8")
         assert loader._read_yaml("empty") == {}
 
-    def test_read_yaml_invalid_warns(self, loader, tmp_path, capsys):
+    def test_read_yaml_invalid_warns(self, loader, tmp_path, caplog):
         (tmp_path / "bad.yaml").write_text("a: [unclosed\n", encoding="utf-8")
-        assert loader._read_yaml("bad") is None
-        assert "加载 prompt 配置失败" in capsys.readouterr().err
+        with caplog.at_level("WARNING"):
+            assert loader._read_yaml("bad") is None
+        assert "加载 prompt 配置失败" in caplog.text
 
     def test_read_yaml_unreadable_file(self, loader, tmp_path, capsys):
         (tmp_path / "dir.yaml").mkdir()

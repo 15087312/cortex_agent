@@ -349,9 +349,10 @@ async def test_resume_delegation_e2e(e2e_env, monkeypatch):
     assert "已继续委托" in out
     # 未传 return_to → 默认返回原委托者 large_primary
     assert captured["request"].return_to_model_id == "large_primary"
-    # 委托链状态更新
+    # 原委托链标记为 superseded 并记录新委托 ID（避免旧状态误导总指挥）
     d = blackboard.get_delegation(did)
-    assert d["status"] == "running"
+    assert d["status"] == "superseded"
+    assert d["metadata"]["resumed_by"] == "probe_resumed_1"
     assert "probe_resumed_1" in d["progress"]
 
 async def test_tool_loop_context_summary_e2e(e2e_env, monkeypatch):

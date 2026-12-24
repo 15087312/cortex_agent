@@ -88,6 +88,7 @@ def test_click_exception():
 
 def test_scroll_with_coords():
     c = _ctrl()
+    c._macos_quartz_scroll = lambda clicks, x, y: False
     assert c.scroll(5, x=10, y=20) is True
     c._controller.moveTo.assert_called_with(10, 20)
     c._controller.scroll.assert_called_with(5)
@@ -141,6 +142,7 @@ def test_key_down_up_exception():
 
 def test_hotkey_exception():
     c = _ctrl()
+    c._macos_quartz_hotkey = lambda keys: False
     c._controller.hotkey.side_effect = Exception("boom")
     assert c.hotkey("cmd", "c") is False
 

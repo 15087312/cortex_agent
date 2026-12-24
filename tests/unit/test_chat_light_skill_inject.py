@@ -38,7 +38,15 @@ def _wire(t, captured):
     response.message.reasoning_content = ""
     response.message.content = "ok"
 
-    async def fake_run(messages, system_prompt, on_token=None, max_tokens=None, temperature=None):
+    async def fake_run(
+        messages,
+        system_prompt,
+        on_token=None,
+        max_tokens=None,
+        temperature=None,
+        session_id=None,
+        **kwargs,
+    ):
         captured["sp"] = system_prompt
         return response
 

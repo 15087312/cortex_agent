@@ -91,6 +91,7 @@ def test_speech_output_with_audio(client, mock_io):
 
 def test_speech_output_no_audio(client, mock_io):
     engine = MagicMock()
+    engine.enabled = False
     engine.synthesize = AsyncMock(return_value=None)
     with patch("modules.output_system.tts.TTSEngine", return_value=engine):
         r = _post(client, "/output/speech", json={"text": "语音"})

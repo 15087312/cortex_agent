@@ -111,7 +111,7 @@ def test_create_large_with_kwargs(monkeypatch):
     inst = f.create_large(identity=ident, api_key="kk", api_url="uu")
     assert inst is not None
     assert inst.model_id == "large_custom"
-    assert client.max_tokens == 4096
+    assert client.max_tokens == 40000
 
 
 def test_create_large_default(monkeypatch):
@@ -136,10 +136,12 @@ def test_create_supervisor(monkeypatch):
 def test_create_expert(monkeypatch):
     f = _factory_inst()
     client = MagicMock()
+    client.max_tokens = 2048
     monkeypatch.setattr("infra.model.small_model_client.SmallModelClient.from_config", staticmethod(lambda: client))
     ident = _identity(model_id="expert_1", tier="expert")
     inst = f.create_expert(identity=ident)
     assert inst.tier == "expert"
+    assert client.max_tokens == 40000
     assert f.get_experts() == [inst]
 
 

@@ -274,15 +274,21 @@ def test_emit_runner_state_writes_runners_and_pressure(db, pushed):
 def test_projections_route_registered(db, monkeypatch):
     """真实路由：/stream/sessions/{id}/projections 返回投影帧。"""
     from fastapi.testclient import TestClient
-
+    import api.main as api_main_mod
     from api.main import app
+    from config.settings import settings
 
+    monkeypatch.setattr(settings, "SIMPLE_API_KEY", "test-proj-key")
+    monkeypatch.setattr(api_main_mod, "_SIMPLE_API_KEY", "test-proj-key")
     repo = sp.ProjectionRepository()
     repo.upsert("s1", "todos", {"todos": [], "done": 0, "total": 0})
     monkeypatch.setattr(sp, "get_projection_repo", lambda: repo)
 
     client = TestClient(app, raise_server_exceptions=False)
-    r = client.get("/stream/sessions/s1/projections")
+    r = client.get(
+        "/stream/sessions/s1/projections",
+        headers={"X-API-Key": "test-proj-key"},
+    )
     assert r.status_code == 200
     frames = r.json()["data"]["projections"]
     assert [f["key"] for f in frames] == ["todos"]

@@ -50,8 +50,8 @@ class _Stub:
 @pytest.fixture
 def stub(monkeypatch):
     svc = _Stub()
-    import api.main as main
-    monkeypatch.setattr(main, "_kb_service", lambda: svc)
+    import api.routers.knowledge as kb_router
+    monkeypatch.setattr(kb_router, "_kb_service", lambda: svc)
     return svc
 
 

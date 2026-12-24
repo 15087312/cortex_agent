@@ -295,8 +295,9 @@ def test_format_model_comm_with_detail():
 
 
 def test_format_security_with_duration_and_approval(monkeypatch):
+    import modules.thinking.stream_thinking_system as sts
     logs = []
-    monkeypatch.setattr(stream.logger, "info", lambda msg, *a, **k: logs.append(str(msg)))
+    monkeypatch.setattr(sts.logger, "info", lambda msg, *a, **k: logs.append(str(msg)))
     out = _fmt({"type": "security", "target": "t", "action": "等待用户审批",
                 "payload": {"detail": "d", "duration_ms": 123, "request_id": "r1"}})
     assert "123ms" in out["content"]
@@ -592,6 +593,7 @@ async def test_post_task_extraction_hash_dup(monkeypatch):
     import modules.memory.event_reducer as er_mod
     from config.settings import settings as _cfg
     monkeypatch.setattr(_cfg, "MEMORY_SUMMARY_ENABLED", True)
+    monkeypatch.setattr(er_mod, "get_memory_model_client", lambda: MagicMock())
     reducer = AsyncMock()
     monkeypatch.setattr(er_mod, "EventReducer", lambda **kw: reducer)
     s = _system()
@@ -611,6 +613,7 @@ async def test_post_task_extraction_infer_owner(monkeypatch):
     import modules.memory.event_reducer as er_mod
     from config.settings import settings as _cfg
     monkeypatch.setattr(_cfg, "MEMORY_SUMMARY_ENABLED", True)
+    monkeypatch.setattr(er_mod, "get_memory_model_client", lambda: MagicMock())
     reducer = AsyncMock()
     reducer.reduce.return_value = {"events": [1]}
     monkeypatch.setattr(er_mod, "EventReducer", lambda **kw: reducer)
@@ -725,7 +728,9 @@ async def test_route_close_session_repo_error(monkeypatch):
     monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
     monkeypatch.setattr(stream, "get_thinking_system", lambda: s)
     out = await stream.close_session("s1")
-    assert out["success"] is True
+    assert out["success"] is False
+    assert out["error"]["code"] == "PERSISTENCE_FAILED"
+    assert out["data"]["persisted"] is False
 
 
 async def test_route_update_title_empty():
@@ -741,7 +746,9 @@ async def test_route_update_title_repo_error(monkeypatch):
     monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
     monkeypatch.setattr(stream, "get_thinking_system", lambda: s)
     out = await stream.update_session_title("s1", {"title": "新"})
-    assert out["success"] is True
+    assert out["success"] is False
+    assert out["error"]["code"] == "PERSISTENCE_FAILED"
+    assert out["data"]["persisted"] is False
 
 
 async def test_route_delete_message_repo_error(monkeypatch):
@@ -769,7 +776,9 @@ async def test_route_update_message_repo_error(monkeypatch):
     monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
     monkeypatch.setattr(stream, "get_thinking_system", lambda: s)
     out = await stream.update_message("s1", "m1", {"content": "新"})
-    assert out["data"]["message"] == "消息已更新"
+    assert out["success"] is False
+    assert out["error"]["code"] == "PERSISTENCE_FAILED"
+    assert out["data"]["persisted"] is False
 
 
 async def test_route_get_sessions_repo_errors(monkeypatch):
@@ -781,7 +790,8 @@ async def test_route_get_sessions_repo_errors(monkeypatch):
     monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
     monkeypatch.setattr(stream, "get_thinking_system", lambda: s)
     out = await stream.get_sessions()
-    assert out["success"] is True
+    assert out["success"] is False
+    assert out["error"]["code"] == "STORAGE_ERROR"
     assert out["data"] == []
 
 
@@ -796,11 +806,13 @@ async def test_route_get_session_messages_no_repo(monkeypatch):
 async def test_route_get_session_messages_memory_fallback(monkeypatch):
     s = _system()
     repo = MagicMock()
-    repo.get_messages = MagicMock(return_value=[])
+    repo.get_messages = MagicMock(side_effect=RuntimeError("db down"))
     monkeypatch.setattr(s, "_get_session_repo", lambda: repo)
     s.sessions["s1"] = {"messages": [{"id": "m1", "role": "user", "content": "内存", "timestamp": 0}]}
     monkeypatch.setattr(stream, "get_thinking_system", lambda: s)
     out = await stream.get_session_messages("s1")
+    assert out["success"] is True
+    assert out["degraded"] is True
     assert out["data"][0]["content"] == "内存"
 
 

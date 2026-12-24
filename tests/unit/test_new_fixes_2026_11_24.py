@@ -49,13 +49,16 @@ def test_duplicate_fact_increments_mention_instead_of_inserting(real_store):
 
 
 def test_log_payload_redacts_secrets():
-    """日志脱敏：key 名与密钥串都不出现在日志文本里"""
+    """日志脱敏：key 名与密钥串都不出现在日志文本里（INFO 摘要 + DEBUG 脱敏正文）"""
     from infra.model.base_model import BaseModelClient
     import infra.model.base_model as mod
 
-    seen = []
-    monkeypatch_target = mod.logger.info
-    mod.logger.info = lambda msg: seen.append(msg)
+    seen_info = []
+    seen_debug = []
+    orig_info = mod.logger.info
+    orig_debug = mod.logger.debug
+    mod.logger.info = lambda msg: seen_info.append(msg)
+    mod.logger.debug = lambda msg: seen_debug.append(msg)
     try:
         BaseModelClient._redact_for_log({"api_key": "sk-abcdefgh12345678"})
         client = SimpleNamespace(_request_count=0)  # _log_payload 只用到 _request_count
@@ -65,11 +68,12 @@ def test_log_payload_redacts_secrets():
             "api_key": "sk-abcdefgh12345678",
         })
     finally:
-        mod.logger.info = monkeypatch_target
+        mod.logger.info = orig_info
+        mod.logger.debug = orig_debug
 
-    text = "\n".join(seen)
-    assert "sk-abcdefgh12345678" not in text
-    assert "***REDACTED***" in text
+    all_text = "\n".join(seen_info + seen_debug)
+    assert "sk-abcdefgh12345678" not in all_text
+    assert "***REDACTED***" in "\n".join(seen_debug)
 
 
 def test_voice_state_machine_closes_loop_via_notifications():
@@ -107,18 +111,28 @@ def test_voice_state_machine_closes_loop_via_notifications():
 
 def test_ws_tts_done_command_drives_state_back_to_idle():
     """WS tts_done 命令 → notify_tts_finished → IDLE"""
+    from modules.desktop_pet.voice import pipeline as pl
     import modules.desktop_pet.voice.ws_handler as wh
 
     handler = wh.VoiceWebSocketHandler.__new__(wh.VoiceWebSocketHandler)
     handler._running = True
     calls = []
-    handler._pipeline = SimpleNamespace(
-        _turn_manager=SimpleNamespace(reset=lambda: None),
-        _asr=SimpleNamespace(reset=lambda: None),
-        notify_tts_finished=lambda: calls.append("finished"),
-    )
-    asyncio.run(handler._handle_text(json.dumps({"command": "tts_done"})))
-    assert calls == ["finished"]
+
+    class FakePipe:
+        _turn_manager = SimpleNamespace(reset=lambda: None)
+        _asr = SimpleNamespace(reset=lambda: None)
+
+        def notify_tts_finished(self):
+            calls.append("finished")
+
+    pipe = FakePipe()
+    handler._pipeline = pipe
+    pl._active_pipelines.add(pipe)
+    try:
+        asyncio.run(handler._handle_text(json.dumps({"command": "tts_done"})))
+        assert calls == ["finished"]
+    finally:
+        pl._active_pipelines.discard(pipe)
 
 
 def test_after_reply_drives_realtime_pipeline(monkeypatch):

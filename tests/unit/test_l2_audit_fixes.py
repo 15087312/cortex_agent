@@ -113,14 +113,14 @@ def _make_temp_db_manager(tmp_path: Path):
 
 
 def test_session_events_valid_json_truncation_utc_and_bump_seq(tmp_path):
-    from modules.database.session_events import SessionEventRepository
+    from modules.database.session_events import SessionEventRepository, _MAX_DATA_CHARS
 
     mgr, old_path, db_config = _make_temp_db_manager(tmp_path)
     try:
         repo = SessionEventRepository()
         repo._db = mgr
 
-        big_data = {"blob": "x" * 25000}
+        big_data = {"blob": "x" * (_MAX_DATA_CHARS + 1000)}
         seq = repo.append("s_trunc", type="tool", event="result", data=big_data)
         assert seq == 1
 

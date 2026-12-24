@@ -34,6 +34,7 @@ def test_speech_output_tts_disabled(monkeypatch):
     monkeypatch.setattr(os_api, "OutputSystem", lambda: MagicMock())
     import modules.output_system.tts as tts_mod
     engine = MagicMock()
+    engine.enabled = False
     engine.synthesize = AsyncMock(return_value=None)
     monkeypatch.setattr(tts_mod, "TTSEngine", lambda: engine)
     r = _run(os_api.speech_output(text="x"))

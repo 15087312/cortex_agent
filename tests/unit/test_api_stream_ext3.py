@@ -425,6 +425,7 @@ async def _patched_reducer(monkeypatch, reducer=None):
     import modules.memory.event_reducer as er_mod
     from config.settings import settings as _cfg
     monkeypatch.setattr(_cfg, "MEMORY_SUMMARY_ENABLED", True)
+    monkeypatch.setattr(er_mod, "get_memory_model_client", lambda: MagicMock())
     reducer = reducer or AsyncMock()
     reducer.reduce.return_value = []
     monkeypatch.setattr(er_mod, "EventReducer", lambda **kw: reducer)
@@ -471,18 +472,20 @@ async def test_post_task_extraction_owner_assistant_model_id(monkeypatch):
 
 
 async def test_post_task_extraction_client_fail_long(monkeypatch):
+    import modules.memory.event_reducer as er_mod
     reducer = await _patched_reducer(monkeypatch)
+    monkeypatch.setattr(er_mod, "get_memory_model_client", lambda: None)
     monkeypatch.setattr("infra.model.small_model_client.SmallModelClient",
                         MagicMock(side_effect=RuntimeError("no client")))
     s = _long_session()
     await s._post_task_extraction("s1", "u", "r", owner_id="x")
-    assert reducer.reduce.await_count == 1
+    assert reducer.reduce.await_count == 0
 
 
 async def test_post_task_extraction_get_reducer_sync_error(monkeypatch):
     import modules.memory.event_reducer as er_mod
     reducer = await _patched_reducer(monkeypatch)
-    monkeypatch.setattr(er_mod, "get_reducer", MagicMock(side_effect=RuntimeError("reducer down")))
+    monkeypatch.setattr(er_mod, "get_reducer", MagicMock(side_effect=AttributeError("reducer down")))
     s = _long_session()
     await s._post_task_extraction("s1", "u", "r", owner_id="x")
     assert reducer.reduce.await_count == 1

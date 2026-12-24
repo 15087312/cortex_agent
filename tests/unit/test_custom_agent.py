@@ -67,7 +67,7 @@ def test_delete_custom_agent_removes_from_identities(tmp_personas):
 # ── 端点：create_custom_agent（api/main.py，此前零测试）─────────────────────
 
 def test_create_custom_agent_endpoint(tmp_personas):
-    import api.main as api_mod
+    import api.routers.management as api_mod
     ident_mod._merged_identities = None
     r = _run(api_mod.create_custom_agent({"role": "custom_dev", "name": "开发专家", "tier": "expert"}))
     assert r["success"] is True
@@ -81,7 +81,7 @@ def test_create_custom_agent_endpoint(tmp_personas):
 
 
 def test_create_custom_agent_validation(tmp_personas):
-    import api.main as api_mod
+    import api.routers.management as api_mod
     # 缺 tier
     r = _run(api_mod.create_custom_agent({"role": "x", "name": "y"}))
     assert r.status_code == 422

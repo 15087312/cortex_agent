@@ -168,6 +168,7 @@ def _ct(**kw):
     ct._tier = kw.get("tier", "large")
     ct._session_id = kw.get("session_id", "s1")
     ct._pending_delegations = kw.get("pending", {})
+    ct._last_control_decision = None
     ct.history_thoughts = []
     ct._delegation_results = []
     ct.logger = MagicMock()

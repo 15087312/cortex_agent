@@ -136,7 +136,8 @@ def test_on_speech_happy_path(monkeypatch):
     e = _engine(monkeypatch)
     e.chat = AsyncMock(return_value="回复")
     e._after_reply = AsyncMock()
-    asyncio.run(e._on_speech(_speech_event("你好")))
+    ev = SimpleNamespace(payload={"text": "你好", "owner_verified": True})
+    asyncio.run(e._on_speech(ev))
     e.chat.assert_awaited_once_with("你好")
     e._after_reply.assert_awaited_once_with("回复")
 

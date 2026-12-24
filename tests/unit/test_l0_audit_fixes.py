@@ -12,10 +12,12 @@ def test_l0_a1_get_config_masks_all_secrets(monkeypatch):
     import api.main as main_mod
     from config.settings import settings
 
+    monkeypatch.setattr(settings, "SIMPLE_API_KEY", "test-l0-key")
+    monkeypatch.setattr(main_mod, "_SIMPLE_API_KEY", "test-l0-key")
     monkeypatch.setattr(settings, "LARGE_MODEL_API_KEY", "sk-super-secret-large-123456")
     monkeypatch.setattr(settings, "VISION_API_KEY", "sk-super-secret-vision-654321")
     client = TestClient(main_mod.app)
-    r = client.get("/config")
+    r = client.get("/config", headers={"X-API-Key": "test-l0-key"})
     assert r.status_code == 200
     data = r.json()["data"]
     assert data.get("LARGE_MODEL_API_KEY") == "***"

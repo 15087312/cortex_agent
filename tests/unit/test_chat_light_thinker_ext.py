@@ -36,7 +36,7 @@ async def test_think_happy_path_with_mental(monkeypatch):
     response.message.reasoning_content = "推理过程"
     response.message.content = "助手回复"
 
-    async def fake_run(messages, system_prompt, on_token=None, max_tokens=None, temperature=None):
+    async def fake_run(messages, system_prompt, on_token=None, max_tokens=None, temperature=None, session_id=None, **kwargs):
         if on_token:
             on_token("助手")
         return response

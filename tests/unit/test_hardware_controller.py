@@ -82,6 +82,7 @@ def test_type_text():
 
 def test_hotkey():
     c = _ctrl()
+    c._macos_quartz_hotkey = lambda keys: False
     assert c.hotkey("cmd", "c") is True
     c._controller.hotkey.assert_called_with("cmd", "c")
 

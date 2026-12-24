@@ -200,13 +200,20 @@ def test_events_endpoint_returns_envelopes(repo, monkeypatch):
 def test_events_route_registered(repo, monkeypatch):
     """真实路由：/stream/sessions/{id}/events 返回事件与水位。"""
     from fastapi.testclient import TestClient
+    import api.main as api_main_mod
     from api.main import app
+    from config.settings import settings
 
+    monkeypatch.setattr(settings, "SIMPLE_API_KEY", "test-events-key")
+    monkeypatch.setattr(api_main_mod, "_SIMPLE_API_KEY", "test-events-key")
     monkeypatch.setattr(se, "get_session_event_repo", lambda: repo)
     repo.append_envelope("s1", _envelope())
 
     client = TestClient(app, raise_server_exceptions=False)
-    r = client.get("/stream/sessions/s1/events?after_seq=0&limit=10")
+    r = client.get(
+        "/stream/sessions/s1/events?after_seq=0&limit=10",
+        headers={"X-API-Key": "test-events-key"},
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["data"]["events"][0]["event"] == "tool_call"

@@ -141,16 +141,21 @@ def test_persona_switch_and_history_isolation(gw_app, monkeypatch, tmp_path):
 
 
 def test_pet_memory_stats_and_events(gw_app, monkeypatch, tmp_path):
-    """自动记忆/因果图统计接口可按当前人设返回。"""
+    """自动记忆/因果图统计接口可按当前人设返回（使用临时 Skydive 目录隔离）。"""
+    from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
     from modules.desktop_pet.store import PetStore
     store = PetStore(str(tmp_path / "pet_memory_api.db"))
+    pet_mem = SkydivePetMemory(runs_dir=tmp_path / "skydive_mem")
     monkeypatch.setattr(PetStore, "_instance", store)
+    monkeypatch.setattr(SkydivePetMemory, "_instance", pet_mem)
     app, _ = gw_app
     with TestClient(app) as client:
         stats = client.get("/stream/pet/memory/stats")
         assert stats.status_code == 200
         data = stats.json()["data"]
-        assert data["memory_events"] == 0
+        assert data["backend"] == "skydive"
+        assert data["events"] == 0
+        assert data["facts"] == 0
         assert data["causal_nodes"] == 0
         events = client.get("/stream/pet/memory/events")
         assert events.status_code == 200

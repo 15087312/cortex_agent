@@ -63,6 +63,7 @@ _GENERIC_FETCH = {"frontend/src/api.js": "BASE + path"}
 # 非后端 API（前端本地发现的端口等）——写清楚原因，新增条目必须说明为什么不是 API
 _NON_API_FETCH = {
     "frontend/src/ws/client.js": "window.location.origin + '/backend-port'",
+    "frontend/src/pages/Skydive.vue": "`${window.location.origin}/backend-port`",
 }
 
 # fetch 的默认方法；字面量后面出现 method: 'POST' 时按 POST 记
