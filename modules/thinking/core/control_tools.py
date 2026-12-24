@@ -18,8 +18,9 @@ CONTINUE_THINKING_TOOL = {
     "function": {
         "name": "continue_thinking",
         "description": (
-            "控制当前连续思考循环是否继续执行。只有当本次思考循环目标已经完成，"
-            "并且结果已经可以返回给目标模型或用户时，才将 continue 设为 false。"
+            "控制当前连续思考循环是否继续执行。只有当所有用户要求/任务验收标准已经逐条核验通过"
+            "（或已如实列明客观无法完成的缺口），并且结果已可提交给上级或用户时，才将 continue 设为 false；"
+            "在等待委托结果时亦可用 continue=false 暂停等待唤醒。"
         ),
         "parameters": {
             "type": "object",
