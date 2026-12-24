@@ -624,16 +624,19 @@ async def run_risk_session(
                                 runner_fn=default_run_fn,
                             )
                             for _crep in _pt_out.commander_reports:
-                                db.append_public_post(
-                                    run_id=spec.run_id,
-                                    round_no=round_no,
-                                    sender_id=str(_crep.get("supervisor_id") or _peer.member_id),
-                                    sender_name=_peer.display_name,
-                                    sender_tier=_peer.tier,
-                                    kind="report",
-                                    body=str(_crep.get("body") or ""),
-                                    request_id=f"dm_crep_r{round_no}_{uuid.uuid4().hex[:8]}",
-                                )
+                                _ckind = str(_crep.get("kind") or "")
+                                if _ckind == "scope_request":
+                                    _rcode = str(_crep.get("reason_code") or "model_requested_scope")
+                                    db.append_public_post(
+                                        run_id=spec.run_id,
+                                        round_no=round_no,
+                                        sender_id=str(_crep.get("supervisor_id") or _peer.member_id),
+                                        sender_name=_peer.display_name,
+                                        sender_tier=_peer.tier,
+                                        kind="report",
+                                        body=f"[{_peer.display_name}] 请求扩大任务授权范围（原因代码：{_rcode}）。",
+                                        request_id=f"dm_scope_r{round_no}_{uuid.uuid4().hex[:8]}",
+                                    )
                             await _emit("private.exchanged", round_no, {
                                 "thread_id": _pt_out.thread_id,
                                 "exchanges_completed": _pt_out.exchanges_completed,

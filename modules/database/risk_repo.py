@@ -188,6 +188,25 @@ class RiskRepository:
             rec = q.first()
             return _run_to_dict(rec) if rec else None
 
+    def get_run_by_client_request(
+        self,
+        session_id: str,
+        client_request_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        req_id = str(client_request_id or "").strip()
+        if not session_id or not req_id:
+            return None
+        with self.db.get_session() as s:
+            rec = (
+                s.query(RiskRunRecord)
+                .filter(
+                    RiskRunRecord.session_id == session_id,
+                    RiskRunRecord.client_request_id == req_id,
+                )
+                .first()
+            )
+            return _run_to_dict(rec) if rec else None
+
     def list_runs(self, session_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         with self.db.get_session() as s:
             rows = (

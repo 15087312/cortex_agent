@@ -285,6 +285,7 @@ async def test_engine_default_path_no_injected_callbacks_and_owner_assignment(tm
     assert isinstance(res.get("recall_stats"), dict)
     assert res["recall_stats"]["totals"]["calls"] >= 1
 
-    # sup_b 未在 assigned_supervisors 中 → 发起 investigate 应被降级为 request_scope 并上报公共黑板
+    # sup_b 未在 assigned_supervisors 中 → 发起 investigate 应被降级为 request_scope 并使用固定模板上报（不含模型自由文本）
     posts = rrepo.list_recent_public_posts("r_def", limit=100)
-    assert any("请求授权范围" in str(p.get("body") or "") for p in posts)
+    assert any("请求扩大任务授权范围" in str(p.get("body") or "") for p in posts)
+    assert all("未获正式指派但想核查" not in str(p.get("body") or "") for p in posts)

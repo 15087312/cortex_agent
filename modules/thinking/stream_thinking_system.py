@@ -131,16 +131,21 @@ class StreamThinkingSystem:
 # @link:block FnModulesThinkingApiStreamStop_88e990 = Structure
     async def stop(self, session_id: str = "", run_id: str = ""):
         if session_id:
-            # 若携带 run_id，先按活跃 Risk 任务精确核对：旧 stop 不得误停新任务
+            # 若携带 run_id，先按活跃 Risk 任务精确核对：旧 stop 不得误停新任务或普通 Agent
             try:
                 from modules.thinking.risk.rounds import get_active_risk_run_registry
                 reg = get_active_risk_run_registry()
                 active_risk = reg.get(session_id)
-                if active_risk is not None:
-                    stopped = reg.stop(session_id, run_id=run_id or None)
-                    if run_id and not stopped:
+                if run_id:
+                    if active_risk is None:
+                        logger.info(f"[stop] 忽略过期 run_id={run_id} 停止请求 (当前无活跃 Risk 任务)")
+                        return
+                    stopped = reg.stop(session_id, run_id=run_id)
+                    if not stopped:
                         logger.info(f"[stop] 忽略过期 run_id={run_id} 停止请求 (current={active_risk.run_id})")
                         return
+                elif active_risk is not None:
+                    reg.stop(session_id, run_id=None)
             except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _re:
                 logger.debug(f"[stop] Risk 停止检查跳过: {_re}")
         async with self._lock:
@@ -916,6 +921,76 @@ class StreamThinkingSystem:
         if not await self._try_acquire_session(session_id):
             await self._handle_busy_interjection(session_id, user_input, callback)
             return ""
+
+        # Risk 模式幂等前置：在写入用户消息前先按 client_request_id 检查是否已存在运行记录
+        if effective_mode == "risk":
+            _req_id = (client_request_id or (getattr(risk_spec, "client_request_id", "") if risk_spec is not None else "")).strip()
+            if _req_id:
+                try:
+                    from modules.database.risk_repo import get_risk_repo
+                    _idemp_repo = risk_repo or get_risk_repo()
+                    _existing_run = _idemp_repo.get_run_by_client_request(session_id, _req_id)
+                except Exception as _idemp_err:
+                    logger.debug(f"[think] Risk 幂等预检跳过: {_idemp_err}")
+                    _existing_run = None
+                if _existing_run is not None:
+                    _final_text = str(_existing_run.get("final_response") or "")
+                    _ex_run_id = str(_existing_run.get("run_id") or "")
+                    _ex_user_msg_id = str(_existing_run.get("user_message_id") or "")
+                    _ex_final_msg_id = str(_existing_run.get("final_message_id") or "")
+                    try:
+                        await self._emit(
+                            session_id,
+                            _build_event(
+                                session_id=session_id,
+                                msg_type="ack",
+                                event="received",
+                                content="检测到重复请求，已返回既有运行结果",
+                                role="system",
+                                data={
+                                    "message_id": _ex_user_msg_id,
+                                    "run_id": _ex_run_id,
+                                    "deduplicated": True,
+                                },
+                            ),
+                            callback,
+                        )
+                        await self._emit(
+                            session_id,
+                            {
+                                "type": "risk",
+                                "event": "run.finished",
+                                "event_id": f"rev_{uuid.uuid4().hex[:12]}",
+                                "session_id": session_id,
+                                "run_id": _ex_run_id,
+                                "round_no": int(_existing_run.get("completed_rounds") or 0),
+                                "data": {
+                                    "state": str(_existing_run.get("state") or "completed"),
+                                    "stop_reason": str(_existing_run.get("stop_reason") or ""),
+                                    "completed_rounds": int(_existing_run.get("completed_rounds") or 0),
+                                    "attempted_rounds": int(_existing_run.get("attempted_rounds") or 0),
+                                    "final_message_id": _ex_final_msg_id,
+                                    "usage": _existing_run.get("usage") or {},
+                                    "deduplicated": True,
+                                },
+                            },
+                            callback,
+                        )
+                        await self._emit(
+                            session_id,
+                            _build_event(
+                                session_id=session_id,
+                                msg_type="done",
+                                event="done",
+                                content="处理完成",
+                                role="system",
+                                data={"phase": "done", "deduplicated": True, "run_id": _ex_run_id},
+                            ),
+                            callback,
+                        )
+                    finally:
+                        await self._cleanup_think_session(session_id)
+                    return _final_text
 
         user_msg_id = await self._append_message(session_id, "user", user_input)
 

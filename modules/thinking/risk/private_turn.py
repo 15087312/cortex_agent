@@ -193,7 +193,7 @@ class PrivateTurnCoordinator:
                 "message_id": str(cur_msg["message_id"]),
                 "decision": dec.decision.value,
                 "accepted": dec.accepted,
-                "reason": dec.reason,
+                "reason_code": dec.reason_code,
                 "duplicate": dec.duplicate,
             })
             if not dec.duplicate:
@@ -201,14 +201,15 @@ class PrivateTurnCoordinator:
             outcome.exchanges_completed = self._pair_exchanges.get(pk, done_cnt)
 
             if dec.decision == PrivateDecisionChoice.DECLINE:
-                outcome.stop_reason = f"declined:{dec.reason}"
+                outcome.stop_reason = f"declined:{dec.reason_code}"
                 break
 
             if dec.decision == PrivateDecisionChoice.REQUEST_SCOPE:
                 outcome.commander_reports.append({
                     "supervisor_id": recipient.member_id,
                     "kind": "scope_request",
-                    "body": f"[{recipient.display_name}] 请求授权范围：{dec.reason}",
+                    "reason_code": dec.reason_code,
+                    "body": f"[{recipient.display_name}] 请求扩大任务授权范围（原因代码：{dec.reason_code}）。",
                 })
                 outcome.stop_reason = "scope_requested"
                 break

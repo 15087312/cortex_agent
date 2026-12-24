@@ -46,6 +46,7 @@ class SupervisorDecisionResult:
     decision: PrivateDecisionChoice
     accepted: bool
     reason: str
+    reason_code: str = "not_executed"
     operation_key: str = ""
     check_kind: str = "readonly_check"
     structured_objective: str = ""
@@ -56,6 +57,48 @@ class SupervisorDecisionResult:
     decision_id: str = ""
     duplicate: bool = False
     metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.reason_code == "not_executed" and self.reason in _SAFE_SERVER_REASON_CODES:
+            self.reason_code = self.reason
+
+
+_ALLOWED_DELEGATION_CODES = frozenset({
+    "ok",
+    "peer_supervisor_delegation_forbidden",
+    "expert_delegation_disabled",
+    "supervisor_cannot_delegate_experts",
+    "delegation_not_permitted",
+    "delegation_denied",
+})
+
+_SAFE_SERVER_REASON_CODES = frozenset({
+    "cannot_decide_self_message",
+    "recipient_invalid_tier",
+    "no_new_clue_plain_reply",
+    "supervisor_autonomy_disabled",
+    "autonomy_depth_exceeded",
+    "duplicate_decision",
+    "assignment_required_request_scope",
+    "unassigned_cannot_delegate_expert",
+    "no_expert_target_fallback_investigate",
+    "readonly_self_check",
+    "model_declined",
+    "model_reply_only",
+    "model_investigate",
+    "model_consult_expert",
+    "model_requested_scope",
+    "ok",
+    "not_executed",
+}) | _ALLOWED_DELEGATION_CODES
+
+_DEFAULT_CHOICE_REASON_CODE = {
+    PrivateDecisionChoice.DECLINE: "model_declined",
+    PrivateDecisionChoice.REPLY_ONLY: "model_reply_only",
+    PrivateDecisionChoice.INVESTIGATE: "model_investigate",
+    PrivateDecisionChoice.CONSULT_EXPERT: "model_consult_expert",
+    PrivateDecisionChoice.REQUEST_SCOPE: "model_requested_scope",
+}
 
 
 DecisionModelFn = Callable[[SupervisorDecisionContext], Awaitable[Dict[str, Any]]]
@@ -161,6 +204,7 @@ async def decide_after_dm(
         raw_proposal = await decision_fn(ctx) or {}
     choice = _parse_choice(raw_proposal.get("decision"))
     reason = str(raw_proposal.get("reason") or "").strip()
+    reason_code = _DEFAULT_CHOICE_REASON_CODE.get(choice, "not_executed")
     operation_key = str(raw_proposal.get("operation_key") or f"dm_{ctx.message_id}_{ctx.recipient.member_id}").strip()
     check_kind = str(raw_proposal.get("check_kind") or "readonly_check").strip()
     structured_objective = str(raw_proposal.get("structured_objective") or ctx.user_goal).strip()
@@ -174,20 +218,24 @@ async def decide_after_dm(
         if not ctx.has_assignment:
             if not settings.allow_unassigned_readonly_self_check:
                 choice = PrivateDecisionChoice.REQUEST_SCOPE
-                reason = reason or "assignment_required_request_scope"
+                reason_code = "assignment_required_request_scope"
+                reason = reason or reason_code
             elif choice == PrivateDecisionChoice.INVESTIGATE:
                 check_kind = "readonly_self_check"
+                reason_code = "readonly_self_check"
             else:
                 # 未获指派时不能自行拉起专家，升级为向总指挥申请范围
                 choice = PrivateDecisionChoice.REQUEST_SCOPE
-                reason = reason or "unassigned_cannot_delegate_expert"
+                reason_code = "unassigned_cannot_delegate_expert"
+                reason = reason or reason_code
 
     # 6. 永久禁止主管正式委派同级主管
     if choice == PrivateDecisionChoice.CONSULT_EXPERT:
         target = ctx.target_member
         if target is None:
             choice = PrivateDecisionChoice.INVESTIGATE
-            reason = reason or "no_expert_target_fallback_investigate"
+            reason_code = "no_expert_target_fallback_investigate"
+            reason = reason or reason_code
         else:
             ok, perm_reason = can_delegate(
                 ctx.recipient,
@@ -196,6 +244,7 @@ async def decide_after_dm(
             )
             if not ok:
                 choice = PrivateDecisionChoice.DECLINE
+                reason_code = perm_reason if perm_reason in _ALLOWED_DELEGATION_CODES else "delegation_denied"
                 reason = perm_reason
 
     rec, created = private_repo.record_decision(
@@ -212,6 +261,7 @@ async def decide_after_dm(
         decision=choice,
         accepted=accepted,
         reason=reason or ("ok" if accepted else "not_executed"),
+        reason_code="ok" if accepted and reason_code in ("model_investigate", "model_consult_expert") else reason_code,
         operation_key=operation_key,
         check_kind=check_kind,
         structured_objective=structured_objective,
