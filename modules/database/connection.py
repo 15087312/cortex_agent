@@ -93,6 +93,8 @@ class DatabaseManager:
         """创建表（幂等：重复调用自动跳过）"""
         if self._tables_created:
             return
+        # 确保 Risk 公共 ORM 模型在 create_all 前已注册到 Base.metadata
+        from modules.database import risk_models  # noqa: F401
         Base.metadata.create_all(self._engine)
         self._migrate()
         self._tables_created = True
