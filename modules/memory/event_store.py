@@ -610,7 +610,7 @@ class EventStore:
                 vec = np.zeros((1, self._faiss_index.d), dtype=np.float32)
                 self._faiss_index.reconstruct(idx, vec[0])
                 return vec[0].tolist()
-            except Exception as e:
+            except (ImportError, ValueError, TypeError, ArithmeticError, AttributeError, RuntimeError) as e:
                 self.logger.warning(f"[EventStore] 取回向量失败: {e}")
                 return None
 

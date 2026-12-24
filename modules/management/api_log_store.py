@@ -153,7 +153,7 @@ class ApiLogStore:
                 batch,
             )
             self._conn.commit()
-        except Exception as e:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
             logger.warning(f"[ApiLog] 写入失败: {e}")
             # 失败回填但限制上限，防止持久化故障时内存无限增长
             merged = batch + self._queue

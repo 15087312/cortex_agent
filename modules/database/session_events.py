@@ -191,7 +191,7 @@ class SessionEventRepository:
                 if persisted_seq != seq:
                     seq = persisted_seq
                     envelope["_seq"] = seq
-            except Exception as e:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
                 # 落库失败不影响实时推送（刷新后少了这一条，但不阻塞对话）
                 logger.warning(f"[SessionEvent] 事件落库失败 (刷新回放会缺该帧): {e}")
         return seq

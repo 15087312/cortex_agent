@@ -73,7 +73,7 @@ class SessionRepository:
             for r in rows[start:]:
                 try:
                     meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
-                except Exception:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     meta = {}
                 ident = str(meta.get("identity_name") or "")
                 if ident != owner_id:
@@ -183,7 +183,7 @@ class SessionRepository:
                 return {}
             try:
                 return _json.loads(row.metadata_json or "{}")
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 return {}
 
 # @link:block FnModulesDatabaseSessionRepoSetSessionMetadata_a390c2 = Structure
@@ -197,7 +197,7 @@ class SessionRepository:
             current = {}
             try:
                 current = _json.loads(row.metadata_json or "{}")
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 current = {}
             current.update(metadata or {})
             row.metadata_json = _json.dumps(current, ensure_ascii=False)
@@ -224,7 +224,7 @@ class SessionRepository:
         import json as _json
         try:
             return _json.loads(metadata_json or "{}")
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return {}
 
 # @link:block FnModulesDatabaseSessionRepoGetAllSessions_99c718 = Structure

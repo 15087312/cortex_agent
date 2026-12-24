@@ -1369,7 +1369,7 @@ class Settings(BaseSettings):
                     if path.exists():
                         try:
                             data = json.loads(path.read_text(encoding="utf-8"))
-                        except Exception as _read_err:
+                        except (OSError, ValueError, TypeError, KeyError, AttributeError) as _read_err:
                             # 读不懂就不能写：旧实现静默当作 {} 再写回，会把文件里其它
                             # 已持久化的 key（模型参数/API Key 等）全部抹掉
                             # （见 docs/ERRORS_AND_FIXES.md §102）。保留原文件并向上报错。

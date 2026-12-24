@@ -26,7 +26,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)
 try:
     from infra.watchdog import enable as _enable_orphan_watchdog
     _enable_orphan_watchdog()
-except Exception as e:
+except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
     print(f"[WARN] 前端代理孤儿看门狗启用失败: {e}", file=_sys.stderr)
 
 BACKEND_URL = "http://localhost:8080"
@@ -552,7 +552,7 @@ if __name__ == "__main__":
     try:
         from infra.watchdog import bind_backend as _bind_backend
         _bind_backend()
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
         print(f"[WARN] 后端锚定失败，前端代理可能无法随后端退出: {e}", file=_sys.stderr)
     srv = create_server()
     scheme = "https" if os.getenv("CORTEX_UI_CERT") else "http"

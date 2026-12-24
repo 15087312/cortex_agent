@@ -578,7 +578,7 @@ async def list_vision_models():
                     with open(cfg) as f:
                         c = json.load(f)
                     model_type = c.get("model_type", "")
-                except Exception as e:
+                except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                     logger.warning(f"[list_vision_models] 读取模型类型失败 path={cfg}: {e}")
             models.append({
                 "name": item.name,
@@ -1438,7 +1438,7 @@ async def get_security_status():
                 "available": audit_ok
             }
         }
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
         logger.warning(f"获取安全模块状态失败: {e}")
         return {
             "success": True,

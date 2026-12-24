@@ -167,7 +167,7 @@ def _register_process_anchor(stack: AsyncExitStack) -> None:
                 clear_backend_pid_file(os.getpid())
 
             _push(stack, _unanchor_pid_file)
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
         logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
 
 

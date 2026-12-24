@@ -123,7 +123,7 @@ def _list_owners(repo: Any) -> List[str]:
             for r in rows:
                 try:
                     meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
-                except Exception:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     meta = {}
                 ident = str(meta.get("identity_name") or "")
                 if ident:

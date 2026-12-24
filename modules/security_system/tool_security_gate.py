@@ -260,7 +260,7 @@ class ToolSecurityGate:
         try:
             from modules.security_system.tool_permission_controller import _AI_NARROWED
             narrowed_sig = sorted(_AI_NARROWED.get(caller_role or caller_tier, set()) or []) if isinstance(_AI_NARROWED, dict) else []
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError):
             narrowed_sig = []
         cache_key = (
             f"{self._execution_mode}|{ws_dir}|{session_id}|{caller_model_id}|{caller_role}|{caller_tier}"

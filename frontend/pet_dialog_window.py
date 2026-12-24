@@ -50,7 +50,7 @@ def _auth_headers(base: dict) -> dict:
         from frontend.pet_bridge import _local_auth_headers
 
         return _local_auth_headers(base)
-    except Exception:
+    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
         headers = dict(base)
         api_key = _resolve_local_api_key()
         if api_key:

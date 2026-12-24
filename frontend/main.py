@@ -30,7 +30,7 @@ except ImportError as _exc:
 try:
     from infra.watchdog import enable as _enable_orphan_watchdog, bind_backend as _bind_backend
     _enable_orphan_watchdog()
-except Exception as e:
+except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
     print(f"[WARN] 孤儿看门狗启用失败: {e}", file=_sys.stderr)
 
 # ── 打包版（PyInstaller）运行时数据路径 ──
@@ -489,7 +489,7 @@ def _backend_base():
     try:
         from utils.port_discovery import read_backend_port
         return f"http://127.0.0.1:{read_backend_port()}"
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
         return "http://127.0.0.1:8080"
 
 
@@ -680,7 +680,7 @@ def _reap_backend_proc(proc):
     """
     try:
         code = proc.wait()
-    except Exception:
+    except (OSError, TimeoutError, ValueError, RuntimeError):
         return
     print(f"[WARN] 后端进程已退出 (code={code})，前端将随后端一起退出", flush=True)
 
@@ -758,7 +758,7 @@ def _ensure_backend(port=8080):
         try:
             from utils.port_discovery import save_backend_port
             save_backend_port(port)
-        except Exception as e:
+        except (ImportError, OSError, ValueError, TypeError, RuntimeError) as e:
             print(f"[..] 后端端口落盘失败，前端可能连错端口: {e}", file=sys.stderr)
         if getattr(sys, "frozen", False):
             _backend_thread = threading.Thread(
@@ -880,7 +880,7 @@ def main():
     try:
         from infra.watchdog import bind_backend as _bind_backend
         _bind_backend(fail_after=30)
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
         print(f"[WARN] 后端锚定失败，前端进程可能无法随后端退出: {e}", file=sys.stderr)
 
     frontend_port = 8765

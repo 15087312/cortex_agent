@@ -488,7 +488,7 @@ def apply_macos_always_on_top(
             # 仅置顶显示，绝不激活 Qt 应用或抢夺其他应用的键盘/输入法焦点
             msg_void(ns_win, objc.sel_registerName(b"orderFrontRegardless"))
         return True
-    except Exception as exc:
+    except (ImportError, OSError, AttributeError, TypeError, ValueError) as exc:
         logger.warning("[pet_bridge] apply_macos_always_on_top 失败: %s", exc)
         return False
 
@@ -533,6 +533,6 @@ def activate_macos_window(widget) -> bool:
             return False
         msg_void_id(ns_win, objc.sel_registerName(b"makeKeyAndOrderFront:"), None)
         return True
-    except Exception as exc:
+    except (ImportError, OSError, AttributeError, TypeError, ValueError) as exc:
         logger.debug("[pet_bridge] activate_macos_window 失败: %s", exc)
         return False

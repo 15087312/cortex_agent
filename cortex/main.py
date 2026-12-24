@@ -282,7 +282,7 @@ def main():
     try:
         from utils.port_discovery import save_backend_port
         save_backend_port(args.port)
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError) as e:
         print(f"⚠ 写入后端端口发现文件失败，前端代理可能连错端口: {e}", file=sys.stderr)
 
     # 读取后端初始化日志（配置目录创建、WARNING 等）

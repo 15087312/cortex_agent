@@ -154,7 +154,7 @@ def _read_setup_state() -> Dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
 
 
@@ -608,7 +608,7 @@ async def _run_setup_side_effects(
             engine = get_engine() if callable(get_engine) else None
             if engine is not None:
                 engine.refresh_voice()
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
             logger.debug(f"[sensitive_setup] 刷新桌宠语音状态失败: {e}")
 
 

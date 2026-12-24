@@ -391,7 +391,7 @@ if _QT_AVAILABLE:
                             cmd = _parse_sse_line(raw_line)
                             if cmd is not None:
                                 self._command_signal.emit(cmd)
-                except Exception:
+                except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
                     if self._running:
                         time.sleep(1.5)
 

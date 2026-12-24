@@ -351,7 +351,7 @@ class EventReducer:
                 graph.update_cooccurrence(
                     event_ids=saved_ids, min_cooccur=min_cooccur, store=self._get_store(),
                 )
-            except Exception as e:
+            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
                 logger.debug(f"[EventReducer] 共现统计失败 (非致命): {e}")
 
         return saved

@@ -114,7 +114,7 @@ class DiskCache:
             return True
         except KeyError:
             return True
-        except Exception as e:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache delete 失败: {e}")
             return False
     
@@ -174,7 +174,7 @@ class DiskCache:
             if end == -1:
                 return items[start:]
             return items[start:end+1]
-        except Exception as e:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache lrange 失败: {e}")
             return []
     
@@ -213,7 +213,7 @@ class DiskCache:
             else:
                 data = self._memory_store.get(full_key, {})
                 return data.get("data", {}).get(field, default)
-        except Exception as e:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache hget 失败: {e}")
             return default
     
@@ -229,7 +229,7 @@ class DiskCache:
             else:
                 data = self._memory_store.get(full_key, {})
                 return data.get("data", {})
-        except Exception as e:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache hgetall 失败: {e}")
             return {}
     

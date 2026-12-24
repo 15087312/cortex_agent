@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     from utils.port_discovery import read_backend_port
     _BACKEND_PORT = read_backend_port()
-except Exception:
+except (ImportError, OSError, ValueError, TypeError, RuntimeError):
     _BACKEND_PORT = 8080
 BACKEND_URL = os.environ.get("CORTEX_BACKEND_URL", f"http://127.0.0.1:{_BACKEND_PORT}")
 _PET_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -156,7 +156,7 @@ class PetWidget(QWidget):
         try:
             from frontend.pet_bridge import create_pet_bridge
             self._bridge = create_pet_bridge(self.backend_url, parent=self)
-        except Exception:
+        except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
             self._bridge = None
 
         self._apply_move_signal.connect(self._apply_move)
@@ -441,7 +441,7 @@ class PetWidget(QWidget):
                     cfg = json.loads(resp.read().decode("utf-8")).get("data", {})
                 if isinstance(cfg, dict) and "DESKTOP_PET_ENABLED" in cfg:
                     self._pet_enabled_signal.emit(bool(cfg.get("DESKTOP_PET_ENABLED", True)))
-            except Exception:
+            except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
                 return
 
         threading.Thread(target=_fetch, daemon=True, name="pet-cfg-check").start()
