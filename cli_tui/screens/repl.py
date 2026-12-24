@@ -367,7 +367,7 @@ class REPL(Screen):
                 self.state.pending_security_review = None
                 try:
                     self._approval_widget.remove_class("visible")
-                except Exception as e:
+                except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                     logger.debug(f"[TUI] 收起审批面板失败: {e}")
 
             elif parsed["kind"] == "security":
@@ -503,7 +503,7 @@ class REPL(Screen):
                     inp.text = val
                     last_line = val.split('\n')[-1]
                     inp.cursor_location = (val.count('\n'), len(last_line))
-        except Exception as e:
+        except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.debug("History back failed: %s", e)
 
 # @link:block FnCliTuiScreensReplActionHistoryForward_7f6d8a = Structure
@@ -519,7 +519,7 @@ class REPL(Screen):
                         inp.cursor_location = (val.count('\n'), len(last_line))
                     else:
                         inp.cursor_location = (0, 0)
-        except Exception as e:
+        except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.debug("History forward failed: %s", e)
 
 # @link:block FnCliTuiScreensReplActionAppQuit_4a9cfa = Structure
@@ -742,7 +742,7 @@ class REPL(Screen):
             self._suggestions._dismiss()
             try:
                 self.query_one(PromptInput).focus()
-            except Exception as e:
+            except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug("Could not refocus input after escape: %s", e)
             event.prevent_default()
 
@@ -883,7 +883,7 @@ class REPL(Screen):
                 ml.write(f"[dim]📚 事件记忆: {total} 条[/dim]")
                 for ev in recent:
                     ml.write(f"  [dim]• [{ev.type}] {ev.fact[:80]}[/dim]")
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug("Failed to load event memory (non-critical): %s", e)
 
     # ── 命令处理 ──
@@ -935,7 +935,7 @@ class REPL(Screen):
                 else:
                     tool_col.remove_class("visible")
                 tool_col.refresh(layout=True)
-            except Exception as e:
+            except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug("Failed to toggle tool panel visibility: %s", e)
         elif cmd.action == "debug":
             self.state.debug_enabled = not self.state.debug_enabled
@@ -948,7 +948,7 @@ class REPL(Screen):
                 else:
                     debug_col.remove_class("visible")
                 debug_col.refresh(layout=True)
-            except Exception as e:
+            except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug("Failed to toggle debug panel visibility: %s", e)
         elif cmd.action == "thinking":
             self.state.show_thinking = not self.state.show_thinking
@@ -1061,7 +1061,7 @@ class REPL(Screen):
                 on_actions=self._show_session_actions,
             )
             self.app.push_screen(picker)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error(f"会话选择器显示失败: {e}")
             # 回退文本展示
             ml = self._ml
@@ -1265,7 +1265,7 @@ class REPL(Screen):
                     )
                     await process.communicate(input=clipboard_text.encode("utf-8"))
                     clipboard_msg = f"用户消息已复制到剪贴板 ({len(user_msgs)} 条)"
-                except Exception:
+                except (OSError, RuntimeError, ValueError, TimeoutError):
                     clipboard_msg = "剪贴板复制失败（pbcopy 不可用）"
             else:
                 clipboard_msg = "无用户消息"
@@ -1343,7 +1343,7 @@ class REPL(Screen):
             self._suggestions._dismiss()
             try:
                 self.query_one(PromptInput).focus()
-            except Exception as e:
+            except (LookupError, RuntimeError, ValueError, TypeError, AttributeError) as e:
                 logger.debug("Could not refocus input after dismissing suggestions: %s", e)
             return
 
@@ -1432,7 +1432,7 @@ class REPL(Screen):
             await asyncio.wait_for(self.api.update_config("EXECUTION_MODE", mode), timeout=5.0)
         except asyncio.TimeoutError:
             self.notify("模式切换超时（后端无响应），本地已切换", severity="warning", timeout=3)
-        except Exception as e:
+        except (TimeoutError, OSError, RuntimeError, ValueError) as e:
             self.notify(f"模式切换失败: {e}", severity="error", timeout=3)
         _LABELS = {"plan": "📋 Plan (只读)", "edit": "✏️ Edit (确认)", "yolo": "🚀 YOLO (宽松)", "control": "🎛️ Control (审批)"}
         self.notify(f"✓ 执行模式: {_LABELS[mode]}", severity="information", timeout=2)

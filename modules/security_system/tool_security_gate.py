@@ -88,7 +88,7 @@ def _emit_security_event(
             dispatcher = getattr(_sg, "_security_event_dispatcher", None)
             if callable(dispatcher):
                 dispatcher(event)
-        except Exception as e2:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e2:
             logger.error(f"[安全门控] 安全事件门面兜底分发也失败: {e2}", exc_info=True)
 
 
@@ -255,7 +255,7 @@ class ToolSecurityGate:
             if callable(has_block):
                 try:
                     bb_blocked = bool(has_block())
-                except Exception:
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                     bb_blocked = True
         try:
             from modules.security_system.tool_permission_controller import _AI_NARROWED
@@ -307,7 +307,7 @@ class ToolSecurityGate:
                     content=tool_name, result=False,
                     metadata={"caller_model_id": caller_model_id, "reason": ws_reason},
                 )
-            except Exception as _swallowed_err:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[安全门控] 工作区拦截审计写入失败: {_swallowed_err}", exc_info=True)
             return False, ws_reason
 
@@ -322,7 +322,7 @@ class ToolSecurityGate:
                     metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier,
                               "reason": "nocheck 模式：完全不审查，直接放行", "execution_mode": "nocheck"},
                 )
-            except Exception as _swallowed_err:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[安全门控] 安全事件上报失败: {_swallowed_err}", exc_info=True)
             return True, "nocheck 模式：完全不审查，直接放行"
 
@@ -336,7 +336,7 @@ class ToolSecurityGate:
                     content=tool_name, result=False,
                     metadata={"caller_model_id": caller_model_id, "reason": extreme_reason},
                 )
-            except Exception as audit_err:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as audit_err:
                 logger.error(f"[审计] 写入失败: {audit_err}")
             return False, extreme_reason
 
@@ -356,7 +356,7 @@ class ToolSecurityGate:
                         content=tool_name, result=False,
                         metadata={"caller_model_id": caller_model_id, "reason": perm_reason},
                     )
-                except Exception as _swallowed_err:
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                     logger.warning(f"[安全门控] 安全决策审计写入失败: {_swallowed_err}", exc_info=True)
                 return False, perm_reason
         except Exception as perm_err:
@@ -368,7 +368,7 @@ class ToolSecurityGate:
                     "权限检查异常", tool_name, caller_model_id, False,
                     f"权限检查异常，安全拒绝: {perm_err}",
                 )
-            except Exception as _swallowed_err:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[安全门控] 安全事件上报失败: {_swallowed_err}", exc_info=True)
             return False, f"权限检查异常，安全拒绝: {perm_err}"
 
@@ -395,7 +395,7 @@ class ToolSecurityGate:
                         content=tool_name, result=False,
                         metadata={"caller_model_id": caller_model_id, "reason": f"安全拦截检查异常: {block_err}"},
                     )
-                except Exception as _swallowed_err:
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                     logger.warning(f"[安全门控] 安全决策审计写入失败: {_swallowed_err}", exc_info=True)
                 return False, f"安全拦截检查异常，安全拒绝: {block_err}"
 
@@ -409,7 +409,7 @@ class ToolSecurityGate:
                     content=tool_name, result=False,
                     metadata={"caller_model_id": caller_model_id, "reason": reason, "execution_mode": "plan"},
                 )
-            except Exception as audit_err:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as audit_err:
                 logger.error(f'[审计] 写入失败: {audit_err}')
             return False, reason
 
@@ -442,7 +442,7 @@ class ToolSecurityGate:
                         metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier,
                                  "reason": reason, "execution_mode": "control"},
                     )
-                except Exception as _swallowed_err:
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                     logger.warning(f"[安全门控] 安全决策审计写入失败: {_swallowed_err}", exc_info=True)
                 return allowed, reason
             else:
@@ -454,7 +454,7 @@ class ToolSecurityGate:
                         metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier,
                                  "reason": "LOW 风险工具，control 模式直接放行", "execution_mode": "control"},
                     )
-                except Exception as _swallowed_err:
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                     logger.warning(f"[安全门控] 安全决策审计写入失败: {_swallowed_err}", exc_info=True)
                 return True, "LOW 风险工具，control 模式直接放行"
 
@@ -477,7 +477,7 @@ class ToolSecurityGate:
                     result=allowed,
                     metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier, "reason": reason},
                 )
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return allowed, reason
         elif tool_name in _get_medium_risk_tools():
@@ -515,7 +515,7 @@ class ToolSecurityGate:
                     result=allowed,
                     metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier, "reason": reason},
                 )
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return allowed, reason
         else:
@@ -527,7 +527,7 @@ class ToolSecurityGate:
                     result=True,
                     metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier, "reason": "LOW 风险工具，直接放行"},
                 )
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return True, "LOW 风险工具，直接放行"
 
@@ -833,7 +833,7 @@ def get_tool_security_gate() -> ToolSecurityGate:
                 api_key=settings.SMALL_MODEL_API_KEY or settings.LARGE_MODEL_API_KEY,
                 api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"获取模型失败，安全门控将无 LLM 审批: {e}")
         _tool_security_gate = ToolSecurityGate(lite_model=lite_model)
     return _tool_security_gate

@@ -39,7 +39,7 @@ except OSError as _swallowed_err:
 # 防残留: 若启动本后端的 cortex 父进程被强杀，自动退出避免孤儿进程
 try:
     _enable_orphan_watchdog()
-except Exception as _swallowed_err:
+except (OSError, RuntimeError, ValueError, TypeError) as _swallowed_err:
     # logger 在文件下方才初始化（依赖 config.settings）。这里直接引用它会抛
     # NameError，把真正的 watchdog 故障掩盖掉，所以异常分支必须自足。
     import logging as _logging
@@ -82,7 +82,7 @@ def _push(stack: AsyncExitStack, dispose) -> None:
     def _runner() -> None:
         try:
             dispose()
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError) as e:
             logger.debug(
                 f"[lifespan] 收尾失败 (非致命) "
                 f"{getattr(dispose, '__qualname__', '?')}: {e}"
@@ -103,7 +103,7 @@ def _push_async(stack: AsyncExitStack, dispose) -> None:
     async def _runner() -> None:
         try:
             await dispose()
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError) as e:
             logger.debug(
                 f"[lifespan] 收尾失败 (非致命) "
                 f"{getattr(dispose, '__qualname__', '?')}: {e}"
@@ -182,7 +182,7 @@ def _preload_embedding_and_knowledge() -> None:
             from modules.knowledge.warmup import start_background_ingest
             if start_background_ingest() is not None:
                 logger.info("✓ 知识库后台增量摄取已启动")
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"知识库后台增量摄取启动失败 (非致命): {e}")
 
     if not getattr(settings, "EMBEDDING_PRELOAD_ON_STARTUP", True):
@@ -205,7 +205,7 @@ def _preload_embedding_and_knowledge() -> None:
                     _start_knowledge_warmup()
                 else:
                     logger.warning("Embedding 模型后台预加载失败，将在首次检索时重试或降级为关键词检索")
-            except Exception as _emb_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _emb_err:
                 logger.warning(f"Embedding 模型后台预加载异常 (非致命): {_emb_err}")
 
         _emb_thread = _emb_threading.Thread(
@@ -230,7 +230,7 @@ def _init_error_bus_and_ws(stack: AsyncExitStack) -> None:
             logger.info("✓ 全局错误总线 handler 已摘除")
 
         _push(stack, _restore_error_bus)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"✗ 全局错误总线初始化失败: {e}")
 
     try:
@@ -282,7 +282,7 @@ def _start_desktop_pet_and_window(stack: AsyncExitStack) -> None:
             logger.info("✓ 桌宠已停止")
 
         _push(stack, _stop_pet)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"桌面宠物启动失败: {e}")
 
     if _should_auto_launch_pet_window():
@@ -294,7 +294,7 @@ def _start_desktop_pet_and_window(stack: AsyncExitStack) -> None:
                     logger.info(f"✓ 桌宠窗口已自动启动 (pid={res.get('pid')})")
                 else:
                     logger.warning(f"桌宠窗口自动启动跳过: {res.get('reason')}")
-            except Exception as _win_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _win_err:
                 logger.warning(f"桌宠窗口自动启动失败: {_win_err}")
 
         _pet_win_timer = threading.Timer(1.5, _auto_launch_pet_window)
@@ -316,13 +316,13 @@ def _apply_startup_system_settings() -> None:
     """启动时应用系统级设置：防休眠 + 开机启动。"""
     try:
         _apply_prevent_sleep(bool(getattr(settings, "prevent_sleep", False)))
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError) as e:
         logger.warning(f"防休眠设置应用失败: {e}", exc_info=True)
     try:
         from utils.autostart import apply as _apply_autostart
         if getattr(settings, "launch_at_startup", False):
             _apply_autostart(True)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"开机启动设置应用失败: {e}", exc_info=True)
 
 
@@ -353,7 +353,7 @@ async def lifespan(app: FastAPI):
         try:
             from infra.mcp.factory import shutdown_mcp_async
             _push_async(stack, shutdown_mcp_async)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
 
 # @link:block FnApiMainShutdownPetWindows_ccc2fd = Structure
@@ -383,12 +383,12 @@ async def lifespan(app: FastAPI):
         try:
             from utils.screen_capture import init_screen_permission
             init_screen_permission()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"屏幕权限检测跳过: {e}")
 
         try:
             settings._apply_current_memory_lib()
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
             logger.warning(f"应用当前记忆库失败，沿用旧路径: {e}", exc_info=True)
 
         _mark(" lifespan 基础初始化完成")
@@ -427,7 +427,7 @@ async def lifespan(app: FastAPI):
                 logger.info("✓ 模型实例已关闭")
 
             _push(stack, _shutdown_models)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error(f"✗ 模型调度管理器初始化失败: {e}")
 
         # @link:block App_Think = Think
@@ -465,7 +465,7 @@ async def lifespan(app: FastAPI):
                 logger.info("✓ 会话定时任务已停止")
 
             _push(stack, _stop_scheduled_tasks)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"会话定时任务启动失败: {e}")
 
         _mark(" lifespan 模型/桌宠/定时任务初始化完成")
@@ -477,7 +477,7 @@ async def lifespan(app: FastAPI):
         try:
             from infra.tool_manager.tools.web_search import close_crawler
             await close_crawler()
-        except Exception as _crawler_err:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _crawler_err:
             logger.debug(f"关闭 crawl4ai 爬虫失败 (非致命): {_crawler_err}")
 
 
@@ -862,7 +862,7 @@ def _record_api_log(
             request_body=req_body,
             response_body=resp_body,
         )
-    except Exception as _swallowed_err:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
         logger.warning(f"[api_request_log_middleware] 请求日志落库失败: {_swallowed_err}")
 
 
@@ -969,7 +969,7 @@ async def api_request_log_middleware(request: Request, call_next):
                             )
                             if overflowed and not rb.endswith("\n...[已截断]"):
                                 rb += "\n...[已截断]"
-                        except Exception as _err:
+                        except (ValueError, TypeError, KeyError, AttributeError) as _err:
                             logger.warning(f"[api_request_log_middleware] 响应体日志格式化失败: {_err}")
                     _record_api_log(
                         request.method, request.url.path, response.status_code,
