@@ -57,11 +57,16 @@ def _resolve_mode() -> str:
 
     env 优先（测试/启动注入）；设置页通过 PUT /config/CORTEX_MODE
     修改时会在 update_config 里同步写回 os.environ，同样生效。
+    支持三模式：chatonly（含 chat_only/chat-only 历史别名）/ risk / agent（默认）。
     """
     mode = (os.environ.get("CORTEX_MODE")
             or getattr(settings, "CORTEX_MODE", "agent")
             or "agent").strip().lower()
-    return "chatonly" if mode in ("chatonly", "chat_only", "chat-only") else "agent"
+    if mode in ("chatonly", "chat_only", "chat-only"):
+        return "chatonly"
+    if mode == "risk":
+        return "risk"
+    return "agent"
 
 
 # ---------------------------------------------------------------------------

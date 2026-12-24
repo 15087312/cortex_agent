@@ -43,7 +43,7 @@ class Settings(BaseSettings):
         "CAUSAL_CONFIDENCE_BOOST_DELTA", "CAUSAL_CONFIDENCE_MAX",
         "EXECUTION_MODE",
         "WORKSPACE_DIR", # 工作区目录（空字符串 = 不限制；非空 = 限制文件/命令操作在该目录内）
-        "CORTEX_MODE",   # 对话模式: agent(智能体) / chatonly(纯对话)
+        "CORTEX_MODE",   # 对话模式: agent(智能体) / chatonly(纯对话) / risk(多轮讨论)
         "USER_NAME",     # 用户称呼（大模型如何称呼用户）
         "USER_LANGUAGE", # 用户界面语言（AI 回复语言跟随此设置）
 
@@ -1036,6 +1036,16 @@ class Settings(BaseSettings):
         if v.lower() not in allowed:
             raise ValueError(f"EXECUTION_MODE must be one of plan/edit/yolo/control/nocheck, got '{v}'")
         return v.lower()
+
+    @field_validator("CORTEX_MODE")
+    @classmethod
+    def validate_cortex_mode(cls, v: str) -> str:
+        raw = str(v or "").strip().lower()
+        if raw in ("chatonly", "chat_only", "chat-only"):
+            return "chatonly"
+        if raw in ("agent", "risk"):
+            return raw
+        raise ValueError(f"CORTEX_MODE must be one of agent/chatonly/risk, got '{v}'")
 
     # @link:block Settings_ValidateProduction = Guard
     def validate_production(self) -> None:
