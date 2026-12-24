@@ -5,7 +5,7 @@
 - 主管仅可委派有权管理的专家，严禁主管创建/委派/接管/续跑/暂停/停止同级主管。
 - 专家无委派权。
 - 私聊线程仅双方成员与授权本地用户只读窗口可见；第三者（含非参与总指挥）拒绝枚举与读取。
-- 只读查看凭证短期有效、绑定 (session_id, run_id)，且不能用于删除操作。
+- 只读查看凭证短期有效、严格绑定 (session_id, run_id, window_id)，且不能用于删除操作。
 """
 from __future__ import annotations
 
@@ -85,6 +85,7 @@ class PrivateViewGrantStore:
         window_id: str = "default",
         ttl_s: Optional[int] = None,
     ) -> Dict[str, object]:
+        wid = (window_id or "").strip() or "default"
         token = f"rvg_{secrets.token_urlsafe(32)}"
         ttl = max(60, min(int(ttl_s or self._default_ttl_s), 3600))
         rec = _GrantRecord(
@@ -92,7 +93,7 @@ class PrivateViewGrantStore:
             session_id=session_id,
             run_id=run_id,
             expires_at=time.time() + ttl,
-            window_id=window_id or "default",
+            window_id=wid,
         )
         with self._lock:
             self._purge_locked()
@@ -101,10 +102,18 @@ class PrivateViewGrantStore:
             "view_token": token,
             "session_id": session_id,
             "run_id": run_id,
+            "window_id": wid,
             "expires_in": ttl,
         }
 
-    def verify(self, token: str, *, session_id: str, run_id: str) -> bool:
+    def verify(
+        self,
+        token: str,
+        *,
+        session_id: str,
+        run_id: str,
+        window_id: Optional[str] = None,
+    ) -> bool:
         if not token or not token.startswith("rvg_"):
             return False
         th = self._hash(token)
@@ -113,11 +122,17 @@ class PrivateViewGrantStore:
             rec = self._grants.get(th)
             if rec is None:
                 return False
-            return (
+            if not (
                 hmac.compare_digest(rec.token_hash, th)
                 and rec.session_id == session_id
                 and rec.run_id == run_id
-            )
+            ):
+                return False
+            if window_id is not None:
+                expected_wid = (window_id or "").strip() or "default"
+                if not hmac.compare_digest(rec.window_id, expected_wid):
+                    return False
+            return True
 
     def revoke_run(self, session_id: str, run_id: str) -> int:
         with self._lock:

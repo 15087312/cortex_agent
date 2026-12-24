@@ -787,8 +787,14 @@ _API_GET_IGNORE = {
     "/config", "/health", "/metrics", "/dashboard", "/dashboard/",
 }
 
-# 敏感路径：严禁将请求/响应体写入 SQLite 请求日志（防嵌套 {"set": "sk-..."} 与密钥回显外泄）
-_API_SENSITIVE_BODY_PREFIXES = ("/setup/sensitive/", "/config/api-key", "/config/client-session", "/stream/pet/skydive/")
+# 敏感路径：严禁将请求/响应体写入 SQLite 请求日志（防嵌套 {"set": "sk-..."}、密钥回显与私聊正文外泄）
+_API_SENSITIVE_BODY_PREFIXES = (
+    "/setup/sensitive/",
+    "/config/api-key",
+    "/config/client-session",
+    "/stream/pet/skydive/",
+    "/risk-view/",
+)
 
 # 不记录 body 的内容类型（流式 / 二进制 / 音视频 / 字体 / WASM）
 _API_BODY_IGNORE_CT = (

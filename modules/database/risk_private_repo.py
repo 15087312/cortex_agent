@@ -121,6 +121,15 @@ class RiskPrivateRepository:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
+    @staticmethod
+    def _is_expired(expires_at_iso: Optional[str]) -> bool:
+        if not expires_at_iso:
+            return False
+        try:
+            return datetime.fromisoformat(expires_at_iso) <= _utcnow()
+        except Exception:
+            return False
+
     def get_or_create_thread(
         self,
         *,
@@ -135,7 +144,8 @@ class RiskPrivateRepository:
         self._ensure_init()
         lo, hi = (member_a, member_b) if member_a < member_b else (member_b, member_a)
         now = _utcnow()
-        expires_at = now if retention_days == 0 else now + timedelta(days=int(retention_days))
+        # retention_days == 0 表示“运行结束时清理”（建线程时不置为已过期）
+        expires_at = None if int(retention_days) == 0 else now + timedelta(days=int(retention_days))
         with self._lock:
             conn = self._connect()
             try:
@@ -178,7 +188,7 @@ class RiskPrivateRepository:
                 th = conn.execute(
                     "SELECT * FROM risk_private_threads WHERE thread_id=?", (thread_id,)
                 ).fetchone()
-                if th is None or th["state"] != "open":
+                if th is None or th["state"] != "open" or self._is_expired(th["expires_at"]):
                     raise RiskPrivateAccessError("thread_not_available")
                 if sender_id not in (th["member_lo"], th["member_hi"]):
                     raise RiskPrivateAccessError("sender_not_participant")
@@ -222,7 +232,7 @@ class RiskPrivateRepository:
                        ORDER BY updated_at DESC""",
                     (run_id, member_id, member_id),
                 ).fetchall()
-                return [dict(r) for r in rows]
+                return [dict(r) for r in rows if not self._is_expired(r["expires_at"])]
             finally:
                 conn.close()
 
@@ -243,7 +253,7 @@ class RiskPrivateRepository:
                 th = conn.execute(
                     "SELECT * FROM risk_private_threads WHERE thread_id=?", (thread_id,)
                 ).fetchone()
-                if th is None or th["state"] != "open":
+                if th is None or th["state"] != "open" or self._is_expired(th["expires_at"]):
                     raise RiskPrivateAccessError("thread_not_available")
                 if member_id not in (th["member_lo"], th["member_hi"]):
                     raise RiskPrivateAccessError("member_not_participant")
@@ -272,7 +282,7 @@ class RiskPrivateRepository:
                        ORDER BY updated_at DESC""",
                     (session_id, run_id),
                 ).fetchall()
-                return [dict(r) for r in rows]
+                return [dict(r) for r in rows if not self._is_expired(r["expires_at"])]
             finally:
                 conn.close()
 
@@ -296,7 +306,7 @@ class RiskPrivateRepository:
                        WHERE thread_id=? AND session_id=? AND run_id=? AND state='open'""",
                     (thread_id, session_id, run_id),
                 ).fetchone()
-                if th is None:
+                if th is None or self._is_expired(th["expires_at"]):
                     return None
                 msgs = conn.execute(
                     """SELECT message_id, thread_id, seq, sender_id, round_no, body, created_at
@@ -338,7 +348,7 @@ class RiskPrivateRepository:
                     "SELECT member_lo, member_hi, expires_at, state FROM risk_private_threads WHERE thread_id=?",
                     (thread_id,),
                 ).fetchone()
-                if th is None or th["state"] != "open":
+                if th is None or th["state"] != "open" or self._is_expired(th["expires_at"]):
                     raise RiskPrivateAccessError("thread_not_available")
                 if recipient_id not in (th["member_lo"], th["member_hi"]):
                     raise RiskPrivateAccessError("recipient_not_participant")
@@ -415,6 +425,28 @@ class RiskPrivateRepository:
                     conn.execute("DELETE FROM risk_private_decisions WHERE thread_id=?", (tid,))
                     conn.execute("DELETE FROM risk_private_messages WHERE thread_id=?", (tid,))
                 conn.execute("DELETE FROM risk_private_threads WHERE session_id=?", (session_id,))
+                conn.commit()
+                return len(tids)
+            finally:
+                conn.close()
+
+    def purge_run(self, session_id: str, run_id: str) -> int:
+        """清理指定 run 的全部私聊线程（用于 retention_days=0 运行结束即清理）。"""
+        self._ensure_init()
+        with self._lock:
+            conn = self._connect()
+            try:
+                tids = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT thread_id FROM risk_private_threads WHERE session_id=? AND run_id=?",
+                        (session_id, run_id),
+                    ).fetchall()
+                ]
+                for tid in tids:
+                    conn.execute("DELETE FROM risk_private_decisions WHERE thread_id=?", (tid,))
+                    conn.execute("DELETE FROM risk_private_messages WHERE thread_id=?", (tid,))
+                    conn.execute("DELETE FROM risk_private_threads WHERE thread_id=?", (tid,))
                 conn.commit()
                 return len(tids)
             finally:

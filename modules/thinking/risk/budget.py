@@ -1,8 +1,10 @@
-"""Risk 模式预算预占、结算、退款与必需轮次保留。
+"""Risk 模式预算预占、已发起标记、结算、退款与必需轮次保护。
 
 设计依据：docs/RISK_MODE_ARCHITECTURE.md §7。
 - 每次调用前原子预占次数及估算 token。
-- 调用前失败可按 reservation_id 幂等退还；已启动调用不可退款。
+- 调用前发送失败（status == "reserved"）可按 reservation_id 幂等退还。
+- 一旦 mark_dispatched() 标记为已发起（status == "dispatched"），禁止退款；
+  调用抛错或缺 usage 时必须按保守估计结算。
 - 优先保留必需轮次与收尾调用额度，先裁剪可选私聊、自主调查与额外讨论。
 """
 from __future__ import annotations
@@ -18,7 +20,7 @@ class _Reservation:
     reservation_id: str
     category: str  # "required" | "optional_private" | "optional_autonomy" | "optional_extra"
     estimated_tokens: int
-    status: str = "reserved"  # "reserved" | "settled" | "refunded"
+    status: str = "reserved"  # "reserved" | "dispatched" | "settled" | "refunded"
     actual_tokens: int = 0
 
 
@@ -50,10 +52,7 @@ class RiskBudgetTracker:
         remaining_required_calls: int = 0,
         reservation_id: Optional[str] = None,
     ) -> Tuple[bool, str, str]:
-        """原子预占一次模型调用预算。
-
-        Returns: (ok, reason, reservation_id)
-        """
+        """原子预占一次模型调用预算。"""
         rid = reservation_id or f"rsv_{uuid.uuid4().hex[:12]}"
         est = max(0, int(estimated_tokens))
         with self._lock:
@@ -64,7 +63,6 @@ class RiskBudgetTracker:
             used_calls = self._active_calls + self._settled_calls
             used_tokens = self._active_tokens + self._settled_tokens
 
-            # 可选调用不得挤占剩余必需轮次与收尾预留额度
             protected = 0
             if category != "required":
                 protected = max(self.reserve_final_calls, max(0, int(remaining_required_calls)))
@@ -83,11 +81,20 @@ class RiskBudgetTracker:
             self._active_tokens += est
             return True, "reserved", rid
 
+    def mark_dispatched(self, reservation_id: str) -> bool:
+        """标记调用已真实发起；此后严禁退款，失败必须保守结算。"""
+        with self._lock:
+            res = self._reservations.get(reservation_id)
+            if res is None or res.status != "reserved":
+                return False
+            res.status = "dispatched"
+            return True
+
     def settle(self, reservation_id: str, *, actual_tokens: Optional[int] = None) -> bool:
         """按实际 usage 结算；缺 usage 时按保守估计结算。"""
         with self._lock:
             res = self._reservations.get(reservation_id)
-            if res is None or res.status != "reserved":
+            if res is None or res.status not in ("reserved", "dispatched"):
                 return False
             used = res.estimated_tokens if actual_tokens is None else max(0, int(actual_tokens))
             res.status = "settled"
@@ -99,7 +106,7 @@ class RiskBudgetTracker:
             return True
 
     def refund(self, reservation_id: str) -> bool:
-        """仅在调用未启动前退还未使用额度（幂等）。"""
+        """仅在调用未发起前（status == "reserved"）退还未使用额度（幂等）。"""
         with self._lock:
             res = self._reservations.get(reservation_id)
             if res is None or res.status != "reserved":

@@ -250,10 +250,26 @@ class TestRiskPrivateRepository:
             run_id="rrun_exp",
             member_a="sup_a",
             member_b="sup_b",
-            retention_days=0,
+            retention_days=1,
         )
-        priv.post_message(thread_id=th["thread_id"], sender_id="sup_a", body="即刻过期")
-        future = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=1)
+        priv.post_message(thread_id=th["thread_id"], sender_id="sup_a", body="到期清理")
+        future = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=2)
         purged = priv.purge_expired(now=future)
         assert purged == 1
         assert priv.list_threads_for_user("ses_exp", "rrun_exp") == []
+
+    def test_retention_zero_purged_on_run_finish(self, tmp_path):
+        priv = RiskPrivateRepository(db_path=tmp_path / "private" / "risk_private.db")
+        th = priv.get_or_create_thread(
+            session_id="ses_r0",
+            run_id="rrun_r0",
+            member_a="sup_a",
+            member_b="sup_b",
+            retention_days=0,
+        )
+        assert th["expires_at"] is None
+        priv.post_message(thread_id=th["thread_id"], sender_id="sup_a", body="运行结束清理")
+        assert len(priv.list_threads_for_user("ses_r0", "rrun_r0")) == 1
+        purged = priv.purge_run("ses_r0", "rrun_r0")
+        assert purged == 1
+        assert priv.list_threads_for_user("ses_r0", "rrun_r0") == []

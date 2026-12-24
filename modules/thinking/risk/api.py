@@ -3,13 +3,14 @@
 路由分层：
 - config_router: GET/PUT /config/risk（必须在 /config/{key} 之前注册！）
 - stream_risk_router: /stream/risk/*（公共运行历史、状态与黑板增量）
-- risk_view_router: /risk-view/*（用户只读独立私聊窗口，短期凭证 + no-store）
+- risk_view_router: /risk-view/*（用户只读独立私聊窗口，短期凭证 + no-store + 隔离门禁）
 """
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Header, Query
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -27,6 +28,49 @@ stream_risk_router = APIRouter(prefix="/stream/risk", tags=["Risk讨论"])
 risk_view_router = APIRouter(prefix="/risk-view", tags=["Risk私聊只读"])
 
 
+def is_private_isolation_ready() -> bool:
+    """动态判定私聊隔离能力是否就绪（未完成系统级隔离验收前默认关闭）。"""
+    return os.environ.get("RISK_PRIVATE_ISOLATION_VERIFIED", "").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+
+
+def _private_unavailable_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=403,
+        content={
+            "success": False,
+            "error": {
+                "code": "PRIVATE_ISOLATION_NOT_READY",
+                "message": "私聊隔离环境尚未通过验收，当前默认关闭。",
+            },
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _check_local_user_request(request: Optional[Request]) -> Optional[JSONResponse]:
+    """核验本机来源与非跨站浏览器请求（避免可猜 ID / 跨站网页访问私聊）。"""
+    if request is None:
+        return None
+    from infra.local_session import local_origin
+    origin = (request.headers.get("origin") or "").strip()
+    if origin and not local_origin(origin):
+        return JSONResponse(
+            status_code=403,
+            content={"success": False, "error": {"code": "FORBIDDEN", "message": "拒绝非本机来源访问私聊"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if fetch_site == "cross-site":
+        return JSONResponse(
+            status_code=403,
+            content={"success": False, "error": {"code": "FORBIDDEN", "message": "拒绝跨站请求"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    return None
+
+
 class PutRiskConfigRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: Optional[int] = None
@@ -37,16 +81,17 @@ class PutRiskConfigRequest(BaseModel):
 async def get_risk_config():
     store = get_risk_config_store()
     version, cfg = store.get()
+    priv_ok = is_private_isolation_ready()
     return {
         "success": True,
         "data": {
             "version": version,
             "settings": cfg.model_dump(mode="json"),
-            "effective_limits": cfg.effective_limits(private_isolation_ok=True, deep_recall_ok=False),
+            "effective_limits": cfg.effective_limits(private_isolation_ok=priv_ok, deep_recall_ok=False),
             "estimate": cfg.estimate_calls(),
             "capabilities": {
                 "risk_enabled": True,
-                "private_isolation_ready": True,
+                "private_isolation_ready": priv_ok,
                 "deep_recall_isolated": False,
             },
         },
@@ -85,13 +130,19 @@ async def put_risk_config(body: PutRiskConfigRequest):
             status_code=409,
             content={"success": False, "error": {"code": "VERSION_CONFLICT", "message": str(exc)}},
         )
+    priv_ok = is_private_isolation_ready()
     return {
         "success": True,
         "data": {
             "version": version,
             "settings": saved.model_dump(mode="json"),
-            "effective_limits": saved.effective_limits(private_isolation_ok=True, deep_recall_ok=False),
+            "effective_limits": saved.effective_limits(private_isolation_ok=priv_ok, deep_recall_ok=False),
             "estimate": saved.estimate_calls(),
+            "capabilities": {
+                "risk_enabled": True,
+                "private_isolation_ready": priv_ok,
+                "deep_recall_isolated": False,
+            },
         },
     }
 
@@ -139,15 +190,21 @@ async def get_risk_board(
     return {"success": True, "data": page}
 
 
-# ── 用户只读私聊独立窗口端点（no-store + 短期凭证） ────────────────────
+# ── 用户只读私聊独立窗口端点（no-store + 短期凭证 + window_id 绑定 + 隔离门禁） ──
 
 
 @risk_view_router.post("/{session_id}/{run_id}/grant")
 async def issue_private_view_grant(
     session_id: str,
     run_id: str,
+    request: Request,
     x_risk_window_id: str = Header(default="default"),
 ):
+    origin_err = _check_local_user_request(request)
+    if origin_err is not None:
+        return origin_err
+    if not is_private_isolation_ready():
+        return _private_unavailable_response()
     if get_risk_repo().get_run(run_id, session_id=session_id) is None:
         return JSONResponse(
             status_code=404,
@@ -165,14 +222,23 @@ async def issue_private_view_grant(
     )
 
 
-def _require_view_token(token: str, session_id: str, run_id: str) -> Optional[JSONResponse]:
+def _require_view_token(
+    token: str,
+    session_id: str,
+    run_id: str,
+    window_id: str,
+) -> Optional[JSONResponse]:
+    if not is_private_isolation_ready():
+        return _private_unavailable_response()
     if not token:
         return JSONResponse(
             status_code=401,
             content={"success": False, "error": {"code": "UNAUTHORIZED", "message": "缺少私聊查看凭证"}},
             headers={"Cache-Control": "no-store"},
         )
-    if not get_private_view_grant_store().verify(token, session_id=session_id, run_id=run_id):
+    if not get_private_view_grant_store().verify(
+        token, session_id=session_id, run_id=run_id, window_id=window_id
+    ):
         return JSONResponse(
             status_code=404,
             content={"success": False, "error": {"code": "NOT_FOUND", "message": "凭证无效或无权访问"}},
@@ -185,9 +251,14 @@ def _require_view_token(token: str, session_id: str, run_id: str) -> Optional[JS
 async def list_private_threads_for_user(
     session_id: str,
     run_id: str,
+    request: Request,
     x_risk_view_token: str = Header(default=""),
+    x_risk_window_id: str = Header(default="default"),
 ):
-    denied = _require_view_token(x_risk_view_token, session_id, run_id)
+    origin_err = _check_local_user_request(request)
+    if origin_err is not None:
+        return origin_err
+    denied = _require_view_token(x_risk_view_token, session_id, run_id, x_risk_window_id)
     if denied is not None:
         return denied
     threads = get_risk_private_repo().list_threads_for_user(session_id, run_id)
@@ -202,11 +273,16 @@ async def get_private_thread_messages_for_user(
     session_id: str,
     run_id: str,
     thread_id: str,
+    request: Request,
     after_seq: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=200),
     x_risk_view_token: str = Header(default=""),
+    x_risk_window_id: str = Header(default="default"),
 ):
-    denied = _require_view_token(x_risk_view_token, session_id, run_id)
+    origin_err = _check_local_user_request(request)
+    if origin_err is not None:
+        return origin_err
+    denied = _require_view_token(x_risk_view_token, session_id, run_id, x_risk_window_id)
     if denied is not None:
         return denied
     data = get_risk_private_repo().read_thread_for_user(
@@ -233,13 +309,31 @@ async def delete_private_thread_for_user(
     session_id: str,
     run_id: str,
     thread_id: str,
+    request: Request,
     x_risk_view_token: str = Header(default=""),
+    x_risk_delete_confirm: str = Header(default=""),
 ):
+    origin_err = _check_local_user_request(request)
+    if origin_err is not None:
+        return origin_err
     # 只读凭证不能用于删除操作
     if x_risk_view_token:
         return JSONResponse(
             status_code=403,
             content={"success": False, "error": {"code": "FORBIDDEN", "message": "只读凭证不能执行删除"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    # 独立删除确认头，避免任意无头请求误删
+    if x_risk_delete_confirm.strip().lower() != "confirmed":
+        return JSONResponse(
+            status_code=403,
+            content={"success": False, "error": {"code": "DELETE_AUTH_REQUIRED", "message": "缺少独立删除授权确认"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    if get_risk_repo().get_run(run_id, session_id=session_id) is None:
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error": {"code": "NOT_FOUND", "message": "运行不存在"}},
             headers={"Cache-Control": "no-store"},
         )
     deleted = get_risk_private_repo().delete_thread(session_id, run_id, thread_id)

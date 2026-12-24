@@ -457,6 +457,36 @@ class RiskRepository:
                 "has_more": has_more,
             }
 
+    def list_recent_public_posts(self, run_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """返回置顶目标帖 + 最新 (limit-1) 条公帖（升序），避免长任务遗漏最新讨论。"""
+        capped = max(1, min(limit, 500))
+        with self.db.get_session() as s:
+            goal = (
+                s.query(RiskPublicPostRecord)
+                .filter(
+                    RiskPublicPostRecord.run_id == run_id,
+                    RiskPublicPostRecord.kind == "goal",
+                )
+                .order_by(asc(RiskPublicPostRecord.public_seq))
+                .first()
+            )
+            recent_rows = (
+                s.query(RiskPublicPostRecord)
+                .filter(RiskPublicPostRecord.run_id == run_id)
+                .order_by(desc(RiskPublicPostRecord.public_seq))
+                .limit(capped)
+                .all()
+            )
+            recent_rows.reverse()
+            seen = {r.post_id for r in recent_rows}
+            out: List[Dict[str, Any]] = []
+            if goal is not None and goal.post_id not in seen:
+                out.append(_post_to_dict(goal))
+                if len(recent_rows) >= capped:
+                    recent_rows = recent_rows[1:]
+            out.extend(_post_to_dict(r) for r in recent_rows)
+            return out
+
     def get_public_post(self, run_id: str, post_id: str) -> Optional[Dict[str, Any]]:
         with self.db.get_session() as s:
             p = (

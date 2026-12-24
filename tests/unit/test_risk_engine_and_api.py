@@ -280,6 +280,7 @@ def test_risk_api_config_versioning_and_private_view_auth(tmp_path, monkeypatch)
     monkeypatch.setattr(risk_api, "get_risk_repo", lambda: repo)
     monkeypatch.setattr(risk_api, "get_risk_private_repo", lambda: priv)
     monkeypatch.setattr(risk_api, "get_risk_config_store", lambda: cfg_store)
+    monkeypatch.setenv("RISK_PRIVATE_ISOLATION_VERIFIED", "true")
 
     app = FastAPI()
     app.include_router(risk_config_router)
