@@ -255,10 +255,7 @@ if _QT_AVAILABLE:
                             if not dup_recent:
                                 should_emit = True
                     if should_emit:
-                        meta = {k: rdata[k] for k in ("x", "y", "coord_space") if k in rdata}
-                        meta["source"] = "reply"
                         self.reply_received.emit(txt, t)
-                        self.bubble_received.emit(txt, meta)
 
                 # 2) 语音状态（1.2s）
                 vs = http_get_json(f"{self.backend_url}/stream/pet/voice/status")
@@ -328,10 +325,7 @@ if _QT_AVAILABLE:
                                         if not dup_recent:
                                             should_emit = True
                                 if should_emit:
-                                    meta = {k: data[k] for k in ("x", "y", "coord_space") if k in data}
-                                    meta["source"] = "reply"
                                     self.reply_received.emit(txt, t)
-                                    self.bubble_received.emit(txt, meta)
                 except Exception as exc:
                     logger.debug("[pet_bridge] events SSE 断开，稍后重连: %s", exc)
                     if self._running:
@@ -357,10 +351,7 @@ if _QT_AVAILABLE:
                                 pl = cmd.get("payload") or {}
                                 txt = str(pl.get("text") or "").strip()
                                 if txt:
-                                    meta = {k: pl[k] for k in ("x", "y", "coord_space") if k in pl}
-                                    meta["source"] = "subtitle"
                                     self.subtitle_received.emit(txt)
-                                    self.bubble_received.emit(txt, meta)
                 except Exception as exc:
                     logger.debug("[pet_bridge] Overlay SSE 连接中断，1.5s 后重连: %s", exc)
                     time.sleep(1.5)

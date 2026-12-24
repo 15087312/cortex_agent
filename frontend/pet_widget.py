@@ -196,13 +196,8 @@ class PetWidget(QWidget):
         except Exception:
             self._dialog = None
 
-        # 独立的纯黑胶囊回复气泡窗口（模型可指定屏幕坐标弹出，可点 × 关闭）
+        # 禁用独立的纯黑胶囊回复气泡窗口，避免桌宠回复时在桌面弹出黑色对话框
         self._bubble = None
-        try:
-            from frontend.pet_bubble_window import create_pet_bubble_window
-            self._bubble = create_pet_bubble_window(self.backend_url, bridge=self._bridge)
-        except Exception:
-            self._bubble = None
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
@@ -269,9 +264,6 @@ class PetWidget(QWidget):
             a.setCheckable(True)
             a.setChecked(self._display_mode == m)
         menu.addSeparator()
-        bubble_visible = bool(self._bubble is not None and self._bubble.isVisible())
-        act_bubble = menu.addAction("隐藏桌宠回复气泡" if bubble_visible else "显示桌宠回复气泡")
-        menu.addSeparator()
         dialog_visible = bool(self._dialog is not None and self._dialog.isVisible())
         act_dialog = menu.addAction("隐藏 Skydive 悬浮指令框" if dialog_visible else "显示 Skydive 悬浮指令框")
         act_guide = menu.addAction("启动虚拟指针引导")
@@ -291,11 +283,6 @@ class PetWidget(QWidget):
                 self._dialog.hide()
             else:
                 self._dialog.show_on_top()
-        elif chosen == act_bubble and self._bubble is not None:
-            if bubble_visible:
-                self._bubble.hide()
-            else:
-                self._bubble.show()
         elif chosen == act_guide:
             self._post_skydive("session/start", {"goal": "", "mode": "guide"})
         elif chosen == act_pause:

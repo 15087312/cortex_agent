@@ -419,4 +419,21 @@ def test_skydive_exclude_regions_accepts_skydive_dialog():
     assert "pet_bubble" in _ALLOWED_EXCLUDE_SOURCES
 
 
+def test_black_bubble_window_disabled_on_pet_widget_and_bridge():
+    """回归：桌宠不再实例化纯黑胶囊气泡窗口，bridge 也不再自动派发 bubble_received 弹窗信号。"""
+    import inspect
+    import frontend.pet_bridge as bridge_mod
+    import frontend.pet_widget as widget_mod
+
+    init_src = inspect.getsource(widget_mod.PetWidget.__init__)
+    assert "create_pet_bubble_window" not in init_src
+    assert "self._bubble = None" in init_src
+
+    if bridge_mod._QT_AVAILABLE:
+        for method_name in ("_poll_loop", "_events_sse_loop", "_overlay_sse_loop"):
+            src = inspect.getsource(getattr(bridge_mod.PetBackendBridge, method_name))
+            assert "bubble_received.emit" not in src
+
+
+
 
