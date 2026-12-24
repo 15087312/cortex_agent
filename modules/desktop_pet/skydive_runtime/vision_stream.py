@@ -39,11 +39,11 @@ HIGH_RES_FRAME_SIZE: Tuple[int, int] = (1152, 750)
 
 
 def _resize_frame(image: Image.Image, target_size: Tuple[int, int]) -> Image.Image:
-    """将全屏画面缩放到目标分辨率，确保模型接收的常规/高清尺寸严格符合预期。"""
+    """将全屏画面缩放到目标分辨率，确保模型接收的常规/高清尺寸严格符合预期（BILINEAR 兼顾速度与 VLM 清晰度）。"""
     tw, th = max(1, int(target_size[0])), max(1, int(target_size[1]))
     if image.size == (tw, th):
         return image
-    return image.resize((tw, th), Image.Resampling.LANCZOS)
+    return image.resize((tw, th), Image.Resampling.BILINEAR)
 
 
 @dataclass
@@ -57,10 +57,26 @@ class ActionFrame:
     region_offset: Tuple[int, int] = (0, 0)
     full_image_size: Tuple[int, int] = (0, 0)
     full_image: Optional[Image.Image] = None
+    cached_jpeg: Optional[bytes] = None
+    _cached_jpeg_quality: int = 0
 
     def __post_init__(self) -> None:
         if self.full_image_size == (0, 0):
             self.full_image_size = self.image.size
+
+    def get_jpeg(self, quality: int = 75) -> bytes:
+        """按需编码并缓存本帧 JPEG，避免在 partial / initial_plan / fast_plan / history_store 间重复编码。"""
+        q = max(1, min(95, int(quality)))
+        if self.cached_jpeg is not None and (self._cached_jpeg_quality == 0 or self._cached_jpeg_quality == q):
+            return self.cached_jpeg
+        import io
+
+        buf = io.BytesIO()
+        self.image.convert("RGB").save(buf, format="JPEG", quality=q)
+        data = buf.getvalue()
+        self.cached_jpeg = data
+        self._cached_jpeg_quality = q
+        return data
 
 
 @dataclass

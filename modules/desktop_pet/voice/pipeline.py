@@ -168,6 +168,8 @@ class RealtimeVoicePipeline:
         self._running = False
         self._speech_active = False
         self._utterance_pcm: bytearray = bytearray()
+        self._partial_owner_verified_epoch: Optional[int] = None
+        self._partial_owner_is_owner: bool = False
         self._ws_send: Optional[Callable[..., Any]] = None
         self._event_bus: Optional[Any] = None
         # C1：使用可重入锁 RLock，防止 feed_audio -> StreamingASR.feed -> _on_partial 同线程回调自锁
@@ -216,8 +218,11 @@ class RealtimeVoicePipeline:
                 _current_pipeline = None
         self._asr.stop()
         self._turn_manager.reset()
-        self._speech_active = False
-        self._utterance_pcm.clear()
+        with self._lock:
+            self._speech_active = False
+            self._utterance_pcm.clear()
+            self._partial_owner_verified_epoch = None
+            self._partial_owner_is_owner = False
         self._ws_send = None
         logger.info("实时语音管线已停止")
 
@@ -226,6 +231,8 @@ class RealtimeVoicePipeline:
         with self._lock:
             self._speech_active = False
             self._utterance_pcm.clear()
+            self._partial_owner_verified_epoch = None
+            self._partial_owner_is_owner = False
             self._asr.reset()
             self._turn_manager.reset()
 
@@ -247,6 +254,8 @@ class RealtimeVoicePipeline:
                     self._speech_active = True
                     self._utterance_pcm.clear()
                     self._cached_vp = None
+                    self._partial_owner_verified_epoch = None
+                    self._partial_owner_is_owner = False
                     need_reset = True
                 else:
                     need_reset = False
@@ -268,6 +277,8 @@ class RealtimeVoicePipeline:
                     self._speech_active = False
                     pcm = bytes(self._utterance_pcm)
                     self._utterance_pcm.clear()
+                    self._partial_owner_verified_epoch = None
+                    self._partial_owner_is_owner = False
                 # ASR finalize 前置主人声纹门控（锁外执行，避免阻塞 reset()）
                 if pcm:
                     try:
@@ -350,10 +361,17 @@ class RealtimeVoicePipeline:
         active_orch = _get_active_skydive_orchestrator()
         if active_orch is not None:
             try:
-                # 严禁硬编码 owner_verified=True：必须对已累积音频做声纹校验，未通过绝不放行给 Skydive
+                # 严禁硬编码 owner_verified=True：必须对已累积音频做声纹校验，未通过绝不放行给 Skydive；
+                # 同一发言周期（绑定 asr._epoch）累积 >= 0.6s 通过校验后复用缓存，避免每 250ms 重复全量推理
                 with self._lock:
                     pcm = bytes(self._utterance_pcm)
+                    asr_epoch = getattr(self._asr, "_epoch", None)
+                    verified_epoch = self._partial_owner_verified_epoch
+                    cached_is_owner = self._partial_owner_is_owner
                 if not pcm:
+                    return
+                if verified_epoch is not None and asr_epoch is not None and verified_epoch == asr_epoch:
+                    active_orch.voice.handle_partial(text, owner_verified=cached_is_owner)
                     return
                 from infra.voiceprint_gate import evaluate_voiceprint
                 vp = evaluate_voiceprint(
@@ -365,7 +383,14 @@ class RealtimeVoicePipeline:
                 )
                 if not vp.get("allowed"):
                     return
-                active_orch.voice.handle_partial(text, owner_verified=(vp.get("is_owner") is True))
+                is_owner = vp.get("is_owner") is True
+                min_cache_pcm_bytes = int(self._sample_rate * 2 * 0.6)
+                if len(pcm) >= min_cache_pcm_bytes and asr_epoch is not None:
+                    with self._lock:
+                        if self._speech_active and getattr(self._asr, "_epoch", None) == asr_epoch:
+                            self._partial_owner_verified_epoch = asr_epoch
+                            self._partial_owner_is_owner = is_owner
+                active_orch.voice.handle_partial(text, owner_verified=is_owner)
             except Exception as e:
                 logger.debug(f"[voice] 转发 partial 给 Skydive 失败: {e}")
 
@@ -378,6 +403,8 @@ class RealtimeVoicePipeline:
             with self._lock:
                 cached = getattr(self, "_cached_vp", None)
                 self._cached_vp = None
+                self._partial_owner_verified_epoch = None
+                self._partial_owner_is_owner = False
             if cached is not None and pcm and cached[0] == pcm:
                 vp_result = cached[1]
             else:

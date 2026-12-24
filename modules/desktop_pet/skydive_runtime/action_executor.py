@@ -582,6 +582,11 @@ class SkydiveActionExecutorMixin:
                     )
         if "x" in screen_params and "y" in screen_params:
             is_click = item.action in ("click", "double")
+            glide_dur = (
+                round(min(0.18, max(0.04, self.cursor_click_anim_s)), 3)
+                if self.cursor_click_anim_s > 0
+                else 0.0
+            )
             self.session.emit_overlay(
                 OverlayCommand(
                     kind="cursor_click" if is_click else "cursor_move",
@@ -589,9 +594,9 @@ class SkydiveActionExecutorMixin:
                         "x": int(screen_params["x"]),
                         "y": int(screen_params["y"]),
                         "label": item.reason,
-                        "duration": 0.18,
+                        "duration": glide_dur,
                         "clicks": 2 if item.action == "double" else 1,
-                        "glide_then_click": True,
+                        "glide_then_click": glide_dur > 0,
                         "coord_space": "screen",
                     },
                     ttl_ms=2200,
