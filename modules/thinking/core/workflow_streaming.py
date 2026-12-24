@@ -123,15 +123,24 @@ class StreamingNode:
 class StreamingWorkflowEngine:
     """支持实时流式广播与条件图调度的执行引擎"""
 
+    MAX_DURABLE_EVENTS = 1000
+
 # @link:block FnModulesThinkingCoreWorkflowStreamingInit_718366 = Structure
-    def __init__(self, session_id: Optional[str] = None) -> None:
+    def __init__(self, session_id: Optional[str] = None, max_durable_events: int = MAX_DURABLE_EVENTS) -> None:
         self.session_id = session_id or str(uuid.uuid4())
         self._nodes: Dict[str, StreamingNode] = {}
         # 边定义：node_id -> 下一个 node_id，或者判断函数 (state) -> next_node_id
         self._edges: Dict[str, str | Callable[[Dict[str, Any]], Optional[str]]] = {}
         self._entry_node: Optional[str] = None
         self._current_seq = 0
+        self.max_durable_events = max(1, int(max_durable_events))
         self.durable_event_log: List[WorkflowStreamEvent] = []
+
+    def _record_event(self, event: WorkflowStreamEvent) -> None:
+        self.durable_event_log.append(event)
+        overflow = len(self.durable_event_log) - self.max_durable_events
+        if overflow > 0:
+            del self.durable_event_log[:overflow]
 
 # @link:block FnModulesThinkingCoreWorkflowStreamingNextSeq_5be313 = Structure
     def _next_seq(self) -> int:
@@ -185,7 +194,7 @@ class StreamingWorkflowEngine:
             node_id="root",
             payload={"session_id": self.session_id, "entry": self._entry_node},
         )
-        self.durable_event_log.append(start_event)
+        self._record_event(start_event)
         yield start_event
 
         while current_node_id and current_node_id in self._nodes:
@@ -205,7 +214,7 @@ class StreamingWorkflowEngine:
                 node_id=node.node_id,
                 payload={"status": "running"},
             )
-            self.durable_event_log.append(node_start_event)
+            self._record_event(node_start_event)
             yield node_start_event
 
             # 后台运行节点执行任务，同时主协程实时泵出内部事件；提前关闭生成器时务必取消 node_task
@@ -215,7 +224,7 @@ class StreamingWorkflowEngine:
                     try:
                         # 短超时轮询，避免在节点静默期间挂死
                         event = await asyncio.wait_for(event_queue.get(), timeout=0.02)
-                        self.durable_event_log.append(event)
+                        self._record_event(event)
                         yield event
                     except asyncio.TimeoutError:
                         continue
@@ -236,7 +245,7 @@ class StreamingWorkflowEngine:
                     node_id=node.node_id,
                     payload={"status": "completed"},
                 )
-                self.durable_event_log.append(node_end_event)
+                self._record_event(node_end_event)
                 yield node_end_event
 
             except Exception as exc:
@@ -246,7 +255,7 @@ class StreamingWorkflowEngine:
                     node_id=node.node_id,
                     payload={"error": str(exc), "error_type": type(exc).__name__},
                 )
-                self.durable_event_log.append(node_err_event)
+                self._record_event(node_err_event)
                 yield node_err_event
                 break
 
@@ -266,7 +275,7 @@ class StreamingWorkflowEngine:
             node_id="root",
             payload={"final_state": state},
         )
-        self.durable_event_log.append(end_event)
+        self._record_event(end_event)
         yield end_event
 
 

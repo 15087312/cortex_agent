@@ -409,9 +409,19 @@ class ReActToolDispatchNode(StreamingNode):
                     f"[任务未执行] 模型返回空响应（0 字正文、0 工具调用）{reason_hint}。"
                     f"任务：{task_desc[:150]} 建议：重试一次或更换模型。"
                 )
+            is_empty_failure = not (content and content.strip())
             if runner and getattr(runner, "_thinker", None):
-                runner._thinker.record_control_decision({"continue": False, "result_summary": response_text})
-            return {"is_finished": True, "final_output": response_text, "needs_retry": False}
+                runner._thinker.record_control_decision({
+                    "continue": False,
+                    "result_summary": response_text,
+                    "failed": is_empty_failure,
+                })
+            return {
+                "is_finished": True,
+                "final_output": response_text,
+                "needs_retry": False,
+                "failed": is_empty_failure,
+            }
 
         # 2. 对工具进行分类
         normal_calls = []

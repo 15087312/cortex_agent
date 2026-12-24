@@ -304,3 +304,113 @@ async def test_wait_for_user_response_cleans_future_on_emit_error():
         res = await sup._wait_for_user_response("ask_user", {"question": "确认？"}, timeout=1.0)
     assert "error" in res
     assert sup._pending_user_responses == {}
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_stream_timer_and_think_loop_exception_notifies_parent():
+    """证伪命题：stop() 必须取消残留 _stream_bc_timer；_think_loop 异常 break 时必须通知父级失败。"""
+    sup = _make_runner("sup_001", "supervisor", "supervisor_code")
+    fake_timer = MagicMock()
+    sup._stream_bc_timer = fake_timer
+    sup._running = True
+    sup._thinker = None
+    await sup.stop()
+    fake_timer.cancel.assert_called_once()
+    assert sup._stream_bc_timer is None
+
+    # _think_loop 异常 break 不得吞掉失败通知
+    exp = _make_runner("exp_001", "expert", "code_writer")
+    exp._return_to_model_id = "sup_001"
+    exp._task_description = "测试"
+    exp._running = True
+    exp._thinker = SimpleNamespace(
+        max_rounds=1,
+        continuous_think=AsyncMock(side_effect=RuntimeError("llm boom")),
+    )
+    exp._notify_failure_to_parent = AsyncMock()
+    fake_bus = SimpleNamespace(subscribe=AsyncMock(), unsubscribe=AsyncMock())
+    with patch("modules.thinking.communication.interface.get_message_bus_port", return_value=fake_bus):
+        await exp._think_loop()
+    exp._notify_failure_to_parent.assert_awaited_once()
+    assert "llm boom" in exp._notify_failure_to_parent.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_react_empty_response_marks_failed_true():
+    """证伪命题：空响应重试耗尽后，不得将 [任务未执行] 当作成功结果上报。"""
+    from modules.thinking.core.workflow_react import ReActToolDispatchNode
+    from modules.thinking.core.workflow_streaming import NodeContext
+
+    recorded = []
+    runner = SimpleNamespace(
+        _thinker=SimpleNamespace(record_control_decision=recorded.append),
+        identity=SimpleNamespace(role="code_writer"),
+        _task_description="修复 bug",
+        MAX_NO_TOOL_REJECTIONS=3,
+    )
+    node = ReActToolDispatchNode(runner_ref=runner)
+    ctx = NodeContext(
+        node_id="react_dispatch",
+        session_id="s1",
+        queue=asyncio.Queue(),
+        seq_counter=lambda: 1,
+        is_live=False,
+    )
+    out = await node.execute({
+        "current_tool_calls": [],
+        "current_content": "",
+        "current_reasoning": "想太久",
+        "tier": "expert",
+        "turn": 1,
+        "max_turns": 5,
+        "rejection_count": 0,
+        "empty_retry_count": 2,
+        "messages": [],
+    }, ctx)
+    assert out["is_finished"] is True
+    assert out["failed"] is True
+    assert recorded[-1]["failed"] is True
+    assert "任务未执行" in out["final_output"]
+
+
+@pytest.mark.asyncio
+async def test_bounded_durable_event_log_blackboard_trim_and_completed_cap():
+    """证伪命题：durable_event_log、blackboard 终态委托与 _completed_delegations 必须有界不泄漏。"""
+    from modules.thinking.cognition.blackboard import CognitiveBlackboard
+    from modules.thinking.core.workflow_streaming import StreamingNode, StreamingWorkflowEngine
+
+    class _NoopNode(StreamingNode):
+        async def execute(self, state, ctx):
+            n = state.get("n", 0) + 1
+            return {"n": n}
+
+    eng = StreamingWorkflowEngine(session_id="s_cap", max_durable_events=5)
+    eng.add_node(_NoopNode("step"))
+    eng.set_entry_point("step")
+    eng.add_conditional_edge("step", lambda st: "step" if st.get("n", 0) < 10 else None)
+    async for _ in eng.run_stream({}):
+        pass
+    assert len(eng.durable_event_log) == 5
+
+    bb = CognitiveBlackboard(session_id="s_cap", turn_id="t1")
+    for status, did in (
+        ("completed", "d_comp"),
+        ("failed", "d_fail"),
+        ("superseded", "d_sup"),
+        ("pending", "d_pend"),
+    ):
+        bb.write_delegation("code_writer", "task", probe_id=did, caller_model_id="orch_001")
+        bb.update_delegation_status(did, status)
+    removed = bb.clear_delegations()
+    assert removed == 3
+    assert bb.get_delegation("d_pend") is not None
+    assert bb.get_delegation("d_comp") is None
+
+    thinker = _make_thinker()
+    for i in range(80):
+        thinker._pending_delegations[f"d_{i}"] = {"status": "completed", "response": str(i)}
+    thinker.reset_for_continuation()
+    assert len(thinker._completed_delegations) == 64
+    assert "d_79" in thinker._completed_delegations
+    assert "d_0" not in thinker._completed_delegations
+

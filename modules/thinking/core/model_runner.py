@@ -302,6 +302,13 @@ class ModelRunner(
         _wev = getattr(self, "_wakeup_event", None)
         if _wev is not None:
             _wev.set()
+        _bc_timer = getattr(self, "_stream_bc_timer", None)
+        if _bc_timer is not None:
+            try:
+                _bc_timer.cancel()
+            except (RuntimeError, AttributeError) as _exc:
+                logger.debug("[ModelRunner.stop] 取消流式广播定时器失败: %s", _exc)
+            self._stream_bc_timer = None
         if hasattr(self, '_task') and self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -481,6 +488,8 @@ class ModelRunner(
                     logger.error(f"[ModelRunner] {self.model_id} 思考循环异常: {e}")
                     import traceback
                     logger.error(traceback.format_exc())
+                    # 通知父级失败，防止此处 break 吞掉异常导致父级一直 pending 到超时
+                    await self._notify_failure_to_parent(str(e)[:300])
                     break
 
                 # 写入最终结果

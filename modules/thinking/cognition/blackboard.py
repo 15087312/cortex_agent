@@ -329,7 +329,7 @@ class CognitiveBlackboard:
         removable = sorted(
             [
                 k for k, d in self.delegations.items()
-                if d.status in ("replied", "stale")
+                if d.status in ("replied", "stale", "completed", "failed", "superseded")
             ],
             key=lambda k: self.delegations[k].updated_at,
         )[:count]
@@ -342,7 +342,7 @@ class CognitiveBlackboard:
         with self._lock:
             removable = [
                 k for k, d in self.delegations.items()
-                if d.status in ("replied", "stale")
+                if d.status in ("replied", "stale", "completed", "failed", "superseded")
             ]
             removable.sort(key=lambda k: self.delegations[k].updated_at)
             if keep:

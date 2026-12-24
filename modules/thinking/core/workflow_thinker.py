@@ -176,6 +176,9 @@ class WorkflowThinker:
         for did, info in list(getattr(self, "_pending_delegations", {}).items()):
             if isinstance(info, dict) and info.get("status") in ("completed", "failed"):
                 self._completed_delegations[did] = dict(info)
+        # 封顶已归档委托记录，防止长会话无限累积
+        while len(self._completed_delegations) > 64:
+            self._completed_delegations.pop(next(iter(self._completed_delegations)))
         self.history_thoughts = self.history_thoughts[-5:] if self.history_thoughts else []
         # 记忆焦点是"当前任务"级设置：任务结束被唤醒后不再沿用
         self.set_memory_focus(None)

@@ -402,7 +402,7 @@ class RunnerWakeupMixin:
 3️⃣ **如实汇报进展与缺口**：若无法继续等待，必须明确列出已完成与未验证/未完成项后向{_audience}汇报，不得假装全部完成"""
         elif has_results:
             # 已获得结果 → 强制逐条验收，达标才收口，未达标必须返工或复核
-            core_prompt = f"""【重要：收到委托结果，必须逐条验收】
+            core_prompt = f"""【重要：任务已有结果，必须逐条验收】
 你已获得{tier_label}的委托结果。现在必须：
 1️⃣ 逐条对照【原始任务】与本层验收标准核对结果是否完整、正确且有实际验证证据
 2️⃣ 若全部达标且已核验 → 调用 continue_thinking(result_summary=<含验收结论与证据的完整结果>, continue=False) 汇报给{_audience}
@@ -430,10 +430,10 @@ class RunnerWakeupMixin:
 {core_prompt}
 
 【工作流规范】
-- ✅ 最终必须调用 continue_thinking(result_summary=..., continue=False)
-- ✅ result_summary 是用户最终看到的内容，必须完整清晰
-- ❌ 不要在已有结果时无故重复委托
-- ❌ 不要输出中间过程，只输出整理后的最终结果
+- ✅ 全部验收通过后必须调用 continue_thinking(result_summary=..., continue=False)
+- ✅ result_summary 是{_audience}最终看到的内容，必须包含完整结果与验收证据
+- ❌ 不要在验收已通过且无新缺陷时无故重复发送完全相同的委托
+- ❌ 不要输出杂乱中间过程，只输出整理后的完整结论与验收依据
 
 请立即做出决策："""
         return prompt
