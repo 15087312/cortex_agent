@@ -295,7 +295,7 @@ class Conscience:
                 from config.settings import settings as _cfg
                 if not getattr(_cfg, "MENTAL_ACTIVITY_ENABLED", True):
                     return ""
-            except Exception as e:
+            except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
                 logger.warning(f"[Conscience] 心理活动开关读取失败，按默认处理: {e}")
 
             # 1. 从因果图提取相关知识（未覆写时走纯异步路径避免事件循环自死锁；兼容测试 monkeypatch）
@@ -342,7 +342,7 @@ class Conscience:
                         "每一步写明身体朝向、四肢姿势、移动距离、障碍物；\n"
                         "只输出文本，不需要图片，步骤清晰，遵守现实人体物理约束。\n"
                     )
-            except Exception as e:
+            except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
                 logger.warning(f"[Conscience] 空间增强配置读取失败，跳过: {e}")
 
             # 有因果知识 → "回忆经验"；无历史经验（空或"暂无相关因果经验"占位）→ 明确"不编造，仅基于当前情境与价值观推测"
@@ -385,7 +385,7 @@ class Conscience:
                     from config.settings import settings as _cfg
                     _max_tokens = int(getattr(_cfg, "MENTAL_MODEL_MAX_TOKENS", 1500) or 1500)
                     _temperature = float(getattr(_cfg, "MENTAL_MODEL_TEMPERATURE", 0.7) or 0.7)
-                except Exception as e:
+                except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
                     logger.warning(f"[Conscience] 心理活动模型参数读取失败，回退默认: {e}")
                     _max_tokens, _temperature = 1500, 0.7
                 inner_thoughts = await self._model_client.generate(

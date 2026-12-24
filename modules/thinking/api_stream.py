@@ -99,7 +99,7 @@ def _ws_auth_ok(websocket: WebSocket) -> bool:
         from config.settings import settings as _cfg
         expected = getattr(_cfg, "SIMPLE_API_KEY", "") or ""
         fail_closed = bool(getattr(_cfg, "AUTH_FAIL_CLOSED", False))
-    except Exception as e:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
         # 配置读取异常绝不能等价于"没配 key"→ 否则整条 WS 链路变成免鉴权。
         logger.warning(f"[ws_auth] 读取 SIMPLE_API_KEY 失败，拒绝握手: {e}", exc_info=True)
         return False
@@ -934,7 +934,7 @@ async def _stream_sse(
                 session = getattr(system, "sessions", {}).get(session_id)
                 if session is not None:
                     session["processing"] = False
-            except Exception as e:
+            except (TypeError, ValueError, KeyError, AttributeError) as e:
                 logger.debug(f"[SSE] 重置处理中状态失败 (非致命): {e}")
 
 

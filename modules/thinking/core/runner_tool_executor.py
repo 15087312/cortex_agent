@@ -260,7 +260,7 @@ class RunnerToolExecutorMixin:
                         try:
                             from config.settings import settings as _chk
                             _skills_on = getattr(_chk, "SKILLS_ENABLED", True)
-                        except Exception:
+                        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
                             _skills_on = True
                         if not _skills_on:
                             result = "【技能系统已关闭】管理员已关闭技能系统，无法激活技能。"
@@ -408,7 +408,7 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings
                         exec_mode = settings.effective_execution_mode
-                    except Exception:
+                    except ImportError:
                         exec_mode = "edit"
                     from modules.thinking.core.workflow_orchestration import (
                         start_delegation_pipeline,
@@ -502,7 +502,7 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings
                         exec_mode = settings.effective_execution_mode
-                    except Exception:
+                    except ImportError:
                         exec_mode = "edit"
                     if exec_mode == "plan":
                         from infra.security_gate import DELEGATE_WRITE_KEYWORDS
@@ -531,7 +531,7 @@ class RunnerToolExecutorMixin:
                     wait_seconds = args.get("wait_seconds")
                     try:
                         wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else None
-                    except Exception:
+                    except (TypeError, ValueError, KeyError, AttributeError):
                         wait_seconds = None
                     # 工作区：显式 > runner > 全局 WORKSPACE_DIR
                     from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd

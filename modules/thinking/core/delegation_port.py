@@ -50,7 +50,7 @@ def resolve_workdir(explicit: str = "", runner_workdir: str = "") -> str:
     try:
         from config.settings import settings as _cfg
         return (_cfg.effective_workspace_dir or "").strip()
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return ""
 
 

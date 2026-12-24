@@ -248,7 +248,7 @@ class RunnerControlHandlersMixin:
                 limit = int(raw_limit) if raw_limit not in (None, "") else 0
                 if limit:
                     limit = max(100, min(3000, limit))
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError):
                 limit = 0
             if not did:
                 return "【查询失败】缺少 delegation_id 参数。"
@@ -297,7 +297,7 @@ class RunnerControlHandlersMixin:
             wait_seconds = args.get("wait_seconds")
             try:
                 wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else 300
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError):
                 wait_seconds = 300
             if not did:
                 return "【继续失败】缺少 delegation_id 参数。"

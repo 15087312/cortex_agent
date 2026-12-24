@@ -688,7 +688,7 @@ class MultiModelOrchestrator:
                     global _session_dialog_history, _session_dialog_history_lock
                     with _session_dialog_history_lock:
                         _session_dialog_history[session_id or ""] = history_text
-                except Exception as _swallowed_err:
+                except (AttributeError, KeyError, IndexError, TypeError, ValueError) as _swallowed_err:
                     logger.debug(f"[_inject_blackboard_context] ignored Exception: {_swallowed_err}")
                 logger.info(f"[编排器] 注入对话历史到黑板: {len(history_lines)} 条, {len(history_text)} 字符")
         else:

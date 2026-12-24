@@ -302,7 +302,7 @@ async def run_risk_session(
                 try:
                     from modules.thinking.risk.recall import RiskMemoryRecaller
                     active_recaller = RiskMemoryRecaller(cfg, deep_recall_ok=False)
-                except Exception as _rc_init_err:
+                except (ImportError, RuntimeError, ValueError, TypeError) as _rc_init_err:
                     logger.debug("[risk_engine] 默认记忆召回器初始化跳过: %s", _rc_init_err)
                     active_recaller = None
 
@@ -427,7 +427,7 @@ async def run_risk_session(
                 try:
                     from modules.thinking.risk.api import is_private_isolation_ready
                     _priv_ready = (private_repo is not None) or is_private_isolation_ready()
-                except Exception:
+                except (ImportError, RuntimeError, OSError):
                     _priv_ready = private_repo is not None
                 if _priv_ready:
                     from modules.database.risk_private_repo import get_risk_private_repo
@@ -775,8 +775,8 @@ async def run_risk_session(
                 if active_recaller is not None:
                     try:
                         _upd_kw["recall_stats"] = active_recaller.stats()
-                    except Exception:
-                        pass
+                    except (AttributeError, TypeError, ValueError, RuntimeError) as _st_err:
+                        logger.debug("[risk_engine] 读取 recall_stats 失败 (非致命): %s", _st_err)
                 db.update_run_state(spec.run_id, **_upd_kw)
                 final_text = draft_final
                 rem_fin = _remaining_seconds(deadline, cfg.round_timeout_s)

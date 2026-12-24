@@ -310,7 +310,7 @@ def _bounded(meta: Dict[str, Any]) -> Dict[str, Any]:
     try:
         if len(json.dumps(meta, ensure_ascii=False, default=str)) <= MAX_META_CHARS:
             return meta
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return {"truncated": True}
     data = dict(meta)
     for key in ("output", "excerpt"):
@@ -326,7 +326,7 @@ def _bounded(meta: Dict[str, Any]) -> Dict[str, Any]:
                 try:
                     if len(json.dumps(data, ensure_ascii=False, default=str)) <= MAX_META_CHARS:
                         return data
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     break
     keep = {"path", "total_lines", "exit_code", "total", "additions", "deletions",
             "truncated", "kind", "action", "url", "status_code", "unparsed"}

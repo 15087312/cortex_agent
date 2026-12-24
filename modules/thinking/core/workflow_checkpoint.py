@@ -182,7 +182,7 @@ class WorkflowCheckpointManager:
                 ),
             )
             conn.execute("COMMIT")
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError):
             try:
                 conn.execute("ROLLBACK")
             except sqlite3.Error as _exc:
@@ -497,7 +497,7 @@ class WorkflowCheckpointManager:
                 try:
                     path.unlink()
                     removed = True
-                except Exception as e:
+                except (OSError, RuntimeError, AttributeError, ValueError) as e:
                     logger.warning(f"[Checkpoint] 删除遗留 JSON 文件失败: {e}")
         return removed
 

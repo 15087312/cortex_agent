@@ -156,7 +156,7 @@ def validate_pipeline_steps(
     _active_cfg: Any
     try:
         from config.settings import settings as _active_cfg
-    except Exception:
+    except ImportError:
         _active_cfg = None
 
     write_keywords: List[str] = []
@@ -164,7 +164,7 @@ def validate_pipeline_steps(
         try:
             from infra.security_gate import DELEGATE_WRITE_KEYWORDS
             write_keywords = list(DELEGATE_WRITE_KEYWORDS)
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             write_keywords = []
 
     from modules.thinking.core.delegation_budget import max_pipeline_role_repeats

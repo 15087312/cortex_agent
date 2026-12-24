@@ -57,7 +57,7 @@ class ScheduledTaskManager:
                 try:
                     from modules.thinking import api_stream
                     main_loop = getattr(api_stream, "_main_event_loop", None)
-                except Exception:
+                except (ImportError, TypeError, ValueError, KeyError, AttributeError):
                     main_loop = None
                 if main_loop is not None and not main_loop.is_closed() and main_loop.is_running():
                     fut = asyncio.run_coroutine_threadsafe(self._scan(), main_loop)
@@ -181,7 +181,7 @@ class ScheduledTaskManager:
                     if min_ok and hour_ok and self._last_fired.get(key) != minute_mark:
                         self._last_fired[key] = minute_mark
                         return True
-        except Exception as _swallowed_err:
+        except (TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
             logger.debug(f"[_due_cron] ignored Exception: {_swallowed_err}")
         return False
 

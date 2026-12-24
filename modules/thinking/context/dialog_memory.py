@@ -48,7 +48,7 @@ def context_config() -> Dict[str, Any]:
             "max_tokens": int(getattr(settings, "CHAT_CONTEXT_MAX_TOKENS", 0) or 0),
             "ratio": float(getattr(settings, "CONTEXT_COMPRESS_RATIO", 0.8) or 0.8),
         }
-    except Exception as _swallowed_err:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
         logger.debug(f"[context_config] ignored Exception: {_swallowed_err}")
         return {"mode": "ratio", "max_messages": 0, "max_tokens": 0, "ratio": 0.8}
 
@@ -175,7 +175,7 @@ def load_dialog_from_db(
             try:
                 from datetime import datetime as _dt
                 ts = _dt.fromisoformat(created).timestamp()
-            except Exception as e:
+            except (ImportError, ValueError, TypeError, OverflowError, OSError) as e:
                 logger.warning(f"[dialog_memory] 消息时间戳解析失败，按 0 处理: {e}")
                 ts = 0.0
         # identity_name 随消息落库在 metadata 里（含多 agent 场景：总指挥/主管/专家各自的名字）。

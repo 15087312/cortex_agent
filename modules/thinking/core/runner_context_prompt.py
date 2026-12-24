@@ -144,7 +144,7 @@ class RunnerContextPromptMixin:
             try:
                 if self._thinker is not None:
                     self._thinker._context_tokens = estimated  # type: ignore[union-attr]
-            except Exception as _swallowed_err:
+            except (AttributeError, KeyError, IndexError, TypeError, ValueError) as _swallowed_err:
                 logger.debug(f"[_maybe_summarize_context] ignored Exception: {_swallowed_err}")
             if estimated <= threshold:
                 return False
@@ -526,7 +526,7 @@ class RunnerContextPromptMixin:
             try:
                 from modules.thinking.core import model_runner as _mr
                 extra_context = _mr._session_extra_context.get(self.session_id, "")
-            except Exception:
+            except (ImportError, TypeError, ValueError, KeyError, AttributeError):
                 extra_context = ""
             if extra_context:
                 extra_context = extra_context.rstrip() + "\n\n---\n\n"
@@ -538,7 +538,7 @@ class RunnerContextPromptMixin:
             fallback_mode = ""
             try:
                 fallback_mode = str(getattr(_cfg, "effective_execution_mode", "") or "")
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError):
                 fallback_mode = ""
             safety_fallback = self._build_fallback_safety_prompt(mode=fallback_mode)
             personality = getattr(getattr(self, "identity", None), "personality", "") or ""
@@ -551,7 +551,7 @@ class RunnerContextPromptMixin:
             try:
                 from config.settings import settings as _cfg
                 effective_mode = str(getattr(_cfg, "effective_execution_mode", "") or "").strip().lower()
-            except Exception:
+            except (ImportError, TypeError, ValueError, KeyError, AttributeError):
                 effective_mode = ""
 
         parts: List[str] = []

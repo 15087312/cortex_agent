@@ -134,7 +134,7 @@ class ModelRunner(
             self.THINK_TIMEOUT = float(getattr(_s, "MODEL_THINK_TIMEOUT", self.THINK_TIMEOUT))
             self.THINK_MAX_WALL = float(getattr(_s, "MODEL_THINK_MAX_WALL", self.THINK_MAX_WALL) or 0)
             self.TOOL_CALL_TIMEOUT = float(getattr(_s, "TOOL_CALL_TIMEOUT", self.TOOL_CALL_TIMEOUT))
-        except Exception as _swallowed_err:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
             logger.warning(f"[__init__] ignored Exception: {_swallowed_err}", exc_info=True)
 
         # 身份模板键（由 start_runner 设置）
@@ -1266,7 +1266,7 @@ class ModelRunner(
                     try:
                         from config.settings import settings as _cfg
                         _with_name = bool(getattr(_cfg, "LLM_ASSISTANT_NAME_ENABLED", True))
-                    except Exception:
+                    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
                         _with_name = True
                     if _with_name:
                         identity = str(m.get("identity_name") or "")
@@ -1301,7 +1301,7 @@ class ModelRunner(
             try:
                 identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
                 tier = getattr(self.identity, "tier", "") or self.tier
-            except Exception as _swallowed_err:
+            except (TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[_push_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
             event = _build_event(
                 session_id=self.session_id,
@@ -1329,7 +1329,7 @@ class ModelRunner(
             try:
                 identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
                 tier = getattr(self.identity, "tier", "") or self.tier
-            except Exception as _swallowed_err:
+            except (TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[_push_reasoning_delta] ignored Exception: {_swallowed_err}", exc_info=True)
             event = _build_event(
                 session_id=self.session_id,
@@ -1363,7 +1363,7 @@ class ModelRunner(
             identity = ""
             try:
                 identity = getattr(self.identity, "name", "") or getattr(self.identity, "role", "")
-            except Exception as _swallowed_err:
+            except (TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[_persist_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
             repo.save_message(
                 self.session_id,

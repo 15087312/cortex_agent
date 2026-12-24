@@ -281,7 +281,7 @@ def _current_chat_mode(snap: Dict[str, Any]) -> str:
         from config.settings import settings
         cfg_mode = str(getattr(settings, "CHAT_MODE", "agent") or "agent").strip().lower()
         return "chatonly" if cfg_mode == "chatonly" else "agent"
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return "agent"
 
 
@@ -292,7 +292,7 @@ def _assistant_name_enabled(chat_mode: str) -> bool:
     try:
         from config.settings import settings
         return bool(getattr(settings, "LLM_ASSISTANT_NAME_ENABLED", True))
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return True
 
 
@@ -415,7 +415,7 @@ def _compute_summarize_threshold(window: int, cfg: Dict[str, Any]) -> int:
         try:
             from config.settings import settings as _cfg
             trigger = int(getattr(_cfg, "CHAT_SUMMARY_TRIGGER_TOKENS", 0) or 0) or (window * 9 // 10)
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             trigger = window * 9 // 10
     return min(window * 9 // 10, trigger) if trigger > 0 else window * 9 // 10
 

@@ -905,7 +905,7 @@ class StreamThinkingSystem:
             try:
                 from config.settings import settings as _cfg
                 raw_mode = _os.environ.get("CORTEX_MODE") or getattr(_cfg, "CORTEX_MODE", "agent") or "agent"
-            except Exception:
+            except (ImportError, TypeError, ValueError, KeyError, AttributeError):
                 raw_mode = _os.environ.get("CORTEX_MODE") or "agent"
             effective_mode = str(raw_mode).strip().lower()
 

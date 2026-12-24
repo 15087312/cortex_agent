@@ -246,7 +246,7 @@ class SkillManager:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        except Exception as e:
+        except (OSError, UnicodeError, ValueError, TypeError) as e:
             return False, f"写入失败: {e}"
         self.reload()
         return True, ""
@@ -291,7 +291,7 @@ class SkillManager:
         text = "---\n" + yaml.safe_dump(front, allow_unicode=True, sort_keys=False).rstrip() + "\n---\n\n" + body
         try:
             path.write_text(text, encoding="utf-8")
-        except Exception as e:
+        except (OSError, UnicodeError, ValueError, TypeError) as e:
             return False, f"写入失败: {e}"
         self.reload()
         return True, ""

@@ -287,7 +287,7 @@ class WorkflowThinker:
         if notebook is not None:
             try:
                 notebook.clear()
-            except Exception as e:
+            except (OSError, RuntimeError, AttributeError, ValueError) as e:
                 self.logger.debug(f"[WorkflowThinker] 清除记事本异常: {e}")
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerClose_fcae7a = Structure
@@ -1566,7 +1566,7 @@ class WorkflowThinker:
             from config.settings import settings as _s
             value = float(getattr(_s, "MODEL_THINK_MAX_WALL", 0) or 0)
             return value or None
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             return None
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerNotifyTimeoutRetry_938de0 = Structure

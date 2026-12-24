@@ -96,7 +96,7 @@ def sanitize_args(args: Any) -> Any:
     # 整个参数对象再有上限：字典本身很大时不至于把一帧撑爆
     try:
         serialized = json.dumps(cleaned, ensure_ascii=False, default=str)
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return preview(str(cleaned), _MAX_ARGS_CHARS)
     if len(serialized) > _MAX_ARGS_CHARS:
         return preview(serialized, _MAX_ARGS_CHARS)

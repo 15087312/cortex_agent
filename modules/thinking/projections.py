@@ -125,7 +125,7 @@ def sync_active_context_window() -> int:
     try:
         from config.settings import settings as _cfg
         from modules.thinking.api_stream import _resolve_context_window, connection_manager
-    except Exception as e:
+    except ImportError as e:
         logger.debug(f"[Projection] 同步上下文窗口导入失败: {e}")
         return 0
 

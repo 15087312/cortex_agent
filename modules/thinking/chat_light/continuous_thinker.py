@@ -108,7 +108,7 @@ class ContinuousThinker:
                                 "content": _mental,
                                 "identity_name": "总指挥",
                             })
-                        except Exception as e:
+                        except (asyncio.QueueFull, asyncio.QueueEmpty, RuntimeError) as e:
                             logger.warning(f"[think] 心理活动事件推送失败: {e}", exc_info=True)
                 except Exception as e:
                     logger.warning(f"[think] 心理活动生成失败: {e}", exc_info=True)
