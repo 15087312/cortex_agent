@@ -367,7 +367,7 @@ class PetWindowSupervisor:
         try:
             data = json.loads(_pid_file().read_text(encoding="utf-8"))
             pid = int(data.get("pid", 0))
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             return
         if pid > 1 and _pid_alive(pid) and _pid_is_pet(pid):
             self._adopted_pid = pid
@@ -436,7 +436,7 @@ class PetWindowSupervisor:
                 json.dumps({"pid": pid, "started_at": self._started_at}),
                 encoding="utf-8",
             )
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             logger.warning(f"[PetWindow] PID 文件写入失败: {e}")
 
 # @link:block FnModulesDesktopPetWindowSupervisorClearPidFileLocked_99f4da = Structure

@@ -97,7 +97,7 @@ class SileroVAD:
             with self._lock:
                 confidence = model(tensor, self._sample_rate).item()
             return confidence >= self._threshold
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"VAD 推理失败，本帧改用能量门控: {e}")
             return self._energy_is_speech(audio_chunk)
 

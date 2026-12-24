@@ -379,7 +379,7 @@ def _synth_piper(text: str) -> Optional[str]:
             voice.synthesize_wav(text, wf)
         if path.stat().st_size > 1024 and wav_is_audible(path):
             return str(path)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         logger.warning(f"Piper 合成失败: {e}")
     try:
         path.unlink()
@@ -426,7 +426,7 @@ def _synth_edge(text: str) -> Optional[str]:
         path = TTSEngine().synthesize_sync(text)
         _EDGE_HINT["ok"] = path is not None
         return path
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         _EDGE_HINT["ok"] = False
         logger.debug(f"edge-tts 兜底失败: {e}")
         return None
@@ -453,7 +453,7 @@ def _synth_api(text: str) -> Optional[str]:
     try:
         from modules.output_system.tts import TTSEngine
         return TTSEngine()._synthesize_api(text)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"云端 TTS 合成失败，回退本地链路: {e}")
         return None
 

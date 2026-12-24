@@ -184,7 +184,7 @@ class SoftwareVirtualDisplay:
                 with self._lock:
                     self._last_error = verdict.message
                 return False, verdict.message
-        except Exception as exc:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             msg = f"隐私校验异常，已拒绝在虚拟屏启动应用: {type(exc).__name__}"
             _logger.warning("[SoftwareVirtualDisplay] %s", msg)
             with self._lock:

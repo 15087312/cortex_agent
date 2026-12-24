@@ -168,7 +168,7 @@ class StreamingASR:
                 pcm = wf.readframes(wf.getnframes())
             from modules.desktop_pet.voice.asr import transcribe_pcm
             return transcribe_pcm(pcm, sample_rate=self._sample_rate, language=self._language)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"WAV 转写失败: {e}")
             return None
 

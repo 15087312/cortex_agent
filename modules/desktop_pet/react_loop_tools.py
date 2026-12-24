@@ -313,7 +313,7 @@ class CustomLoopToolsMixin:
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Pet] 工具列表不可用，本轮提示词将没有任何工具: {e}")
             return ""
         if not available or not any(k in allowed for k in available):
@@ -350,7 +350,7 @@ class CustomLoopToolsMixin:
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[Pet] 原生工具列表不可用: {e}")
             return []
         if not available or not any(k in allowed for k in available):
@@ -395,7 +395,7 @@ class CustomLoopToolsMixin:
                 if isinstance(obj, dict):
                     raw_p = obj.get("params")
                     params = raw_p if isinstance(raw_p, dict) else {}
-            except Exception as _swallowed_err:
+            except (OSError, ValueError, TypeError, KeyError) as _swallowed_err:
                 logger.warning(f"[_parse_tool_call] 参数解析失败，按空参数处理: {_swallowed_err}")
             return {"tool": tool, "params": params, "text": raw}
         m = self._TOOL_BRACKET_RE.search(raw)
