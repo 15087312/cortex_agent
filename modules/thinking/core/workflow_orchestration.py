@@ -167,6 +167,10 @@ def validate_pipeline_steps(
         except Exception:
             write_keywords = []
 
+    from modules.thinking.core.delegation_budget import max_pipeline_role_repeats
+
+    max_repeats = max_pipeline_role_repeats()
+    role_counts: Dict[str, int] = {}
     normalized: List[PipelineStep] = []
     for idx, item in enumerate(raw_steps, start=1):
         if not isinstance(item, dict):
@@ -224,6 +228,14 @@ def validate_pipeline_steps(
 
         if identity_key not in identities:
             return False, [], f"第 {idx} 步未知的身份模板: {identity_key}"
+
+        role_counts[identity_key] = role_counts.get(identity_key, 0) + 1
+        if role_counts[identity_key] > max_repeats:
+            return (
+                False,
+                [],
+                f"第 {idx} 步角色「{role}」({identity_key}) 重复次数超过上限（最多 {max_repeats} 次），请精简接力步骤",
+            )
 
         normalized.append(
             PipelineStep(
@@ -408,6 +420,7 @@ class DelegationPipelineRunner:
         self._task: Optional[asyncio.Task] = None
         self._current_probe_id: str = ""
         self._completed_probe_ids: set = set()
+        self._stopped_probe_ids: set = set()
         self._step_results: List[PipelineStepResult] = []
         self._projector: Any = None
 
@@ -487,12 +500,44 @@ class DelegationPipelineRunner:
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationCancel_9ebdd6 = Structure
     def cancel(self, reason: str = "外部取消") -> None:
-        """取消正在运行的接力工作流。"""
+        """取消正在运行的接力工作流（保持纯同步；活跃子探针由 run() 异步兜底发送 probe_stopped）。"""
         self._cancelled = True
         self._wakeup_event.set()
         if self._task and not self._task.done():
             self._task.cancel()
         logger.info(f"[Pipeline:{self.pipeline_id}] 收到取消请求: {reason}")
+
+    async def _stop_active_probe(self, probe_id: str = "", reason: str = "接力步骤超时或取消") -> None:
+        """幂等向 ModelRunnerManager 发送 probe_stopped，终止超时或已取消步骤的孤儿下级 runner。"""
+        pid = (probe_id or self._current_probe_id or "").strip()
+        if not probe_id or pid == self._current_probe_id:
+            self._current_probe_id = ""
+        if not pid or pid in self._completed_probe_ids or pid in self._stopped_probe_ids:
+            return
+        self._stopped_probe_ids.add(pid)
+        try:
+            from modules.thinking.communication.addressing import runner_manager_channel
+            from modules.thinking.communication.interface import Message, MessageType
+
+            bus = self._get_bus()
+            await asyncio.shield(
+                bus.send(
+                    Message(
+                        msg_type=MessageType.SYSTEM,
+                        sender=self.mailbox_id,
+                        recipient=runner_manager_channel(self.session_id),
+                        content={
+                            "action": "probe_stopped",
+                            "probe_id": pid,
+                            "pipeline_id": self.pipeline_id,
+                            "reason": reason,
+                        },
+                    )
+                )
+            )
+            logger.info(f"[Pipeline:{self.pipeline_id}] 已发送 probe_stopped 终止子探针 {pid} ({reason})")
+        except (Exception, asyncio.CancelledError) as _stop_err:
+            logger.debug(f"[Pipeline:{self.pipeline_id}] 发送 probe_stopped 跳过 ({pid}): {_stop_err}")
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationExecuteSingleStep_b24a58 = Structure
     async def _execute_single_step(
@@ -526,12 +571,45 @@ class DelegationPipelineRunner:
                 "pipeline_step_index": step_index,
                 "pipeline_total_steps": len(self.steps),
                 "workdir": getattr(self, "workdir", "") or "",
+                "_budget_charged": True,
             },
         )
 
+        # 按步骤原子扣减会话级全局预算；启动失败/异常时退还，避免未执行步骤白烧预算
+        from modules.thinking.core.delegation_budget import get_session_budget
+        _budget = get_session_budget(self.session_id)
+        _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+            self.origin_task_id, is_rework_or_resume=False, count=1
+        )
+        if not _ok_b:
+            err = f"【预算已耗尽】{_b_err}"
+            self._project_step(step_index, "failed", {"error": err})
+            return PipelineStepResult(
+                index=step_index,
+                role=step.role,
+                success=False,
+                error=err,
+                source_tier=step.target_tier,
+                elapsed_s=time.time() - started_at,
+            )
+
         adapter = self._get_adapter()
-        dlg_result = await adapter.delegate(request)
+        try:
+            dlg_result = await adapter.delegate(request)
+        except Exception as _dlg_exc:
+            _budget.refund(self.origin_task_id, counted_as_rework=_counted_rw, count=1)
+            err = f"启动角色「{step.role}」异常: {_dlg_exc}"
+            self._project_step(step_index, "failed", {"error": err})
+            return PipelineStepResult(
+                index=step_index,
+                role=step.role,
+                success=False,
+                error=err,
+                source_tier=step.target_tier,
+                elapsed_s=time.time() - started_at,
+            )
         if not dlg_result.success:
+            _budget.refund(self.origin_task_id, counted_as_rework=_counted_rw, count=1)
             err = dlg_result.error or f"启动角色「{step.role}」失败"
             self._project_step(step_index, "failed", {"error": err})
             return PipelineStepResult(
@@ -545,6 +623,18 @@ class DelegationPipelineRunner:
 
         probe_id = dlg_result.probe_id or dlg_result.metadata.get("probe_id", "") or step_task_id
         self._current_probe_id = probe_id
+        if self._cancelled:
+            await self._stop_active_probe(probe_id, reason="接力工作流已取消")
+            self._project_step(step_index, "failed", {"error": "已取消"})
+            return PipelineStepResult(
+                index=step_index,
+                role=step.role,
+                success=False,
+                error="接力工作流已取消",
+                probe_id=probe_id,
+                source_tier=step.target_tier,
+                elapsed_s=time.time() - started_at,
+            )
         logger.info(
             f"[Pipeline:{self.pipeline_id}] 启动 Step {step_index + 1}/{len(self.steps)} "
             f"role={step.role} probe_id={probe_id} (不唤醒上级)"
@@ -556,6 +646,7 @@ class DelegationPipelineRunner:
         outer_deadline = started_at + max(float(step.wait_seconds) + 30.0, 5.0)
         while True:
             if self._cancelled:
+                await self._stop_active_probe(probe_id, reason="接力工作流已取消")
                 self._project_step(step_index, "failed", {"error": "已取消"})
                 return PipelineStepResult(
                     index=step_index,
@@ -588,6 +679,8 @@ class DelegationPipelineRunner:
                     continue
 
                 self._completed_probe_ids.add(probe_id)
+                if self._current_probe_id == probe_id:
+                    self._current_probe_id = ""
                 result_text = str(content.get("result") or "")
                 source_model_id = str(content.get("source_model_id") or content.get("from_model_id") or "")
                 source_tier = str(content.get("source_tier") or step.target_tier)
@@ -634,6 +727,7 @@ class DelegationPipelineRunner:
             remaining = outer_deadline - time.time()
             if remaining <= 0:
                 err_msg = f"Step {step_index + 1} ({step.role}) 等待结果超时（>{step.wait_seconds}s）"
+                await self._stop_active_probe(probe_id, reason=err_msg)
                 self._project_step(step_index, "failed", {"error": err_msg})
                 return PipelineStepResult(
                     index=step_index,
@@ -793,6 +887,8 @@ class DelegationPipelineRunner:
 
             return report
         finally:
+            if self._current_probe_id:
+                await asyncio.shield(self._stop_active_probe(reason="接力工作流结束/取消兜底"))
             if scoped_cp_id:
                 try:
                     self._checkpoint_mgr.delete_checkpoint(scoped_cp_id)

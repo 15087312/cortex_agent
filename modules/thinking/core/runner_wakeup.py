@@ -178,14 +178,23 @@ class RunnerWakeupMixin:
                             role_label = f"({source_role})" if source_role else ""
                             if _is_failed:
                                 _has_cp = bool(content.get("has_resume_checkpoint"))
-                                _resume_hint = (
-                                    f"该委托已保留断点记忆，请优先调用 resume_delegation(delegation_id=\"{delegation_id}\", wait_seconds=300) 从中断处继续，不要重新 delegate_task 从头开始。"
-                                    if delegation_id
-                                    else "请检查委托状态后决定续跑或调整任务。"
-                                )
+                                _is_budget_exhausted = bool(content.get("budget_exhausted"))
+                                if _is_budget_exhausted:
+                                    _resume_hint = (
+                                        "会话或任务委托预算已耗尽，禁止继续调用 resume_delegation 或 delegate_task，"
+                                        "请立即基于已有结果如实汇总未完成项并调用 continue_thinking(continue=False, result_summary=...) 硬收口。"
+                                    )
+                                    _extra_flags = " | budget_exhausted=True"
+                                else:
+                                    _resume_hint = (
+                                        f"该委托已保留断点记忆，请优先调用 resume_delegation(delegation_id=\"{delegation_id}\", wait_seconds=300) 从中断处继续，不要重新 delegate_task 从头开始。"
+                                        if delegation_id
+                                        else "请检查委托状态后决定续跑或调整任务。"
+                                    )
+                                    _extra_flags = ""
                                 wakeup_msg = (
                                     f"【{tier_label}{role_label}执行失败 from {source}】\n"
-                                    f"source_tier={source_tier} | delegation_id={delegation_id} | failed=True | has_checkpoint={_has_cp}\n"
+                                    f"source_tier={source_tier} | delegation_id={delegation_id} | failed=True | has_checkpoint={_has_cp}{_extra_flags}\n"
                                     f"失败原因: {result}\n"
                                     f"【建议】{_resume_hint}"
                                 )
@@ -313,6 +322,10 @@ class RunnerWakeupMixin:
         is_progress_report = "【进度汇报】" in supervisor_result
         is_timeout_report = "【等待超时" in supervisor_result
         is_failed_report = "failed=True" in supervisor_result or "执行失败 from " in supervisor_result
+        is_budget_exhausted = (
+            "budget_exhausted=True" in supervisor_result
+            or "【预算已耗尽】" in supervisor_result
+        )
 
         # 从唤醒消息中解析来源层级
         source_tier = ""
@@ -371,8 +384,16 @@ class RunnerWakeupMixin:
         _is_large = getattr(self, "tier", "") == "large"
         _audience = "用户" if _is_large else "上级"
 
-        # 根据唤醒类型构建核心提示
-        if is_progress_report:
+        # 根据唤醒类型构建核心提示（预算耗尽优先级最高，防止多委托/失败分支误导继续续跑或返工）
+        if is_budget_exhausted:
+            core_prompt = f"""【重要：委托/返工预算已耗尽 — 必须立即硬收口】
+本会话或当前任务的委托/返工次数已达硬上限，系统已停止自动续跑。
+
+你必须立即：
+1️⃣ 停止发起新的 delegate_task、delegate_pipeline 或 resume_delegation
+2️⃣ 如实汇总目前已验证通过的成果，以及受预算/超时限制尚未完成或未验证的项目与原因
+3️⃣ 立即调用 continue_thinking(result_summary=<含已完成项与未完成缺口的如实汇报>, continue=False) 向{_audience}硬收口"""
+        elif is_progress_report:
             # 进度汇报 → 确认进展正常，允许继续等待或干预
             core_prompt = f"""【进度汇报】
 委托任务仍在执行中，以下为各专家的最新状态：
@@ -495,14 +516,30 @@ class RunnerWakeupMixin:
             from modules.thinking.communication.addressing import return_bus_addr
             bus = get_message_bus_port()
             progress = await self._collect_expert_progress()
-            await bus.send(Message(
-                msg_type=MessageType.SYSTEM,
-                sender=self.model_id,
-                recipient=return_bus_addr(
-                    self._return_to_model_id,
-                    self._return_to_session_id or self.session_id,
-                ),
-                content={
+            origin_tid = str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip()
+            budget_exhausted = bool(getattr(self, "_wakeup_budget_exhausted", False))
+            if not budget_exhausted:
+                try:
+                    from modules.thinking.core.delegation_budget import get_session_budget
+                    budget_exhausted = get_session_budget(getattr(self, "session_id", "")).is_exhausted(origin_tid)
+                except Exception:
+                    budget_exhausted = False
+            if budget_exhausted:
+                payload = {
+                    "action": "thinking_result",
+                    "result": (
+                        f"【预算已耗尽】{self.model_id} 已达会话/任务委托或返工预算上限，停止继续重试。"
+                        f"当前进度：{progress or '无'}。"
+                    ),
+                    "delegation_id": getattr(self, "_delegation_id", "") or self._task_id,
+                    "task_id": self._task_id,
+                    "source_model_id": self.model_id,
+                    "source_tier": self.tier,
+                    "failed": True,
+                    "budget_exhausted": True,
+                }
+            else:
+                payload = {
                     "action": "thinking_result",
                     "result": (
                         f"【委托等待超时】{self.model_id} 等待委托结果超过设定时间。"
@@ -515,7 +552,15 @@ class RunnerWakeupMixin:
                     "source_model_id": self.model_id,
                     "source_tier": self.tier,
                     "timeout": True,
-                },
+                }
+            await bus.send(Message(
+                msg_type=MessageType.SYSTEM,
+                sender=self.model_id,
+                recipient=return_bus_addr(
+                    self._return_to_model_id,
+                    self._return_to_session_id or self.session_id,
+                ),
+                content=payload,
             ))
             logger.info(
                 f"[ModelRunner] {self.model_id} 委托等待超时，已激活上一级 {self._return_to_model_id}"

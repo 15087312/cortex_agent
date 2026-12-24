@@ -99,7 +99,10 @@ class RunnerToolExecutorMixin:
             and not role_calls
             and any(getattr(tc, "name", "") in _WAITABLE_INSTANCE_TOOLS for tc in control_calls)
             and self._thinker is not None
-            and bool(getattr(self._thinker, "_delegation_results", None))
+            and any(
+                not isinstance(d, dict) or d.get("success", True)
+                for d in (getattr(self._thinker, "_delegation_results", None) or [])
+            )
         ):
             if any(getattr(tc, "name", "") in ("resume_delegation", "resume_agent") for tc in control_calls):
                 return "【委托】已从断点续跑下级，等待结果返回"
@@ -431,6 +434,19 @@ class RunnerToolExecutorMixin:
                             f"请修正 steps 参数与角色后重新调用 delegate_pipeline。"
                         )
 
+                    # 会话级全局预算只读预检（不扣费，由各步骤执行时逐一原子扣减，避免双扣与中止白烧）
+                    from modules.thinking.core.delegation_budget import get_session_budget
+                    _pipe_origin_tid = str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip()
+                    _ok_b, _b_err = get_session_budget(getattr(self, "session_id", "")).can_consume(
+                        _pipe_origin_tid, is_rework_or_resume=False, count=len(norm_steps)
+                    )
+                    if not _ok_b:
+                        logger.warning(f"[ModelRunner] delegate_pipeline 预算不足拒绝: {_b_err}")
+                        return (
+                            f"【预算已耗尽】{_b_err}。\n"
+                            f"禁止继续发起接力流水线，请基于已有结果直接汇总并调用 continue_thinking(continue=false, result_summary=...) 收口。"
+                        )
+
                     from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
                     _pipe_wd = _resolve_wd(
                         str(args.get("workdir", "") or ""),
@@ -523,6 +539,7 @@ class RunnerToolExecutorMixin:
                         str(args.get("workdir", "") or ""),
                         getattr(self, "workdir", "") or "",
                     )
+                    _origin_tid = str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip()
                     request = DelegationRequest(
                         role=role,
                         task=task,
@@ -531,13 +548,14 @@ class RunnerToolExecutorMixin:
                         caller_tier=self.tier,
                         return_to_model_id=self.model_id,
                         return_to_session_id=self._return_to_session_id,
-                        task_id=self._task_id,
+                        task_id=getattr(self, "_task_id", ""),
                         wait_seconds=wait_seconds,
                         workdir=_wd,
                         metadata={
                             "parent_delegation_id": getattr(self, "_delegation_id", ""),
-                            "origin_task_id": getattr(self, "_origin_task_id", "") or self._task_id,
+                            "origin_task_id": _origin_tid,
                             "workdir": _wd,
+                            "_budget_charged": True,
                         },
                     )
                     # 5 秒合并窗口：同一 (role, task) 在窗口内重复调用 → 直接复用首次结果，
@@ -553,8 +571,27 @@ class RunnerToolExecutorMixin:
                         )
                         dlg_result = cached[1]
                     else:
-                        dlg_result = await ProbeDelegationAdapter().delegate(request)
-                        self._delegate_coalesce[coalesce_key] = (time.time(), dlg_result)
+                        from modules.thinking.core.delegation_budget import get_session_budget
+                        _budget = get_session_budget(getattr(self, "session_id", ""))
+                        _is_rework = bool(getattr(self, "_wakeup_cycles", 0) > 0)
+                        _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+                            _origin_tid, is_rework_or_resume=_is_rework, count=1
+                        )
+                        if not _ok_b:
+                            logger.warning(f"[ModelRunner] {self.model_id} 委托预算耗尽: {_b_err}")
+                            return (
+                                f"【预算已耗尽】{_b_err}。\n"
+                                f"禁止继续委托或返工，请基于已有核验证据汇总并调用 continue_thinking(continue=false, result_summary=...) 如实收口。"
+                            )
+                        try:
+                            dlg_result = await ProbeDelegationAdapter().delegate(request)
+                        except Exception:
+                            _budget.refund(_origin_tid, counted_as_rework=_counted_rw, count=1)
+                            raise
+                        if not dlg_result.success:
+                            _budget.refund(_origin_tid, counted_as_rework=_counted_rw, count=1)
+                        else:
+                            self._delegate_coalesce[coalesce_key] = (time.time(), dlg_result)
                         # 清理过期窗口项（保守，避免无限增长）
                         expired = [k for k, (ts, _) in self._delegate_coalesce.items()
                                    if time.time() - ts > 60.0]

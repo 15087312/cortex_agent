@@ -337,6 +337,20 @@ class RunnerControlHandlersMixin:
             has_checkpoint = bool(
                 hasattr(bb, "get_resume_checkpoint") and bb.get_resume_checkpoint(did)
             )
+            origin_tid = str(
+                d.get("origin_task_id")
+                or getattr(self, "_origin_task_id", "")
+                or getattr(self, "_task_id", "")
+                or ""
+            ).strip()
+            from modules.thinking.core.delegation_budget import get_session_budget
+            _budget = get_session_budget(getattr(self, "session_id", ""))
+            _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+                origin_tid, is_rework_or_resume=True, count=1
+            )
+            if not _ok_b:
+                return f"【预算已耗尽】{_b_err}。禁止继续续跑，请基于已有结果如实汇总并收口。"
+
             request = DelegationRequest(
                 role=role,
                 task=final_task,
@@ -345,18 +359,24 @@ class RunnerControlHandlersMixin:
                 caller_tier=self.tier,
                 return_to_model_id=final_return_to,
                 return_to_session_id=self._return_to_session_id,
-                task_id=getattr(self, "_origin_task_id", "") or self._task_id,
+                task_id=getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", ""),
                 wait_seconds=wait_seconds,
                 workdir=_workdir,
                 metadata={
                     "parent_delegation_id": d.get("parent_delegation_id", "") or getattr(self, "_delegation_id", ""),
-                    "origin_task_id": d.get("origin_task_id", "") or getattr(self, "_origin_task_id", "") or self._task_id,
+                    "origin_task_id": origin_tid,
                     "resume_from_delegation_id": did,
                     "workdir": _workdir,
+                    "_budget_charged": True,
                 },
             )
-            dlg_result = await ProbeDelegationAdapter().delegate(request)
+            try:
+                dlg_result = await ProbeDelegationAdapter().delegate(request)
+            except Exception:
+                _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
+                raise
             if not dlg_result.success:
+                _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
                 return f"【继续失败】{dlg_result.error}"
             new_probe = dlg_result.metadata.get("probe_id", "")
             target_tier = dlg_result.metadata.get("target_tier", "")
@@ -707,12 +727,23 @@ class RunnerControlHandlersMixin:
         role = inst.get("role") or inst.get("template_key", "")
         display_name = inst.get("display_name") or inst_id
         _wd = resolve_workdir(workdir, getattr(self, "workdir", "") or "")
+        origin_tid = str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip()
+        is_rework = bool(resume_from_delegation_id or msg_kind == "resume")
+        from modules.thinking.core.delegation_budget import get_session_budget
+        _budget = get_session_budget(getattr(self, "session_id", ""))
+        _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+            origin_tid, is_rework_or_resume=is_rework, count=1
+        )
+        if not _ok_b:
+            return False, "", f"【预算已耗尽】{_b_err}"
+
         meta: Dict[str, Any] = {
             "parent_delegation_id": getattr(self, "_delegation_id", ""),
-            "origin_task_id": getattr(self, "_origin_task_id", "") or self._task_id,
+            "origin_task_id": origin_tid,
             "instance_id": inst_id,
             "display_name": display_name,
             "workdir": _wd,
+            "_budget_charged": True,
         }
         if resume_from_delegation_id:
             meta["resume_from_delegation_id"] = resume_from_delegation_id
@@ -725,13 +756,18 @@ class RunnerControlHandlersMixin:
             caller_tier=self.tier,
             return_to_model_id=self.model_id,
             return_to_session_id=self._return_to_session_id,
-            task_id=self._task_id,
+            task_id=getattr(self, "_task_id", ""),
             wait_seconds=wait_seconds,
             workdir=_wd,
             metadata=meta,
         )
-        dlg_result = await ProbeDelegationAdapter().delegate(request)
+        try:
+            dlg_result = await ProbeDelegationAdapter().delegate(request)
+        except Exception:
+            _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
+            raise
         if not dlg_result.success:
+            _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
             return False, "", dlg_result.error or "派发失败"
 
         probe_id = dlg_result.metadata.get("probe_id", "")

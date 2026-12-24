@@ -447,6 +447,8 @@ class ModelRunner(
             else (self.MAX_WAKEUP_CYCLES_LARGE if self.tier == "large" else 1)
         )
         wakeup_cycles = 0
+        self._wakeup_cycles = 0
+        self._wakeup_budget_exhausted = False
         was_cancelled = False
         import threading as _threading
         try:
@@ -516,6 +518,7 @@ class ModelRunner(
                     logger.warning(
                         f"[ModelRunner] {self.model_id} 达到最大唤醒/返工上限 ({max_wakeups})，强制收口避免无限循环"
                     )
+                    self._wakeup_budget_exhausted = True
                     await self._notify_timeout_to_parent()
                     break
 
@@ -594,6 +597,7 @@ class ModelRunner(
                         logger.debug(f"[ModelRunner] 工作流检查点唤醒跳过 (非致命): {_cp_err}")
 
                 wakeup_cycles += 1
+                self._wakeup_cycles = wakeup_cycles
                 # 保留原始任务描述，避免唤醒提示词把用户原始问题覆盖掉
                 if not getattr(self, "_original_task_description", ""):
                     self._original_task_description = self._task_description
@@ -1908,6 +1912,11 @@ async def remove_runner_manager(session_id: str) -> None:
         if mgr is None:
             _session_memory_context.pop(session_id, None)
             _session_extra_context.pop(session_id, None)
+            try:
+                from modules.thinking.core.delegation_budget import drop_session_budget
+                drop_session_budget(session_id)
+            except Exception:
+                pass
             return
         mgr._draining = True
     try:
@@ -1947,9 +1956,14 @@ async def remove_runner_manager(session_id: str) -> None:
         with _runner_managers_lock:
             if _runner_managers.get(session_id) is mgr:
                 _runner_managers.pop(session_id, None)
-            # 会话结束：清理事件记忆/临时上下文缓存，防多会话无界增长
+            # 会话结束：清理事件记忆/临时上下文缓存与全局委托预算，防多会话无界增长
             _session_memory_context.pop(session_id, None)
             _session_extra_context.pop(session_id, None)
+            try:
+                from modules.thinking.core.delegation_budget import drop_session_budget
+                drop_session_budget(session_id)
+            except Exception:
+                pass
 
 
 # @link:block FnModulesThinkingCoreModelRunnerRejectSessionUserResponses_f7c2b3 = Structure

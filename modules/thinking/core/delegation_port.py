@@ -154,6 +154,23 @@ class ProbeDelegationAdapter:
                     f"委托未指定 wait_seconds，使用兜底超时 {think_timeout}s"
                 )
 
+            # 会话级全局预算兜底：调用方未预扣时在此原子预扣，防止直接调 Adapter 绕过预算
+            _meta = request.metadata or {}
+            _charged_here = False
+            _counted_rw = False
+            _budget = None
+            if not _meta.get("_budget_charged"):
+                from modules.thinking.core.delegation_budget import get_session_budget
+                _budget = get_session_budget(request.session_id)
+                _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+                    origin_task_id,
+                    is_rework_or_resume=bool(resume_from_delegation_id),
+                    count=1,
+                )
+                if not _ok_b:
+                    return DelegationResult(success=False, error=f"【预算已耗尽】{_b_err}")
+                _charged_here = True
+
             bus = get_message_bus()
             msg = Message(
                 msg_type=MessageType.SYSTEM,
@@ -182,7 +199,12 @@ class ProbeDelegationAdapter:
                     "workdir": (request.workdir or "").strip(),
                 },
             )
-            await bus.send(msg)
+            try:
+                await bus.send(msg)
+            except Exception:
+                if _charged_here and _budget is not None:
+                    _budget.refund(origin_task_id, counted_as_rework=_counted_rw, count=1)
+                raise
 
             return DelegationResult(
                 success=True,

@@ -66,6 +66,22 @@ def _disable_pet_memory_extraction(monkeypatch):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _reset_session_delegation_budgets():
+    """每条测试前后重置会话级全局委托预算表，防止共用 session_id='s1' 互相污染。"""
+    try:
+        from modules.thinking.core.delegation_budget import clear_all_session_budgets
+        clear_all_session_budgets()
+    except Exception:
+        pass
+    yield
+    try:
+        from modules.thinking.core.delegation_budget import clear_all_session_budgets
+        clear_all_session_budgets()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # 内存上限保护：超预期内存占用自动终止测试进程（默认关闭，显式启用）
 #
