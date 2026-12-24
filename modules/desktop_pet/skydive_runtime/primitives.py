@@ -145,7 +145,7 @@ def parse_decision(raw: str, size: Tuple[int, int]) -> Decision:
         raise DiveError(f"视觉模型返回的动作 JSON 无法解析: {e}") from e
     try:
         decision = _DECISION.validate_python(data)
-    except Exception as e:
+    except (ValueError, TypeError, KeyError) as e:
         raise DiveError(f"动作参数不合法: {e}") from e
 
     w, h = size
@@ -174,7 +174,7 @@ def _grab_screen_image() -> Image.Image:
     for attempt in range(2):
         try:
             return ImageGrab.grab().convert("RGB")
-        except Exception as exc:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
             last_exc = exc
             if attempt == 0:
                 time.sleep(0.12)
@@ -211,7 +211,7 @@ def capture() -> Frame:
     if detector.is_available():
         try:
             win_before = detector.get_active_window_with_identity()
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
             win_before = detector._get_active_window()
     img = _grab_screen_image()
     if detector.is_available():
@@ -222,7 +222,7 @@ def capture() -> Frame:
             win_before = win_after
         except DiveError:
             raise
-        except Exception as _exc:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
             logger.debug("[capture] 抓屏后二次校验前台窗口身份失败: %s", _exc)
     return Frame(image=img, window=win_before)
 
@@ -418,7 +418,7 @@ def _paste_unicode_text(text: str, input_controller: Any) -> bool:
                     data_map[str(t)] = bytes(d)
             if data_map:
                 saved_items.append(data_map)
-    except Exception:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
         backup_ok = False
         saved_items = []
 
@@ -489,7 +489,7 @@ def execute(frame: Frame, decision: Decision, cancelled: Callable[[], bool]) -> 
                     raise DiveError(info.get("message") or "请在系统设置中授予辅助功能权限")
                 except DiveError:
                     raise
-                except Exception as _exc:
+                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _exc:
                     logger.debug("[execute] 打开辅助功能权限引导失败: %s", _exc)
             raise DiveError("请在系统设置中授予辅助功能权限")
 

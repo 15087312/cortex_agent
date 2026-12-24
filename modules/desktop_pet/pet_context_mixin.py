@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -54,7 +55,7 @@ class PetContextMixin:
                 )
                 if mem_text:
                     extras.append(mem_text)
-        except Exception as _swallowed_err:
+        except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
             logger.warning(f"[build_context] Skydive 记忆上下文获取失败: {_swallowed_err}")
         return "\n\n".join(extras)
 
@@ -80,7 +81,7 @@ class PetContextMixin:
                 api_key=str(cfg.get("api_key") or ""),
                 model_name=str(cfg.get("api_model") or ""),
             )
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
             return False
 
     _PET_SCK_OWNER = "pet_engine"
@@ -194,7 +195,7 @@ class PetContextMixin:
                             img = pkt.image.convert("RGB")
                             if getattr(pkt, "timestamp", 0):
                                 frame_ts = float(pkt.timestamp)
-            except Exception as _sck_err:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _sck_err:
                 logger.debug(f"[Pet] 共享 ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")
 
             if img is None:
@@ -358,7 +359,7 @@ class PetContextMixin:
                 content = m.get("content")
                 if role in ("user", "assistant") and content:
                     history.append(ChatMessage(role=role, content=content))
-        except Exception as _swallowed_err:
+        except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
             logger.warning(f"[build_messages] 上下文获取失败，prompt 将缺少该部分: {_swallowed_err}")
 
         system = cfg.get("persona") or (
@@ -458,7 +459,7 @@ class PetContextMixin:
                 data={"session_id": "pet"},
                 persist=False,
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Pet] 广播回复失败，前端看不到回复气泡: {e}", exc_info=True)
 
 # @link:block FnModulesDesktopPetPetEngineAfterReply_0aef08 = Structure
@@ -477,7 +478,7 @@ class PetContextMixin:
             try:
                 from modules.desktop_pet.store import PetStore
                 auto_speak = bool(PetStore.get_instance().get_config().get("auto_speak"))
-            except Exception as e:
+            except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.debug(f"[Pet] 读取 auto_speak 配置失败: {e}")
             # 开关打开后，每次文本输出都朗读（包括自主思考的回复）；
             # 显式 <say> 标记仍然优先，只朗读标记内容。
@@ -502,7 +503,7 @@ class PetContextMixin:
             notify_reply_started()
             # 全双工连接存在时音频只经 WS 推给浏览器播放，避免本地 afplay 双播放
             realtime_active = has_active_pipeline()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Pet] 实时语音通知不可用: {e}")
 
         if tts_text:
@@ -514,7 +515,7 @@ class PetContextMixin:
                     player.play_async(path)
                 if path and notify_tts_ready:
                     notify_tts_ready(path)
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"[Pet] TTS 失败，用户听不到回复: {e}", exc_info=True)
                 if notify_tts_finished:
                     notify_tts_finished()
