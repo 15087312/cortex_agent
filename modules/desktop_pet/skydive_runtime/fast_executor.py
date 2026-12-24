@@ -714,12 +714,12 @@ class SkydiveFastExecutorMixin:
                     if hard_stop or dispatch_res.get("reason") == "interrupted_before_approval":
                         _request_stop()
                     else:
-                        stop_dispatch.set()
+                        _request_stop()
                     continue
                 executed_steps.append((step, exec_res))
                 if not exec_res.ok:
                     terminal_result = {"status": exec_res.status, "ok": False, "executor": exec_res.executor, "reason": exec_res.message}
-                    stop_dispatch.set()
+                    _request_stop()
                     continue
                 self._record_action_signature(step.action, step.params)
                 if self.session.mode in (ControlMode.GUIDE, ControlMode.DRY_RUN):
@@ -734,7 +734,7 @@ class SkydiveFastExecutorMixin:
                         "reason": step.reason,
                         "model_meta": step.model_meta,
                     }
-                    stop_dispatch.set()
+                    _request_stop()
 
         producer_task = asyncio.create_task(_producer())
         producer_task_ref[0] = producer_task
@@ -747,6 +747,7 @@ class SkydiveFastExecutorMixin:
             outer_cancelled = True
             producer_task.cancel()
             worker_task.cancel()
+            await asyncio.gather(producer_task, worker_task, return_exceptions=True)
             raise
         except TimeoutError:
             stream_timed_out = True

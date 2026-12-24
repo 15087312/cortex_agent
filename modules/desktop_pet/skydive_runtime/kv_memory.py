@@ -160,11 +160,13 @@ class SharedKVCacheMemory:
 
     @property
     def prefix_epoch(self) -> int:
-        return self._prefix_epoch
+        with self._lock:
+            return self._prefix_epoch
 
     def next_seq(self) -> int:
-        self._frame_seq += 1
-        return self._frame_seq
+        with self._lock:
+            self._frame_seq += 1
+            return self._frame_seq
 
     def clear(self) -> None:
         with self._lock:
@@ -174,7 +176,7 @@ class SharedKVCacheMemory:
             self._eviction_events = 0
             self._idle_rollover_events = 0
             self._last_reported_prompt_tokens = None
-            self._last_cached_tokens = 0
+            self._last_cached_tokens = None
             self._prefix_epoch += 1
 
     def _turn_tokens(self, turn: MemoryTurn) -> int:
@@ -266,37 +268,41 @@ class SharedKVCacheMemory:
 
     def clamp_max_tokens(self, server_max_model_len: int) -> int:
         """根据推理服务端实际公布的 max_model_len 自动限幅，防止超窗报错。"""
-        if isinstance(server_max_model_len, bool):
+        with self._lock:
+            if isinstance(server_max_model_len, bool):
+                return self.max_tokens
+            try:
+                val = int(server_max_model_len or 0)
+            except (TypeError, ValueError):
+                return self.max_tokens
+            if val <= 0:
+                return self.max_tokens
+            clamped = max(1024, min(self.max_tokens, val))
+            if clamped != self.max_tokens:
+                self.max_tokens = clamped
+                if self.reserve_output_tokens >= self.max_tokens // 2:
+                    self.reserve_output_tokens = max(256, self.max_tokens // 8)
             return self.max_tokens
-        try:
-            val = int(server_max_model_len or 0)
-        except (TypeError, ValueError):
-            return self.max_tokens
-        if val <= 0:
-            return self.max_tokens
-        clamped = max(1024, min(self.max_tokens, val))
-        if clamped != self.max_tokens:
-            self.max_tokens = clamped
-            if self.reserve_output_tokens >= self.max_tokens // 2:
-                self.reserve_output_tokens = max(256, self.max_tokens // 8)
-        return self.max_tokens
 
     def estimated_total_tokens(self) -> int:
-        sys_tokens = estimate_text_tokens(self.system_prompt)
-        return sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
+        with self._lock:
+            sys_tokens = estimate_text_tokens(self.system_prompt)
+            return sys_tokens + sum(self._turn_tokens(t) for t in self._turns)
 
     def usage_ratio(self) -> float:
         """当前上下文使用率（优先取估算值与服务端实报 prompt_tokens 中的较大者）。"""
-        est = self.estimated_total_tokens()
-        effective = max(est, self._last_reported_prompt_tokens or 0)
-        return effective / float(self.input_budget)
+        with self._lock:
+            est = self.estimated_total_tokens()
+            effective = max(est, self._last_reported_prompt_tokens or 0)
+            return effective / float(self.input_budget)
 
     def needs_idle_rollover(self) -> bool:
         """上下文超过 85%（idle_rollover_ratio）且存在可压缩中间回合时，建议空闲提前滚动压缩。"""
-        if self.usage_ratio() < self.idle_rollover_ratio:
-            return False
-        pin_end = self._pinned_prefix_end_index()
-        return (len(self._turns) - pin_end) >= 3
+        with self._lock:
+            if self.usage_ratio() < self.idle_rollover_ratio:
+                return False
+            pin_end = self._pinned_prefix_end_index()
+            return (len(self._turns) - pin_end) >= 3
 
     def _compact_middle_to_target(self, *, target_ratio: float, is_idle_rollover: bool = False) -> bool:
         old_est = max(1, self.estimated_total_tokens())
@@ -427,22 +433,23 @@ class SharedKVCacheMemory:
         return msgs
 
     def stats(self) -> Dict[str, Any]:
-        total = self.estimated_total_tokens()
-        active_imgs = sum(1 for t in self._turns for f in t.all_frames() if f.jpeg_bytes)
-        return {
-            "turns": len(self._turns),
-            "active_images": active_imgs,
-            "estimated_tokens": total,
-            "max_tokens": self.max_tokens,
-            "input_budget": self.input_budget,
-            "usage_ratio": round(self.usage_ratio(), 4),
-            "evicted_turns": self._evicted_turns,
-            "eviction_events": self._eviction_events,
-            "idle_rollover_events": self._idle_rollover_events,
-            "prefix_epoch": self._prefix_epoch,
-            "last_prompt_tokens": self._last_reported_prompt_tokens,
-            "last_cached_tokens": self._last_cached_tokens,
-        }
+        with self._lock:
+            total = self.estimated_total_tokens()
+            active_imgs = sum(1 for t in self._turns for f in t.all_frames() if f.jpeg_bytes)
+            return {
+                "turns": len(self._turns),
+                "active_images": active_imgs,
+                "estimated_tokens": total,
+                "max_tokens": self.max_tokens,
+                "input_budget": self.input_budget,
+                "usage_ratio": round(self.usage_ratio(), 4),
+                "evicted_turns": self._evicted_turns,
+                "eviction_events": self._eviction_events,
+                "idle_rollover_events": self._idle_rollover_events,
+                "prefix_epoch": self._prefix_epoch,
+                "last_prompt_tokens": self._last_reported_prompt_tokens,
+                "last_cached_tokens": self._last_cached_tokens,
+            }
 
 
 def annotate_pointer_marker(
@@ -507,6 +514,8 @@ def parse_reflection_json(raw: str) -> ReflectionDecision:
         if isinstance(val, bool):
             return val
         if isinstance(val, (int, float)):
+            if isinstance(val, float) and not math.isfinite(val):
+                return default
             return bool(val)
         if isinstance(val, str):
             low = val.strip().lower()

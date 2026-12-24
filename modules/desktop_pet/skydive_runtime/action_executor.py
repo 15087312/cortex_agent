@@ -523,7 +523,11 @@ class SkydiveActionExecutorMixin:
             requires_physical=item.requires_physical,
             is_partial_preview=item.is_partial_preview,
             window=item.window,
-            metadata=dict(item.metadata, screen_x=screen_params.get("x"), screen_y=screen_params.get("y")),
+            metadata={
+                **item.metadata,
+                **({"screen_x": screen_params["x"], "screen_y": screen_params["y"]} if "x" in screen_params and "y" in screen_params else {}),
+                **({"screen_end_x": screen_params["end_x"], "screen_end_y": screen_params["end_y"]} if "end_x" in screen_params and "end_y" in screen_params else {}),
+            },
         )
         if item.requires_physical:
             sm = getattr(self, "state_manager", None)
@@ -581,6 +585,22 @@ class SkydiveActionExecutorMixin:
                         message=win_v.message,
                     )
         if "x" in screen_params and "y" in screen_params:
+            import math as _math
+            sx_raw, sy_raw = screen_params["x"], screen_params["y"]
+            try:
+                if isinstance(sx_raw, bool) or isinstance(sy_raw, bool):
+                    raise ValueError("bool coordinate")
+                sxf, syf = float(sx_raw), float(sy_raw)
+                if not (_math.isfinite(sxf) and _math.isfinite(syf)):
+                    raise ValueError("non-finite coordinate")
+                sx_i, sy_i = int(round(sxf)), int(round(syf))
+            except (TypeError, ValueError, OverflowError):
+                return ExecutionResult(
+                    ok=False,
+                    status="cancelled",
+                    executor="coord_guard",
+                    message="[INVALID_COORDS] 屏幕坐标非法（非有限数值或类型错误），已拒绝执行",
+                )
             is_click = item.action in ("click", "double")
             glide_dur = (
                 round(min(0.18, max(0.04, self.cursor_click_anim_s)), 3)
@@ -591,8 +611,8 @@ class SkydiveActionExecutorMixin:
                 OverlayCommand(
                     kind="cursor_click" if is_click else "cursor_move",
                     payload={
-                        "x": int(screen_params["x"]),
-                        "y": int(screen_params["y"]),
+                        "x": sx_i,
+                        "y": sy_i,
                         "label": item.reason,
                         "duration": glide_dur,
                         "clicks": 2 if item.action == "double" else 1,
@@ -643,7 +663,8 @@ class SkydiveActionExecutorMixin:
                 if callable(rel):
                     rel(f"exception_during_{item.action}")
                 else:
-                    held.release_all()
+                    from modules.desktop_pet.skydive_runtime.takeover import release_specific_inputs
+                    held.release_all(release_fn=release_specific_inputs)
             raise
 
         if held is not None and (held_buttons or held_mods):
@@ -657,5 +678,6 @@ class SkydiveActionExecutorMixin:
                 if callable(rel):
                     rel(f"{res.status}_during_{item.action}")
                 else:
-                    held.release_all()
+                    from modules.desktop_pet.skydive_runtime.takeover import release_specific_inputs
+                    held.release_all(release_fn=release_specific_inputs)
         return res

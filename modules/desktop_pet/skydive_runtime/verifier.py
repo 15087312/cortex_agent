@@ -71,9 +71,13 @@ class ActionVerifier:
         def _q(val: Any) -> Optional[int]:
             if val is None or isinstance(val, bool):
                 return None
+            import math as _math
             try:
-                return (int(val) // 16) * 16
-            except (TypeError, ValueError):
+                f = float(val)
+                if not _math.isfinite(f):
+                    return None
+                return (int(f) // 16) * 16
+            except (TypeError, ValueError, OverflowError):
                 return None
 
         qx = _q(params.get("x"))

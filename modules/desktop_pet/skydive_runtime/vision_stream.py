@@ -343,14 +343,13 @@ class DualPathVisionStream:
     def resolve_allowed_region_for_size(self, image_size: Tuple[int, int]) -> Optional[Tuple[int, int, int, int]]:
         """根据当前画面的真实宽高解析生效裁剪区域（比例模式自适应 1024×768 / 1280×800 等任意分辨率）。"""
         if self._allowed_region_ratio is not None:
+            import math as _math
             w, h = max(1, int(image_size[0])), max(1, int(image_size[1]))
             rx1, ry1, rx2, ry2 = self._allowed_region_ratio
-            return (
-                int(round(rx1 * w)),
-                int(round(ry1 * h)),
-                int(round(rx2 * w)),
-                int(round(ry2 * h)),
-            )
+            if not all(_math.isfinite(float(v)) for v in (rx1, ry1, rx2, ry2)):
+                return None
+            x1, y1, x2, y2 = int(round(rx1 * w)), int(round(ry1 * h)), int(round(rx2 * w)), int(round(ry2 * h))
+            return (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else None
         return self._allowed_region
 
     def start_watch(self, config: WatchConfig) -> None:
@@ -377,10 +376,17 @@ class DualPathVisionStream:
             return True, b
         if b is None:
             return True, a
-        x1 = max(int(a[0]), int(b[0]))
-        y1 = max(int(a[1]), int(b[1]))
-        x2 = min(int(a[2]), int(b[2]))
-        y2 = min(int(a[3]), int(b[3]))
+        import math as _math
+        try:
+            vals = [float(v) for v in (*a[:4], *b[:4])]
+            if not all(_math.isfinite(v) for v in vals):
+                return False, None
+        except (TypeError, ValueError):
+            return False, None
+        x1 = max(int(vals[0]), int(vals[4]))
+        y1 = max(int(vals[1]), int(vals[5]))
+        x2 = min(int(vals[2]), int(vals[6]))
+        y2 = min(int(vals[3]), int(vals[7]))
         if x2 <= x1 or y2 <= y1:
             return False, None
         return True, (x1, y1, x2, y2)

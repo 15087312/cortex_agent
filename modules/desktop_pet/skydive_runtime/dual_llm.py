@@ -46,11 +46,26 @@ def _is_loopback_url(url: str) -> bool:
         return False
 
 
-_SECRET_SCRUB_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}|\b(sk-[A-Za-z0-9_\-]{12,})\b", re.I)
+_SECRET_SCRUB_RE = re.compile(
+    r"(Bearer\s+)[A-Za-z0-9._\-]{8,}"
+    r"|\b(sk-[A-Za-z0-9_\-]{12,})\b"
+    r"|\b(AIza[A-Za-z0-9_\-]{20,})\b"
+    r"|(Basic\s+)[A-Za-z0-9+/=]{8,}"
+    r"|((?:api[_-]?key|access_token|token)=)[^&\s'\"]{6,}"
+    r"|(X-API-Key\s*:\s*)[^\s,;'\"]{6,}",
+    re.I,
+)
 
 
 def _redact_error_text(text: str, max_len: int = 260) -> str:
-    cleaned = _SECRET_SCRUB_RE.sub(lambda m: f"{m.group(1)}***" if m.group(1) else "sk-***", str(text or ""))
+    def _sub(m: re.Match) -> str:
+        prefix = m.group(1) or m.group(4) or m.group(5) or m.group(6)
+        if prefix:
+            return f"{prefix}***"
+        if m.group(2):
+            return "sk-***"
+        return "AIza***"
+    cleaned = _SECRET_SCRUB_RE.sub(_sub, str(text or ""))
     return cleaned[:max_len]
 
 
@@ -307,6 +322,8 @@ class DualModeVisionLLM:
         from contextlib import aclosing
 
         data_buf: List[str] = []
+        data_buf_bytes = 0
+        max_sse_event_bytes = 1_048_576
 
         def _process_payload(data_str: str) -> Tuple[bool, Optional[str]]:
             if data_str == "[DONE]":
@@ -331,7 +348,7 @@ class DualModeVisionLLM:
             if not isinstance(delta, dict):
                 return False, None
             content = delta.get("content")
-            if content:
+            if isinstance(content, str) and content:
                 if self.last_ttft_ms is None:
                     self.last_ttft_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                 return False, content
@@ -343,6 +360,7 @@ class DualModeVisionLLM:
                     if data_buf:
                         done, tok = _process_payload("\n".join(data_buf).strip())
                         data_buf.clear()
+                        data_buf_bytes = 0
                         if tok:
                             yield tok
                         if done:
@@ -350,11 +368,16 @@ class DualModeVisionLLM:
                     continue
                 if not line.startswith("data:"):
                     continue
-                data_buf.append(line[5:].lstrip())
+                piece = line[5:].removeprefix(" ")
+                data_buf_bytes += len(piece.encode("utf-8", errors="replace")) + 1
+                if data_buf_bytes > max_sse_event_bytes:
+                    raise RuntimeError("Fast LLM SSE event exceeded maximum size")
+                data_buf.append(piece)
             else:
                 if data_buf:
                     _done, tok = _process_payload("\n".join(data_buf).strip())
                     data_buf.clear()
+                    data_buf_bytes = 0
                     if tok:
                         yield tok
 
@@ -404,13 +427,20 @@ class DualModeVisionLLM:
         if resp.status_code >= 400:
             raise RuntimeError(f"Slow Reflect LLM HTTP {resp.status_code}: {_redact_error_text(resp.text, 260)}")
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError(f"Slow Reflect LLM invalid JSON response: {_redact_error_text(str(exc), 180)}") from None
+        if not isinstance(data, dict):
+            raise RuntimeError("Slow Reflect LLM response JSON must be an object")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         self.last_usage = usage
-        choices = data.get("choices") or []
-        msg = choices[0].get("message") if choices else {}
-        content = (msg.get("content") or "").strip() if isinstance(msg, dict) else ""
-        reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip() if isinstance(msg, dict) else ""
+        raw_choices = data.get("choices")
+        choices = raw_choices if isinstance(raw_choices, list) else []
+        msg = choices[0].get("message") if (choices and isinstance(choices[0], dict)) else {}
+        content = (msg.get("content") or "").strip() if (isinstance(msg, dict) and isinstance(msg.get("content"), str)) else ""
+        r_raw = (msg.get("reasoning_content") or msg.get("reasoning") or "") if isinstance(msg, dict) else ""
+        reasoning = r_raw.strip() if isinstance(r_raw, str) else ""
 
         if not content and reasoning:
             # 移植自 MiniSkydive：低思考在 <think> 阶段耗尽 token 时，立即用无思考模式按目标 schema 补全严格 JSON

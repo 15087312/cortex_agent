@@ -108,11 +108,17 @@ class DisplayFrameFence:
         with self._lock:
             cur_gen = self._display_generation
             cur_seq = self._frame_seq
-        if display_generation is not None and int(display_generation) != cur_gen:
+        try:
+            gen_val = None if display_generation is None else int(display_generation)
+            seq_val = None if frame_seq is None else int(frame_seq)
+            lag_val = None if max_frame_lag is None else int(max_frame_lag)
+        except (TypeError, ValueError):
+            return False, "StaleDisplayInput: invalid frame_seq/display_generation"
+        if gen_val is not None and (isinstance(display_generation, bool) or gen_val != cur_gen):
             return False, f"StaleDisplayInput: display_generation={display_generation} != current={cur_gen}"
-        if max_frame_lag is not None and frame_seq is not None:
-            if (cur_seq - int(frame_seq)) > int(max_frame_lag):
-                return False, f"StaleDisplayInput: frame_seq={frame_seq} lags current={cur_seq} by >{max_frame_lag}"
+        if lag_val is not None and seq_val is not None:
+            if isinstance(frame_seq, bool) or seq_val < 0 or seq_val > cur_seq or (cur_seq - seq_val) > lag_val:
+                return False, f"StaleDisplayInput: frame_seq={frame_seq} invalid or lags current={cur_seq} by >{lag_val}"
         return True, ""
 
 
@@ -315,11 +321,21 @@ class CommandStreamStateMachine:
 
         if op == "delta":
             if update.delta_text:
+                overflow = False
                 with self._lock:
-                    rec.state = "streaming"
-                    rec.delta_buffer.append(update.delta_text)
-                    if rec.timing.begin_ts_ms is None:
-                        rec.timing.begin_ts_ms = now
+                    cur_chars = sum(len(x) for x in rec.delta_buffer)
+                    if cur_chars + len(update.delta_text) > 262_144:
+                        rec.state = "cancelled"
+                        rec.error = "delta_buffer_overflow"
+                        self._clear_terminal_payload_locked(rec)
+                        overflow = True
+                    else:
+                        rec.state = "streaming"
+                        rec.delta_buffer.append(update.delta_text)
+                        if rec.timing.begin_ts_ms is None:
+                            rec.timing.begin_ts_ms = now
+                if overflow:
+                    return self._emit_result(rec, ok=False, status="cancelled", error="delta_buffer_overflow")
                 if self._on_delta is not None:
                     self._on_delta(rec, update.delta_text)
             return None
@@ -327,9 +343,10 @@ class CommandStreamStateMachine:
         if op == "cancelled":
             with self._lock:
                 rec.state = "cancelled"
-                rec.error = str(update.command.get("reason") or "cancelled")
+                err = str((update.command or {}).get("reason") or "cancelled") if isinstance(update.command, dict) else "cancelled"
+                rec.error = err
                 self._clear_terminal_payload_locked(rec)
-            return self._emit_result(rec, ok=False, status="cancelled", error=rec.error)
+            return self._emit_result(rec, ok=False, status="cancelled", error=err)
 
         if op == "ready":
             with self._lock:
@@ -501,16 +518,26 @@ def parse_ndjson_line_to_updates(
     raw = (line or "").strip()
     if not raw or raw.startswith("```"):
         return []
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
     if not isinstance(data, dict):
         return []
     if "op" in data and data["op"] in ("begin", "delta", "ready", "cancelled"):
+        raw_cmd = data.get("command")
+        cmd_dict = dict(raw_cmd) if isinstance(raw_cmd, dict) else {}
+        raw_bs = data.get("batch_seq", batch_seq)
+        try:
+            bs_val = int(raw_bs) if not isinstance(raw_bs, bool) else batch_seq
+        except (TypeError, ValueError):
+            bs_val = batch_seq
         return [
             CommandUpdate(
-                batch_seq=int(data.get("batch_seq", batch_seq)),
+                batch_seq=bs_val,
                 command_id=str(data.get("command_id", command_id)),
                 op=data["op"],
-                command=dict(data.get("command") or {}),
+                command=cmd_dict,
                 delta_text=str(data.get("delta_text") or data.get("delta") or ""),
                 frame_seq=data.get("frame_seq", frame_seq),
                 display_generation=data.get("display_generation", display_generation),
