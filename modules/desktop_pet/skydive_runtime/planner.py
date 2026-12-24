@@ -1002,6 +1002,7 @@ class HybridPlanner:
         thinking_frames: Optional[List[Any]] = None,
         allow_multi_action: bool = True,
         checklist_block: str = "",
+        consume_seq: bool = True,
     ) -> Tuple[str, Any, List[Any], List[Dict[str, Any]]]:
         from modules.desktop_pet.skydive_runtime.kv_memory import KVScreenFrame, format_ts
 
@@ -1045,7 +1046,7 @@ class HybridPlanner:
             jpeg_bytes=jpeg,
             width=action_image.size[0],
             height=action_image.size[1],
-            seq=kv_memory.next_seq(),
+            seq=kv_memory.next_seq() if consume_seq else 0,
             app=w_app,
             title=w_title,
         )
@@ -1146,7 +1147,7 @@ class HybridPlanner:
 
         jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
         t0 = time.monotonic()
-        # 不消耗 kv_memory.next_seq()，命中提交时再分配或保留 seq=0（由提交侧更新）
+        # 不消耗 kv_memory.next_seq()，命中提交时再分配（只读推测零副作用）
         user_prompt, kv_frame, _valid_think_frames, candidate_msgs = self._build_fast_kv_turn(
             goal=goal,
             action_image=action_image,
@@ -1155,6 +1156,7 @@ class HybridPlanner:
             window=window,
             memory_context=memory_context,
             allow_multi_action=True,
+            consume_seq=False,
         )
         parser = IncrementalActionStreamParser(max_actions=max_actions)
         raw_chunks: List[str] = []

@@ -635,3 +635,69 @@ async def test_f7_parallel_speedup_speculative_hit_hot_frame_and_observability()
     # 验证 kv_memory 仍保持严格 user/assistant 交替
     for i, t in enumerate(orch_c.kv_memory._turns):
         assert t.role == ("user" if i % 2 == 0 else "assistant")
+
+
+# ---------------------------------------------------------------------------
+# F8: 审计缺陷回归 —— 只读推测零 seq 污染 + drag 终点 ROI 拦截 + inter_action_guard KV 交替
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_f8_speculative_readonly_seq_drag_endpoint_roi_and_inter_action_kv_alternation():
+    # F8a: 只读推测绝不递增 kv_memory._frame_seq，且 drag 终点 128×128 ROI 弹窗必须拦截
+    base_img = _solid_image((40, 40, 40), size=(640, 400))
+    # 起点 (100, 100) 不变，仅终点 (450, 280) 弹出 18×18 亮块
+    end_popup_img = _image_with_popup_at(base_img, 450, 280, half=18, color=(255, 255, 255))
+    llm_drag = _FakeDualLLM(
+        fast_replies=[
+            '{"action":"drag","x":100,"y":100,"end_x":450,"end_y":280,"reason":"拖拽到目标区"}',
+            '{"action":"done","reason":"发现终点弹窗后停止"}',
+        ]
+    )
+    orch_d, _, phys_d, _ = _make_orch(
+        goal="",
+        frames=[(base_img, ("Finder", "桌面")), (end_popup_img, ("Finder", "桌面")), (end_popup_img, ("Finder", "桌面"))],
+        dual_llm=llm_drag,
+        enable_initial_plan=False,
+        enable_speculative_partial=True,
+    )
+    seq_before = orch_d.kv_memory._frame_seq
+    await orch_d.handle_partial_voice("把文件拖到右边")
+    assert orch_d._speculative_task is not None
+    await asyncio.wait_for(orch_d._speculative_task, timeout=2.0)
+    # 证伪点 1：只读推测不得消耗 kv_memory._frame_seq
+    assert orch_d.kv_memory._frame_seq == seq_before
+
+    # 证伪点 2：drag 终点 ROI 变化必须触发门禁 4 丢弃草稿，不得执行旧拖拽
+    res_d = await orch_d.handle_instruction("把文件拖到右边", auto_execute=True)
+    assert res_d.get("speculative_hit") is not True
+    assert phys_d.calls == []
+    assert orch_d.get_timing_summary()["pipeline"]["speculative_discards"] == 1
+
+    # F8b: 多步流式执行第 2 步被 inter_action_guard 取消后，kv_memory 仍严格 user/assistant 交替
+    changed_img = _solid_image((200, 200, 200), size=(640, 400))
+    llm_multi = _FakeDualLLM(
+        fast_replies=[
+            '{"action":"click","x":120,"y":120,"reason":"第1步点击"}\n'
+            '{"action":"click","x":300,"y":200,"reason":"第2步点击"}'
+        ]
+    )
+    orch_m, _, phys_m, _ = _make_orch(
+        goal="连续点击两步",
+        frames=[
+            (base_img, ("Notes", "备忘录")),
+            (changed_img, ("Notes", "备忘录")),  # 第 2 步前画面突变，触发 inter_action_guard
+            (changed_img, ("Notes", "备忘录")),
+        ],
+        dual_llm=llm_multi,
+        enable_initial_plan=False,
+        enable_speculative_partial=False,
+    )
+    res_m = await orch_m.run_step(auto_execute=True)
+    assert res_m["status"] == "cancelled"
+    assert res_m.get("executor") == "inter_action_guard"
+    assert len(phys_m.calls) == 1
+    turns = list(orch_m.kv_memory._turns)
+    assert len(turns) >= 4 and len(turns) % 2 == 0
+    for i, t in enumerate(turns):
+        expected_role = "user" if i % 2 == 0 else "assistant"
+        assert t.role == expected_role, f"turn[{i}] 角色错乱: {t.role} != {expected_role}"
+

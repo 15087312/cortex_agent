@@ -370,6 +370,7 @@ class SkydiveFastExecutorMixin:
         )
         self.session.emit_event("command_cancelled", {"command_id": cmd_id, "action": step.action, "reason": cancel_reason})
         self.kv_memory.append_user(f"[COMMAND_CANCELLED] {step.action}: {cancel_reason}", frame=None, tag=f"cancel_{step.action}")
+        self.kv_memory.append_assistant("Understood — remaining stale actions cancelled.", tag=f"ack_cancel_{step.action}")
         return {
             "status": "cancelled",
             "ok": False,
