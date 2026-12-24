@@ -239,6 +239,63 @@ export const useChatStore = defineStore('chat', () => {
     finalizeStream('')
   }
 
+  async function loadRiskRuns(sid) {
+    if (!sid) return
+    try {
+      const cfgRes = await endpoints.riskConfig()
+      if (session.sessionId && session.sessionId !== sid) return
+      riskPrivateIsolationReady.value = Boolean(cfgRes?.data?.capabilities?.private_isolation_ready)
+    } catch {
+      if (!session.sessionId || session.sessionId === sid) {
+        riskPrivateIsolationReady.value = false
+      }
+    }
+    let items = []
+    try {
+      const r = await endpoints.riskRuns(sid, 20)
+      if (session.sessionId && session.sessionId !== sid) return
+      items = Array.isArray(r?.data?.items) ? r.data.items : []
+    } catch {
+      return
+    }
+    const activeStates = new Set(['starting', 'discussing', 'reviewing', 'finalizing', 'running'])
+    // 按时间正序展示（后端按 created_at desc 返回）
+    const ordered = items.slice().reverse()
+    for (const raw of ordered) {
+      if (!raw?.run_id) continue
+      const existing = riskRuns.value.find(x => x.runId === raw.run_id)
+      // 已在内存中的活跃运行保留实时状态，避免旧快照覆盖实时进度
+      if (existing && activeStates.has(existing.state)) continue
+      const usage = raw.usage || {}
+      const recall = raw.recall_stats || {}
+      const recallTotal = Number(recall.total_injected ?? recall.injected ?? recall.count ?? 0) || 0
+      const mapped = {
+        runId: raw.run_id,
+        sessionId: raw.session_id || sid,
+        state: String(raw.state || 'completed'),
+        targetRounds: Number(raw.target_rounds || 0),
+        completedRounds: Number(raw.completed_rounds || 0),
+        currentRound: Number(raw.completed_rounds || raw.attempted_rounds || 0),
+        roundPolicy: raw.round_policy || 'fixed',
+        currentQuestion: '',
+        members: existing?.members || [],
+        recallCount: recallTotal || existing?.recallCount || 0,
+        completedTasks: existing?.completedTasks || Number(raw.completed_rounds || 0),
+        pendingTasks: 0,
+        callsUsed: Number(usage.calls_used || 0),
+        maxModelCalls: Number(usage.max_model_calls || 0),
+        tokensUsed: Number(usage.tokens_used || 0),
+        maxTotalTokens: Number(usage.max_total_tokens || 0),
+        stopReason: String(raw.stop_reason || ''),
+        finalMessageId: String(raw.final_message_id || ''),
+        privateExchanges: existing?.privateExchanges || 0,
+        fromHistory: true,
+      }
+      if (existing) Object.assign(existing, mapped)
+      else riskRuns.value.push(mapped)
+    }
+  }
+
   // ── 历史分页（上滑加载更早消息） ──
   // 首屏只取最近 HISTORY_PAGE_SIZE 条；用户在顶部继续上滑时，用最旧一行的 id
   // 作为 before_id 向 DB 再取一页（严格更早），而不是把「最多 100 条」写死在前端。
@@ -372,6 +429,9 @@ export const useChatStore = defineStore('chat', () => {
       if (session.sessionId !== sid) return
       // 派生状态从投影读回（todos/上下文占用/token 用量）；实时帧到达后按 seq 覆盖
       await loadProjections(sid)
+      if (session.sessionId !== sid) return
+      // 历史 Risk 运行记录与隔离能力状态回放（失败静默，不影响普通会话）
+      await loadRiskRuns(sid)
       if (session.sessionId !== sid) return
       ws.reset()
       streamingIdx.value = -1
@@ -1338,7 +1398,7 @@ export const useChatStore = defineStore('chat', () => {
     setProcessSnapshot,
     deleteMessageAt, editMessageAt,
     addApproval, approve, addIntent, answerIntent,
-    riskRuns, riskPrivateIsolationReady, applyRiskEvent, stopRiskRun, resetRiskRuns,
+    riskRuns, riskPrivateIsolationReady, applyRiskEvent, stopRiskRun, resetRiskRuns, loadRiskRuns,
     markProcessing,
     // 只读查询任意会话的处理态：当前 session 的 computed processing 无法观察其它会话，
     // 导致跨会话 done 清理的测试变成空转断言。

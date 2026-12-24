@@ -1490,6 +1490,8 @@ export default {
     collapse: '收起',
     expand: '展开',
     boardComingSoon: '公共黑板面板将在 P4.3 开放',
+    stopReasonLabel: '结束原因',
+    recoveryNotice: '已完成的公共讨论记录已保留，可点击「公共黑板」回放核查。',
     state: {
       starting: '启动中',
       running: '进行中',
@@ -1500,6 +1502,19 @@ export default {
       partial: '部分完成',
       failed: '已失败',
       cancelled: '已停止',
+      interrupted: '已中断',
+    },
+    stopReason: {
+      fixed_completed: '已完成设定轮次',
+      adaptive_converged: '评审达成一致收敛',
+      stagnated: '连续无新进展提前收尾',
+      user_cancelled: '用户主动停止',
+      budget_exhausted: '达到调用或 Token 预算上限',
+      timeout: '达到超时上限',
+      all_supervisors_failed: '全部主管未能返回有效报告',
+      no_supervisors: '未配置可用主管',
+      process_restarted: '服务重启导致任务中断',
+      unrecoverable_error: '执行异常中止',
     },
     memberStatus: {
       idle: '待命',

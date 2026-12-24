@@ -1471,6 +1471,8 @@ export default {
     collapse: 'Collapse',
     expand: 'Expand',
     boardComingSoon: 'Public board panel will be enabled in P4.3',
+    stopReasonLabel: 'Stop reason',
+    recoveryNotice: 'Completed public board records are preserved. Click Public Board to replay and review.',
     state: {
       starting: 'Starting',
       running: 'Running',
@@ -1481,6 +1483,19 @@ export default {
       partial: 'Partial',
       failed: 'Failed',
       cancelled: 'Stopped',
+      interrupted: 'Interrupted',
+    },
+    stopReason: {
+      fixed_completed: 'Reached target rounds',
+      adaptive_converged: 'Converged after review',
+      stagnated: 'Stopped early due to stagnation',
+      user_cancelled: 'Stopped by user',
+      budget_exhausted: 'Call or token budget exhausted',
+      timeout: 'Timed out',
+      all_supervisors_failed: 'All supervisors failed to report',
+      no_supervisors: 'No available supervisors configured',
+      process_restarted: 'Interrupted by service restart',
+      unrecoverable_error: 'Aborted by unrecoverable error',
     },
     memberStatus: {
       idle: 'Idle',

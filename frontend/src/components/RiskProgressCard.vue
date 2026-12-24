@@ -11,12 +11,25 @@ const props = defineProps({
 const emit = defineEmits(['stop', 'open-board', 'open-private'])
 const { t } = useI18n()
 
-const expanded = ref(true)
-
 const isActive = computed(() => {
   const s = String(props.run?.state || '').toLowerCase()
   return s === 'starting' || s === 'discussing' || s === 'reviewing' || s === 'finalizing' || s === 'running'
 })
+
+const isAbnormalEnd = computed(() => {
+  const s = String(props.run?.state || '').toLowerCase()
+  return s === 'interrupted' || s === 'partial' || s === 'failed' || s === 'cancelled'
+})
+
+const stopReasonLabel = computed(() => {
+  const code = String(props.run?.stopReason || '').trim()
+  if (!code) return ''
+  const key = 'riskCard.stopReason.' + code
+  const val = t(key)
+  return val === key ? code : val
+})
+
+const expanded = ref(!props.run?.fromHistory || isActive.value)
 
 const stateLabel = computed(() => {
   const s = String(props.run?.state || 'running').toLowerCase()
@@ -112,6 +125,15 @@ function handleOpenPrivate() {
     </div>
 
     <div v-if="expanded" class="risk-card-body" data-test="risk-card-body">
+      <div v-if="!isActive && (isAbnormalEnd || stopReasonLabel)" class="risk-recovery" :class="'rec-' + (run.state || 'failed')" data-test="risk-card-recovery">
+        <span v-if="stopReasonLabel" class="risk-recovery-reason">
+          {{ $t('riskCard.stopReasonLabel') }}：{{ stopReasonLabel }}
+        </span>
+        <span v-if="isAbnormalEnd" class="risk-recovery-note">
+          {{ $t('riskCard.recoveryNotice') }}
+        </span>
+      </div>
+
       <div v-if="run.currentQuestion" class="risk-question">
         <span class="risk-label">{{ $t('riskCard.currentTopic') }}</span>
         <span class="risk-question-text">{{ run.currentQuestion }}</span>
@@ -216,7 +238,7 @@ function handleOpenPrivate() {
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
 }
 .state-completed .risk-dot { background: #10b981; }
-.state-failed .risk-dot, .state-partial .risk-dot { background: #ef4444; }
+.state-failed .risk-dot, .state-partial .risk-dot, .state-interrupted .risk-dot { background: #ef4444; }
 .state-cancelled .risk-dot { background: #f59e0b; }
 .risk-title {
   font-weight: 600;
@@ -365,6 +387,23 @@ function handleOpenPrivate() {
   padding: 2px 4px;
   font-size: 11px;
 }
+.risk-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.risk-recovery.rec-failed, .risk-recovery.rec-interrupted {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+}
+.risk-recovery-reason { font-weight: 600; color: var(--text-primary); }
+.risk-recovery-note { color: var(--text-secondary); }
 .risk-private-tip {
   font-size: 11px;
   color: var(--text-muted);
