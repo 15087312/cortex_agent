@@ -374,7 +374,7 @@ class PetWindowSupervisor:
             if not self._started_at:
                 try:
                     self._started_at = float(data.get("started_at", 0) or 0)
-                except Exception:
+                except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                     self._started_at = 0.0
             logger.info(f"[PetWindow] 收编存活桌宠窗口 pid={pid}")
         else:

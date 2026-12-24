@@ -380,7 +380,7 @@ async def pet_chat_stream(body: PetChatRequest):
                 try:
                     async for t in stream_gen:
                         await token_q.put(("token", t))
-                except Exception as e:
+                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.CancelledError, RuntimeError, AttributeError) as e:
                     await token_q.put(("error", str(e)))
                 finally:
                     await token_q.put(("done", None))

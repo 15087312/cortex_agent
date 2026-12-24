@@ -245,7 +245,7 @@ def _tag_ai_event(Quartz: Any, ev: Any) -> None:
         Quartz.CGEventSetIntegerValueField(
             ev, Quartz.kCGEventSourceUserData, AI_EVENT_USER_DATA_TAG
         )
-    except Exception as _exc:
+    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError) as _exc:
         logger.debug("[_tag_ai_event] 写入 CGEventSourceUserData 失败: %s", _exc)
 
 
@@ -294,11 +294,11 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
             time.sleep(0.002)
             try:
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-            except Exception:
+            except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
                 if posted_down:
                     try:
                         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-                    except Exception as _retry_exc:
+                    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError) as _retry_exc:
                         logger.debug("[_macos_instant_warp_click] 重试释放鼠标左键失败: %s", _retry_exc)
                 raise
             if double and st == 1:
@@ -317,7 +317,7 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
             if move_back is not None:
                 _tag_ai_event(Quartz, move_back)
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, move_back)
-        except Exception as _restore_exc:
+        except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError) as _restore_exc:
             logger.debug("[_macos_instant_warp_click] 归位物理光标失败: %s", _restore_exc)
 
 

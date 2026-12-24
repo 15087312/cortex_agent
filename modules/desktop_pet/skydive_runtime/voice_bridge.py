@@ -99,11 +99,11 @@ class SkydiveVoiceBridge:
             try:
                 proc.terminate()
                 proc.wait(timeout=0.5)
-            except Exception:
+            except (OSError, TimeoutError, ValueError, RuntimeError):
                 try:
                     proc.kill()
                     proc.wait(timeout=0.5)
-                except Exception as _exc:
+                except (OSError, TimeoutError, ValueError, RuntimeError) as _exc:
                     logger.debug("[_stop_local_player] 终止 afplay 失败: %s", _exc)
 
     def _play_local_afplay(self, path: str, my_epoch: int) -> None:

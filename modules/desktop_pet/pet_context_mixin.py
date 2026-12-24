@@ -31,7 +31,7 @@ class PetContextMixin:
             from config.settings import settings as _cfg
             extras.append(f"【当前时间】{datetime.now().strftime('%Y-%m-%d %H:%M')}")
             extras.append(f"【对话对象】{getattr(_cfg, 'USER_NAME', '用户') or '用户'}")
-        except Exception as _swallowed_err:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
             logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
         # 自主探索关闭时不采集屏幕/窗口/剪贴板等感知内容，避免隐私被动注入上下文。
         if self.config.get("self_exploration_enabled", False):

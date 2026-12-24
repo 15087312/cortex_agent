@@ -296,7 +296,7 @@ class CustomLoopToolsMixin:
                 text = str(result.get("result") or result.get("data") or result)
             else:
                 text = f"失败：{result.get('error') or result}"
-        except Exception:
+        except (RuntimeError, TypeError, ValueError, KeyError, AttributeError, IndexError):
             text = str(result)
         text = (text or "").strip()
         if len(text) > max_chars:

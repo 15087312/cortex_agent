@@ -499,7 +499,7 @@ class _AudioPlayer:
                 proc.terminate()
                 try:
                     proc.wait(timeout=0.5)
-                except Exception:
+                except (OSError, TimeoutError, ValueError, RuntimeError):
                     proc.kill()
                     proc.wait(timeout=0.5)
             except Exception as e:

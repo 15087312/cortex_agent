@@ -48,7 +48,7 @@ def _output_dir() -> Path:
     try:
         from config.settings import settings
         p = Path(getattr(settings, "OUTPUT_TTS_OUTPUT_DIR", "data/output"))
-    except Exception:
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
         p = Path("data/output")
     return p if p.is_absolute() else _PROJECT_ROOT / p
 
@@ -121,7 +121,7 @@ def _piper_voice():
             _VOICE_CACHE[key] = voice
             logger.info(f"Piper 语音已加载: {model.name}")
             return voice
-        except Exception as e:
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"Piper 语音加载失败: {e}")
             return None
 

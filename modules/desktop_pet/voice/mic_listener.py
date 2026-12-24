@@ -252,7 +252,7 @@ class BackendMicListener:
             if arr.size == 0:
                 return 0.0
             return float(np.sqrt(np.mean(arr.astype(np.float64) ** 2)))
-        except Exception:
+        except (ImportError, ValueError, TypeError, ArithmeticError, AttributeError, RuntimeError):
             return 0.0
 
 # @link:block FnModulesDesktopPetVoiceMicListenerThreshold_836d9a = Structure

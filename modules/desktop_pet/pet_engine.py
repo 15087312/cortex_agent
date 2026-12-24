@@ -233,7 +233,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 try:
                     from infra.model.config_fingerprint import close_client_session
                     close_client_session(cli)
-                except Exception as _swallowed_err:
+                except (ImportError, OSError, RuntimeError, AttributeError) as _swallowed_err:
                     logger.debug(f"[stop] close {attr}: {_swallowed_err}")
                 setattr(self, attr, None)
         self._client_cfg = None
@@ -480,7 +480,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         try:
                             from infra.model.config_fingerprint import close_client_session
                             close_client_session(override)
-                        except Exception as _swallowed_err:
+                        except (ImportError, OSError, RuntimeError, AttributeError) as _swallowed_err:
                             logger.debug(f"[chat] close fallback client: {_swallowed_err}")
                 raise
 
@@ -658,7 +658,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                             try:
                                 from infra.model.config_fingerprint import close_client_session
                                 close_client_session(override)
-                            except Exception as _swallowed_err:
+                            except (ImportError, OSError, RuntimeError, AttributeError) as _swallowed_err:
                                 logger.debug(f"[send_and_continue] close fallback client: {_swallowed_err}")
                     else:
                         raise
@@ -813,7 +813,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         try:
             cfg = self.config
             return bool(cfg.get("api_key") or cfg.get("api_url") or cfg.get("api_model"))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError, RuntimeError, OSError):
             return False
 
 # @link:block FnModulesDesktopPetPetEngineStreamTask_075c7f = Structure
@@ -1016,7 +1016,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         try:
                             from infra.model.config_fingerprint import close_client_session
                             close_client_session(override)
-                        except Exception as _swallowed_err:
+                        except (ImportError, OSError, RuntimeError, AttributeError) as _swallowed_err:
                             logger.debug(f"[_stream_task] close fallback client: {_swallowed_err}")
                 else:
                     raise

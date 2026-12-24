@@ -292,11 +292,11 @@ class ScreenCaptureKitStream:
                 try:
                     proc.terminate()
                     proc.wait(timeout=0.5)
-                except Exception:
+                except (OSError, subprocess.SubprocessError, ValueError):
                     try:
                         proc.kill()
                         proc.wait(timeout=0.5)
-                    except Exception as _exc:
+                    except (OSError, subprocess.SubprocessError, ValueError) as _exc:
                         logger.debug("[_read_loop] 强杀采集子进程失败: %s", _exc)
             with self._lock:
                 if self._proc is proc:
@@ -382,7 +382,7 @@ class ScreenCaptureKitStream:
                     with self._stdin_lock:
                         proc.stdin.write(b"STOP\n")
                         proc.stdin.flush()
-                except Exception as _exc:
+                except (OSError, UnicodeError, ValueError, TypeError) as _exc:
                     logger.debug("[stop] 发送 STOP 指令失败: %s", _exc)
                 try:
                     proc.stdin.close()
@@ -391,11 +391,11 @@ class ScreenCaptureKitStream:
             try:
                 proc.terminate()
                 proc.wait(timeout=1.0)
-            except Exception:
+            except (OSError, subprocess.SubprocessError, ValueError):
                 try:
                     proc.kill()
                     proc.wait(timeout=1.0)
-                except Exception as _exc:
+                except (OSError, subprocess.SubprocessError, ValueError) as _exc:
                     logger.debug("[stop] 强杀采集子进程失败: %s", _exc)
         if reader is not None and reader.is_alive():
             reader.join(timeout=1.0)

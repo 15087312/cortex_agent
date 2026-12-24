@@ -52,7 +52,7 @@ class SileroVAD:
                 self._loaded = True
                 logger.info("Silero VAD 模型加载完成")
                 return True
-            except Exception as e:
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 self._load_error = str(e)
                 logger.warning(f"Silero VAD 加载失败: {e}")
                 return False
