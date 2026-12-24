@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+from sqlalchemy.exc import SQLAlchemyError
 from datetime import datetime
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
@@ -223,7 +224,7 @@ def _record_event(session_id: str, envelope: Dict[str, Any]) -> int:
     try:
         from modules.database.session_events import get_session_event_repo
         seq = get_session_event_repo().append_envelope(session_id, envelope)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[EventLog] 事件落库失败 (非致命): {e}")
     if seq is None:
         seq = _event_seq.get(session_id, 0) + 1
@@ -323,7 +324,7 @@ async def initialize_system():
     global _main_event_loop
     try:
         _main_event_loop = asyncio.get_running_loop()
-    except Exception as _swallowed_err:
+    except (RuntimeError,) as _swallowed_err:
         logger.debug(f"[initialize_system] ignored Exception: {_swallowed_err}")
     return get_thinking_system()
 
@@ -381,7 +382,7 @@ async def _safe_think(
                 session_id, "assistant", error_text,
                 identity_name=_resolve_active_identity_name(),
             )
-        except Exception as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
             logger.debug(f"[_safe_think] ignored Exception: {_swallowed_err}")
         try:
             await system._emit(
@@ -510,7 +511,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
     try:
         from modules.thinking import pending_requests
         pending_requests.broadcast(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[Pending] 补发待办快照失败 (非致命): {e}")
 
     try:
@@ -995,7 +996,7 @@ async def close_session(session_id: str):
     if repo:
         try:
             repo.delete_session(session_id)
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除会话失败 session={session_id}: {e}", exc_info=True)
@@ -1003,7 +1004,7 @@ async def close_session(session_id: str):
     try:
         from modules.database.session_events import get_session_event_repo
         get_session_event_repo().clear(session_id)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[EventLog] 清理会话事件失败，旧轨迹可能回放 session={session_id}: {e}", exc_info=True)
     _event_buffers.pop(session_id, None)
     _event_seq.pop(session_id, None)
@@ -1047,7 +1048,7 @@ async def update_session_title(session_id: str, body: dict = None):
     if repo:
         try:
             repo.set_session_title(session_id, title[:200])
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 设置标题失败 session={session_id}: {e}", exc_info=True)
@@ -1079,7 +1080,7 @@ async def delete_message(session_id: str, message_id: str):
     if repo:
         try:
             repo.delete_message(session_id, message_id, include_thoughts=True)
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
@@ -1116,7 +1117,7 @@ async def update_message(session_id: str, message_id: str, body: dict = None):
     if repo:
         try:
             repo.update_message(session_id, message_id, content)
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 更新消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
@@ -1164,11 +1165,11 @@ async def get_sessions():
                 exclude_ids=list(active_sessions),
                 min_idle_minutes=10,
             )
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[SessionRepo] 清理空会话失败: {e}")
         try:
             db_sessions = repo.get_all_sessions(limit=50)
-        except Exception as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[SessionRepo] 查询会话失败: {e}", exc_info=True)
             return {
                 "success": False,
@@ -1196,7 +1197,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
             exclude_roles=("thought",), include_delegation=True,
         )
         return {"success": True, "data": messages}
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
         db_err = e
         logger.warning(f"[SessionRepo] 读取消息失败，尝试内存兜底: {e}", exc_info=True)
     if before_id:
@@ -1240,7 +1241,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         events = repo.list_events(session_id, after_seq=after_seq, limit=limit)
         last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[EventLog] 读取会话事件失败: {e}", exc_info=True)
         return {
             "success": False,
