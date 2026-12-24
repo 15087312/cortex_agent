@@ -263,6 +263,21 @@ export const endpoints = {
   config: (signal) => request('GET', '/config', undefined, signal),
   updateConfig: (k, v, signal) => request('PUT', '/config/' + encodeURIComponent(k), { value: v }, signal),
 
+  // ── Risk 多轮讨论模式 ──
+  riskConfig: (signal) => request('GET', '/config/risk', undefined, signal),
+  updateRiskConfig: (settings, expectedVersion, signal) =>
+    request('PUT', '/config/risk', { expected_version: expectedVersion, settings }, signal),
+  riskRuns: (sessionId, limit = 50, signal) =>
+    request('GET', '/stream/risk/' + encodeURIComponent(sessionId) + '/runs?limit=' + (limit || 50), undefined, signal),
+  riskRunDetail: (sessionId, runId, signal) =>
+    request('GET', '/stream/risk/' + encodeURIComponent(sessionId) + '/runs/' + encodeURIComponent(runId), undefined, signal),
+  riskBoard: (sessionId, runId, { afterSeq = 0, beforeSeq = null, limit = 50 } = {}, signal) => {
+    let p = '/stream/risk/' + encodeURIComponent(sessionId) + '/runs/' + encodeURIComponent(runId)
+      + '/board?after_seq=' + (afterSeq || 0) + '&limit=' + (limit || 50)
+    if (beforeSeq != null) p += '&before_seq=' + encodeURIComponent(beforeSeq)
+    return request('GET', p, undefined, signal)
+  },
+
   memoryLibs: (signal) => request('GET', '/config/memory-libs', undefined, signal),
   createMemoryLib: (name) => request('POST', '/config/memory-libs', { name }),
   switchMemoryLib: (name) => request('PUT', '/config/memory-libs/current', { name }),

@@ -9,6 +9,7 @@ import { useSensitiveSetupStore, SENSITIVE_CONFIG_KEYS } from '@/stores/sensitiv
 import { useToastStore } from '@/stores/toast.js'
 import { useConfirm, usePrompt } from '@/composables/useDialog.js'
 import Icon from '@/components/Icon.vue'
+import RiskSettingsPanel from '@/components/RiskSettingsPanel.vue'
 import { useI18n } from 'vue-i18n'
 import { useLocaleStore } from '@/stores/locale.js'
 import { locales } from '@/i18n/index.js'
@@ -997,9 +998,11 @@ onMounted(async () => {
               <div class="seg">
                 <button :class="{ on: cortexMode === 'agent' }" @click="cortexMode = 'agent'" :title="$t('settings.chat.agentTitle')">{{ $t('settings.chat.agentMode') }}</button>
                 <button :class="{ on: cortexMode === 'chatonly' }" @click="cortexMode = 'chatonly'" :title="$t('settings.chat.chatonlyTitle')">{{ $t('settings.chat.chatonlyMode') }}</button>
+                <button :class="{ on: cortexMode === 'risk' }" @click="cortexMode = 'risk'" :title="$t('settings.chat.riskTitle')" data-test="mode-risk-btn">{{ $t('settings.chat.riskMode') }}</button>
               </div>
             </div>
           </div>
+          <RiskSettingsPanel v-if="cortexMode === 'risk'" />
         </div>
         <div class="settings-divider"></div>
         <div class="settings-group">
