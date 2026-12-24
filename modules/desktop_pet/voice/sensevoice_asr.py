@@ -124,7 +124,7 @@ class LocalSenseVoiceASR:
             return True
         try:
             import sherpa_onnx  # noqa: F401
-        except Exception:
+        except ImportError:
             return False
         return self.auto_download or has_sensevoice_model(self.configured_dir)
 

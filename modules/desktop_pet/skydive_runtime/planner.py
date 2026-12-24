@@ -247,7 +247,7 @@ def parse_initial_plan_json(raw: str) -> Dict[str, Any]:
     obj: Any = None
     try:
         obj = json.loads(cleaned)
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         extracted = IncrementalActionStreamParser(max_actions=1).feed(cleaned)
         if extracted:
             obj = extracted[0]
@@ -432,7 +432,7 @@ def parse_v2_decision(raw: str, size: Tuple[int, int]) -> Dict[str, Any]:
     obj: Any = None
     try:
         obj = json.loads(cleaned)
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         # 容错：模型输出了带前后说明文字的 JSON 或多行 NDJSON，提取首个合法 JSON 动作对象
         extracted = IncrementalActionStreamParser(max_actions=1).feed(cleaned)
         if extracted:

@@ -144,7 +144,7 @@ def _say_voice() -> Optional[str]:
             return None
         try:
             out = subprocess.run(["say", "-v", "?"], capture_output=True, text=True, timeout=5).stdout
-        except Exception:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             _SAY_VOICE_PROBED = True
             return None
         names = []
@@ -214,7 +214,7 @@ def _kokoro_voice_name() -> str:
         try:
             from config.settings import settings
             name = getattr(settings, "PET_TTS_VOICE", "female")
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             name = "female"
     name = str(name or "female")
     return _KOKORO_VOICE_ALIASES.get(name, name)
@@ -410,7 +410,7 @@ def _synth_say(text: str) -> Optional[str]:
             f"say 合成失败: rc={r.returncode} size={path.stat().st_size if path.is_file() else 0} "
             f"err={r.stderr[:200]}"
         )
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         logger.debug(f"say 合成异常: {e}")
     try:
         path.unlink()
@@ -443,7 +443,7 @@ def _api_tts_configured() -> bool:
             getattr(settings, "OPENAI_API_KEY", "") if url == "https://api.openai.com/v1/audio/speech" else ""
         )
         return bool(str(key or "").strip())
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return False
 
 

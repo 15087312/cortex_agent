@@ -72,7 +72,7 @@ class BackendMicListener:
                 max_utterance_seconds if max_utterance_seconds is not None
                 else getattr(settings, "PERCEPTION_VOICE_MAX_DURATION", 60) or 60
             )
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             self._energy_threshold = float(energy_threshold or 300)
             self._silence_duration = float(silence_duration or 0.8)
             self._max_utterance = float(max_utterance_seconds or 60)
@@ -221,7 +221,7 @@ class BackendMicListener:
             try:
                 if stream is not None:
                     stream.close()
-            except Exception as e:
+            except (OSError, RuntimeError, AttributeError, ValueError) as e:
                 logger.debug(f"关闭麦克风流失败: {e}")
             try:
                 if pa is not None:
@@ -283,7 +283,7 @@ class BackendMicListener:
                 break
             try:
                 data = stream.read(self._frame, exception_on_overflow=False)
-            except Exception as e:
+            except (OSError, UnicodeError, ValueError, TypeError) as e:
                 if self._running:
                     logger.warning(f"读取麦克风失败，本帧音频丢弃: {e}")
                     time.sleep(0.1)

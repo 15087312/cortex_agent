@@ -365,7 +365,7 @@ async def pet_chat_stream(body: PetChatRequest):
             def _on_reasoning(chunk: str):
                 try:
                     reason_q.put_nowait(chunk)
-                except Exception as _swallowed_err:
+                except (asyncio.QueueFull, asyncio.QueueEmpty, RuntimeError) as _swallowed_err:
                     logger.debug(f"[_on_reasoning] ignored Exception: {_swallowed_err}")
 
             stream_gen = engine.stream_chat(text, extra_system=extra_system, on_reasoning=_on_reasoning)

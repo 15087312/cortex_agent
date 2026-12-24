@@ -141,7 +141,7 @@ def parse_decision(raw: str, size: Tuple[int, int]) -> Decision:
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     try:
         data = json.loads(cleaned)
-    except Exception as e:
+    except (json.JSONDecodeError, TypeError, ValueError) as e:
         raise DiveError(f"视觉模型返回的动作 JSON 无法解析: {e}") from e
     try:
         decision = _DECISION.validate_python(data)
@@ -253,7 +253,7 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
     """macOS 毫秒级瞬移点击并立刻归位：保存当前物理光标 → 瞬移并短悬停 → 点击 → 立即还原。"""
     try:
         import Quartz  # type: ignore
-    except Exception as _exc:
+    except ImportError as _exc:
         logger.debug("[_macos_instant_warp_click] 导入 Quartz 失败: %s", _exc)
         return False
 
@@ -344,7 +344,7 @@ def _macos_type_unicode_text(text: str, *, cancelled: Optional[Callable[[], bool
     """macOS 原生 Quartz Unicode 直输；返回 1=完整成功, 0=零输出失败(可回退粘贴), -1=中途失败/取消(禁回退避免双输)。"""
     try:
         import Quartz  # type: ignore
-    except Exception as _exc:
+    except ImportError as _exc:
         logger.debug("[_macos_type_unicode_text] 导入 Quartz 失败，回退剪贴板粘贴: %s", _exc)
         return 0
 
@@ -401,7 +401,7 @@ def _paste_unicode_text(text: str, input_controller: Any) -> bool:
         return bool(input_controller.type_text(text))
     try:
         import AppKit  # type: ignore
-    except Exception as _exc:
+    except ImportError as _exc:
         logger.debug("[_paste_unicode_text] 导入 AppKit 失败，回退 type_text: %s", _exc)
         return bool(input_controller.type_text(text))
 

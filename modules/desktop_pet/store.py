@@ -285,7 +285,7 @@ class PetStore:
         try:
             from modules.desktop_pet.react_loop import CustomLoop
             return sorted(CustomLoop.PET_TOOL_WHITELIST)
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             return ["web_search", "web_fetch", "calc", "list_directory", "understand_screen"]
 
 # @link:block FnModulesDesktopPetStoreEnsureDefault_9ef5bd = Structure
@@ -350,7 +350,7 @@ class PetStore:
                     try:
                         parsed = json.loads(v)
                         wl_list = [str(x) for x in parsed] if isinstance(parsed, list) else []
-                    except Exception:
+                    except (json.JSONDecodeError, TypeError, ValueError):
                         wl_list = []
                 else:
                     wl_list = []
@@ -577,7 +577,7 @@ class PetStore:
         if isinstance(tool_calls, list) and tool_calls:
             try:
                 tools_json = json.dumps(tool_calls, ensure_ascii=False)
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 tools_json = ""
         conn = self._connect()
         try:
@@ -630,7 +630,7 @@ class PetStore:
                 try:
                     parsed_tc = json.loads(raw_tc)
                     d["tool_calls"] = parsed_tc if isinstance(parsed_tc, list) else []
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     d["tool_calls"] = []
             elif isinstance(raw_tc, list):
                 d["tool_calls"] = raw_tc

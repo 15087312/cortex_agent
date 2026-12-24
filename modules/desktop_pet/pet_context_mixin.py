@@ -346,7 +346,7 @@ class PetContextMixin:
         cfg = {}
         try:
             cfg = self.config
-        except Exception:
+        except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError):
             logger.warning("[Pet] 读取桌宠配置失败，使用默认人设")
 
         history = []

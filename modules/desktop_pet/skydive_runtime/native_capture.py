@@ -155,7 +155,7 @@ def ensure_sck_helper_binary(*, allow_compile: bool = True) -> Optional[Path]:
             tmp_bin.replace(_HELPER_BIN)
             logger.info(f"[SCK] macOS ScreenCaptureKit 采集辅助器编译完成: {_HELPER_BIN}")
             return _HELPER_BIN
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             tmp_bin.unlink(missing_ok=True)
             logger.warning(f"[SCK] swiftc 编译异常: {exc}")
             return None
@@ -232,7 +232,7 @@ class ScreenCaptureKitStream:
                     stderr=subprocess.PIPE,
                     bufsize=0,
                 )
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
                 self.last_error = f"启动 SCK 采集进程失败: {exc}"
                 return False
             self._proc = proc
@@ -363,7 +363,7 @@ class ScreenCaptureKitStream:
                     self.last_error = err_txt[:300]
                 return None
             return parse_framed_packet(io.BytesIO(res.stdout))
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
             self.last_error = str(exc)
             logger.debug("[capture_fresh_once] 单帧采集异常: %s", exc)
             return None
@@ -450,7 +450,7 @@ def acquire_shared_sck_stream(
         if cur is not None:
             try:
                 cur.stop()
-            except Exception as exc:
+            except (OSError, RuntimeError, AttributeError, ValueError) as exc:
                 logger.debug("[shared-sck] 清理已停止的旧共享采集流异常: %s", exc)
             _SHARED_SCK_STREAM = None
             _SHARED_SCK_OWNERS.clear()

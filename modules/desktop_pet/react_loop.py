@@ -706,7 +706,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 or getattr(settings, "CONTEXT_WINDOW_SIZE", 0)
                 or 128000
             )
-        except Exception:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
             ctx_tokens = 128000
         # 保守按 ~0.6 倍窗口且封顶 240k 字符，既容纳 30+ 工具 schema 与长历史，又防止失控膨胀
         return max(80000, min(int(ctx_tokens * 0.6), 240000))
@@ -933,7 +933,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                     parsed = json.loads(tc.arguments) if tc.arguments else {}
                     if isinstance(parsed, dict):
                         params = parsed
-                except Exception as e:
+                except (json.JSONDecodeError, TypeError, ValueError) as e:
                     logger.warning(f"[Pet] 工具参数解析失败，按空参数调用: {e}")
                     params = {}
                 calls.append({"tool": tc.name, "params": params, "tool_call_id": tc.id})

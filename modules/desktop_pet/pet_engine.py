@@ -203,7 +203,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         if mic is not None:
             try:
                 mic.stop()
-            except Exception as _mic_err:
+            except (OSError, RuntimeError, AttributeError, ValueError) as _mic_err:
                 logger.debug(f"[Pet] 停止麦克风失败: {_mic_err}")
         getattr(self, "_pending_voice", []).clear()
         player = getattr(self, "_player", None)
@@ -219,13 +219,13 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         if self._event_bus and self._sub_id:
             try:
                 self._event_bus.unsubscribe(self._sub_id)
-            except Exception as _swallowed_err:
+            except (OSError, RuntimeError, AttributeError, ValueError) as _swallowed_err:
                 logger.debug(f"[stop] ignored Exception: {_swallowed_err}")
             self._sub_id = ""
         # 串行任务队列的 worker 也要收尾，否则循环关闭后它会变成 pending task
         try:
             self.task_queue.shutdown()
-        except Exception as _q_err:
+        except (OSError, RuntimeError, AttributeError, ValueError) as _q_err:
             logger.debug(f"[Pet] 关闭任务队列失败: {_q_err}")
         for attr in ("_client", "_memory_client"):
             cli = getattr(self, attr, None)
@@ -331,7 +331,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             return
         try:
             cfg = self.config
-        except Exception:
+        except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError):
             cfg = {}
         if int(cfg.get("max_loop_rounds") or 0) != 0:
             return
@@ -418,7 +418,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             loop = self.loop
             try:
                 sig = inspect.signature(loop.run).parameters
-            except Exception:
+            except (TypeError, ValueError, AttributeError):
                 sig = {}
             run_kwargs: Dict[str, Any] = {}
             if "on_message" in sig:
@@ -463,7 +463,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             loop = self.loop
             try:
                 accepts_max_rounds = "max_rounds" in inspect.signature(loop.run).parameters
-            except Exception:
+            except (TypeError, ValueError, AttributeError):
                 accepts_max_rounds = False
             run_kwargs = {"max_rounds": 1} if accepts_max_rounds else {}
             try:
@@ -632,7 +632,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             loop = self.loop
             try:
                 sig = inspect.signature(loop.run).parameters
-            except Exception:
+            except (TypeError, ValueError, AttributeError):
                 sig = {}
             run_kwargs: Dict[str, Any] = {}
             if "on_message" in sig:
@@ -989,7 +989,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             try:
                 import inspect
                 sig_params = inspect.signature(loop.run).parameters
-            except Exception:
+            except (ImportError, TypeError, ValueError, AttributeError):
                 sig_params = {}
             if "on_tool" in sig_params:
                 run_kwargs["on_tool"] = _wrapped_on_tool

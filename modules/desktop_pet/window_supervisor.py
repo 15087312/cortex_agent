@@ -138,7 +138,7 @@ def _settings_pet_enabled() -> bool:
     try:
         from config.settings import settings as _settings
         return bool(getattr(_settings, "DESKTOP_PET_ENABLED", True))
-    except Exception:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
         return True
 
 
@@ -151,7 +151,7 @@ def _pid_is_pet(pid: int) -> bool:
             capture_output=True, text=True, timeout=5,
         )
         return _PET_SCRIPT in (r.stdout or "")
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return False
 
 
@@ -399,7 +399,7 @@ class PetWindowSupervisor:
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             logf = open(log_path, "w", encoding="utf-8")
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.error(f"[PetWindow] 日志文件打不开: {e}")
             return None
         try:
@@ -413,7 +413,7 @@ class PetWindowSupervisor:
                 start_new_session=(os.name != "nt"),
             )
             return proc
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
             logger.error(f"[PetWindow] Popen 失败: {e}")
             try:
                 logf.close()
