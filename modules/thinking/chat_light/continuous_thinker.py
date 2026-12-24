@@ -119,7 +119,7 @@ class ContinuousThinker:
                     _frag = await PerceptionSource().collect()
                     if _frag and _frag.content:
                         system_prompt += f"\n\n【环境感知】\n{_frag.content}"
-                except Exception as e:
+                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                     logger.debug(f"[ChatLight] 感知上下文收集失败: {e}")
 
                 # 3.7 联网搜索（可选）：纯对话模式按需搜索互联网，将结果注入模型上下文。

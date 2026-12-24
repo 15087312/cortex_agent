@@ -30,7 +30,7 @@ class PromptComposer:
                 data = yaml.safe_load(f)
             self._identity = data.get("identity", "")
             self._base_mtime = mtime
-        except Exception as e:
+        except (yaml.YAMLError, OSError, ValueError, TypeError, KeyError) as e:
             logger.warning(f"Failed to load prompts: {e}, using defaults")
             self._identity = ""
 
@@ -46,7 +46,7 @@ class PromptComposer:
                 self._identity = data.get("identity", "")
                 self._base_mtime = mtime
                 logger.info("[PromptComposer] 检测到 base.yaml 变更，已热重载 identity")
-        except Exception as _swallowed_err:
+        except (yaml.YAMLError, OSError, ValueError, TypeError, KeyError) as _swallowed_err:
             logger.debug(f"[_ensure_fresh_identity] ignored Exception: {_swallowed_err}")
 
 # @link:block FnModulesThinkingChatLightPromptComposerBuildSystem_c6079c = Structure
@@ -133,6 +133,6 @@ class PromptComposer:
             perception = data.get("perception", [])
             if perception:
                 return "【被动感知系统】\n" + "\n".join(perception)
-        except Exception as e:
+        except (yaml.YAMLError, OSError, ValueError, TypeError, KeyError) as e:
             logger.warning(f"加载感知说明失败: {e}")
         return ""

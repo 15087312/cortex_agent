@@ -48,7 +48,7 @@ class RunnerControlHandlersMixin:
             from config.prompts.loader import get_loader
             builtin = ((get_loader().load("roles") or {}).get("roles") or {}).get(role) or {}
             return str(builtin.get("tier") or "").lower()
-        except Exception as _swallowed_err:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
             logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
         return ""
 

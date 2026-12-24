@@ -308,7 +308,7 @@ def _fallback_system_prompt(chat_mode: str = "") -> str:
         try:
             from modules.thinking.multi_model_orchestrator import resolve_active_large_role
             role = resolve_active_large_role() or "orchestrator"
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             role = "orchestrator"
         from config.prompts.composer import PromptComposer, PromptRequest
         return PromptComposer().build_system(PromptRequest(
@@ -326,7 +326,7 @@ def _resolve_window() -> int:
         from modules.thinking.api_stream import _resolve_context_window
 
         return int(_resolve_context_window("large") or 0)
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return 0
 
 
@@ -375,7 +375,7 @@ def _fallback_estimate_tokens(text: str) -> int:
     try:
         from modules.thinking.context.compression import get_compression_engine
         return max(1, int(get_compression_engine().estimate_tokens(text)))
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
         other = len(text) - cjk
         return max(1, int(cjk * 1.5 + other / 4))

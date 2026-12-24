@@ -78,7 +78,7 @@ def _load_from_yaml() -> Dict[str, dict]:
         data = loader.load("roles") or {}
         # 浅拷贝：不能直接改 loader 缓存的共享 dict（自定义 agent 会污染后续加载）
         roles = dict(data.get("roles", {}) or {})
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[Identity] 从 YAML 加载角色失败，使用空配置: {e}")
         roles = {}
     # 合并编排页创建的自定义 agent（personas.yaml）→ 身份模板结构，

@@ -196,7 +196,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
     try:
         from modules.thinking.multi_model_orchestrator import resolve_active_large_role
         large_role = resolve_active_large_role()
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         large_role = "orchestrator"
     roster.append(
         MemberSpec(

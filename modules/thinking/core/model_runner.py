@@ -1387,7 +1387,7 @@ class ModelRunner(
         try:
             from modules.thinking import projections
             projections.record_token_usage(self.session_id, self.tier, usage)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ModelRunner] 记录 token 用量失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPushTodoUpdate_c307e1 = Structure
@@ -1399,7 +1399,7 @@ class ModelRunner(
             projections.emit_projection(
                 self.session_id, "todos", projections.build_todos(self.session_id)
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ModelRunner] todo 投影推送失败 (非致命): {e}")
         try:
             from modules.thinking.api_stream import connection_manager, _build_event
@@ -1608,7 +1608,7 @@ class ModelRunner(
                     f"[ModelRunner] {self.model_id} 前端不可达，但后台继续生成 "
                     f"(session={self.session_id[:8]})"
                 )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ModelRunner] 握手失败 (非致命): {e}")
 
         client = self.instance.client
@@ -1625,7 +1625,7 @@ class ModelRunner(
             _frag = await PerceptionSource().collect()
             if _frag and _frag.content:
                 _perception_content = _frag.content
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ModelRunner] 感知上下文收集失败: {e}")
 
         # 大模型注入时间感知 + 用户身份（专家/主管不需要）
@@ -1928,7 +1928,7 @@ async def remove_runner_manager(session_id: str) -> None:
         try:
             from utils.activity import drop_activity_clock
             drop_activity_clock(session_id)
-        except Exception as _swallowed_err:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
             logger.warning(f"[remove_runner_manager] 清理活动时钟失败 (非致命): {_swallowed_err}", exc_info=True)
         try:
             await mgr.shutdown()

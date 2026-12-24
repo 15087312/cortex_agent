@@ -587,7 +587,7 @@ class WorkflowThinker:
             frag = await res if inspect.isawaitable(res) else res
             if frag is not None and getattr(frag, "content", None):
                 pool.add(frag)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             self.logger.debug(f"[感知上下文] 收集失败: {e}")
 
         # 外部 prompt builder（黑板）
@@ -675,7 +675,7 @@ class WorkflowThinker:
         try:
             from modules.thinking.context.compression import get_compression_engine
             self._context_tokens = get_compression_engine().estimate_tokens(prompt)
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             self._context_tokens = 0
 
         return prompt
@@ -1554,7 +1554,7 @@ class WorkflowThinker:
                 try:
                     from utils.activity import get_activity_clock
                     clock = get_activity_clock(getattr(self, "_session_id", "") or "")
-                except Exception:
+                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
                     return None
             self._clock_ref = clock
         return clock

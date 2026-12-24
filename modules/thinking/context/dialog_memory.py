@@ -202,7 +202,7 @@ def _keep_from_newest(messages: List[Dict[str, Any]], threshold: int) -> List[Di
     try:
         from modules.thinking.context.compression import get_compression_engine
         engine = get_compression_engine()
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return messages
 
     kept: List[Dict[str, Any]] = []

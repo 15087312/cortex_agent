@@ -76,7 +76,7 @@ def _refresh_window_in_frames(frames: List[Dict[str, Any]]) -> List[Dict[str, An
     try:
         from modules.thinking.api_stream import _resolve_context_window
         current_win = _int(_resolve_context_window("large"))
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         current_win = 0
     if current_win <= 0:
         return frames

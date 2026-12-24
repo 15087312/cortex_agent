@@ -535,7 +535,7 @@ class StreamThinkingSystem:
             active_risk = get_active_risk_run_registry().get(session_id)
             if active_risk is not None and not active_risk.cancel_event.is_set():
                 interjected = active_risk.enqueue_interjection(busy_msg_id, user_input)
-        except Exception as _re:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _re:
             logger.debug(f"[think] Risk 插话投递跳过: {_re}")
         if not interjected:
             interjected = await self._inject_user_interjection(session_id, user_input)
@@ -633,7 +633,7 @@ class StreamThinkingSystem:
         try:
             from modules.thinking import pending_requests as _pending
             _pending.register_from_stage_event(session_id, formatted)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Pending] 登记可应答请求失败 (非致命): {e}", exc_info=True)
 
         fmt_data = formatted.get("data") or {}
@@ -859,7 +859,7 @@ class StreamThinkingSystem:
                 sched_t = sess_ref.pop("scheduler_task", None) if sess_ref else None
             if sched_t is not None and not sched_t.done():
                 sched_t.cancel()
-        except Exception as _sched_err:
+        except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as _sched_err:
             logger.debug(f"[think] 取消 scheduler_task 失败: {_sched_err}")
         try:
             from modules.thinking.communication import get_message_bus
@@ -961,7 +961,7 @@ class StreamThinkingSystem:
             def scheduler_event_callback(event: Dict[str, Any]):
                 try:
                     loop.call_soon_threadsafe(stage_queue.put_nowait, event)
-                except Exception as e:
+                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as e:
                     logger.warning(f"[调度回调] 阶段/安全事件投递失败，前端卡片可能丢失: {e}", exc_info=True)
 
             try:
@@ -1293,7 +1293,7 @@ class StreamThinkingSystem:
                     fallback_tokens=last_ctx_tokens,
                     fallback_window=last_ctx_window,
                 )
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.debug(f"[Projection] 发射模型状态失败 (非致命): {e}")
 
             await self._emit(

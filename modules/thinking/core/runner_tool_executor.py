@@ -916,7 +916,7 @@ class RunnerToolExecutorMixin:
                                 if _runner_wd:
                                     from infra.workspace import set_current_workdir
                                     _wd_token = set_current_workdir(_runner_wd)
-                            except Exception as _swallowed_err:
+                            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                                 logger.debug(f"[workdir_ctx] ignored Exception: {_swallowed_err}")
                             try:
                                 mcp_result = await asyncio.wait_for(
@@ -958,7 +958,7 @@ class RunnerToolExecutorMixin:
                                     try:
                                         from infra.workspace import reset_current_workdir
                                         reset_current_workdir(_wd_token)
-                                    except Exception as _swallowed_err:
+                                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                                         logger.debug(f"[workdir_ctx] reset ignored: {_swallowed_err}")
                             if mcp_result.success:
                                 raw = mcp_result.result if mcp_result.result is not None else "(无返回值)"

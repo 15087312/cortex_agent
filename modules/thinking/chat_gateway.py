@@ -37,7 +37,7 @@ def _large_identity_name() -> str:
     try:
         from modules.thinking.api_stream import _resolve_active_identity_name
         return _resolve_active_identity_name()
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return ""
 
 
@@ -173,7 +173,7 @@ def _cleanup_session_risk_data(session_id: str) -> None:
     try:
         from modules.thinking.risk.rounds import get_active_risk_run_registry
         get_active_risk_run_registry().stop(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[Risk] 停止会话活跃任务失败 (非致命): {e}")
     try:
         from modules.thinking.risk.access import get_private_view_grant_store
@@ -211,7 +211,7 @@ def _clear_session_projections(session_id: str) -> None:
     try:
         from modules.thinking import projections
         projections.clear_projections(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[Projection] 清理会话投影失败 (非致命): {e}")
     try:
         from modules.thinking.context.preview import clear_context_snapshot
@@ -322,7 +322,7 @@ async def _consume_turn(
                 session_id, "error", "connection_lost", "前端连接已断开，本轮请求已跳过", "system",
             ))
             return
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[chat_gateway] 对话握手失败 (非致命): {e}")
     think_task = asyncio.create_task(thinker.think(
         session_id, content, queue, enable_web_search=web_search, skill_id=skill_id,
@@ -534,7 +534,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
         from modules.thinking.api_stream import connection_manager
         await connection_manager.connect(session_id, websocket)
         _ws_registered = True
-    except Exception as _swallowed_err:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
         logger.warning(f"[_chatonly_ws] connection_manager.connect 失败，降级直连: {_swallowed_err}", exc_info=True)
         await websocket.accept()
 
@@ -551,7 +551,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
             try:
                 from modules.thinking.api_stream import connection_manager
                 await connection_manager.disconnect(session_id, websocket)
-            except Exception as _swallowed_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
         return
 
@@ -680,7 +680,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
             try:
                 from modules.thinking.api_stream import connection_manager
                 await connection_manager.disconnect(session_id, websocket)
-            except Exception as _swallowed_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             await websocket.close()
@@ -1032,7 +1032,7 @@ async def clear_session_messages(session_id: str):
             async with system._lock:
                 if session_id in system.sessions:
                     system.sessions[session_id]["messages"] = []
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[Agent] 清空消息后同步 sessions 缓存失败: {e}")
     return {"success": True, "data": {"session_id": session_id}}
 
@@ -1206,7 +1206,7 @@ async def get_session_projections(session_id: str):
     try:
         from modules.thinking import projections
         return {"success": True, "data": {"projections": projections.current_projections(session_id)}}
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[Projection] 读取会话投影失败: {e}")
         return {
             "success": False,

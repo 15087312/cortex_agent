@@ -942,7 +942,7 @@ class MultiModelOrchestrator:
             try:
                 from modules.thinking.core.model_runner import remove_runner_manager
                 await remove_runner_manager(session_id or "")
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"[编排器] runner_manager 清理失败，下一轮可能复用旧状态 session={session_id}: {e}", exc_info=True)
 
 # @link:block FnModulesThinkingMultiModelOrchestratorIsUserVisibleResponse_ce66f4 = Structure

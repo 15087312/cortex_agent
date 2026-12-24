@@ -746,7 +746,7 @@ class RunnerContextPromptMixin:
                 return True
             required = info.to_json_schema().get("required", [])
             return all(str(name) in args and args.get(str(name)) not in (None, "") for name in required)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[参数验证] _has_required_tool_args 异常: {e}")
             return True
 
@@ -759,7 +759,7 @@ class RunnerContextPromptMixin:
                 return []
             required = info.to_json_schema().get("required", [])
             return [str(name) for name in required if str(name) not in args or args.get(str(name)) in (None, "")]
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[参数验证] _missing_required_tool_args 异常: {e}")
             return []
 

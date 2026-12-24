@@ -319,7 +319,7 @@ class SkillManager:
                 parent.rmdir()
             except OSError as _swallowed_err:
                 logger.debug(f"[delete_skill] ignored OSError: {_swallowed_err}")
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             return False, f"删除失败: {e}"
         self.reload()
         return True, ""

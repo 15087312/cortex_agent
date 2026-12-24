@@ -192,7 +192,7 @@ def _resolve_active_identity_name() -> str:
     try:
         from modules.thinking.multi_model_orchestrator import resolve_active_large_role
         role = resolve_active_large_role()
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         role = ""
     name = _resolve_identity_name(role) if role else ""
     if name:
@@ -415,12 +415,12 @@ def _cleanup_session_on_disconnect(session_id: str, tag: str = "WS") -> None:
     try:
         from modules.thinking.core.model_runner import reject_session_user_responses
         reject_session_user_responses(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[{tag}] 清理待交互失败，提问 Future 可能永久挂起 session={session_id}: {e}", exc_info=True)
     try:
         from modules.thinking import pending_requests as _pending
         _pending.clear(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[{tag}] 清理待办卡片失败，旧卡片可能残留 session={session_id}: {e}", exc_info=True)
 
 
@@ -503,7 +503,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
     try:
         from modules.thinking import projections
         projections.push_current(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[Projection] 补发投影失败 (非致命): {e}")
 
     # Phase 4.b：待审批/待回答请求也补发一次——刷新后用快照重建横幅，用户才能继续作答
@@ -731,7 +731,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                         _pending.resolve_and_broadcast(
                             session_id, request_id, {"approved": bool(approved)}
                         )
-                    except Exception as e:
+                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                         logger.debug(f"[Pending] 结束审批失败 (非致命): {e}")
 
             elif msg_type == "interactive_response":
@@ -759,7 +759,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                             session_id, request_id,
                             {"answer": str(msg_data.get("answer", ""))},
                         )
-                    except Exception as e:
+                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                         logger.debug(f"[Pending] 结束提问失败 (非致命): {e}")
             else:
                 await connection_manager.send_json(
@@ -856,7 +856,7 @@ async def _stream_sse(
         from modules.thinking import projections as _projections
         _projections.push_current(session_id)
         _pending.broadcast(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[SSE] 补发投影/待办失败 (非致命): {e}")
 
     task = asyncio.create_task(

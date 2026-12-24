@@ -221,7 +221,7 @@ class ModelRunnerManager:
                     from infra.workspace import get_current_workdir
 
                     _wd = get_current_workdir()
-                except Exception:
+                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
                     _wd = ""
             if not _wd:
                 try:
@@ -434,7 +434,7 @@ class ModelRunnerManager:
             from modules.thinking.model_factory import get_model_factory
 
             get_model_factory().destroy(model_id)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ModelRunnerManager] 销毁实例失败: {e}")
 
         logger.info(
@@ -587,7 +587,7 @@ class ModelRunnerManager:
                             res = cleanup_fn()
                             if _inspect.isawaitable(res):
                                 await res
-                    except Exception as _bus_clean_err:
+                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _bus_clean_err:
                         logger.debug(f"[ModelRunnerManager] MessageBus 定期清理跳过: {_bus_clean_err}")
             except asyncio.CancelledError:
                 break
