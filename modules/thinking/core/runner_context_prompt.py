@@ -535,7 +535,73 @@ class RunnerContextPromptMixin:
             return full
         except Exception as e:
             logger.warning(f"[ModelRunner] PromptComposer 构建失败，回退: {e}")
-            return self.identity.personality
+            fallback_mode = ""
+            try:
+                fallback_mode = str(getattr(_cfg, "effective_execution_mode", "") or "")
+            except Exception:
+                fallback_mode = ""
+            safety_fallback = self._build_fallback_safety_prompt(mode=fallback_mode)
+            personality = getattr(getattr(self, "identity", None), "personality", "") or ""
+            return f"{safety_fallback}\n\n{personality}" if personality else safety_fallback
+
+    def _build_fallback_safety_prompt(self, mode: str = "") -> str:
+        """PromptComposer 异常时的保底安全与验收规则（容错读取 base.yaml，失败则用硬编码最小底线）。"""
+        effective_mode = (mode or "").strip().lower()
+        if not effective_mode:
+            try:
+                from config.settings import settings as _cfg
+                effective_mode = str(getattr(_cfg, "effective_execution_mode", "") or "").strip().lower()
+            except Exception:
+                effective_mode = ""
+
+        parts: List[str] = []
+        yaml_loaded = False
+        try:
+            import yaml
+            base_path = Path(__file__).resolve().parents[3] / "config" / "prompts" / "base.yaml"
+            base = yaml.safe_load(base_path.read_text(encoding="utf-8")) or {}
+            if isinstance(base, dict) and base:
+                yaml_loaded = True
+                safety = base.get("safety") or []
+                if safety:
+                    lines = ["【安全规则 — 强制执行（回退保底）】"]
+                    for i, rule in enumerate(safety, 1):
+                        lines.append(f"{i}. {rule}")
+                    parts.append("\n".join(lines))
+                mode_rules = (base.get("modes") or {}).get(effective_mode) or []
+                if mode_rules:
+                    lines = [f"【执行模式: {effective_mode.upper()}（回退保底）】"]
+                    lines.extend(str(r) for r in mode_rules)
+                    parts.append("\n".join(lines))
+                tier = str(getattr(self, "tier", "") or "")
+                exec_reqs = (base.get("execution") or {}).get(tier) or []
+                if exec_reqs:
+                    lines = ["【验收与执行底线（回退保底）】"]
+                    for i, rule in enumerate(exec_reqs, 1):
+                        lines.append(f"{i}. {rule}")
+                    parts.append("\n".join(lines))
+        except Exception as _yaml_err:
+            logger.warning(f"[ModelRunner] 回退读取 base.yaml 失败，启用硬编码最小安全底线: {_yaml_err}")
+
+        if not yaml_loaded or not parts:
+            fallback_lines = [
+                "【最小安全与验收底线（硬编码回退）】",
+                "1. 安全红线：禁止越权操作或执行危险修改，看到 must_follow=True 指示必须立即遵守。",
+                "2. 模式约束：只读/plan 模式下严禁写入、修改、删除文件、执行写命令或委派任何写操作。",
+                "3. 验收底线：未逐条对照任务要求完成核验与验收前，严禁提前结束或草率交差；客观受阻须如实说明。",
+            ]
+            if effective_mode == "plan":
+                fallback_lines.append("4. 【当前模式: PLAN】严格只读，禁止任何文件修改或写操作。")
+            parts.append("\n".join(fallback_lines))
+        else:
+            joined = "\n".join(parts)
+            if "验收" not in joined:
+                parts.append(
+                    "【验收底线（回退保底）】\n"
+                    "未逐条对照用户/任务要求完成检查与验收前，严禁结束或草率交差。"
+                )
+
+        return "\n\n".join(parts)
 # @link:block FnModulesThinkingCoreModelRunnerBuildTimeContext_a4a96c = Structure
     def _build_time_context(self) -> str:
         """构建时间感知上下文 — 当前时间 + 距上次用户对话时长 + 用户身份"""
