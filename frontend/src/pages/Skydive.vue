@@ -26,6 +26,7 @@ const active = computed(() => Boolean(statusData.value?.active && statusData.val
 const loopRunning = computed(() => Boolean(statusData.value?.loop_running))
 const session = computed(() => statusData.value?.session || null)
 const taskPlan = computed(() => statusData.value?.task_plan || null)
+const lastMessage = computed(() => statusData.value?.last_message || null)
 const paused = computed(() => Boolean(session.value?.paused))
 const pendingAction = computed(() => session.value?.pending_approval || null)
 const auditList = computed(() => statusData.value?.audit || [])
@@ -365,7 +366,23 @@ async function connectSkydiveWs() {
         statusData.value = { ...statusData.value, ...patch }
         return
       }
-      if (['step_completed', 'step_failed', 'command_cancelled', 'focus_replan', 'escalate_replan', 'done', 'ask_user', 'stopped', 'approval_required', 'paused', 'resumed', 'session_paused', 'session_resumed'].includes(msg.event)) {
+      if (msg.event === 'dialog_message' && msg.data && msg.data.text) {
+        statusData.value = {
+          ...statusData.value,
+          last_message: { kind: 'show_dialog', text: msg.data.text, ts: Date.now() / 1000 },
+        }
+        refresh()
+        return
+      }
+      if (['done', 'ask', 'ask_user'].includes(msg.event) && msg.data && msg.data.reason) {
+        statusData.value = {
+          ...statusData.value,
+          last_message: { kind: msg.event, text: msg.data.reason, ts: Date.now() / 1000 },
+        }
+        refresh()
+        return
+      }
+      if (['step_completed', 'step_failed', 'command_cancelled', 'focus_replan', 'escalate_replan', 'done', 'ask', 'ask_user', 'dialog_message', 'stopped', 'approval_required', 'paused', 'resumed', 'session_paused', 'session_resumed'].includes(msg.event)) {
         refresh()
       }
     }
@@ -524,6 +541,11 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div v-if="lastMessage && lastMessage.text" class="card dash-mt skydive-reply-card">
+        <div class="card-header">{{ lastMessage.kind === 'ask' || lastMessage.kind === 'ask_user' ? '需要确认' : lastMessage.kind === 'show_dialog' ? 'AI 提示' : 'AI 回复' }}</div>
+        <div class="skydive-reply-text">{{ lastMessage.text }}</div>
+      </div>
+
       <div v-if="taskPlan && taskPlan.items && taskPlan.items.length" class="card dash-mt">
         <div class="card-header">执行待办 (rev {{ taskPlan.revision }})</div>
         <div v-if="taskPlan.plan_summary" class="skydive-plan-summary">{{ taskPlan.plan_summary }}</div>
@@ -606,6 +628,8 @@ onUnmounted(() => {
 .skydive-goal { margin-top: 10px; font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .skydive-ws-tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
 .skydive-ws-tag.on { background: rgba(34, 197, 94, 0.16); color: #22c55e; }
+.skydive-reply-card { border-color: rgba(56, 189, 248, 0.35); }
+.skydive-reply-text { font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
 .skydive-plan-summary { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
 .skydive-plan-list { display: flex; flex-direction: column; gap: 6px; }
 .skydive-plan-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 5px 8px; border-radius: 6px; background: var(--bg-secondary, rgba(127, 127, 127, 0.06)); }

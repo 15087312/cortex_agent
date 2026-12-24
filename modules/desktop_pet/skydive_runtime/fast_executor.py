@@ -167,6 +167,9 @@ class SkydiveFastExecutorMixin:
     ) -> Tuple[bool, Optional[Dict[str, Any]]]:
         """处理流式快路径中的控制类步骤（wait/tool/replan_todo/escalate/done/ask）。"""
         if step.action == "wait":
+            _consume = getattr(self, "_consume_step_done_todos", None)
+            if callable(_consume):
+                _consume(step)
             self._consecutive_waits += 1
             max_wait_s = max(0.5, min(5.0, float(step.params.get("max_wait_s", 5.0) or 5.0)))
             until_change = bool(step.params.get("until_change", True))
@@ -222,13 +225,11 @@ class SkydiveFastExecutorMixin:
             self.session.emit_event("escalated", {"tier": step.tier, "reason": step.reason, "model_meta": step.model_meta})
             return True, {"status": "escalated", "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}
 
+        if step.action == "show_dialog":
+            return True, self._handle_show_dialog_step(step)
+
         if step.action in ("done", "ask"):
-            self.session.set_state(SessionState.OBSERVING)
-            if not (defer_done_notify and step.action == "done"):
-                self._record_chat_summary("assistant", step.reason, source="skydive", update_last_reply=True)
-                self.voice.speak_feedback(step.reason)
-                self.session.emit_event(step.action, {"tier": step.tier, "reason": step.reason, "model_meta": step.model_meta})
-            return True, {"status": step.action, "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}
+            return True, self._finalize_terminal_step(step, defer_done_notify=defer_done_notify)
 
         return False, None
 

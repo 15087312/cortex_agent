@@ -594,13 +594,25 @@ if _QT_AVAILABLE:
             self._apply_voice_state(running, state, tip)
 
         def _on_overlay_event(self, cmd: dict) -> None:
-            """响应 Skydive 显式弹窗控制指令（dialog_show / dialog_hide / dialog_toggle）。"""
+            """响应 Skydive 显式弹窗控制指令（dialog_show / dialog_hide / dialog_toggle / dialog_message）。"""
             if not isinstance(cmd, dict):
                 return
             kind = str(cmd.get("kind") or "").strip().lower()
             if kind == "dialog_show":
                 self._user_dismissed_session = False
                 self.show_on_top()
+            elif kind == "dialog_message":
+                payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+                txt = str(payload.get("text") or "").strip()
+                if not txt:
+                    return
+                raw_ttl = cmd.get("ttl_ms", payload.get("ttl_ms", 8000))
+                try:
+                    ttl_ms = 0 if bool(payload.get("sticky")) else max(0, int(raw_ttl))
+                except (TypeError, ValueError):
+                    ttl_ms = 8000
+                self._user_dismissed_session = False
+                self._apply_ai_dialog_message(txt, ttl_ms=ttl_ms)
             elif kind == "dialog_hide":
                 if self._session_active:
                     self._user_dismissed_session = True
@@ -709,6 +721,24 @@ if _QT_AVAILABLE:
                 if self._showing_reply:
                     self._focus_input()
             return super().eventFilter(obj, event)
+
+        def _apply_ai_dialog_message(self, text: str, *, ttl_ms: int = 8000) -> None:
+            """展示由 AI 主动调用 show_dialog 推送给用户的简短消息（不隐藏输入框、不倾倒思考过程）。"""
+            msg = (text or "").strip()
+            if not msg:
+                return
+            self._showing_reply = False
+            self._reply_label.hide()
+            if not self._input.isVisible():
+                self._input.show()
+            self._notice_text = msg
+            self._notice_is_error = False
+            self._refresh_status_bar()
+            if ttl_ms > 0:
+                self._notice_timer.start(int(ttl_ms))
+            else:
+                self._notice_timer.stop()
+            self.show_on_top()
 
         def _apply_model_message(self, text: str, is_error: bool) -> None:
             msg = (text or "").strip()
@@ -854,12 +884,8 @@ if _QT_AVAILABLE:
                             if not cmd:
                                 continue
                             kind = str(cmd.get("kind") or "").strip().lower()
-                            if kind in ("dialog_show", "dialog_hide", "dialog_toggle"):
+                            if kind in ("dialog_show", "dialog_hide", "dialog_toggle", "dialog_message"):
                                 self._overlay_cmd_signal.emit(cmd)
-                            elif kind == "subtitle":
-                                txt = str((cmd.get("payload") or {}).get("text") or "").strip()
-                                if txt and (self._session_active or self.isVisible()):
-                                    self._show_message_signal.emit(txt, False)
                 except Exception:
                     time.sleep(1.5)
 

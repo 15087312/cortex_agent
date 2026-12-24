@@ -382,6 +382,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self._record_current_turn: bool = True
         self._next_reflection_hint: str = ""
         self._last_reflection: Optional[ReflectionDecision] = None
+        self._last_assistant_message: Optional[Dict[str, Any]] = None
         self.max_consecutive_waits: int = 12
         self._consecutive_waits: int = 0
         self._last_action_frame: Optional[ActionFrame] = None
@@ -910,6 +911,108 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         if self.task_checklist.mark_done(done_ids):
             self.session.emit_event("task_plan_updated", self.task_checklist.to_dict())
 
+    def _mark_checklist_all_done(self) -> None:
+        if self.task_checklist is None:
+            return
+        if self.task_checklist.mark_all_done():
+            self.session.emit_event("task_plan_updated", self.task_checklist.to_dict())
+
+    def _consume_step_done_todos(self, step: PlanStep) -> None:
+        tmeta = (step.model_meta or {}).get("todo_meta") if isinstance(step.model_meta, dict) else None
+        if isinstance(tmeta, dict) and tmeta.get("done_steps"):
+            self._mark_checklist_done(tmeta["done_steps"])
+
+    def _handle_show_dialog_step(self, step: PlanStep) -> Dict[str, Any]:
+        """AI 自主控制桌面毛玻璃悬浮对话框（仅展示 AI 主动决定给用户看的内容）。"""
+        self._consume_step_done_todos(step)
+        mode = str(step.params.get("mode") or "show").strip().lower()
+        if mode not in ("show", "hide"):
+            mode = "show"
+        text = str(step.params.get("text") or step.reason or "").strip()[:500]
+        raw_ttl = step.params.get("ttl_ms", 8000)
+        try:
+            ttl_val = 0 if isinstance(raw_ttl, bool) else int(round(float(raw_ttl)))
+        except (TypeError, ValueError, OverflowError):
+            ttl_val = 8000
+        ttl_ms = 0 if ttl_val <= 0 else max(1000, min(60000, ttl_val))
+        if mode == "hide":
+            self.session.emit_overlay(
+                OverlayCommand(kind="dialog_hide", payload={}, ttl_ms=0, generation=self.session.generation)
+            )
+            audit_reason = step.reason or "收起悬浮对话框"
+        else:
+            if text:
+                self._last_assistant_message = {
+                    "kind": "show_dialog",
+                    "text": text,
+                    "mode": mode,
+                    "ts": time.time(),
+                }
+                self.session.emit_overlay(
+                    OverlayCommand(
+                        kind="dialog_message",
+                        payload={"text": text, "sticky": ttl_ms == 0},
+                        ttl_ms=ttl_ms,
+                        generation=self.session.generation,
+                    )
+                )
+            audit_reason = text or step.reason or "展示悬浮对话框"
+        self.session.record_audit(
+            action="show_dialog",
+            executor="dialog",
+            status="executed",
+            reason=audit_reason,
+        )
+        self.session.emit_event(
+            "dialog_message",
+            {"tier": step.tier, "mode": mode, "text": text, "ttl_ms": ttl_ms, "reason": step.reason},
+        )
+        self.kv_memory.append_user(
+            f"[DIALOG_{'HIDDEN' if mode == 'hide' else 'SHOWN'}] {audit_reason[:200]}",
+            frame=None,
+            tag="dialog_ack",
+        )
+        self.kv_memory.append_assistant("Understood.", tag="dialog_ack_reply")
+        return {
+            "status": "executed",
+            "ok": True,
+            "tier": step.tier,
+            "executor": "dialog",
+            "action": "show_dialog",
+            "params": step.params,
+            "text": text,
+            "mode": mode,
+            "reason": step.reason,
+            "model_meta": step.model_meta,
+        }
+
+    def _finalize_terminal_step(self, step: PlanStep, *, defer_done_notify: bool = False) -> Dict[str, Any]:
+        """统一收尾 done / ask 终态：同步待办打勾、写入执行记录与最新回复并广播事件。"""
+        self._consume_step_done_todos(step)
+        self.session.set_state(SessionState.OBSERVING)
+        if not (defer_done_notify and step.action == "done"):
+            if step.action == "done":
+                self._mark_checklist_all_done()
+            msg_text = str(step.reason or ("任务已完成" if step.action == "done" else "需要你进一步确认")).strip()
+            self._last_assistant_message = {
+                "kind": step.action,
+                "text": msg_text,
+                "ts": time.time(),
+            }
+            self.session.record_audit(
+                action=step.action,
+                executor="planner",
+                status="done" if step.action == "done" else "pending",
+                reason=msg_text,
+            )
+            self._record_chat_summary("assistant", msg_text, source="skydive", update_last_reply=True)
+            self.voice.speak_feedback(msg_text)
+            self.session.emit_event(
+                step.action,
+                {"tier": step.tier, "reason": msg_text, "model_meta": step.model_meta},
+            )
+        return {"status": step.action, "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}
+
     async def _ensure_or_revise_checklist(
         self,
         af: ActionFrame,
@@ -1131,7 +1234,10 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
 
         if ref_dec.task_completed:
             res["status"] = "done"
+            self._mark_checklist_all_done()
             done_msg = str(res.get("reason") or "任务已完成") if trigger in ("escalate", "done_verify") else (ref_dec.next_action_plan or "任务已完成")
+            self._last_assistant_message = {"kind": "done", "text": done_msg, "ts": time.time()}
+            self.session.record_audit(action="done", executor="reflector", status="done", reason=done_msg)
             payload: Dict[str, Any] = {"reason": done_msg, "reflection": ref_dec.to_dict()}
             if trigger in ("escalate", "done_verify"):
                 payload["tier"] = res.get("tier")
@@ -1587,6 +1693,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.task_checklist = None
         self._checklist_goal = ""
         self._plan_revisions = 0
+        self._last_assistant_message = None
         self.verifier.reset()
         # set_goal() 会解除暂停态，真实键鼠模式（DRIVE/BACKGROUND）必须重启接管监听
         if self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND) and not self.session.is_stopped:
@@ -1814,6 +1921,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
 
         # Skydive 风格静默等待（空回复 / wait）：不打扰用户、不动键鼠，等待画面变化或超时后再接收下一帧
         if step.action == "wait":
+            self._consume_step_done_todos(step)
             self.command_stream.finish_execution(_non_stream_cmd_id, ok=True, status="executed")
             self._consecutive_waits += 1
             max_wait_s = max(0.5, min(5.0, float(step.params.get("max_wait_s", 5.0) or 5.0)))
@@ -1888,13 +1996,13 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             self.session.emit_event("escalated", {"tier": step.tier, "reason": step.reason, "model_meta": step.model_meta})
             return {"status": "escalated", "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}
 
+        if step.action == "show_dialog":
+            self.command_stream.finish_execution(_non_stream_cmd_id, ok=True, status="executed")
+            return self._handle_show_dialog_step(step)
+
         if step.action in ("done", "ask"):
-            self.session.set_state(SessionState.OBSERVING)
-            if not (_defer_done_notify and step.action == "done"):
-                self._record_chat_summary("assistant", step.reason, source="skydive", update_last_reply=True)
-                self.voice.speak_feedback(step.reason)
-                self.session.emit_event(step.action, {"tier": step.tier, "reason": step.reason, "model_meta": step.model_meta})
-            return {"status": step.action, "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}
+            self.command_stream.finish_execution(_non_stream_cmd_id, ok=True, status="executed")
+            return self._finalize_terminal_step(step, defer_done_notify=_defer_done_notify)
 
         _res = await self.authorize_and_dispatch(
             step,

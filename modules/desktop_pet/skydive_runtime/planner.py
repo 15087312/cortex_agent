@@ -78,7 +78,8 @@ SHARED_SKYDIVE_SYSTEM_PROMPT = """你是 Skydive 全桌面实时操作助手，�
 - press：key（enter/tab/backspace/up/down/left/right/esc/home/end）
 - hotkey：keys（字符串数组，仅限导航/编辑/启动器安全快捷键，如 ["command","space"] 打开聚焦搜索、["command","l"]、["command","t"]、["command","f"]、["command","tab"]）
 - call_tool：tool（调用桌宠白名单内的通用 ReAct 工具，如 web_search/calc/read/todo/memory_manage/sleep；禁止调用 evolve_self）、params（对象，可选）
-- wait：页面加载、命令运行或盯屏等待后续画面变化时返回 wait（可带 until_change: true、max_wait_s: 1~15，保持静默等下一帧变化再判断）
+- show_dialog：由你自主控制桌面毛玻璃悬浮对话框，**仅在需要向用户展示简短回复、阶段结论或重要提示时调用**，严禁把内部思考过程或琐碎步骤写进去；参数 text（简短正文）、mode（"show"|"hide"，默认 "show"）、ttl_ms（停留毫秒，0 为常驻，默认 8000）；无需展示时保持静默或用 mode:"hide" 收起
+- wait（或直接输出空回复 / {}）：页面加载、命令运行或盯屏等待后续画面变化时返回 wait（可带 until_change: true、max_wait_s: 1~15）或空回复 {}，保持静默等下一轮再判断
 - escalate：遇到复杂多步规划、需要回溯早期归档历史/历史截图（recall_history）或多次尝试未生效时，立刻返回 {"action":"escalate","reason":"交由慢思考规划器排查原因"}
 - done / ask：任务已确认完成返回 done；看不清、缺少关键信息或涉及支付/删除/发送/密码等需用户介入时返回 ask。
 不重复已成功的步骤。若目标应用未打开或不在当前窗口，优先用 ["command","space"] 打开聚焦搜索输入应用名并回车（比点击小图标更精准）；刚按下 ["command","space"] 若画面出现半透明模糊/动画中，先返回 wait 等待完全弹出；若聚焦搜索显示引导弹窗（如“继续”按钮）而非输入框，绝不要盲目输入文字，先点“继续”或改点 Dock 图标。若点击 Dock 图标后打开了错误应用或未生效，立即换用另一方式或调整落点，绝不连续重复同一坐标。
@@ -90,7 +91,7 @@ SHARED_SKYDIVE_SYSTEM_PROMPT = """你是 Skydive 全桌面实时操作助手，�
 若需要查早期的历史操作或历史截图，将 next_action_plan 设为 `recall_history last 5m`、`recall_history HH:MM:SS HH:MM:SS`、`recall_history turns 1-5` 或 `recall_history seq 2-6`（可附关键词），系统将立刻把归档日志与历史截图注入上下文供你继续判断。
 
 3. `[MODE: INITIAL_PLAN]`（首轮低思考拆解待办流程，或在界面偏离预期时重排待办）：
-结合最新截图与用户目标，先判断当前界面状态与可能遇到的干扰（弹窗、未聚焦、旧文字等），拆分 2~6 个简洁可执行的待办步骤。
+结合最新截图与用户目标，先判断当前界面状态与可能遇到的干扰（弹窗、未聚焦、旧文字等），拆分 1~6 个简洁可执行的待办步骤（若用户仅打招呼或纯问答无需操作桌面，只需 1 步直接用 show_dialog / done 回复即可）。
 只返回一个严格 JSON 对象（不含多余文字）：
 {"plan_summary": string, "steps": [string, ...], "first_action_hint": string}
 当 `[MODE: FAST_ACTION]` 消息附带 `[TASK CHECKLIST]` 时，优先按当前待办执行；完成某步可附带 `"done_steps":[1]`；若界面偏离预期导致原流程失效，立即返回 `{"action":"replan_todo","reason":"原因","steps":["新的剩余步骤..."]}`（可省略 steps 由规划器重新拆解）。"""
@@ -182,6 +183,15 @@ class TaskChecklist:
                         promoted = True
                     elif it.status == "in_progress":
                         it.status = "pending"
+        return changed
+
+    def mark_all_done(self) -> bool:
+        """将所有尚未结束的待办项（pending / in_progress）统一标记为 done。"""
+        changed = False
+        for it in self.items:
+            if it.status in ("pending", "in_progress"):
+                it.status = "done"
+                changed = True
         return changed
 
     def current_item(self) -> Optional[ChecklistItem]:
@@ -505,6 +515,30 @@ def parse_v2_decision(raw: str, size: Tuple[int, int]) -> Dict[str, Any]:
             "reason": (reason or "需要慢思考反思器介入分析或回溯历史记忆")[:500],
         })
 
+    def _build_show_dialog_action(src: Dict[str, Any]) -> Dict[str, Any]:
+        mode = str(src.get("mode") or "show").strip().lower()
+        if mode not in ("show", "hide"):
+            mode = "show"
+        text = str(src.get("text") or src.get("message") or src.get("content") or "").strip()[:500]
+        if mode == "show" and not text:
+            text = reason[:500]
+        raw_ttl = src.get("ttl_ms", 8000)
+        try:
+            ttl_val = 0 if isinstance(raw_ttl, bool) else int(round(float(raw_ttl)))
+        except (TypeError, ValueError, OverflowError):
+            ttl_val = 8000
+        ttl_ms = 0 if ttl_val <= 0 else max(1000, min(60000, ttl_val))
+        return _attach_todo({
+            "action": "show_dialog",
+            "text": text,
+            "mode": mode,
+            "ttl_ms": ttl_ms,
+            "reason": (reason or text or ("收起悬浮对话框" if mode == "hide" else "向用户展示提示"))[:500],
+        })
+
+    if act in ("show_dialog", "dialog", "notify_user"):
+        return _build_show_dialog_action(obj)
+
     if act in ("tool", "call_tool"):
         tool_name = str(obj.get("tool") or obj.get("name") or "").strip()
         if not tool_name or not re.match(r"^[A-Za-z0-9_\-]{1,64}$", tool_name):
@@ -513,6 +547,8 @@ def parse_v2_decision(raw: str, size: Tuple[int, int]) -> Dict[str, Any]:
             raise DiveError("视觉快模型禁止直接调用 evolve_self，已拒绝")
         raw_params = obj.get("params")
         tool_params = dict(raw_params) if isinstance(raw_params, dict) else {}
+        if tool_name.lower() in ("show_dialog", "dialog", "notify_user"):
+            return _build_show_dialog_action(tool_params)
         return _attach_todo({
             "action": "call_tool",
             "tool": tool_name,
