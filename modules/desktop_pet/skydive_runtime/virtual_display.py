@@ -22,6 +22,10 @@ from typing import Any, Dict, List, Optional, Protocol, Tuple
 from PIL import Image, ImageDraw
 
 
+MAX_VIRTUAL_DISPLAY_DIM = 4096
+MAX_ANNOTATION_PIXELS = 4096 * 4096
+
+
 @dataclass(frozen=True)
 class VirtualDisplaySpec:
     width: int = 1280
@@ -29,6 +33,14 @@ class VirtualDisplaySpec:
     scale: float = 1.0
     name: str = "Cortex Virtual Display"
     target_fps: int = 10
+
+    def __post_init__(self) -> None:
+        if not (1 <= int(self.width) <= MAX_VIRTUAL_DISPLAY_DIM) or not (1 <= int(self.height) <= MAX_VIRTUAL_DISPLAY_DIM):
+            raise ValueError(f"虚拟屏尺寸必须在 1..{MAX_VIRTUAL_DISPLAY_DIM} 之间: {self.width}x{self.height}")
+        if float(self.scale) <= 0.0:
+            raise ValueError(f"虚拟屏缩放比必须为正数: {self.scale}")
+        if not (1 <= int(self.target_fps) <= 60):
+            raise ValueError(f"虚拟屏帧率必须在 1..60 之间: {self.target_fps}")
 
 
 @dataclass
@@ -71,6 +83,9 @@ class VirtualDisplayBackend(Protocol):
         ...
 
     def push_frame(self, image: Image.Image) -> int:
+        ...
+
+    def overlay_annotation_png(self, png_bytes: bytes) -> bool:
         ...
 
     def get_preview_jpeg(self, *, max_width: int = 640, quality: int = 70) -> Optional[bytes]:
@@ -204,7 +219,10 @@ class SoftwareVirtualDisplay:
         if not png_bytes:
             return False
         try:
-            layer = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+            with Image.open(io.BytesIO(png_bytes)) as img:
+                if img.width <= 0 or img.height <= 0 or (img.width * img.height) > MAX_ANNOTATION_PIXELS:
+                    return False
+                layer = img.convert("RGBA")
         except (OSError, ValueError):
             return False
         with self._lock:
@@ -281,6 +299,10 @@ class VirtualDisplayManager:
     def push_frame(self, image: Image.Image) -> int:
         with self._lock:
             return self._backend.push_frame(image)
+
+    def overlay_annotation_png(self, png_bytes: bytes) -> bool:
+        with self._lock:
+            return self._backend.overlay_annotation_png(png_bytes)
 
     def get_preview_jpeg(self, *, max_width: int = 640, quality: int = 70) -> Optional[bytes]:
         with self._lock:

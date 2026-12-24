@@ -168,3 +168,7 @@ def test_regression_audit_fixes_cursor():
     # Bug 1b: 持久荧光笔 opacity 返回 0.42 而非 1.0
     hl = e.add_annotation("stroke", 0, 0, points=[(0, 0), (10, 10)], stroke_mode="highlighter", persistent=True, now=1.0)
     assert abs(hl.opacity(999.0) - 0.42) < 1e-6
+
+    # 红队回归: add_annotation 直接传入含 NaN 坐标的笔迹时应自动过滤，确保可被橡皮擦除
+    e.add_annotation("stroke", 0, 0, points=[(float("nan"), 1.0), (10.0, 2.0), (20.0, 2.0)], persistent=True, now=1.0)
+    assert e.erase_at(15.0, 2.0, radius=10.0) == 1

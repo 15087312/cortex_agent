@@ -19,11 +19,13 @@ SkillStatus = Literal["draft", "trial", "active", "disabled"]
 UseOutcome = Literal["success", "failure", "neutral"]
 
 _SECRET_KV_RE = re.compile(
-    r"(?i)(?:\b(?:password|passwd|token|api[_-]?key|secret|bearer|code|otp)|验证码|密码|密钥)\s*(?:[:=：]|是|为)?\s*[^\s,;\"']+"
+    r"(?i)(?:(?<![A-Za-z0-9])(?:password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|api[_-]?key|secret|bearer|code|otp)|验证码|密码|密钥)\s*(?:[:=：]|是|为)?\s*[^\s,;\"']+"
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _QUOTED_RE = re.compile(r"([\"'“‘])([^\"'”’]{1,80})([\"'”’])")
 _AMOUNT_RE = re.compile(r"(?:[¥$€£]\s*\d+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?\s*(?:元|块|美元|USD|CNY|RMB))", re.IGNORECASE)
+_ID_CARD_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?![\dA-Za-z])")
+_CARD_RE = re.compile(r"(?<!\d)\d{4}[\s\-]\d{4}[\s\-]\d{4}[\s\-]\d{3,4}(?!\d)")
 _PHONE_RE = re.compile(
     r"(?<!\d)(?:\+?\d{1,3}[\s\-]?)?(?:1[3-9]\d[\s\-]?\d{4}[\s\-]?\d{4}|\d{2,4}[\s\-]\d{3,4}[\s\-]\d{3,4})(?!\d)"
 )
@@ -32,7 +34,7 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 def sanitize_text(text: str) -> str:
-    """移除凭据、邮箱、手机号、金额、长数字串与引号内具体值，保证技能草稿零敏感信息。"""
+    """移除凭据、邮箱、身份证、银行卡、手机号、金额、长数字串与引号内具体值，保证技能草稿零敏感信息。"""
     s = str(text or "").strip()
     if not s:
         return ""
@@ -40,6 +42,8 @@ def sanitize_text(text: str) -> str:
     s = _EMAIL_RE.sub("<EMAIL>", s)
     s = _AMOUNT_RE.sub("<AMOUNT>", s)
     s = _QUOTED_RE.sub(lambda m: f"{m.group(1)}<VALUE>{m.group(3)}", s)
+    s = _ID_CARD_RE.sub("<ID_CARD>", s)
+    s = _CARD_RE.sub("<CARD>", s)
     s = _PHONE_RE.sub("<PHONE>", s)
     s = _LONG_DIGITS_RE.sub("<NUMBER>", s)
     return s

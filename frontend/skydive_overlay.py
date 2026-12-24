@@ -178,11 +178,14 @@ if _QT_AVAILABLE:
         def _ensure_backing_pixmap(self) -> Optional[QPixmap]:
             geo = self.geometry()
             w, h = max(1, geo.width()), max(1, geo.height())
-            if self._backing_pixmap is None or self._backing_size != (w, h):
-                pm = QPixmap(w, h)
+            dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+            pw, ph = max(1, int(round(w * dpr))), max(1, int(round(h * dpr)))
+            if self._backing_pixmap is None or self._backing_size != (pw, ph):
+                pm = QPixmap(pw, ph)
+                pm.setDevicePixelRatio(dpr)
                 pm.fill(Qt.GlobalColor.transparent)
                 self._backing_pixmap = pm
-                self._backing_size = (w, h)
+                self._backing_size = (pw, ph)
                 if self.engine.flattened_annotations:
                     self.engine.backing_dirty = True
             return self._backing_pixmap
@@ -311,8 +314,14 @@ if _QT_AVAILABLE:
             from frontend.virtual_cursor import ScreenRect, map_image_to_screen
 
             payload = dict(cmd.get("payload") or {})
-            if payload.get("coord_space") == "image" and payload.get("image_size"):
-                iw, ih = payload["image_size"]
+            img_size = payload.get("image_size")
+            if payload.get("coord_space") == "image" and isinstance(img_size, (list, tuple)) and len(img_size) == 2:
+                try:
+                    iw, ih = float(img_size[0]), float(img_size[1])
+                except (TypeError, ValueError):
+                    return cmd
+                if iw <= 0 or ih <= 0:
+                    return cmd
                 geo = self.geometry()
                 rect = ScreenRect(x=geo.x(), y=geo.y(), width=max(1, geo.width()), height=max(1, geo.height()))
                 if "x" in payload and "y" in payload:

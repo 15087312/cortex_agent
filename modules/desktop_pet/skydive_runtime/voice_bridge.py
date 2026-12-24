@@ -83,6 +83,7 @@ class SkydiveVoiceBridge:
         self._last_partial_ts: float = 0.0
         self._tts_epoch: int = 0
         self._tts_epoch_lock = __import__("threading").Lock()
+        self._tts_sem = __import__("threading").BoundedSemaphore(2)
         self._local_play_proc: Any = None
         self.profile = dict(DEFAULT_VOICE_PROFILE)
 
@@ -313,6 +314,7 @@ class SkydiveVoiceBridge:
     def handle_final(self, text: str, *, owner_verified: bool = True) -> VoiceRouteDecision:
         """处理完整断句转写。"""
         self._last_partial_text = ""
+        self._last_partial_ts = 0.0
         decision = self.route_utterance(text, owner_verified=owner_verified, is_partial=False)
         if decision.target == "skydive" and self._on_final is not None:
             self._on_final(text.strip(), owner_verified)
@@ -391,6 +393,8 @@ class SkydiveVoiceBridge:
                 my_epoch = self._tts_epoch
 
             def _synth_and_play() -> None:
+                if not self._tts_sem.acquire(blocking=False):
+                    return
                 started_reply = False
                 try:
                     from modules.desktop_pet.voice import tts as pet_tts
@@ -418,6 +422,8 @@ class SkydiveVoiceBridge:
                     logger.warning(f"[SkydiveVoiceBridge] TTS 反馈失败: {exc}")
                     if started_reply:
                         notify_tts_finished()
+                finally:
+                    self._tts_sem.release()
 
             threading.Thread(target=_synth_and_play, daemon=True, name="skydive-tts-feedback").start()
         except (ImportError, RuntimeError, OSError) as _exc:

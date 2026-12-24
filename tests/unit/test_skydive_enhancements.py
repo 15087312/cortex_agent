@@ -145,6 +145,23 @@ def test_regression_sanitize_and_privacy_fail_closed():
     # Bug 3f: 带分隔符的手机号脱敏
     assert "138-1234-5678" not in sanitize_text("联系 138-1234-5678 确认")
     assert "138 1234 5678" not in sanitize_text("电话 138 1234 5678")
+    # 红队回归: access_token / auth_token / 18 位身份证 / 4 组银行卡号
+    assert "abc123def" not in sanitize_text("access_token=abc123def")
+    assert "xyz98765" not in sanitize_text("auth_token: xyz98765")
+    assert "11010119900101123X" not in sanitize_text("身份证 11010119900101123X")
+    assert "1111" not in sanitize_text("卡号 4111-1111-1111-1111")
+    assert "1111" not in sanitize_text("卡号 4111 1111 1111 1111")
+    # 红队回归: “你好啊”不应被误判为思考停顿
+    det = HeuristicSemanticTurnDetector(base_silence_s=0.30, pause_grace_s=0.85, max_wait_s=1.60)
+    assert det.evaluate("你好啊", silence_s=0.35).is_complete is True
+    # 红队回归: VirtualDisplaySpec 限制极大尺寸防 OOM，Manager 暴露 overlay_annotation_png
+    try:
+        VirtualDisplaySpec(width=50000, height=50000)
+        raise AssertionError("expected ValueError for huge VirtualDisplaySpec")
+    except ValueError:
+        pass
+    mgr = VirtualDisplayManager(SoftwareVirtualDisplay(display_id="vd-proxy"))
+    assert hasattr(mgr, "overlay_annotation_png")
 
     # Bug 4c: PrivacyAndRiskGuard 抛异常时必须 fail-closed 拒绝启动应用
     import sys

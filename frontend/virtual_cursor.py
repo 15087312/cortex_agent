@@ -372,6 +372,15 @@ class VirtualCursorEngine:
         t = time.monotonic() if now is None else now
         safe_sw = _finite_float(stroke_width, 3.0)
         safe_sw = max(1.0, min(64.0, safe_sw))
+        clean_points: List[Tuple[float, float]] = []
+        for pt in (points or []):
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    px, py = float(pt[0]), float(pt[1])
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(px) and math.isfinite(py):
+                    clean_points.append((px, py))
         item = AnnotationItem(
             kind=kind,
             x=_finite_float(x, 0.0),
@@ -385,7 +394,7 @@ class VirtualCursorEngine:
             end_y=_finite_float(end_y, 0.0),
             label=label,
             color=_safe_hex_color(color, self.color),
-            points=list(points or []),
+            points=clean_points,
             stroke_width=safe_sw,
             stroke_mode=_normalize_stroke_mode(stroke_mode),
             persistent=bool(persistent),

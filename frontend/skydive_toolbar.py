@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -51,9 +52,18 @@ class SkydivePermissionPrefs:
     def save(self, path: Optional[Path] = None) -> Path:
         target = Path(path or DEFAULT_PREFS_PATH)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f"{target.name}.tmp")
-        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, target)
+        data = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(data)
+            os.replace(tmp_name, target)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return target
 
     @classmethod
@@ -198,6 +208,9 @@ if _QT_AVAILABLE:
 
         def _clear_annotations(self) -> None:
             if self._overlay is not None:
+                active_pts = getattr(self._overlay, "_active_user_points", None)
+                if isinstance(active_pts, list):
+                    active_pts.clear()
                 self._overlay.engine.clear_annotations()
                 self._overlay.update()
 
