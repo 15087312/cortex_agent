@@ -74,7 +74,7 @@ class SecurityAuditLogger:
                 for line in lines[-limit:]:
                     try:
                         logs.append(json.loads(line.strip()))
-                    except Exception as e:
+                    except (ValueError, TypeError) as e:
                         # 损坏行被跳过 → 审计历史静默截断
                         logger.warning(f"[审计] 跳过损坏的审计记录: {e}")
                         continue

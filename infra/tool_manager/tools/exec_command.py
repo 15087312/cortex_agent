@@ -549,7 +549,7 @@ def run_command(command: str, timeout: Optional[int] = None, workdir: Optional[s
         return _command_output(result, elapsed)
     except subprocess.TimeoutExpired:
         return {"error": f"超时（{effective_timeout}秒）", "exit_code": -1}
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
         return {"error": f"执行失败: {e}", "exit_code": -1}
 
 
@@ -783,7 +783,7 @@ def rollback_snapshot(snapshot_id: str, dry_run: bool = False) -> Dict[str, Any]
             Path(original).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(backup, original)
             restored.append(original)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             failed.append(f"{original} ({e})")
 
     result: Dict[str, Any] = {

@@ -80,7 +80,7 @@ def _save_persisted(tools: Dict[str, Dict[str, Any]]) -> None:
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_path, _AI_TOOLS_FILE)
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError):
                 try:
                     os.unlink(tmp_path)
                 except OSError as _exc:

@@ -23,7 +23,7 @@ def _log_entry(log_file: str, entry: dict):
         entry["_timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         logger.warning(f"审计日志写入失败: {e}")
 
 
@@ -55,7 +55,7 @@ def generate_audit_report(limit: int = 50) -> Dict[str, Any]:
                     line = line.strip()
                     if line:
                         try: logs.append(json.loads(line))
-                        except Exception as e: logger.warning(f"审计日志行解析失败，跳过: {e}")
+                        except (ValueError, TypeError) as e: logger.warning(f"审计日志行解析失败，跳过: {e}")
         recent = logs[-limit:]
         roles: Dict[str, int] = {}
         tools: Dict[str, int] = {}
@@ -95,7 +95,7 @@ def track_changes(action: str = "history", file_path: Optional[str] = None, cont
                                 entry = json.loads(line)
                                 if not file_path or entry.get("file") == file_path:
                                     changes.append(entry)
-                            except Exception as e: logger.warning(f"变更记录行解析失败，跳过: {e}")
+                            except (OSError, ValueError, TypeError, KeyError) as e: logger.warning(f"变更记录行解析失败，跳过: {e}")
         except Exception as e:
             logger.warning(f"变更历史读取失败: {e}")
         return {"success": True, "total_changes": len(changes), "changes": changes[-30:]}

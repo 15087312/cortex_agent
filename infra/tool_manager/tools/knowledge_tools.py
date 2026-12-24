@@ -208,7 +208,7 @@ def knowledge_delete(doc_id: str) -> str:
         if not doc_id or not doc_id.strip():
             return json.dumps({"error": "需要 doc_id"}, ensure_ascii=False)
         return _encode(svc.delete(doc_id.strip()))
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         logger.warning(f"[knowledge_delete] 失败: {e}")
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 

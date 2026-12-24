@@ -57,7 +57,7 @@ def scan_secrets(path: str) -> Dict[str, Any]:
             for pattern, secret_type in SECRET_PATTERNS:
                 for m in re.finditer(pattern, content):
                     findings.append({"file": str(f), "line": content[:m.start()].count("\n") + 1, "type": secret_type, "match": m.group(0)[:60]})
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             skipped.append(str(f))
             logger.warning(f"[scan_secrets] 跳过无法读取的文件 {f}: {e}")
     result = {"success": True, "total": len(findings), "findings": findings[:50]}
@@ -91,7 +91,7 @@ def scan_sast(path: str) -> Dict[str, Any]:
             for pat, vuln_type, desc in patterns:
                 for m in re.finditer(pat, content):
                     vulnerabilities.append({"file": str(f), "line": content[:m.start()].count("\n") + 1, "type": vuln_type, "description": desc, "match": m.group(0)[:80]})
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             skipped.append(str(f))
             logger.warning(f"[scan_sast] 跳过无法读取的文件 {f}: {e}")
     result = {"success": True, "total": len(vulnerabilities), "vulnerabilities": vulnerabilities[:50]}
@@ -115,7 +115,7 @@ def scan_dangerous_code(path: str) -> Dict[str, Any]:
             for pat in DANGEROUS_PATTERNS:
                 for m in re.finditer(pat, content):
                     findings.append({"file": str(f), "line": content[:m.start()].count("\n") + 1, "pattern": m.group(0)[:60]})
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             skipped.append(str(f))
             logger.warning(f"[scan_dangerous_code] 跳过无法读取的文件 {f}: {e}")
     result = {"success": True, "total": len(findings), "findings": findings[:50]}

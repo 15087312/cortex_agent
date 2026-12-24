@@ -29,7 +29,7 @@ def _check_async_result(future, event_type: str, sub_id: str) -> None:
             logger.error(f"[Bus] 异步handler异常: {event_type} sub={sub_id} err={exc}")
     except asyncio.CancelledError:
         logger.error(f"[Bus] 异步handler被取消: {event_type} sub={sub_id}")
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         logger.error(f"[Bus] 检查异步结果失败: {event_type} sub={sub_id} err={e}")
 
 

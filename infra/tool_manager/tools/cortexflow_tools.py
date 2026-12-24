@@ -218,7 +218,7 @@ def _parse_definition(definition: Any) -> tuple:
     try:
         import yaml
         data = yaml.safe_load(definition)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         return None, f"YAML/JSON 解析失败：{e}"
     if not isinstance(data, dict):
         return None, (

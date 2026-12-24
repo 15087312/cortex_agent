@@ -232,7 +232,7 @@ class ImageAnalyzer:
             return [
                 {"label": "物体", "confidence": 0.9, "bbox": [0, 0, 100, 100]}
             ]
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             return []
 
 # @link:block FnInfraDataProcessCoreImageAnalyzerClassifyScene_4c765a = Structure
@@ -241,7 +241,7 @@ class ImageAnalyzer:
         try:
             Image.open(io.BytesIO(image_data))
             return "场景"
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             return "unknown"
 
 # @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeBase64_0fbe4d = Structure

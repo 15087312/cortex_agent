@@ -91,7 +91,7 @@ def write_backend_pid_file(pid: int) -> None:
             fd_owned = False  # fd 所有权已移交文件对象，避免异常时重复 close
             with f:
                 json.dump({"pid": int(pid), "ts": time.time()}, f)
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             if fd_owned:
                 try:
                     os.close(fd)
@@ -121,7 +121,7 @@ def clear_backend_pid_file(pid: int = 0) -> None:
         os.unlink(_BACKEND_PID_FILE)
     except FileNotFoundError as _exc:
         logger.debug("[clear_backend_pid_file] 忽略 FileNotFoundError: %s", _exc)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         # 正常退出时没删掉 PID 文件 → 下次后端启动的卫星可能读到陈旧 PID 自杀
         logger.warning(f"[watchdog] PID 文件清理失败，可能残留陈旧锚点: {e}")
 

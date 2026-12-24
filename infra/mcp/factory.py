@@ -111,7 +111,7 @@ async def shutdown_mcp_async() -> None:
             factory = get_capability("mcp_server_manager")
             if factory is not None:
                 manager = factory()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[MCP] 端口取 manager 失败: {e}")
     try:
         if manager is not None:

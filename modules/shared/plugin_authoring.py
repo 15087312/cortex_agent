@@ -475,7 +475,7 @@ class AuthoredPluginStore:
                         f.flush()
                         _os.fsync(f.fileno())
                     _os.replace(tmp_path, self._path)
-                except Exception:
+                except (OSError, ValueError, TypeError, KeyError):
                     try:
                         _os.unlink(tmp_path)
                     except OSError as _exc:

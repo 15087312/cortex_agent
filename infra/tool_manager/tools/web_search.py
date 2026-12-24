@@ -274,7 +274,7 @@ def _parse_html_results(html: str, limit: int, parser_class=None) -> List[Dict[s
             results = fallback.results
             if results:
                 logger.debug("[web_search] 主解析器无结果，备用解析器命中")
-        except Exception as e:
+        except (ValueError, TypeError, AttributeError, KeyError) as e:
             logger.debug(f"备用 HTML 解析异常: {e}")
     return results[:limit]
 

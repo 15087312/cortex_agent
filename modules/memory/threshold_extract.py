@@ -151,7 +151,7 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> 
                     api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
                     enable_thinking=False,
                 )
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.debug(f"[threshold_extract] 模型客户端创建失败: {e}")
 
         reducer = EventReducer(

@@ -70,7 +70,7 @@ async def delete_custom_agent(role: str):
         if settings.delete_custom_agent(role):
             logger.info(f"自定义 agent 已删除: {role}")
             return {"success": True}
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         logger.error(f"自定义 agent 删除失败: {role} - {e}")
         return JSONResponse(status_code=500, content={"success": False,
                             "error": {"code": "DELETE_FAILED", "message": f"删除失败: {e}"}})
@@ -160,7 +160,7 @@ async def delete_persona_preset(preset_id: str):
         if _settings().delete_persona_preset(preset_id):
             logger.info(f"人设预设已删除: {preset_id}")
             return {"success": True}
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         logger.error(f"人设预设删除失败: {preset_id} - {e}")
         return JSONResponse(status_code=500, content={"success": False,
                             "error": {"code": "DELETE_FAILED", "message": f"删除失败: {e}"}})
@@ -176,7 +176,7 @@ async def apply_persona_preset(preset_id: str):
         if _settings().apply_persona_preset(preset_id):
             logger.info(f"人设预设已应用: {preset_id}")
             return {"success": True}
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         logger.error(f"人设预设应用失败: {preset_id} - {e}")
         return JSONResponse(status_code=500, content={"success": False,
                             "error": {"code": "SAVE_FAILED", "message": f"应用失败: {e}"}})

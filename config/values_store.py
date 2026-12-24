@@ -88,7 +88,7 @@ class ValueSystem:
                 os.fsync(f.fileno())
             os.replace(str(tmp_path), str(self.values_file))
             logger.info("价值观已保存")
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             os.unlink(tmp_path)
             raise
 
