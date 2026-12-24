@@ -62,7 +62,7 @@ def _get_blackbox():
     try:
         # 旧版 BlackboxMemory 已废弃
         _blackbox = None
-    except Exception:
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
         _blackbox = None
     return _blackbox
 

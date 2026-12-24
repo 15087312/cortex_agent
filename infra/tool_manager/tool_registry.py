@@ -124,7 +124,7 @@ class ToolInfo:
         required: List[str] = []
         try:
             sig = inspect.signature(self.func)
-        except Exception as e:
+        except (TypeError, ValueError, AttributeError) as e:
             logger.warning(f"函数签名解析失败: {e}")
             return required
         for pname, param in sig.parameters.items():

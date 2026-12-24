@@ -196,7 +196,7 @@ def rollback_file(file_path: str, **kwargs) -> Dict[str, Any]:
             f.write(content)
         return {"success": True, "action": "restored", "path": abs_path,
                 "content_length": len(content)}
-    except Exception as e:
+    except (OSError, UnicodeError, ValueError, TypeError) as e:
         return {"success": False, "error": str(e)}
 
 

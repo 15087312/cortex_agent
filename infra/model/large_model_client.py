@@ -951,7 +951,7 @@ class LargeModelClient(BaseModelClient):
                 for tc in m.tool_calls:
                     try:
                         inp = json.loads(tc.arguments)
-                    except Exception as e:
+                    except (json.JSONDecodeError, TypeError, ValueError) as e:
                         logger.warning(f"大模型工具调用参数解析失败: {e}")
                         inp = {}
                     blocks.append({

@@ -156,7 +156,7 @@ def _run_git_safe(args: List[str], cwd: Optional[str] = None) -> Tuple[bool, str
             timeout=10, cwd=cwd,
         )
         return r.returncode == 0, (r.stdout or "").strip()
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return False, ""
 
 
@@ -352,7 +352,7 @@ def _kill_process_group(proc) -> None:
     """杀死子进程的整个进程组（含 shell 派生的孙进程），避免残留孤儿进程。"""
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.warning(f"[exec_command] killpg 失败，回退 proc.kill pid={proc.pid}: {e}")
         try:
             proc.kill()
@@ -632,7 +632,7 @@ def run_script(code: str, language: str = "python", timeout: Optional[int] = 30)
     finally:
         try:
             shutil.rmtree(script_dir, ignore_errors=True)
-        except Exception as _swallowed_err:
+        except (OSError, ValueError) as _swallowed_err:
             logger.debug(f"[run_script] ignored Exception: {_swallowed_err}")
 
 
@@ -687,7 +687,7 @@ def kill_process(pid: int, force: bool = False) -> Dict[str, Any]:
         return {"error": f"进程 {pid} 不存在"}
     except PermissionError:
         return {"error": f"无权限杀死进程 {pid}（只能杀死当前用户进程）"}
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         return {"error": f"杀死进程失败: {e}"}
 
 

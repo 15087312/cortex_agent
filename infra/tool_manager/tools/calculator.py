@@ -39,7 +39,7 @@ def calculate(a: Union[int, float], op: str, b: Union[int, float]) -> str:
         return f"{a} {op} {b} = {result}"
     except ZeroDivisionError:
         return "错误: 除数不能为零"
-    except Exception as e:
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
         return f"计算错误: {str(e)}"
 
 
@@ -75,7 +75,7 @@ def advanced_calc(func: str, value: Union[int, float]) -> str:
         if result == int(result):
             result = int(result)
         return f"{func}({value}) = {result}"
-    except Exception as e:
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
         return f"计算错误: {str(e)}"
 
 

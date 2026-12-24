@@ -34,7 +34,7 @@ def _load_todos(session_id: str = "") -> list:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
-    except Exception as e:
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
         logger.debug(f"任务文件加载失败，返回空列表: {e}")
     return []
 
@@ -59,7 +59,7 @@ def clear_todos(session_id: str = "") -> int:
     try:
         if os.path.exists(path):
             os.remove(path)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         logger.debug(f"任务文件删除失败，改写空列表: {e}")
         _save_todos([], session_id)
     return count

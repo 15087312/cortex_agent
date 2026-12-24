@@ -275,7 +275,7 @@ def _decode_with_ffmpeg(audio_bytes: bytes, target_sr: int = 16000) -> Optional[
             return None
         wav, sr = sf.read(io.BytesIO(proc.stdout), dtype="float32")
         return wav, sr
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         logger.debug(f"[speaker_classifier] ffmpeg 转码失败: {e}")
         return None
 
@@ -403,7 +403,7 @@ class SpeakerClassifier:
         try:
             try:
                 wav, sr = sf.read(tmp_path, dtype="float32")
-            except Exception:
+            except (OSError, UnicodeError, ValueError, TypeError):
                 decoded = _decode_with_ffmpeg(audio_bytes, target_sr=sample_rate)
                 if decoded is None:
                     raise

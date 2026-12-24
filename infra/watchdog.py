@@ -72,7 +72,7 @@ def _read_backend_pid_file() -> int:
         # 正常状态：后端尚未启动，或已正常退出并清理了发现文件。
         # 这不是异常，尤其 bind_backend(fail_after>0) 会轮询读取，不能刷 warning。
         return 0
-    except Exception as e:
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
         logger.warning(f"[watchdog] PID 文件读取失败，按未绑定处理: {e}")
         return 0
 

@@ -359,14 +359,14 @@ def cortexflow_run(workflow_id: str, variables: Optional[str] = None,
             import json
             try:
                 body["variables"] = json.loads(variables)
-            except Exception as e:
+            except (TypeError, ValueError) as e:
                 return {"success": False, "error": f"variables 不是合法 JSON：{e}"}
         else:
             body["variables"] = variables
 
     try:
         wait = int(timeout) if timeout else _RUN_TIMEOUT
-    except Exception as e:
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
         logger.warning(f"timeout={timeout!r} 非法，使用默认值 {_RUN_TIMEOUT}: {e}")
         wait = _RUN_TIMEOUT
 
@@ -462,14 +462,14 @@ def cortexflow_resume(workflow_id: str, event_type: Optional[str] = None,
             import json
             try:
                 body["payload"] = json.loads(payload)
-            except Exception as e:
+            except (TypeError, ValueError) as e:
                 return {"success": False, "error": f"payload 不是合法 JSON：{e}"}
         else:
             body["payload"] = payload
 
     try:
         wait = int(timeout) if timeout else _RUN_TIMEOUT
-    except Exception as e:
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
         logger.warning(f"timeout={timeout!r} 非法，使用默认值 {_RUN_TIMEOUT}: {e}")
         wait = _RUN_TIMEOUT
 
@@ -810,7 +810,7 @@ def cortexflow_rollback_workflow(workflow_id: str, version: int) -> Dict[str, An
         return {"success": False, "error": "workflow_id 不能为空"}
     try:
         ver = int(version)
-    except Exception:
+    except (TypeError, ValueError, KeyError, AttributeError):
         return {"success": False, "error": f"version 必须是整数，收到 {version!r}"}
     res = _request("POST", f"/workflows/{workflow_id}/rollback", json_body={"version": ver})
     if not res.get("success"):

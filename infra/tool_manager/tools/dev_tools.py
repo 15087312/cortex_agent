@@ -125,7 +125,7 @@ def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except Exception: return {"error": f"路径无法解析: {path}"}
+        except (OSError, ValueError): return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -176,7 +176,7 @@ def find_definition(name: str, path: Optional[str] = None,
     for code_file in _iter_code_files(search_root, suffixes):
         try:
             source = code_file.read_text(encoding="utf-8", errors="replace")
-        except Exception:
+        except (OSError, UnicodeError, ValueError, TypeError):
             continue
         if code_file.suffix.lower() in PY_SUFFIXES:
             try:
@@ -219,7 +219,7 @@ def find_references(name: str, path: Optional[str] = None,
         for code_file in _iter_code_files(search_root, suffixes):
             try:
                 source = code_file.read_text(encoding="utf-8", errors="replace")
-            except Exception:
+            except (OSError, UnicodeError, ValueError, TypeError):
                 continue
             for lineno, line in enumerate(source.splitlines(), 1):
                 if not pattern.search(line):
@@ -243,7 +243,7 @@ def get_function_signature(path: str, function_name: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except Exception: return {"error": f"路径无法解析: {path}"}
+        except (OSError, ValueError): return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -295,7 +295,7 @@ def install_dependency(package: str, upgrade: bool = False) -> Dict[str, Any]:
         r = subprocess.run([sys.executable, "-m"] + cmd, capture_output=True, text=True, timeout=120)
         return {"success": r.returncode == 0, "stdout": r.stdout[-2000:], "stderr": r.stderr[-2000:] if r.stderr else "", "package": package, "installed": r.returncode == 0}
     except subprocess.TimeoutExpired: return {"error": "安装超时（120秒）"}
-    except Exception as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsListDependencies_2d0f01 = Structure
 @ToolRegistry.register("list_dependencies", description=(
@@ -414,7 +414,7 @@ def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[
         }
     except subprocess.TimeoutExpired: return {"error": "测试超时（300秒）"}
     except FileNotFoundError: return {"error": "pytest 未安装"}
-    except Exception as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsRunRuff_cf2e42 = Structure
 @ToolRegistry.register("run_ruff", description="运行 Ruff 静态代码检查，返回错误和警告。", params={"path": "可选，文件或目录路径"}, risk_level="LOW", category="query")
@@ -427,7 +427,7 @@ def run_ruff(path: Optional[str] = None) -> Dict[str, Any]:
         issues = [l for l in output.split("\n") if l.strip() and ":" in l and l.split(":")[0].strip().endswith(".py")]
         return {"success": r.returncode == 0, "stdout": output, "stderr": (r.stderr or "")[:5000], "issues_count": len(issues)}
     except FileNotFoundError: return {"error": "ruff 未安装"}
-    except Exception as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsRunBlack_cbf589 = Structure
 @ToolRegistry.register("run_black", description="运行 Black 代码格式化。检查模式默认不修改文件。", params={"path": "文件或目录路径", "check": "可选，仅检查不修改（默认 True）"}, risk_level="LOW", category="query")
@@ -440,7 +440,7 @@ def run_black(path: str, check: bool = True) -> Dict[str, Any]:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         return {"success": r.returncode == 0, "stdout": (r.stdout or "")[:MAX_OUTPUT], "stderr": (r.stderr or "")[:MAX_OUTPUT], "would_reformat": r.returncode != 0 and check}
     except FileNotFoundError: return {"error": "black 未安装"}
-    except Exception as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsDebugCode_504565 = Structure
 @ToolRegistry.register("debug_code", description="单步调试 Python 代码：逐行执行并返回变量状态。", params={"code": "要调试的 Python 代码", "max_steps": "可选，最大步数（默认20）"}, risk_level="MEDIUM", category="admin")
@@ -481,7 +481,7 @@ print('__DEBUG_RESULT__' + json.dumps(tracer.steps, ensure_ascii=False))
             data = json.loads(output.split("__DEBUG_RESULT__")[1].strip())
             return {"success": True, "steps": data, "exit_code": r.returncode}
         return {"success": True, "stdout": output[:MAX_OUTPUT], "stderr": (r.stderr or "")[:5000], "exit_code": r.returncode}
-    except Exception as e: return {"error": str(e)}
+    except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
     finally: os.unlink(tmp.name)
 
 
@@ -493,7 +493,7 @@ def calculate_cyclomatic_complexity(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except Exception: return {"error": f"路径无法解析: {path}"}
+        except (OSError, ValueError): return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -519,7 +519,7 @@ def detect_code_smells(path: str) -> Dict[str, Any]:
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except Exception: return {"error": f"路径无法解析: {path}"}
+        except (OSError, ValueError): return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -542,7 +542,7 @@ def generate_documentation(path: str, function_name: Optional[str] = None) -> Di
     p = Path(path).expanduser()
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
-        except Exception: return {"error": f"路径无法解析: {path}"}
+        except (OSError, ValueError): return {"error": f"路径无法解析: {path}"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -781,7 +781,7 @@ async def _read_image_file(path: str, prompt: str = "",
         }
     try:
         size = target.stat().st_size
-    except Exception as e:
+    except (OSError, UnicodeError, ValueError, TypeError) as e:
         return {"error": f"读取图片信息失败: {e}"}
     if size <= 0:
         return {"error": f"图片文件为空: {target}"}
@@ -870,7 +870,7 @@ def _read_multiple_files(paths: Any, max_length: int = 0, **kwargs) -> Dict[str,
                 items = parsed
             else:
                 items = [paths]
-        except Exception:
+        except (ImportError, TypeError, ValueError):
             items = [p.strip() for p in paths.split(",") if p.strip()]
     elif isinstance(paths, (list, tuple)):
         items = list(paths)
@@ -985,7 +985,7 @@ def npm_run(script: str, cwd: Optional[str] = None, args: str = "") -> Dict[str,
         return {"error": "npm run 超时（600秒）"}
     except FileNotFoundError:
         return {"error": "npm 未安装或不在 PATH 中"}
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         return {"error": str(e)}
 
 
@@ -1022,7 +1022,7 @@ def npm_install(package: str, cwd: Optional[str] = None, dev: bool = False) -> D
         return {"error": "npm install 超时（600秒）"}
     except FileNotFoundError:
         return {"error": "npm 未安装或不在 PATH 中"}
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         return {"error": str(e)}
 
 
@@ -1087,7 +1087,7 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
     content = content or ""
     try:
         data_size = len(content.encode("utf-8"))
-    except Exception as e:
+    except (OSError, UnicodeError, ValueError, TypeError) as e:
         return {"error": f"内容编码失败: {e}"}
     try:
         max_bytes = max(1, int(max_bytes or 5000000))
@@ -1104,7 +1104,7 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
     if existed:
         try:
             before = target.read_text(encoding="utf-8", errors="replace")
-        except Exception:
+        except (OSError, UnicodeError, ValueError, TypeError):
             before = ""  # 读不到旧内容时只影响 diff 展示，不阻塞写入
 
     backup_path = ""
@@ -1123,7 +1123,7 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
         # 仍用 Path.write_text，兼容上层对 write_text 的 monkeypatch/审计
         tmp_path.write_text(content, encoding="utf-8")
         os.replace(tmp_path, target)  # 原子替换：要么全成功，要么原文件不动
-    except Exception as e:
+    except (OSError, UnicodeError, ValueError, TypeError) as e:
         try:
             if tmp_path.exists():
                 tmp_path.unlink()

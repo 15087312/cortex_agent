@@ -402,7 +402,7 @@ class TraceStore:
                     ttft_ms = round(float(sp["ttft_ms"]), 2)
                 try:
                     attrs = json.loads(sp["attributes_json"] or "{}")
-                except Exception:
+                except (json.JSONDecodeError, TypeError, ValueError):
                     attrs = {}
                 input_tokens += int(attrs.get("gen_ai.usage.input_tokens") or 0)
                 output_tokens += int(attrs.get("gen_ai.usage.output_tokens") or 0)
@@ -462,7 +462,7 @@ class TraceStore:
         for r in rows:
             try:
                 attrs = json.loads(r["attributes_json"] or "{}")
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 attrs = {}
             total_in += int(attrs.get("gen_ai.usage.input_tokens") or 0)
             total_out += int(attrs.get("gen_ai.usage.output_tokens") or 0)

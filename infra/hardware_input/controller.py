@@ -145,7 +145,7 @@ class PyAutoGUIController(HardwareInputController):
         import time
         try:
             import Quartz  # type: ignore
-        except Exception:
+        except ImportError:
             return False
         probe = Quartz.CGEventCreate(None)
         if probe is None:
@@ -235,7 +235,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             self._controller.write(text, interval=interval)
             return True
-        except Exception as e:
+        except (OSError, UnicodeError, ValueError, TypeError) as e:
             logger.error(f"文本输入失败: {e}")
             return False
     
@@ -282,7 +282,7 @@ class PyAutoGUIController(HardwareInputController):
             return False
         try:
             import Quartz  # type: ignore
-        except Exception:
+        except ImportError:
             return False
 
         mod_flags = {
@@ -396,7 +396,7 @@ class SerialController(HardwareInputController):
         try:
             self._serial.write(f"{command}\n".encode())
             return True
-        except Exception as e:
+        except (OSError, UnicodeError, ValueError, TypeError) as e:
             logger.error(f"发送命令失败: {e}")
             return False
     

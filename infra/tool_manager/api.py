@@ -124,7 +124,7 @@ async def call_from_json(
         params = parsed.get("params") or parsed.get("arguments", {})
         raw_role = parsed.get("caller_role", auth_role)
         caller_role = raw_role if raw_role in _EXTERNAL_ALLOWED_ROLES else "expert"
-    except Exception:
+    except (ImportError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid JSON format")
     await _security_gate_check(tool_name, params, caller_role)
     result = await asyncio.to_thread(tool_manager.call_tool_sync, tool_name, params, caller_role=caller_role)

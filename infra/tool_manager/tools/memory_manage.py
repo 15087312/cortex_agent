@@ -57,7 +57,7 @@ def _words(value: Any) -> List[str]:
             try:
                 parsed = json.loads(text)
                 items = parsed if isinstance(parsed, list) else [text]
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 items = [text]
         else:
             items = re.split(r"[,，;；\s]+", text)

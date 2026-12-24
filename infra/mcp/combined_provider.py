@@ -114,7 +114,7 @@ def _run_async_in_thread(func, kwargs) -> Any:
             logger.warning(f"shutdown_default_executor 失败，线程池可能残留: {e}")
         try:
             loop.close()
-        except Exception as e:
+        except (OSError, RuntimeError, AttributeError, ValueError) as e:
             logger.warning(f"事件循环 close 失败，资源可能未释放: {e}")
         asyncio.set_event_loop(None)
 

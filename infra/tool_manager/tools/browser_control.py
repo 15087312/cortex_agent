@@ -337,7 +337,7 @@ def browser_close(page_id: str = "") -> Dict[str, Any]:
         for p in _pages.values():
             try:
                 p.close()
-            except Exception as _swallowed_err:
+            except (OSError, RuntimeError, AttributeError, ValueError) as _swallowed_err:
                 logger.debug(f"[browser_close] ignored Exception: {_swallowed_err}")
         _pages.clear()
         _ref_map.clear()

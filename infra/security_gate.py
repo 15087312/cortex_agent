@@ -539,7 +539,7 @@ def _identity_provider():
         return provider
     try:
         import modules.thinking.identity  # noqa: F401
-    except Exception as e:
+    except ImportError as e:
         # 自举失败=最小权限（fail-closed），但要让运维看到身份模块没加载
         logger.warning(f"[security_gate] 身份模块自举失败，按最小权限处理: {e}", exc_info=True)
         return None

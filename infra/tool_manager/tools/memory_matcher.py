@@ -51,7 +51,7 @@ class MemoryMatchEngine:
                 model_name = getattr(settings, 'EMBEDDING_MODEL', 'all-MiniLM-L6-v2')
                 cache_folder = getattr(settings, 'EMBEDDING_CACHE_FOLDER', None)
                 local_files_only = getattr(settings, 'EMBEDDING_LOCAL_FILES_ONLY', True)
-            except Exception as e:
+            except (ImportError, TypeError, ValueError, KeyError, AttributeError) as e:
                 self.logger.warning(f"加载 embedding 配置失败，使用默认: {e}")
                 model_name = 'all-MiniLM-L6-v2'
                 cache_folder = None
@@ -94,7 +94,7 @@ class MemoryMatchEngine:
         try:
             embedding = self._embedding_model.encode(text, convert_to_numpy=True)
             return embedding
-        except Exception as e:
+        except (ValueError, TypeError, UnicodeError) as e:
             self.logger.error(f"生成 embedding 失败: {e}")
             return None
     

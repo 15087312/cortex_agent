@@ -35,7 +35,7 @@ def _is_electron(app_name: str) -> bool:
                             is_elec = "electron" in cmdline or "cef" in cmdline or "helper (renderer)" in cmdline
                             _electron_cache[app_name] = is_elec
                             return is_elec
-                        except Exception as _swallowed_err:
+                        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as _swallowed_err:
                             logger.debug(f"[_is_electron] ignored Exception: {_swallowed_err}")
                     break
         except Exception as _swallowed_err:
@@ -66,7 +66,7 @@ def _is_electron(app_name: str) -> bool:
             if "electron" in cmdline or "cef" in cmdline:
                 _electron_cache[app_name] = True
                 return True
-        except Exception as _swallowed_err:
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as _swallowed_err:
             logger.debug(f"[_is_electron] ignored Exception: {_swallowed_err}")
 
     _electron_cache[app_name] = False

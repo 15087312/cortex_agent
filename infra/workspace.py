@@ -87,7 +87,7 @@ def get_workspace_dir() -> str:
     try:
         from config.settings import settings
         return settings.effective_workspace_dir
-    except Exception:
+    except ImportError:
         return ""
 
 
