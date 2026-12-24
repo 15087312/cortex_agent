@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import sqlite3
 import os
 import re
 import tempfile
@@ -168,7 +169,7 @@ def _write_setup_state(data: Dict[str, Any]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, str(path))
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -189,7 +190,7 @@ def _append_audit_entry(applied_sections: List[str], source: str = "wizard") -> 
         }
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[sensitive_setup] 审计日志写入失败: {e}")
 
 
@@ -269,7 +270,7 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
     try:
         pet_store = _resolve_pet_store()
         pet_cfg = pet_store.get_config() if pet_store is not None else {}
-    except Exception:
+    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         pet_cfg = {}
 
     pet_key = pet_cfg.get("api_key", "")
@@ -461,7 +462,7 @@ def _validate_voice_section(
             if not (0.0 <= thr <= 0.99):
                 raise ValueError("阈值须在 0.00 - 0.99 之间")
             settings_updates["VOICEPRINT_THRESHOLD"] = thr
-        except Exception as e:
+        except (ValueError, TypeError) as e:
             errors["voice.voiceprint_threshold"] = str(e)
     if "voice_enabled" in voice_in and voice_in["voice_enabled"] is not None:
         pet_updates["voice_enabled"] = bool(voice_in["voice_enabled"])
@@ -560,14 +561,14 @@ def _persist_setup_transaction(
                 settings.save_user_config(list(settings_snapshot.keys()), values=settings_snapshot)
                 for k, v in settings_snapshot.items():
                     object.__setattr__(settings, k, v)
-            except Exception as rb_err:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as rb_err:
                 logger.error(f"[sensitive_setup] settings 回滚失败: {rb_err}")
         if pet_written and pet_snapshot:
             try:
                 restore_patch = {k: pet_snapshot.get(k) for k in pet_updates if k in pet_snapshot}
                 if restore_patch:
                     store.update_config(restore_patch)
-            except Exception as rb_err:
+            except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as rb_err:
                 logger.error(f"[sensitive_setup] pet_config 回滚失败: {rb_err}")
         return 500, {
             "success": False,
@@ -593,7 +594,7 @@ async def _run_setup_side_effects(
         try:
             from modules.memory.event_reducer import reset_memory_model_client
             reset_memory_model_client()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[sensitive_setup] 记忆模型缓存重置跳过: {e}")
     if "SIMPLE_API_KEY" in settings_updates:
         try:
@@ -752,7 +753,7 @@ async def apply_sensitive_setup(
         state_data["setup_completed_at"] = now_iso
         state_data["last_applied"] = applied_sections
         _write_setup_state(state_data)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[sensitive_setup] 更新完成标记失败: {e}")
 
     _append_audit_entry(applied_sections, source=source)

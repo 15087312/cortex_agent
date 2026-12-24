@@ -107,7 +107,7 @@ async def create_memory_lib(body: MemoryLibRequest):
         return JSONResponse(status_code=422, content=error_response(ErrorCode.VALIDATION_ERROR, "记忆库名不能为空").model_dump())
     try:
         lib = settings.create_memory_lib(name)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"记忆库创建失败: {name} - {e}")
         return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"创建失败: {e}").model_dump())
     if lib is None:
@@ -124,7 +124,7 @@ async def switch_memory_lib(body: MemoryLibRequest):
     try:
         if not settings.switch_memory_lib(name):
             return JSONResponse(status_code=404, content=error_response(ErrorCode.NOT_FOUND, f"记忆库 '{name}' 不存在").model_dump())
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"记忆库切换失败: {name} - {e}")
         return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"切换失败: {e}").model_dump())
     return {"success": True, "data": {"current": name}}
@@ -142,7 +142,7 @@ async def rename_memory_lib(body: MemoryLibRequest):
     try:
         if not settings.rename_memory_lib(old, new):
             return JSONResponse(status_code=409, content=error_response(ErrorCode.BAD_REQUEST, "重命名失败（记忆库不存在或名称冲突）").model_dump())
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"记忆库重命名失败: {old} -> {new} - {e}")
         return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"重命名失败: {e}").model_dump())
     return {"success": True, "data": {"old_name": old, "new_name": new}}
@@ -156,7 +156,7 @@ async def delete_memory_lib(name: str):
     try:
         if not settings.delete_memory_lib(name):
             return JSONResponse(status_code=404, content=error_response(ErrorCode.NOT_FOUND, f"记忆库 '{name}' 不存在或不可删除").model_dump())
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"记忆库删除失败: {name} - {e}")
         return JSONResponse(status_code=500, content=error_response(ErrorCode.INTERNAL_ERROR, f"删除失败: {e}").model_dump())
     return {"success": True, "data": {"deleted": name}}
@@ -173,7 +173,7 @@ async def update_persona(role: str, body: PutConfigRequest):
             str(body.value or ""),
             body.system_override if body.system_override is not None else None,
         )
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"人设保存失败: {role} - {e}")
         return JSONResponse(status_code=500, content={"success": False,
                             "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
@@ -207,7 +207,7 @@ async def update_role_tools(role: str, body: dict = None):
                             "error": {"code": "VALIDATION_ERROR", "message": "tools 需为对象 {whitelist, blacklist}"}})
     try:
         settings.set_role_tools(role, cfg)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"工具权限保存失败: {role} - {e}")
         return JSONResponse(status_code=500, content={"success": False,
                             "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
@@ -234,7 +234,7 @@ async def update_model_params(role: str, body: dict = None):
                             "error": {"code": "VALIDATION_ERROR", "message": "params 需为对象"}})
     try:
         settings.set_model_params(role, params)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.error(f"模型参数保存失败: {role} - {e}")
         return JSONResponse(status_code=500, content={"success": False,
                             "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}})
@@ -385,7 +385,7 @@ async def update_config(key: str, body: PutConfigRequest):
 
                 reset_memory_model_client()
                 logger.info(f"记忆模型配置已变更，重置记忆模型客户端缓存: {key_upper}")
-            except Exception as _mem_reload_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _mem_reload_err:
                 logger.warning(f"记忆模型缓存重置失败: {_mem_reload_err}")
         try:
             if key_upper == "PREVENT_SLEEP":
