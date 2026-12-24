@@ -54,7 +54,7 @@ class PreGenExpertGuidanceAdapter:
             conscience._model_client = client
             thoughts = await conscience.think(user_input, owner_id=owner_id)
             return {"inner_thoughts": thoughts} if thoughts else {}
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"良知系统失败: {e}")
             return {}
 
@@ -77,6 +77,6 @@ class OutputSystemReviewAdapter:
             # 两侧共用同一份规则，不会漂移。
             from infra.text_cleanup import clean_response
             return clean_response(raw_response)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[输出清洗] clean_response 失败，使用原始响应: {e}")
             return raw_response

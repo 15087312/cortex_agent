@@ -44,7 +44,7 @@ class RiskConfigStore:
                         cfg = raw.get("settings")
                         if isinstance(cfg, dict):
                             self._settings = RiskSettingsModel.model_validate(cfg)
-                except Exception as exc:
+                except (OSError, ValueError, TypeError, KeyError) as exc:
                     logger.warning("[RiskConfigStore] 读取配置失败，使用默认值: %s", exc)
             self._loaded = True
 

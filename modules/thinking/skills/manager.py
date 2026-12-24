@@ -61,7 +61,7 @@ class SkillManager:
                         seen_ids.add(skill.id)
                         count += 1
                         logger.debug(f"[技能] 加载 SKILL.md: {skill.id} ({skill.name})")
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                     logger.warning(f"[技能] SKILL.md 加载失败 {skill_md_path}: {e}")
 
             # .yaml fallback（旧格式，向前兼容）
@@ -73,7 +73,7 @@ class SkillManager:
                             self._skills[skill.id] = skill
                             count += 1
                             logger.debug(f"[技能] 加载 YAML: {skill.id} ({skill.name})")
-                    except Exception as e:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                         logger.warning(f"[技能] 加载失败 {file_path.name}: {e}")
 
         self._loaded = True
@@ -270,7 +270,7 @@ class SkillManager:
             if len(parts) >= 3:
                 try:
                     front = yaml.safe_load(parts[1].strip()) or {}
-                except Exception as e:
+                except (ValueError, TypeError, KeyError, AttributeError) as e:
                     logger.warning(f"技能 {name or path} 的 YAML front-matter 解析失败，按无元数据处理: {e}")
                 body = parts[2].strip() if len(parts) == 3 else ""
         if name is not None:

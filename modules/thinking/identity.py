@@ -139,7 +139,7 @@ def _builtin_load_external_identities(directory: str = None) -> Dict[str, dict]:
         from modules.thinking.identity_loader import load_and_merge
         _merged_identities = load_and_merge(_load_from_yaml(), directory)
         logger.debug(f"[Identity] 外部身份加载完成: {len(_merged_identities)} 个")
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"[Identity] 外部身份加载失败: {e}")
         _merged_identities = _load_from_yaml()
     return _merged_identities
@@ -450,7 +450,7 @@ def _register_identity_port() -> None:
     try:
         from infra import ports as _ports
         _ports.register("security.identities", _IdentityProvider())
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"端口注册失败 security.identities: {e}", exc_info=True)
 
 

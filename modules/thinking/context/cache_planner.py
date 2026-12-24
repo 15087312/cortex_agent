@@ -166,7 +166,7 @@ class ObservationMasker:
             out_dir.mkdir(parents=True, exist_ok=True)
             artifact_path.write_text(content, encoding="utf-8", newline="")
             saved_path = str(artifact_path)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError) as e:
             logger.debug(f"[ObservationMasker] 写入 artifact 失败，降级为纯截断: {e}")
 
         head_len = min(self.head_chars, budget * 3 // 4)
