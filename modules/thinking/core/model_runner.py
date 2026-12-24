@@ -193,7 +193,8 @@ class ModelRunner(
         self._active_skill_tool_rules: Any = None  # 技能的工具范围规则
         # AI 自限工具范围：None=未收窄（用户设置为准）；set=本轮只允许的子集（只能减不能加）
         self._narrowed_tools: Optional[set] = None
-        self._wakeup_event: Optional[threading.Event] = None  # 事件驱动唤醒
+        self._wakeup_event: Optional[asyncio.Event] = None  # 纯异步事件驱动唤醒
+        self._wakeup_loop: Optional[asyncio.AbstractEventLoop] = None
 
         logger.info(
             f"[ModelRunner] 创建: {self.model_id} (tier={self.tier}) "
@@ -299,9 +300,7 @@ class ModelRunner(
             logger.warning(f"[ModelRunner] 自限清除失败: {e}")
         if self._thinker:
             await self._thinker.close()
-        _wev = getattr(self, "_wakeup_event", None)
-        if _wev is not None:
-            _wev.set()
+        self._signal_wakeup()
         _bc_timer = getattr(self, "_stream_bc_timer", None)
         if _bc_timer is not None:
             try:
@@ -450,12 +449,12 @@ class ModelRunner(
         self._wakeup_cycles = 0
         self._wakeup_budget_exhausted = False
         was_cancelled = False
-        import threading as _threading
         try:
             if not self._running:
                 return
-            # 事件驱动唤醒：订阅 MessageBus，置于 try/finally 内防止取消竞态泄漏订阅与 Runner 引用
-            self._wakeup_event = _threading.Event()
+            # 事件驱动唤醒：纯 asyncio.Event + 绑定当前循环（跨线程安全 call_soon_threadsafe），零线程池占用
+            self._wakeup_loop = asyncio.get_running_loop()
+            self._wakeup_event = asyncio.Event()
             try:
                 from modules.thinking.communication.interface import get_message_bus_port
                 _bus = get_message_bus_port()
@@ -617,11 +616,9 @@ class ModelRunner(
             was_cancelled = True
             raise
         finally:
-            # 无论正常退出、异常还是 CancelledError，都唤醒阻塞中的等待线程并释放 MessageBus 订阅
+            # 无论正常退出、异常还是 CancelledError，都唤醒等待协程并释放 MessageBus 订阅
             self._running = False
-            _wev = self._wakeup_event
-            if _wev is not None:
-                _wev.set()
+            self._signal_wakeup()
             try:
                 from modules.thinking.communication.interface import get_message_bus_port
                 _bus = get_message_bus_port()
@@ -629,6 +626,7 @@ class ModelRunner(
             except (Exception, asyncio.CancelledError) as e:
                 logger.debug(f"[ModelRunner] {self.model_id} MessageBus 取消订阅失败 (非致命): {e}")
             self._wakeup_event = None
+            self._wakeup_loop = None
 
             # 无论正常结束还是被显式取消，均清理本轮会话临时检查点，防止死 SUSPENDED 检查点残留
             try:

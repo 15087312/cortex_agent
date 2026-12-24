@@ -108,15 +108,26 @@ def _mgr(monkeypatch=None):
 
 
 class FakeEvent:
-    """同步 event：wait 立即返回，供 _wait_for_wakeup_event 的 run_in_executor 使用"""
+    """纯异步 event 测试桩：signaled=True 立即返回，signaled=False 阻塞直至 wait_for 超时或 set()"""
     def __init__(self, signaled=False):
         self._signaled = signaled
-    def wait(self, timeout=None):
-        return self._signaled
+        self._ev: asyncio.Event | None = None
+    def _ensure(self) -> asyncio.Event:
+        if self._ev is None:
+            self._ev = asyncio.Event()
+            if self._signaled:
+                self._ev.set()
+        return self._ev
+    async def wait(self):
+        return await self._ensure().wait()
     def set(self):
         self._signaled = True
+        if self._ev is not None:
+            self._ev.set()
     def clear(self):
         self._signaled = False
+        if self._ev is not None:
+            self._ev.clear()
 
 
 def _fake_bus_port(monkeypatch, receive_return=None):

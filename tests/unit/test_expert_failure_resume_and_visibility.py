@@ -404,7 +404,8 @@ async def test_wakeup_event_on_expert_failure_guides_supervisor_to_resume_delega
         session_id="sess_wake",
     )
     sup._running = True
-    ev = threading.Event()
+    import asyncio
+    ev = asyncio.Event()
     ev.set()
     sup._wakeup_event = ev
     sup._thinker = MagicMock()

@@ -61,8 +61,7 @@ async def test_stale_completed_delegation_reply_cannot_hijack_rework():
     sup._running = True
     addr = sup._get_bus_addr()
 
-    import threading
-    sup._wakeup_event = threading.Event()
+    sup._wakeup_event = asyncio.Event()
     await bus.subscribe(addr, sup._on_wakeup_message)
     try:
         await bus.send(Message(
@@ -189,8 +188,7 @@ async def test_timeout_wakeup_does_not_mark_blackboard_replied():
     sup._running = True
     addr = sup._get_bus_addr()
 
-    import threading
-    sup._wakeup_event = threading.Event()
+    sup._wakeup_event = asyncio.Event()
     await bus.subscribe(addr, sup._on_wakeup_message)
     try:
         await bus.send(Message(

@@ -24,15 +24,33 @@ class RunnerWakeupMixin:
         _task_id: str
         _thinker: Any
         _wakeup_event: Any
+        _wakeup_loop: Any
         model_id: str
         session_id: str
         tier: str
         async def _check_messages(self) -> list: ...
 
+    def _signal_wakeup(self) -> None:
+        """线程安全地触发 _wakeup_event（同循环直接 set，跨线程经 call_soon_threadsafe，闭环容错）。"""
+        ev = getattr(self, "_wakeup_event", None)
+        if ev is None:
+            return
+        loop = getattr(self, "_wakeup_loop", None)
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is None or running is loop:
+            ev.set()
+        elif not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except RuntimeError:
+                pass
+
     def _on_wakeup_message(self, _msg: Any = None) -> None:
-        """MessageBus 订阅回调 — 收到消息时立即唤醒等待循环"""
-        if self._wakeup_event:
-            self._wakeup_event.set()
+        """MessageBus 订阅回调 — 收到消息时立即唤醒等待循环（支持工作线程回调）。"""
+        self._signal_wakeup()
 
 # @link:block FnModulesThinkingCoreModelRunnerGetBusAddr_b4ee9f = Structure
     def _get_bus_addr(self) -> str:
@@ -88,30 +106,32 @@ class RunnerWakeupMixin:
         超时或被停止返回 None。
         """
         import asyncio as _asyncio
-        import threading as _threading
+        import inspect as _inspect
 
         event = self._wakeup_event
         if event is None:
             return None
 
         loop = _asyncio.get_running_loop()
+        self._wakeup_loop = loop
         deadline = time.time() + timeout
         next_progress_at = time.time() + progress_interval
+        consecutive_drains = 0
 
         while time.time() < deadline and self._running:
-            remaining = max(min(deadline - time.time(), next_progress_at - time.time()), 0.5)
+            remaining = max(min(deadline - time.time(), next_progress_at - time.time()), 0.01)
 
             try:
-                signaled = await loop.run_in_executor(
-                    None, event.wait, remaining
-                )
-            except _threading.ThreadError:
-                return None
+                await _asyncio.wait_for(event.wait(), timeout=remaining)
+                signaled = True
+            except _asyncio.TimeoutError:
+                signaled = False
 
             if not self._running:
                 return None
 
             if signaled:
+                # 严守顺序：紧接 event.wait() 返回后零 await 立即 clear()，防 _check_messages 期间新消息丢唤醒
                 event.clear()
 
                 # 从 MessageBus 中取出实际消息内容
@@ -241,6 +261,26 @@ class RunnerWakeupMixin:
                     elif isinstance(content, str) and content.strip():
                         logger.info(f"[ModelRunner] {self.model_id} 被唤醒：收到文本消息")
                         return content
+
+                # limit=10 批量取消息防饥饿：若真实队列仍有未读消息（例如前 10 条为广播噪声、第 11 条是 thinking_result），
+                # 立即置位 event 连续消费；对仅返回单条 mock 列表的测试桩按 len(msgs)>=10 降级，绝不死循环。
+                if self._running and time.time() < deadline and consecutive_drains < 100:
+                    has_more = False
+                    try:
+                        from modules.thinking.communication.interface import get_message_bus_port
+                        _bus = get_message_bus_port()
+                        _get_qsize = getattr(_bus, "get_queue_size", None)
+                        if _get_qsize is not None and _inspect.iscoroutinefunction(_get_qsize):
+                            has_more = (await _get_qsize(self._get_bus_addr())) > 0
+                        else:
+                            has_more = len(msgs) >= 10
+                    except Exception:
+                        has_more = len(msgs) >= 10
+                    if has_more:
+                        consecutive_drains += 1
+                        event.set()
+                        continue
+                consecutive_drains = 0
 
                 # 事件被触发但没有可解析的消息（可能是订阅回调误触发）
                 # 重置进度计时器继续等待

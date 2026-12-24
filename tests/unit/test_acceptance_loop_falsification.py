@@ -127,7 +127,7 @@ async def test_falsify_repeated_rejection_redelegation_must_terminate(monkeypatc
 
 @pytest.mark.asyncio
 async def test_falsify_cancel_while_waiting_does_not_leak_executor_thread(monkeypatch):
-    """反例 2：主管等待委托期间被 task.cancel() 或 stop() 取消，Event.wait 工作线程必须立刻释放。"""
+    """反例 2：主管等待委托期间使用纯 asyncio.Event（零线程池占用），stop()/cancel() 后须在 0.2s 内即时退出。"""
     from modules.thinking.core.model_runner import ModelRunner
 
     bus = _TrackingBus()
@@ -141,20 +141,25 @@ async def test_falsify_cancel_while_waiting_does_not_leak_executor_thread(monkey
     monkeypatch.setattr(ModelRunner, "_notify_thinking_complete", _noop)
 
     runner = _make_runner(tier="supervisor", session_id="sess_thread_leak")
-    entered_wait = threading.Event()
-    wait_thread_exited = threading.Event()
-    orig_wait = threading.Event.wait
+    entered_wait = asyncio.Event()
+    orig_wait_for = asyncio.wait_for
 
-    def _spy_wait(self_ev, timeout=None):
-        if self_ev is runner._wakeup_event and timeout is not None and timeout >= 1.0:
+    async def _spy_wait_for(aw, timeout=None):
+        if isinstance(runner._wakeup_event, asyncio.Event) and timeout is not None and timeout >= 1.0:
             entered_wait.set()
-            try:
-                return orig_wait(self_ev, timeout)
-            finally:
-                wait_thread_exited.set()
-        return orig_wait(self_ev, timeout)
+        return await orig_wait_for(aw, timeout=timeout)
 
-    monkeypatch.setattr(threading.Event, "wait", _spy_wait)
+    monkeypatch.setattr(asyncio, "wait_for", _spy_wait_for)
+
+    loop = asyncio.get_running_loop()
+    executor_calls = []
+    orig_run_in_executor = loop.run_in_executor
+
+    def _spy_executor(executor, func, *args):
+        executor_calls.append(func)
+        return orig_run_in_executor(executor, func, *args)
+
+    monkeypatch.setattr(loop, "run_in_executor", _spy_executor)
 
     async def _fake_generate(prompt: str, **_kw):
         did = "deleg_never_replies"
@@ -167,10 +172,12 @@ async def test_falsify_cancel_while_waiting_does_not_leak_executor_thread(monkey
     task = asyncio.create_task(runner._think_loop())
     runner._task = task
     try:
-        assert await asyncio.to_thread(entered_wait.wait, 2.0), "未进入 Event.wait"
+        await asyncio.wait_for(entered_wait.wait(), timeout=2.0)
+        assert isinstance(runner._wakeup_event, asyncio.Event)
+        assert not any(getattr(f, "__name__", "") == "wait" for f in executor_calls), "不得再占用默认线程池执行 Event.wait"
+        t0 = loop.time()
         await runner.stop()
-        exited = await asyncio.to_thread(wait_thread_exited.wait, 0.5)
-        assert exited is True, "stop()/cancel() 后工作线程仍卡死在 Event.wait 中未释放（线程池泄漏）"
+        assert (loop.time() - t0) < 0.2, "stop()/cancel() 后未能即时退出"
     finally:
         if not task.done():
             task.cancel()
