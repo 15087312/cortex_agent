@@ -12,7 +12,6 @@ const CORTEX_DEPENDENT_PATHS = [
   '/causal',
   '/tools',
   '/security',
-  '/perception',
   '/system',
   '/settings',
 ]
@@ -32,7 +31,6 @@ const routes = [
   { path: '/orchestration', name: 'Orchestration', component: () => import('@/pages/Orchestration.vue') },
   { path: '/tools', name: 'Tools', component: () => import('@/pages/Tools.vue') },
   { path: '/security', name: 'Security', component: () => import('@/pages/Security.vue') },
-  { path: '/perception', name: 'Perception', component: () => import('@/pages/Perception.vue') },
   { path: '/system', name: 'System', component: () => import('@/pages/System.vue') },
   { path: '/settings', name: 'Settings', component: () => import('@/pages/Settings.vue') },
 ]

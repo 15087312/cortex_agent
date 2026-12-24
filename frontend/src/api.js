@@ -231,10 +231,6 @@ export const endpoints = {
   securityAudit: (l, signal) => request('GET', '/security/audit?limit=' + (l || 50), undefined, signal),
   setSecuritySwitch: (l, e, signal) => request('POST', '/security/switch?level=' + encodeURIComponent(l) + '&enable=' + e, undefined, signal),
 
-  perceptionStatus: (signal) => request('GET', '/management/perception', undefined, signal),
-  startPerception: (signal) => request('POST', '/management/perception/start', undefined, signal),
-  stopPerception: (signal) => request('POST', '/management/perception/stop', undefined, signal),
-
   config: (signal) => request('GET', '/config', undefined, signal),
   updateConfig: (k, v, signal) => request('PUT', '/config/' + encodeURIComponent(k), { value: v }, signal),
 

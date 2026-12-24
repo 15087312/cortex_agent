@@ -29,7 +29,6 @@ describe('Dashboard 页面', () => {
       { match: '/health', data: { data: { status: 'healthy' } } },
       { match: '/config/memory-libs', data: { data: { libs: [{ event_count: 5 }] } } },
       { match: '/stream/sessions', data: { data: [{ session_id: 's1', title: 'T', last_active: '2024-01-01T00:00:00', metadata: { outreach: { enabled: true } } }] } },
-      { match: '/management/perception', data: { data: { status: 'running', world_state: { active_app: 'Chrome' } } } },
       { match: '/stream/proactive-log?limit=5', data: { data: { logs: [{ id: 'l1' }] } } },
       { match: '/management/api-requests/stats', data: { data: { total: 3 } } },
       { match: '/management/api-requests', data: { data: { items: [], total: 0 } } },
@@ -39,11 +38,9 @@ describe('Dashboard 页面', () => {
     await w.vm.$nextTick()
     const text = w.text()
     expect(text).toContain('健康')
-    expect(text).toContain('Chrome')
     expect(w.vm.moduleOk).toBe('1/2')
     expect(w.vm.totalEvents).toBe(5)
     expect(w.vm.totalSessions).toBe(1)
-    expect(w.vm.perceptionRunning).toBe(true)
   })
 
   it('API 请求日志分页与筛选', async () => {

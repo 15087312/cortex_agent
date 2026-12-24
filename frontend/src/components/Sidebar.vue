@@ -33,7 +33,6 @@ const devSections = [
       { route: '/causal', labelKey: 'nav.causal', icon: 'network' },
       { route: '/orchestration', labelKey: 'nav.orchestration', icon: 'settings' },
       { route: '/security', labelKey: 'nav.security', icon: 'shield' },
-      { route: '/perception', labelKey: 'nav.perception', icon: 'eye' },
       { route: '/system', labelKey: 'nav.system', icon: 'info' },
     ]
   },

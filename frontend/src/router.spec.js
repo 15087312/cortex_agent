@@ -14,7 +14,6 @@ vi.mock('@/pages/Graph.vue', () => ({ default: { name: 'Graph', template: '<div 
 vi.mock('@/pages/Orchestration.vue', () => ({ default: { name: 'Orchestration', template: '<div />' } }))
 vi.mock('@/pages/Tools.vue', () => ({ default: { name: 'Tools', template: '<div />' } }))
 vi.mock('@/pages/Security.vue', () => ({ default: { name: 'Security', template: '<div />' } }))
-vi.mock('@/pages/Perception.vue', () => ({ default: { name: 'Perception', template: '<div />' } }))
 vi.mock('@/pages/System.vue', () => ({ default: { name: 'System', template: '<div />' } }))
 vi.mock('@/pages/Settings.vue', () => ({ default: { name: 'Settings', template: '<div />' } }))
 
@@ -66,7 +65,7 @@ describe('router', () => {
   it('懒加载路由可导航到全部页面（触发懒加载回调）', async () => {
     const paths = [
       '/dashboard', '/modules', '/memory', '/outreach', '/tasks', '/skills',
-      '/causal', '/graph', '/orchestration', '/tools', '/security', '/perception',
+      '/causal', '/graph', '/orchestration', '/tools', '/security',
       '/system', '/settings',
     ]
     globalThis.fetch = vi.fn(async () => ({ ok: true }))

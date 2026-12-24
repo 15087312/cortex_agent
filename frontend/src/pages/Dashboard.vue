@@ -13,7 +13,6 @@ const apiStatus = ref('-')
 const dash = ref(null)
 const libs = ref([])
 const sessions = ref([])
-const perception = ref(null)
 
 const modules = computed(() =>
   Object.entries(dash.value?.modules || {}).map(([n, s]) => ({ name: n, status: s }))
@@ -22,9 +21,6 @@ const healthyCount = computed(() => modules.value.filter((m) => m.status === 'he
 const moduleOk = computed(() => modules.value.length ? `${healthyCount.value}/${modules.value.length}` : '-')
 const totalEvents = computed(() => libs.value.reduce((s, l) => s + (l.event_count || 0), 0))
 const totalSessions = computed(() => sessions.value.length)
-const activeApp = computed(() => perception.value?.world_state?.active_app || '-')
-const activeWindow = computed(() => perception.value?.world_state?.active_window || '-')
-const perceptionRunning = computed(() => perception.value?.status === 'running')
 
 // 借鉴 DeterminFlow 看板：活跃会话 / 高频调用路径统计
 const recentSessions = computed(() =>
@@ -44,18 +40,16 @@ function statusBadge(s) { return s === 'healthy' ? 'badge-green' : s === 'degrad
 
 async function loadData() {
   try {
-    const [d, health, libsR, sess, perc] = await Promise.all([
+    const [d, health, libsR, sess] = await Promise.all([
       endpoints.dashboard().catch(() => null),
       endpoints.health().catch(() => null),
       endpoints.memoryLibs().catch(() => null),
       endpoints.sessions().catch(() => null),
-      endpoints.perceptionStatus().catch(() => null),
     ])
     dash.value = d?.data || null
     apiStatus.value = health?.data?.status === 'healthy' ? t('dashboard.healthy') : health?.data?.status || '-'
     libs.value = libsR?.data?.libs || []
     sessions.value = sess?.data || []
-    perception.value = perc?.data || null
   } catch {} finally { loading.value = false }
   loadApiRequests(); loadApiStats()
 }
@@ -261,33 +255,16 @@ function openTrajectory(sid) {
         </div>
       </div>
 
-      <!-- 当前环境 + 记忆库 -->
-      <div class="dash-grid-2">
-        <div class="card">
-          <div class="card-header">{{ $t('dashboard.currentEnv') }}</div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('dashboard.perception') }}</div></div>
-            <div class="setting-ctl"><span class="badge" :class="perceptionRunning ? 'badge-green' : 'badge-red'">{{ perceptionRunning ? $t('dashboard.running') : $t('dashboard.stopped') }}</span></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('dashboard.currentApp') }}</div></div>
-            <div class="setting-ctl dash-ctl-end"><span class="dash-muted">{{ activeApp }}</span></div>
-          </div>
-          <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('dashboard.currentWindow') }}</div></div>
-            <div class="setting-ctl dash-ctl-end"><span class="dash-window-text">{{ activeWindow }}</span></div>
+      <!-- 记忆库 -->
+      <div class="card dash-mt">
+        <div class="card-header">{{ $t('dashboard.memoryLibs', { count: libs.length }) }}</div>
+        <div v-if="libs.length">
+          <div v-for="l in libs" :key="l.name" class="setting-row">
+            <div class="lbl"><div class="t">{{ l.name }} <span v-if="l.current" class="badge badge-blue">{{ $t('dashboard.current') }}</span></div></div>
+            <div class="setting-ctl"><span class="dash-muted">{{ l.event_count ?? 0 }} {{ $t('dashboard.countSuffix') }}</span></div>
           </div>
         </div>
-        <div class="card">
-          <div class="card-header">{{ $t('dashboard.memoryLibs', { count: libs.length }) }}</div>
-          <div v-if="libs.length">
-            <div v-for="l in libs" :key="l.name" class="setting-row">
-              <div class="lbl"><div class="t">{{ l.name }} <span v-if="l.current" class="badge badge-blue">{{ $t('dashboard.current') }}</span></div></div>
-              <div class="setting-ctl"><span class="dash-muted">{{ l.event_count ?? 0 }} {{ $t('dashboard.countSuffix') }}</span></div>
-            </div>
-          </div>
-          <div v-else class="dash-empty">{{ $t('dashboard.noMemoryLibs') }}</div>
-        </div>
+        <div v-else class="dash-empty">{{ $t('dashboard.noMemoryLibs') }}</div>
       </div>
 
       <!-- 模块状态 -->
