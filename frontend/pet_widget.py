@@ -184,11 +184,15 @@ class PetWidget(QWidget):
         except Exception:
             self._overlay = None
 
-        # 独立的胶囊形悬浮输入窗口（与桌宠分离，毛玻璃输入条 + 麦克风，可点 × 关闭）
+        # Skydive 专属毛玻璃胶囊指令弹窗（复用进程但默认隐藏，仅在 Skydive 活跃或显式呼出时显示）
         self._dialog = None
         try:
-            from frontend.pet_dialog_window import create_pet_dialog_window
-            self._dialog = create_pet_dialog_window(self.backend_url, bridge=self._bridge)
+            from frontend.pet_dialog_window import create_skydive_dialog_window
+            self._dialog = create_skydive_dialog_window(
+                self.backend_url,
+                bridge=self._bridge,
+                show_immediately=False,
+            )
         except Exception:
             self._dialog = None
 
@@ -265,11 +269,11 @@ class PetWidget(QWidget):
             a.setCheckable(True)
             a.setChecked(self._display_mode == m)
         menu.addSeparator()
-        dialog_visible = bool(self._dialog is not None and self._dialog.isVisible())
-        act_dialog = menu.addAction("隐藏输入悬浮框" if dialog_visible else "显示输入悬浮框")
         bubble_visible = bool(self._bubble is not None and self._bubble.isVisible())
-        act_bubble = menu.addAction("隐藏回复气泡" if bubble_visible else "显示回复气泡")
+        act_bubble = menu.addAction("隐藏桌宠回复气泡" if bubble_visible else "显示桌宠回复气泡")
         menu.addSeparator()
+        dialog_visible = bool(self._dialog is not None and self._dialog.isVisible())
+        act_dialog = menu.addAction("隐藏 Skydive 悬浮指令框" if dialog_visible else "显示 Skydive 悬浮指令框")
         act_guide = menu.addAction("启动虚拟指针引导")
         menu.addSeparator()
         act_pause = menu.addAction("暂停当前任务")

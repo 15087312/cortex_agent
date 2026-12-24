@@ -1,14 +1,11 @@
-"""独立顶层毛玻璃胶囊对话框（PetDialogWindow）— 与桌宠窗口分离
+"""独立顶层毛玻璃胶囊指令弹窗（SkydiveDialogWindow / 兼容别名 PetDialogWindow）— 专供 Skydive 使用
 
-完全按极简深色胶囊悬浮条设计：
-- 深炭灰半透明磨砂背景 + 细亮描边 + 柔和阴影 + 极圆角胶囊形；
-- 左上角突出圆形半透明关闭按钮 `×`（点击隐藏关掉弹窗）；
-- 中间为清晰大字号文字显示 / 输入区（空闲显示 placeholder "Control computer"），
-  支持直接打字回车发送桌面指令；
-- 右侧为线性麦克风图标按钮，点击一键开关后端实时语音监听；
-- 模型输出新对话（`/stream/pet/last-reply` 或 Skydive 字幕事件）时，
-  即使之前点 `×` 关掉也会自动弹窗到屏幕最上层（`show()` + `raise_()`）；
-- 按住胶囊空白处可自由拖动，并自动向 Skydive 上报排除区域。
+与 Live2D 桌宠完全解耦，仅服务于 Skydive 桌面操控：
+- 默认隐藏，不随桌宠启动而自动弹出；
+- 当 Skydive 会话启动、收到待确认审批或从 Skydive 页面显式呼出时弹出到屏幕最上层；
+- 当 Skydive 会话停止时自动隐藏并清除视觉排除区域；
+- 不监听桌宠对话回复（`/stream/pet/last-reply`），桌宠聊天仅走独立的纯黑气泡窗；
+- 按住胶囊空白处可自由拖动，并自动向 Skydive 上报 `skydive_dialog` 排除区域。
 """
 from __future__ import annotations
 
@@ -275,11 +272,13 @@ if _QT_AVAILABLE:
             p.drawRoundedRect(rect, radius, radius)
             p.end()
 
-    class PetDialogWindow(QWidget):
-        """与桌宠完全分离的独立顶层胶囊对话框。"""
+    class SkydiveDialogWindow(QWidget):
+        """专供 Skydive 桌面操控使用的独立顶层毛玻璃胶囊指令弹窗。"""
 
         _show_message_signal = pyqtSignal(str, bool)
         _voice_state_signal = pyqtSignal(bool, str, str)
+        _session_state_signal = pyqtSignal(dict, bool)
+        _overlay_cmd_signal = pyqtSignal(dict)
 
         BASE_W = 468
         MIN_PILL_H = 58
@@ -306,15 +305,13 @@ if _QT_AVAILABLE:
             self._running = True
             self._voice_running = False
             self._drag_offset: Optional[QPoint] = None
-            self._last_reply_time = 0.0
-            self._poll_initialized = False
-            self._started_at = time.time()
             self._showing_reply = False
             self._has_placed = False
             self._session_active = False
             self._session_paused = False
             self._session_label = ""
             self._pending_approval: Optional[dict] = None
+            self._user_dismissed_session = False
             self._missing_perm_key = ""
             self._missing_perm_msg = ""
             self._notice_text = ""
@@ -439,6 +436,8 @@ if _QT_AVAILABLE:
 
             self._show_message_signal.connect(self._apply_model_message)
             self._voice_state_signal.connect(self._apply_voice_state)
+            self._session_state_signal.connect(self._on_bridge_session_status)
+            self._overlay_cmd_signal.connect(self._on_overlay_event)
 
             self._layout_geometry(self.MIN_PILL_H)
             self._place_default()
@@ -446,14 +445,15 @@ if _QT_AVAILABLE:
             self._poll_thread = None
             self._sse_thread = None
             if self._bridge is not None:
-                # 模型的回复/字幕统一弹出到独立的纯黑气泡窗（PetBubbleWindow），不再覆盖输入框
+                # 仅响应 Skydive 会话、权限、语音与显式 overlay 弹窗指令，绝不响应桌宠聊天回复
                 self._bridge.voice_status_changed.connect(self._on_bridge_voice_status)
                 self._bridge.session_status_changed.connect(self._on_bridge_session_status)
                 self._bridge.permissions_changed.connect(self._on_bridge_permissions)
+                self._bridge.overlay_event.connect(self._on_overlay_event)
             else:
-                self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True, name="pet-dialog-poll")
+                self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True, name="skydive-dialog-poll")
                 self._poll_thread.start()
-                self._sse_thread = threading.Thread(target=self._overlay_sse_loop, daemon=True, name="pet-dialog-sse")
+                self._sse_thread = threading.Thread(target=self._overlay_sse_loop, daemon=True, name="skydive-dialog-sse")
                 self._sse_thread.start()
 
         def _layout_geometry(self, pill_h: int) -> None:
@@ -522,6 +522,8 @@ if _QT_AVAILABLE:
             self._report_exclude_region()
 
         def _on_close_clicked(self) -> None:
+            if self._session_active:
+                self._user_dismissed_session = True
             self.hide()
             self._report_exclude_region(clear=True)
 
@@ -591,10 +593,34 @@ if _QT_AVAILABLE:
             )
             self._apply_voice_state(running, state, tip)
 
+        def _on_overlay_event(self, cmd: dict) -> None:
+            """响应 Skydive 显式弹窗控制指令（dialog_show / dialog_hide / dialog_toggle）。"""
+            if not isinstance(cmd, dict):
+                return
+            kind = str(cmd.get("kind") or "").strip().lower()
+            if kind == "dialog_show":
+                self._user_dismissed_session = False
+                self.show_on_top()
+            elif kind == "dialog_hide":
+                if self._session_active:
+                    self._user_dismissed_session = True
+                self.hide()
+                self._report_exclude_region(clear=True)
+            elif kind == "dialog_toggle":
+                if self.isVisible():
+                    if self._session_active:
+                        self._user_dismissed_session = True
+                    self.hide()
+                    self._report_exclude_region(clear=True)
+                else:
+                    self._user_dismissed_session = False
+                    self.show_on_top()
+
         def _on_bridge_session_status(self, sess: dict, active: bool) -> None:
+            prev_active = self._session_active
             pending = sess.get("pending_approval") if isinstance(sess, dict) else None
             paused = bool(sess.get("paused")) if isinstance(sess, dict) else False
-            mode = str(sess.get("mode") or "background") if isinstance(sess, dict) else "background"
+            mode = str(sess.get("mode") or "drive") if isinstance(sess, dict) else "drive"
             steps = int(sess.get("step_count") or 0) if isinstance(sess, dict) else 0
             label = "已暂停" if paused else f"{mode} · {steps}步"
             changed = (
@@ -610,6 +636,15 @@ if _QT_AVAILABLE:
             self._session_label = label
             self._pending_approval = pending if isinstance(pending, dict) else None
             self._refresh_status_bar()
+            # 仅随 Skydive 会话生命周期自动弹出/收起，不随桌宠启动弹出
+            if not prev_active and active:
+                self._user_dismissed_session = False
+                self.show_on_top()
+            elif prev_active and not active:
+                self._user_dismissed_session = False
+                if self.isVisible():
+                    self.hide()
+                    self._report_exclude_region(clear=True)
 
         def _on_bridge_permissions(self, key: str, msg: str) -> None:
             if (key, msg) == (self._missing_perm_key, self._missing_perm_msg):
@@ -783,20 +818,13 @@ if _QT_AVAILABLE:
             threading.Thread(target=_run, daemon=True, name="pet-dialog-voice").start()
 
         def _poll_loop(self) -> None:
+            """无桥接时的独立轮询：仅同步 Skydive 会话状态与实时语音状态，绝不轮询桌宠对话。"""
             while self._running:
-                rep = _http_get_json(f"{self.backend_url}/stream/pet/last-reply")
-                data = rep.get("data") if isinstance(rep, dict) and isinstance(rep.get("data"), dict) else None
-                if data and data.get("time"):
-                    t = float(data["time"])
-                    txt = str(data.get("text") or "").strip()
-                    if not self._poll_initialized:
-                        self._poll_initialized = True
-                        self._last_reply_time = t
-                        if t > self._started_at and txt:
-                            self._show_message_signal.emit(txt, False)
-                    elif t != self._last_reply_time and txt:
-                        self._last_reply_time = t
-                        self._show_message_signal.emit(txt, False)
+                ss = _http_get_json(f"{self.backend_url}/stream/pet/skydive/v2/session/status")
+                sdata = ss.get("data") if isinstance(ss, dict) and isinstance(ss.get("data"), dict) else None
+                if sdata is not None:
+                    sess = sdata.get("session") if isinstance(sdata.get("session"), dict) else {}
+                    self._session_state_signal.emit(sess, bool(sdata.get("active")))
 
                 vs = _http_get_json(f"{self.backend_url}/stream/pet/voice/status")
                 vdata = vs.get("data") if isinstance(vs, dict) and isinstance(vs.get("data"), dict) else None
@@ -812,20 +840,23 @@ if _QT_AVAILABLE:
                 time.sleep(1.2)
 
         def _overlay_sse_loop(self) -> None:
-            """订阅 Skydive 字幕事件，模型在桌面操作中开口说话/提问时同步弹到最上层。"""
+            """订阅 Skydive 覆盖层事件流，处理弹窗显隐指令与字幕提示。"""
             url = f"{self.backend_url}/stream/pet/skydive/overlay/stream"
             while self._running:
                 try:
                     headers = _auth_headers({"Accept": "text/event-stream"})
                     req = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=45) as resp:
+                    with _open_local_url(req, timeout=45) as resp:
                         for raw_line in resp:
                             if not self._running:
                                 break
                             cmd = _parse_sse_data(raw_line)
                             if not cmd:
                                 continue
-                            if cmd.get("kind") == "subtitle":
+                            kind = str(cmd.get("kind") or "").strip().lower()
+                            if kind in ("dialog_show", "dialog_hide", "dialog_toggle"):
+                                self._overlay_cmd_signal.emit(cmd)
+                            elif kind == "subtitle":
                                 txt = str((cmd.get("payload") or {}).get("text") or "").strip()
                                 if txt:
                                     self._show_message_signal.emit(txt, False)
@@ -839,16 +870,16 @@ if _QT_AVAILABLE:
                 g = self.geometry()
                 regions = [[int(g.x()), int(g.y()), int(g.x() + g.width()), int(g.y() + g.height())]]
             if self._bridge is not None:
-                self._bridge.report_exclude_region("pet_dialog", regions)
+                self._bridge.report_exclude_region("skydive_dialog", regions)
                 return
 
             def _send():
                 _http_post_json(
                     f"{self.backend_url}/stream/pet/skydive/v2/exclude-regions",
-                    {"source": "pet_dialog", "regions": regions},
+                    {"source": "skydive_dialog", "regions": regions},
                 )
 
-            threading.Thread(target=_send, daemon=True, name="pet-dialog-excl").start()
+            threading.Thread(target=_send, daemon=True, name="skydive-dialog-excl").start()
 
         def mousePressEvent(self, event) -> None:
             if event.button() == Qt.MouseButton.LeftButton:
@@ -876,9 +907,11 @@ if _QT_AVAILABLE:
             self._report_exclude_region(clear=True)
             super().closeEvent(event)
 
+    PetDialogWindow = SkydiveDialogWindow  # 向后兼容别名
+
 else:
 
-    class PetDialogWindow:  # type: ignore[no-redef]
+    class SkydiveDialogWindow:  # type: ignore[no-redef]
         """无 PyQt6 环境的占位实现。"""
 
         def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None, bridge=None):
@@ -893,10 +926,22 @@ else:
         def close(self) -> None:
             pass
 
+    PetDialogWindow = SkydiveDialogWindow  # 向后兼容别名
 
-def create_pet_dialog_window(backend_url: str = "http://127.0.0.1:8080", bridge=None) -> Optional[PetDialogWindow]:
+
+def create_skydive_dialog_window(
+    backend_url: str = "http://127.0.0.1:8080",
+    bridge=None,
+    *,
+    show_immediately: bool = False,
+) -> Optional[SkydiveDialogWindow]:
+    """创建专供 Skydive 使用的毛玻璃胶囊指令弹窗（默认隐藏，仅在 Skydive 活跃或显式呼出时显示）。"""
     if not _QT_AVAILABLE:
         return None
-    dlg = PetDialogWindow(backend_url=backend_url, bridge=bridge)
-    dlg.show_on_top()
+    dlg = SkydiveDialogWindow(backend_url=backend_url, bridge=bridge)
+    if show_immediately:
+        dlg.show_on_top()
     return dlg
+
+
+create_pet_dialog_window = create_skydive_dialog_window  # 向后兼容别名

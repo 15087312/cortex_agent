@@ -177,6 +177,10 @@ if _QT_AVAILABLE:
             return cmd
 
         def _on_command(self, cmd: Dict[str, Any]) -> None:
+            kind = str((cmd or {}).get("kind") or "").strip().lower()
+            if kind.startswith("dialog_"):
+                # 弹窗显隐指令由 SkydiveDialogWindow 专属处理，不唤醒全屏透明画布
+                return
             normalized = self._normalize_command_coords(cmd)
             self.engine.apply_command(normalized)
             if not self.isVisible() and normalized.get("kind") not in ("clear", "hide"):

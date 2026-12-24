@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { endpoints, getApiKey } from '@/api.js'
+import { endpoints, request, getApiKey } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
 import Icon from '@/components/Icon.vue'
 
@@ -241,6 +241,18 @@ async function resetContext() {
   }
 }
 
+async function toggleFloatingDialog() {
+  try {
+    await request('POST', '/stream/pet/skydive/v2/overlay', {
+      kind: 'dialog_toggle',
+      payload: {},
+      ttl_ms: 0,
+    })
+  } catch (err) {
+    toast.show(_extractErr(err, '切换 Skydive 悬浮指令框失败'), 'error')
+  }
+}
+
 async function approvePending() {
   const token = pendingAction.value?.token
   if (!token) return
@@ -395,6 +407,9 @@ onUnmounted(() => {
     <div class="page-header skydive-header">
       <h2>桌面操作 (Skydive)</h2>
       <span class="skydive-subtitle">独立桌面控制通道 · 与桌宠对话完全分离</span>
+      <button class="btn btn-sm skydive-dialog-btn" @click="toggleFloatingDialog" title="显示或隐藏桌面毛玻璃指令悬浮框">
+        <Icon name="message-square" :size="14" /> 悬浮指令框
+      </button>
     </div>
 
     <div class="page-body">
@@ -554,7 +569,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.skydive-header { display: flex; align-items: baseline; gap: 12px; }
+.skydive-header { display: flex; align-items: center; gap: 12px; }
+.skydive-dialog-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .skydive-subtitle { font-size: 12px; color: var(--text-muted); }
 .stat-grid-4 { grid-template-columns: repeat(4, 1fr); }
 .stat-value-sm { font-size: 15px; }

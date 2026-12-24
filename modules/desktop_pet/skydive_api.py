@@ -521,7 +521,7 @@ async def v2_reset_context(request: Request):
     }
 
 
-_ALLOWED_EXCLUDE_SOURCES = frozenset({"pet_widget", "skydive_overlay"})
+_ALLOWED_EXCLUDE_SOURCES = frozenset({"pet_widget", "skydive_overlay", "skydive_dialog", "pet_dialog", "pet_bubble"})
 _MAX_EXCLUDE_REGIONS = 8
 _MAX_EXCLUDE_ABS_COORD = 32768
 

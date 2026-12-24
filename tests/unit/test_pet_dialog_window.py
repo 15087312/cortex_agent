@@ -329,3 +329,89 @@ def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypat
     asyncio.run(_run())
 
 
+def test_frosted_dialog_belongs_to_skydive_not_pet_startup(monkeypatch):
+    """证伪式回归：毛玻璃胶囊弹窗专供 Skydive 使用，默认隐藏不随桌宠启动弹出。"""
+    import frontend.pet_dialog_window as dlg_mod
+
+    if not dlg_mod._QT_AVAILABLE:
+        pytest.skip("PyQt6 不可用")
+
+    shown = []
+
+    class _FakeDlg:
+        def __init__(self, backend_url="", bridge=None):
+            self.backend_url = backend_url
+            self.bridge = bridge
+
+        def show_on_top(self):
+            shown.append(True)
+
+    monkeypatch.setattr(dlg_mod, "SkydiveDialogWindow", _FakeDlg)
+
+    # 1) 默认创建（桌宠启动挂载时）绝不弹出
+    dlg = dlg_mod.create_skydive_dialog_window("http://127.0.0.1:8080")
+    assert dlg is not None
+    assert shown == []
+
+    # 2) 仅在显式 show_immediately=True 时弹出
+    dlg_mod.create_skydive_dialog_window("http://127.0.0.1:8080", show_immediately=True)
+    assert shown == [True]
+
+
+def test_frosted_dialog_follows_skydive_session_and_overlay_commands():
+    """证伪式回归：毛玻璃弹窗随 Skydive 会话启停与 dialog_* overlay 指令显隐，且不轮询桌宠回复。"""
+    import inspect
+    import frontend.pet_dialog_window as dlg_mod
+    import frontend.skydive_overlay as ov_mod
+
+    if not dlg_mod._QT_AVAILABLE:
+        pytest.skip("PyQt6 不可用")
+
+    # 1) 不得轮询桌宠聊天回复 /stream/pet/last-reply
+    poll_src = inspect.getsource(dlg_mod.SkydiveDialogWindow._poll_loop)
+    assert "/stream/pet/last-reply" not in poll_src
+    assert "/stream/pet/skydive/v2/session/status" in poll_src
+
+    # 2) Skydive 会话启动 (False -> True) 自动弹出，停止 (True -> False) 自动隐藏并清排除区
+    fake_self = MagicMock()
+    fake_self._session_active = False
+    fake_self._session_paused = False
+    fake_self._session_label = ""
+    fake_self._pending_approval = None
+    fake_self._user_dismissed_session = False
+    fake_self.isVisible.return_value = True
+
+    dlg_mod.SkydiveDialogWindow._on_bridge_session_status(fake_self, {"mode": "drive", "step_count": 0}, True)
+    fake_self.show_on_top.assert_called_once()
+
+    dlg_mod.SkydiveDialogWindow._on_bridge_session_status(fake_self, {}, False)
+    fake_self.hide.assert_called_once()
+    fake_self._report_exclude_region.assert_called_with(clear=True)
+
+    # 3) dialog_toggle / dialog_show / dialog_hide 响应正确
+    fake_self.reset_mock()
+    fake_self.isVisible.return_value = False
+    dlg_mod.SkydiveDialogWindow._on_overlay_event(fake_self, {"kind": "dialog_toggle"})
+    fake_self.show_on_top.assert_called_once()
+
+    fake_self.reset_mock()
+    fake_self.isVisible.return_value = True
+    dlg_mod.SkydiveDialogWindow._on_overlay_event(fake_self, {"kind": "dialog_toggle"})
+    fake_self.hide.assert_called_once()
+
+    # 4) SkydiveOverlayWindow 必须忽略 dialog_* 指令，不唤醒全屏画布
+    fake_ov = MagicMock()
+    ov_mod.SkydiveOverlayWindow._on_command(fake_ov, {"kind": "dialog_toggle", "payload": {}})
+    fake_ov.engine.apply_command.assert_not_called()
+    fake_ov.show.assert_not_called()
+
+
+def test_skydive_exclude_regions_accepts_skydive_dialog():
+    """验证 skydive_dialog 在后端排除区白名单中，不再返回 422。"""
+    from modules.desktop_pet.skydive_api import _ALLOWED_EXCLUDE_SOURCES
+
+    assert "skydive_dialog" in _ALLOWED_EXCLUDE_SOURCES
+    assert "pet_bubble" in _ALLOWED_EXCLUDE_SOURCES
+
+
+
