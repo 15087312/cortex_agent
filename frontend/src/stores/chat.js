@@ -857,6 +857,15 @@ export const useChatStore = defineStore('chat', () => {
     return false
   }
 
+  function _newClientRequestId() {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return 'req_' + crypto.randomUUID()
+      }
+    } catch {}
+    return 'req_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+  }
+
   async function sendMessage(content, attachments, webSearch = false, skillId = '') {
     if (!session.sessionId) {
       await session.createSession()
@@ -864,11 +873,20 @@ export const useChatStore = defineStore('chat', () => {
     const sid = session.sessionId
     if (!sid) return
     _stopped.value = false
-    _lastInput.value = { content, attachments, webSearch, skillId }
+    const clientRequestId = _newClientRequestId()
+    _lastInput.value = { content, attachments, webSearch, skillId, clientRequestId }
     trajectory.value = []
     _processingSids.value.add(sid)
     await _ensureConnected(sid)
-    const ok = await _sendWithRetry({ type: 'input', content, model: currentModel.value, attachments, web_search: !!webSearch, skill_id: skillId || '' }, sid)
+    const ok = await _sendWithRetry({
+      type: 'input',
+      content,
+      model: currentModel.value,
+      attachments,
+      web_search: !!webSearch,
+      skill_id: skillId || '',
+      client_request_id: clientRequestId,
+    }, sid)
     if (!ok) {
       _processingSids.value.delete(sid)
       if (session.sessionId === sid) hint.value = ''
@@ -886,6 +904,7 @@ export const useChatStore = defineStore('chat', () => {
       attachments: _lastInput.value.attachments,
       web_search: !!_lastInput.value.webSearch,
       skill_id: _lastInput.value.skillId || '',
+      client_request_id: _lastInput.value.clientRequestId || '',
     })
   }
 
