@@ -79,11 +79,18 @@ class KeyframeSelector:
         if not exclude_regions:
             return mask
         iw, ih = max(1, int(image_size[0])), max(1, int(image_size[1]))
-        for x1, y1, x2, y2 in exclude_regions:
-            gx1 = max(0, min(self.GRID_W, int(round(x1 * self.GRID_W / iw))))
-            gx2 = max(0, min(self.GRID_W, int(round(x2 * self.GRID_W / iw))))
-            gy1 = max(0, min(self.GRID_H, int(round(y1 * self.GRID_H / ih))))
-            gy2 = max(0, min(self.GRID_H, int(round(y2 * self.GRID_H / ih))))
+        import math as _math
+        for reg in exclude_regions:
+            try:
+                x1, y1, x2, y2 = (float(v) for v in reg[:4])
+                if not all(_math.isfinite(v) for v in (x1, y1, x2, y2)):
+                    continue
+                gx1 = max(0, min(self.GRID_W, int(round(x1 * self.GRID_W / iw))))
+                gx2 = max(0, min(self.GRID_W, int(round(x2 * self.GRID_W / iw))))
+                gy1 = max(0, min(self.GRID_H, int(round(y1 * self.GRID_H / ih))))
+                gy2 = max(0, min(self.GRID_H, int(round(y2 * self.GRID_H / ih))))
+            except (TypeError, ValueError, OverflowError):
+                continue
             if gx2 > gx1 and gy2 > gy1:
                 mask[gy1:gy2, gx1:gx2] = 0.0
         return mask

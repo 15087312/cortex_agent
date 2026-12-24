@@ -311,17 +311,18 @@ class SkydiveAutothinkMixin:
                 break
 
             # 每轮实时重读配置，确保运行中切换 self_exploration_enabled 等参数立即生效
+            import math as _math
             cfg = self._get_pet_config(engine)
-            base_interval = (
-                float(interval_s)
-                if interval_s is not None
-                else max(0.0, float(cfg.get("min_think_interval") or 0.0))
-            )
-            backoff_cap = (
-                float(idle_backoff_max)
-                if idle_backoff_max is not None
-                else max(1.0, float(cfg.get("idle_backoff_max") or 8.0))
-            )
+            try:
+                _bi = float(interval_s) if interval_s is not None else float(cfg.get("min_think_interval") or 0.0)
+                base_interval = max(0.0, _bi) if _math.isfinite(_bi) else 0.0
+            except (TypeError, ValueError):
+                base_interval = 0.0
+            try:
+                _bc = float(idle_backoff_max) if idle_backoff_max is not None else float(cfg.get("idle_backoff_max") or 8.0)
+                backoff_cap = max(1.0, _bc) if _math.isfinite(_bc) else 8.0
+            except (TypeError, ValueError):
+                backoff_cap = 8.0
             exploration_on = self.tool_bridge.exploration_enabled(cfg)
 
             extra_sleep = self.tool_bridge.consume_extra_sleep()

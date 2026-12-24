@@ -157,12 +157,30 @@ class ActionScheduler:
                 screen_x = item.metadata.get("screen_x", item.params.get("x"))
                 screen_y = item.metadata.get("screen_y", item.params.get("y"))
                 if screen_x is not None and screen_y is not None:
+                    import math as _math
+                    try:
+                        if isinstance(screen_x, bool) or isinstance(screen_y, bool):
+                            raise ValueError("bool coord")
+                        sxf, syf = float(screen_x), float(screen_y)
+                        if not (_math.isfinite(sxf) and _math.isfinite(syf)):
+                            raise ValueError("non-finite coord")
+                        sx_i, sy_i = int(round(sxf)), int(round(syf))
+                    except (TypeError, ValueError, OverflowError):
+                        self._session.record_audit(
+                            action=item.action,
+                            executor="overlay_guide",
+                            status="rejected",
+                            reason="invalid_guide_coordinates",
+                            window=item.window,
+                            detail=item.params,
+                        )
+                        return ExecutionResult(ok=False, status="blocked", executor="overlay_guide", message="引导坐标非法，已忽略")
                     self._session.emit_overlay(
                         OverlayCommand(
                             kind="cursor_move",
                             payload={
-                                "x": int(screen_x),
-                                "y": int(screen_y),
+                                "x": sx_i,
+                                "y": sy_i,
                                 "label": item.reason,
                                 "coord_space": "screen" if "screen_x" in item.metadata else "image",
                             },
@@ -173,8 +191,8 @@ class ActionScheduler:
                         OverlayCommand(
                             kind="circle",
                             payload={
-                                "x": int(screen_x),
-                                "y": int(screen_y),
+                                "x": sx_i,
+                                "y": sy_i,
                                 "radius": 28,
                                 "label": item.reason,
                                 "coord_space": "screen" if "screen_x" in item.metadata else "image",
