@@ -19,6 +19,16 @@ from utils.logger import setup_logger
 logger = setup_logger("model_runner")
 
 
+class _RunnerReservation:
+    """启动中占位对象，防止并发 start_runner 突破容量上限或抢占同一 model_id。"""
+
+    __slots__ = ("model_id", "tier")
+
+    def __init__(self, model_id: str, tier: str):
+        self.model_id = model_id
+        self.tier = tier
+
+
 class ModelRunnerManager:
     """管理所有 ModelRunner 的生命周期
 
@@ -84,6 +94,11 @@ class ModelRunnerManager:
         display_name: str = "",
     ) -> Optional[str]:
         """创建并启动一个 ModelRunner"""
+        reservation: Optional[_RunnerReservation] = None
+        reserved_model_id: str = ""
+        incremented_tier: str = ""
+        registered_probe_id: str = ""
+        runner: Any = None
         try:
             from modules.thinking.core.model_runner import ModelRunner
             from modules.thinking.identity import get_identities, ModelIdentity
@@ -113,40 +128,49 @@ class ModelRunnerManager:
             except Exception as _swallowed_err:
                 logger.debug(f"[start_runner] ignored Exception: {_swallowed_err}")
 
-            # ── 多实例支持：连续实例复用传入 instance_id/display_name，否则生成新编号 ──
+            # ── 多实例支持与原子占座：容量检查、序号分配与占位在同一把锁临界区内完成 ──
             _explicit_inst_id = (instance_id or "").strip()
+            max_tier = self.MAX_RUNNERS.get(tier, 8)
             if _explicit_inst_id:
                 model_id = _explicit_inst_id
                 if display_name:
                     identity.name = display_name
-                max_tier = self.MAX_RUNNERS.get(tier, 8)
                 with self._lock:
                     current = self._count_by_tier.get(tier, 0)
-                    if current >= max_tier and model_id not in self._runners:
+                    already_registered = model_id in self._runners
+                    if current >= max_tier and not already_registered:
                         logger.warning(
                             f"[ModelRunnerManager] {tier} runner 已达上限 "
                             f"({current}/{max_tier})，拒绝唤醒 {model_id}"
                         )
                         return None
+                    if not already_registered:
+                        reservation = _RunnerReservation(model_id, tier)
+                        self._runners[model_id] = reservation
+                        self._count_by_tier[tier] = current + 1
+                        reserved_model_id = model_id
+                        incremented_tier = tier
+                        if probe_id:
+                            self._probe_map[probe_id] = model_id
+                            registered_probe_id = probe_id
             else:
-                base = _re.sub(r"_\d{3}$", "", base_model_id) if base_model_id else identity_key
-                with self._lock:
-                    existing = [mid for mid in self._runners if mid.startswith(base)]
-                    instance_num = len(existing) + 1
-                    model_id = f"{base}_{instance_num:03d}"
-
-                # ── 容量检查 ──
                 from modules.thinking.identity import get_permissions as _get_perm
 
                 perms = _get_perm(identity_key)
                 max_per_role = getattr(perms, "max_concurrent_runners", 1)
-                max_tier = self.MAX_RUNNERS.get(tier, 8)
+                base = _re.sub(r"_\d{3}$", "", base_model_id) if base_model_id else identity_key
+                exact_pat = _re.compile(rf"{_re.escape(base)}_(\d{{3}})$")
 
                 with self._lock:
-                    if instance_num > max_per_role:
+                    used_nums = set()
+                    for mid in self._runners:
+                        m = exact_pat.fullmatch(mid)
+                        if m:
+                            used_nums.add(int(m.group(1)))
+                    if len(used_nums) >= max_per_role:
                         logger.warning(
                             f"[ModelRunnerManager] {identity_key} 实例已达上限 "
-                            f"({instance_num-1}/{max_per_role})，拒绝创建 {model_id}"
+                            f"({len(used_nums)}/{max_per_role})，拒绝创建 {base}"
                         )
                         return None
                     current = self._count_by_tier.get(tier, 0)
@@ -156,6 +180,18 @@ class ModelRunnerManager:
                             f"({current}/{max_tier})，拒绝创建 {identity_key}"
                         )
                         return None
+                    instance_num = 1
+                    while instance_num in used_nums:
+                        instance_num += 1
+                    model_id = f"{base}_{instance_num:03d}"
+                    reservation = _RunnerReservation(model_id, tier)
+                    self._runners[model_id] = reservation
+                    self._count_by_tier[tier] = current + 1
+                    reserved_model_id = model_id
+                    incremented_tier = tier
+                    if probe_id:
+                        self._probe_map[probe_id] = model_id
+                        registered_probe_id = probe_id
 
             # 更新 identity 为唯一 model_id
             identity.model_id = model_id
@@ -290,12 +326,13 @@ class ModelRunnerManager:
                 except Exception as e:
                     logger.debug(f"[ModelRunnerManager] 委托节点记录失败 (非致命): {e}")
 
-            # 注册并启动
+            # 将占位替换为真实 runner 实例
             with self._lock:
                 self._runners[model_id] = runner
-                self._count_by_tier[tier] = current + 1
                 if probe_id:
                     self._probe_map[probe_id] = model_id
+                    if not registered_probe_id:
+                        registered_probe_id = probe_id
             runner.identity_key = identity_key
 
             # 技能注入：大模型可按技能扮演角色，专家可按默认技能加载
@@ -349,14 +386,30 @@ class ModelRunnerManager:
             return model_id
 
         except Exception as e:
+            # 启动失败回滚：释放本次占座/注册的 _runners、_count_by_tier 与 _probe_map
+            with self._lock:
+                if reserved_model_id:
+                    cur_entry = self._runners.get(reserved_model_id)
+                    if cur_entry is reservation or (runner is not None and cur_entry is runner):
+                        self._runners.pop(reserved_model_id, None)
+                if incremented_tier:
+                    self._count_by_tier[incremented_tier] = max(
+                        0, self._count_by_tier.get(incremented_tier, 0) - 1
+                    )
+                if registered_probe_id:
+                    if not reserved_model_id or self._probe_map.get(registered_probe_id) == reserved_model_id:
+                        self._probe_map.pop(registered_probe_id, None)
             logger.error(f"[ModelRunnerManager] 启动 runner 失败: {e}")
             return None
 
     # @link:block FnModulesThinkingCoreModelRunnerGetActiveRunners_e24afc = Structure
     def get_active_runners(self) -> Dict[str, Any]:
-        """获取所有活跃的 runner（线程安全快照）"""
+        """获取所有活跃的 runner（线程安全快照，过滤启动中占位符）"""
         with self._lock:
-            return dict(self._runners)
+            return {
+                k: v for k, v in self._runners.items()
+                if not isinstance(v, _RunnerReservation)
+            }
 
     # @link:block FnModulesThinkingCoreModelRunnerStopRunner_3302ed = Structure
     async def stop_runner(self, model_id: str) -> bool:
@@ -371,7 +424,8 @@ class ModelRunnerManager:
             logger.warning(f"[ModelRunnerManager] runner 不存在: {model_id}")
             return False
 
-        await runner.stop()
+        if not isinstance(runner, _RunnerReservation):
+            await runner.stop()
         tier = runner.tier
         with self._lock:
             self._count_by_tier[tier] = max(0, self._count_by_tier.get(tier, 1) - 1)
@@ -392,6 +446,18 @@ class ModelRunnerManager:
     # @link:block FnModulesThinkingCoreModelRunnerListRunners_f657b7 = Structure
     def list_runners(self) -> List[Dict[str, Any]]:
         """列出所有活跃 runner"""
+        lock = getattr(self, "_lock", None)
+        if lock is not None:
+            with lock:
+                runners = [
+                    r for r in self._runners.values()
+                    if not isinstance(r, _RunnerReservation)
+                ]
+        else:
+            runners = [
+                r for r in self._runners.values()
+                if not isinstance(r, _RunnerReservation)
+            ]
         return [
             {
                 "model_id": r.model_id,
@@ -414,7 +480,7 @@ class ModelRunnerManager:
                 "context_window_size": r.context_window_size,
                 "active_skill": r._active_skill.name if r._active_skill else "",
             }
-            for r in self._runners.values()
+            for r in runners
         ]
 
     # ------------------------------------------------------------------
@@ -427,7 +493,7 @@ class ModelRunnerManager:
     ) -> bool:
         """向指定 runner 注入引导"""
         runner = self._runners.get(model_id)
-        if runner is None:
+        if runner is None or isinstance(runner, _RunnerReservation):
             logger.warning(f"[ModelRunnerManager] 目标 runner 不存在: {model_id}")
             return False
 
@@ -518,10 +584,15 @@ class ModelRunnerManager:
                 break
             except Exception as e:
                 consecutive_errors += 1
+                backoff = min(5.0, 0.1 * (2 ** min(consecutive_errors - 1, 6)))
                 logger.warning(
-                    f"[ModelRunnerManager] 监听循环异常（连续 {consecutive_errors} 次）: {e}",
+                    f"[ModelRunnerManager] 监听循环异常（连续 {consecutive_errors} 次，{backoff:.2f}s 后重试）: {e}",
                     exc_info=True,
                 )
+                try:
+                    await asyncio.sleep(backoff)
+                except asyncio.CancelledError:
+                    break
 
     # @link:block FnModulesThinkingCoreModelRunnerDrainRunnerMessages_12267f = Structure
     async def _drain_runner_messages(self) -> None:
