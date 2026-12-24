@@ -96,7 +96,7 @@ class Conscience:
             from pathlib import Path
             roles_file = Path(__file__).resolve().parents[2] / "config" / "prompts" / "roles.yaml"
             roles = yaml.safe_load(roles_file.read_text(encoding="utf-8")).get("roles", {})
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Conscience] 角色配置读取失败，回退默认: {e}")
             roles = {}
         owner = owner_id or "large_primary"
@@ -149,7 +149,7 @@ class Conscience:
             tree = CausalTree(graph)
             node_ids = self._get_node_ids_from_events(user_input, owner_id=owner_id)
             return self._format_causal_knowledge(graph, tree, node_ids, user_input)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Conscience] 因果知识提取失败: {e}", exc_info=True)
             return "（暂无相关因果经验）"
 
@@ -163,7 +163,7 @@ class Conscience:
             tree = CausalTree(graph)
             node_ids = await self._get_node_ids_from_events_async(user_input, owner_id=owner_id)
             return self._format_causal_knowledge(graph, tree, node_ids, user_input)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Conscience] 因果知识提取失败: {e}", exc_info=True)
             return "（暂无相关因果经验）"
 
@@ -244,7 +244,7 @@ class Conscience:
                 timeout=10.0,
             )
             return self._extract_top_node_ids(events)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Conscience] 事件检索失败: {e}", exc_info=True)
             return []
 
@@ -315,7 +315,7 @@ class Conscience:
                         values_text = f.read().strip()
                 if not values_text:
                     values_text = "诚实、负责、安全、有益"
-            except Exception as e:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"[Conscience] 价值观文件读取失败，回退内置: {e}")
                 values_text = "诚实、负责、安全、有益"
             
@@ -510,7 +510,7 @@ def get_mental_model_client():
                 api_key=_s.SMALL_MODEL_API_KEY or _s.LARGE_MODEL_API_KEY,
                 api_url=_s.SMALL_MODEL_API_URL or _s.LARGE_MODEL_API_URL,
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[Conscience] 心理活动模型客户端回退失败: {e}", exc_info=True)
             return None
 
