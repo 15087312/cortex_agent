@@ -64,6 +64,9 @@ export async function autoDetectApiKey() {
               watchApiKey()
             }, Math.max(1, j.data.expires_in - 60) * 1000)
           }
+        } else {
+          // 返回空 token 时不缓存，允许后续重试拉取
+          _autoDetectPromise = null
         }
         return k
       } catch (err) {
@@ -80,20 +83,46 @@ export async function autoDetectApiKey() {
 // 全局请求（统一后端 :8080，经 vite /api 代理剥前缀 → /stream/*）
 // ═══════════════════════════════════════════
 
+let _lastAuthToastAt = 0
+
 export async function request(method, path, body, signal) {
-  const opts = { method, headers: _headers() }
-  if (body !== undefined) opts.body = JSON.stringify(body)
-  if (signal) opts.signal = signal
-  const r = await fetch(BASE + path, opts)
+  // 启动竞态防护：若 main.js 已触发 autoDetectApiKey() 且尚未拿到 key，先等待其完成再发首屏请求
+  if (!_memKey && _autoDetectPromise) {
+    try { await _autoDetectPromise } catch {}
+  }
+
+  const _doFetch = () => {
+    const opts = { method, headers: _headers() }
+    if (body !== undefined) opts.body = JSON.stringify(body)
+    if (signal) opts.signal = signal
+    return fetch(BASE + path, opts)
+  }
+
+  let r = await _doFetch()
+  // 若首屏/过期会话撞上 401，尝试重新向本机 /config/client-session 换取一次短期凭证并自动重试
+  if (r.status === 401 && !(signal && signal.aborted)) {
+    const prevKey = _memKey
+    _memKey = null
+    _autoDetectPromise = null
+    const freshKey = await autoDetectApiKey()
+    if (freshKey && freshKey !== prevKey) {
+      r = await _doFetch()
+    }
+  }
+
   if (!r.ok) {
     const e = { status: r.status }
     try { e.body = await r.json() } catch { e.body = await r.text() }
     if (r.status === 401 || r.status === 403) {
-      try {
-        const { useToastStore } = await import('@/stores/toast.js')
-        const { useI18n } = await import('@/i18n/init.js')
-        useToastStore().show(useI18n().global.t('app.needApiKey'), 'error')
-      } catch {}
+      const now = Date.now()
+      if (now - _lastAuthToastAt >= 3000) {
+        _lastAuthToastAt = now
+        try {
+          const { useToastStore } = await import('@/stores/toast.js')
+          const { useI18n } = await import('@/i18n/init.js')
+          useToastStore().show(useI18n().global.t('app.needApiKey'), 'error')
+        } catch {}
+      }
     }
     throw e
   }

@@ -56,6 +56,59 @@ describe('api.js', () => {
       const [, opts] = fetchMock.mock.calls[0]
       expect(opts.headers['X-API-Key']).toBe('secret')
     })
+
+    it('启动竞态：request 会等待进行中的 autoDetectApiKey，不发裸请求也不误弹 401 toast', async () => {
+      vi.resetModules()
+      const mod = await import('./api.js')
+      setActivePinia(createPinia())
+
+      let resolveSession
+      const sessionReady = new Promise((res) => { resolveSession = res })
+      const fetchMock = vi.fn(async (url, opts) => {
+        if (url === '/api/config/client-session') {
+          await sessionReady
+          return { ok: true, status: 200, json: async () => ({ data: { session_token: 'boot-tok' } }) }
+        }
+        if (opts?.headers?.['X-API-Key'] !== 'boot-tok') {
+          return { ok: false, status: 401, json: async () => ({ detail: 'unauthorized' }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      // 模拟 main.js：未 await 就发起首屏业务请求
+      const detectP = mod.autoDetectApiKey()
+      const reqP = mod.request('GET', '/setup/sensitive/status')
+      resolveSession()
+      const [key, res] = await Promise.all([detectP, reqP])
+
+      expect(key).toBe('boot-tok')
+      expect(res).toEqual({ ok: true })
+      const { useToastStore } = await import('@/stores/toast.js')
+      expect(useToastStore().toasts.length).toBe(0)
+    })
+
+    it('首次 401 后自动补拉 client-session 并重试成功，不弹 toast', async () => {
+      vi.resetModules()
+      const mod = await import('./api.js')
+      setActivePinia(createPinia())
+
+      const fetchMock = vi.fn(async (url, opts) => {
+        if (url === '/api/config/client-session') {
+          return { ok: true, status: 200, json: async () => ({ data: { session_token: 'fresh-tok' } }) }
+        }
+        if (opts?.headers?.['X-API-Key'] !== 'fresh-tok') {
+          return { ok: false, status: 401, json: async () => ({ detail: 'unauthorized' }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ data: 'recovered' }) }
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      const res = await mod.request('GET', '/config')
+      expect(res).toEqual({ data: 'recovered' })
+      const { useToastStore } = await import('@/stores/toast.js')
+      expect(useToastStore().toasts.length).toBe(0)
+    })
   })
 
   describe('createController', () => {
