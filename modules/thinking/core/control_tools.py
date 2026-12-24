@@ -607,18 +607,37 @@ class ThinkingControlDecision:
 # @link:block FnModulesThinkingCoreControlToolsFromPayload_9a2c09 = Structure
     @classmethod
     def from_payload(cls, payload: Dict[str, Any]) -> "ThinkingControlDecision":
+        import math as _math
+
+        def _parse_bool(raw: Any, default: bool) -> bool:
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                return raw
+            if isinstance(raw, str):
+                low = raw.strip().lower()
+                if low in ("false", "0", "no"):
+                    return False
+                if low in ("true", "1", "yes"):
+                    return True
+            return bool(raw)
+
         wait_seconds = payload.get("wait_seconds")
         if wait_seconds is not None:
             try:
-                wait_seconds = max(1, min(600, int(wait_seconds)))
-            except Exception:
+                if isinstance(wait_seconds, bool):
+                    wait_seconds = None
+                else:
+                    fw = float(wait_seconds)
+                    wait_seconds = max(1, min(600, int(fw))) if _math.isfinite(fw) and fw > 0 else None
+            except (TypeError, ValueError, OverflowError):
                 wait_seconds = None
         return cls(
-            should_continue=bool(payload.get("continue", True)),
+            should_continue=_parse_bool(payload.get("continue", True), True),
             wait_seconds=wait_seconds,
             reason=str(payload.get("reason", "") or ""),
             result_summary=str(payload.get("result_summary", "") or ""),
-            failed=bool(payload.get("failed", False)),
+            failed=_parse_bool(payload.get("failed", False), False),
             delegations=list(payload.get("delegations", []) or []),
             raw=dict(payload),
         )

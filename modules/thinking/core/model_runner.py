@@ -385,6 +385,7 @@ class ModelRunner(
         任务结果或用户新输入时，重新启动循环继续处理。专家单次执行后立即退出。
         """
         # 延迟创建思考内核（统一使用 WorkflowThinker 状态机）
+        max_rounds_for_tier = getattr(self._thinker, "max_rounds", self.MAX_ROUNDS) if self._thinker is not None else self.MAX_ROUNDS
         if self._thinker is None:
             from modules.thinking.core.workflow_thinker import WorkflowThinker
             logger.info(f"[ModelRunner] {self.model_id} 使用工作流思考内核 (WorkflowThinker)")
@@ -425,16 +426,6 @@ class ModelRunner(
             f"(max_rounds={max_rounds_for_tier})"
         )
 
-        # 事件驱动唤醒：订阅 MessageBus，收到消息时立即唤醒
-        import threading as _threading
-        self._wakeup_event = _threading.Event()
-        try:
-            from modules.thinking.communication.interface import get_message_bus_port
-            _bus = get_message_bus_port()
-            await _bus.subscribe(self._get_bus_addr(), self._on_wakeup_message)
-        except Exception as e:
-            logger.debug(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
-
         # 大模型与主管支持多次循环（委托后被唤醒），受 MAX_WAKEUP_CYCLES 硬上限保护防无限返工死循环
         max_wakeups = (
             self.MAX_WAKEUP_CYCLES_SUPERVISOR
@@ -443,18 +434,36 @@ class ModelRunner(
         )
         wakeup_cycles = 0
         was_cancelled = False
+        import threading as _threading
         try:
+            if not self._running:
+                return
+            # 事件驱动唤醒：订阅 MessageBus，置于 try/finally 内防止取消竞态泄漏订阅与 Runner 引用
+            self._wakeup_event = _threading.Event()
+            try:
+                from modules.thinking.communication.interface import get_message_bus_port
+                _bus = get_message_bus_port()
+                await _bus.subscribe(self._get_bus_addr(), self._on_wakeup_message)
+            except asyncio.CancelledError:
+                was_cancelled = True
+                raise
+            except Exception as e:
+                logger.debug(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
+
             while self._running:
                 try:
-                    # 增强任务描述（只在大模型/主管第一次时）
-                    if self.tier in ("large", "supervisor") and not hasattr(self, '_task_enhanced'):
+                    # 增强任务描述（总指挥/主管首轮及唤醒续跑均保留验收与完成标准）
+                    if self.tier in ("large", "supervisor"):
                         task_desc = self._task_description + _TASK_ENHANCEMENT_PROMPT
                         self._task_enhanced = True
                     else:
                         task_desc = self._task_description
 
                     # @link:block RunnerLoop_Think = Think
-                    results = await self._thinker.continuous_think(task_desc)
+                    if wakeup_cycles == 0:
+                        results = await self._thinker.continuous_think(task_desc)
+                    else:
+                        results = await self._thinker.continuous_think(task_desc, clear_pending=False)
                     logger.info(
                         f"[ModelRunner] {self.model_id} 思考循环结束 "
                         f"(共 {len(results)} 轮)"
@@ -501,8 +510,14 @@ class ModelRunner(
                     from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
                     _cp_mgr = get_checkpoint_manager()
                     _pending_map = getattr(self._thinker, "_pending_delegations", None) or {}
-                    # §130 制作经验：隔离键必须用完整 session_id（同前缀会话会碰撞串台）
-                    _waiting_did = next(iter(_pending_map.keys()), "") or f"deleg_{self.session_id}"
+                    # §130 制作经验：隔离键必须用完整 session_id（同前缀会话会碰撞串台）；优先选取真实 pending 委托
+                    _waiting_did = next(
+                        (
+                            k for k, v in _pending_map.items()
+                            if isinstance(v, dict) and v.get("status") == "pending"
+                        ),
+                        "",
+                    ) or f"deleg_{self.session_id}"
                     _cp_mgr.suspend(
                         session_id=self.session_id,
                         model_id=self.model_id,
@@ -516,15 +531,18 @@ class ModelRunner(
                 except Exception as _cp_err:
                     logger.debug(f"[ModelRunner] 工作流检查点挂起保存跳过 (非致命): {_cp_err}")
 
-                # 等待超时由工具（continue_thinking wait_seconds）自行设置，不再硬编码
+                # 等待超时由工具（continue_thinking wait_seconds）自行设置，拒绝 bool/NaN/inf/越界值
                 wait_timeout = 300.0
                 try:
+                    import math as _math
                     if self._thinker is not None and self._thinker._last_control_decision is not None:
                         _ws = getattr(self._thinker._last_control_decision, "wait_seconds", None)
-                        if _ws:
-                            wait_timeout = float(_ws)
-                except Exception as _swallowed_err:
-                    logger.warning(f"[_think_loop] ignored Exception: {_swallowed_err}", exc_info=True)
+                        if _ws is not None and not isinstance(_ws, bool):
+                            _fw = float(_ws)
+                            if _math.isfinite(_fw) and _fw > 0:
+                                wait_timeout = max(1.0, min(600.0, _fw))
+                except (TypeError, ValueError, OverflowError) as _swallowed_err:
+                    logger.warning(f"[_think_loop] 忽略非法 wait_seconds: {_swallowed_err}")
                 progress_interval = self.PROGRESS_INTERVAL
                 wakeup = await self._wait_for_wakeup_event(
                     timeout=wait_timeout,
@@ -584,8 +602,8 @@ class ModelRunner(
             try:
                 from modules.thinking.communication.interface import get_message_bus_port
                 _bus = get_message_bus_port()
-                await _bus.unsubscribe(self._get_bus_addr(), self._on_wakeup_message)
-            except Exception as e:
+                await asyncio.shield(_bus.unsubscribe(self._get_bus_addr(), self._on_wakeup_message))
+            except (Exception, asyncio.CancelledError) as e:
                 logger.debug(f"[ModelRunner] {self.model_id} MessageBus 取消订阅失败 (非致命): {e}")
             self._wakeup_event = None
 
@@ -745,9 +763,10 @@ class ModelRunner(
             prefix += "]\n\n"
             final_text = prefix + partial_text
 
-            # 写入黑板（例外：取消/中断路径，不经过正常输出流）
+            # 写入黑板（例外：取消/中断路径）；仅总指挥取消才写 final_response，防止专家/主管中断直接终结整场会话
             if self.blackboard:
-                self.blackboard.set_final_response(final_text)
+                if self.tier == "large":
+                    self.blackboard.set_final_response(final_text)
                 self.blackboard.add_observation(
                     "system", f"思考被用户中断，已保存部分输出 ({completed} 轮, {total_len} 字符)"
                 )

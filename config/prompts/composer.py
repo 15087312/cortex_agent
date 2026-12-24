@@ -118,10 +118,10 @@ class PromptComposer:
     # @link:block Composer_GetRole = Think
     def _get_role(self, role_key: str) -> RoleInfo:
         roles = self._roles.get("roles", {})
-        data = roles.get(role_key, roles.get("orchestrator", {}))
+        data = roles.get(role_key)
         # 自定义 agent（personas.yaml 编排页创建）不在 roles.yaml → 从 get_identities() 取，
         # 否则自定义角色的人设/人格/擅长永不进入 system prompt（§27.18 连带缺口）
-        if role_key not in roles:
+        if data is None:
             try:
                 from modules.thinking.identity import get_identities
                 custom = get_identities().get(role_key)
@@ -129,6 +129,15 @@ class PromptComposer:
                     data = custom
             except Exception as e:
                 logger.warning(f"[_get_role] 自定义身份读取失败 role={role_key}: {e}", exc_info=True)
+        # 按 roles.yaml 中的 role 字段兜底匹配（如 role="test_writer" 对应键 tester），
+        # 避免误落回 orchestrator（tier="large"）身份导致专家获得总指挥提示词。
+        if data is None:
+            for _rv in roles.values():
+                if isinstance(_rv, dict) and _rv.get("role") == role_key:
+                    data = _rv
+                    break
+        if data is None:
+            data = roles.get("orchestrator", {})
         expertise = data.get("expertise", []) or []
         if isinstance(expertise, str):
             expertise = [s.strip() for s in expertise.split(",") if s.strip()]

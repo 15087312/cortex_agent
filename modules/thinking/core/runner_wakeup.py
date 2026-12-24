@@ -135,14 +135,22 @@ class RunnerWakeupMixin:
                             _is_timeout = bool(content.get("timeout"))
                             _is_failed = bool(content.get("failed"))
                             if self._thinker and delegation_id and not _is_timeout:
-                                self._thinker._process_delegation_response(
+                                matched = self._thinker._process_delegation_response(
                                     result, delegation_id,
-                                    failed=bool(content.get("failed")),
+                                    failed=_is_failed,
                                 )
+                                # 仅在明确返回 False（已终态/陈旧历史返工回复/失配丢弃）时拦截；
+                                # 兼容测试中 MagicMock 返回真值对象。
+                                if matched is False:
+                                    logger.info(
+                                        f"[ModelRunner] {self.model_id} 忽略陈旧或未匹配的委托响应 "
+                                        f"(delegation_id={delegation_id})"
+                                    )
+                                    continue
 
-                            # 回写黑板委托链：标记已完成 + 保存结果上下文
+                            # 回写黑板委托链：超时提醒保持 pending/running，绝不误标为 replied("已完成")
                             bb = getattr(self, "blackboard", None)
-                            if delegation_id and bb is not None and hasattr(bb, "get_delegation"):
+                            if delegation_id and not _is_timeout and bb is not None and hasattr(bb, "get_delegation"):
                                 try:
                                     if bb.get_delegation(delegation_id):
                                         bb.update_delegation_progress(
@@ -244,11 +252,8 @@ class RunnerWakeupMixin:
         # 正常超时：收集当前进度作为最终信息
         if self._running:
             logger.debug(f"[ModelRunner] {self.model_id} 等待唤醒超时 (timeout={timeout}s)")
-            # 检查是否仍有待处理的委托
-            has_pending = (
-                self._thinker is not None
-                and bool(self._thinker._pending_delegations)
-            )
+            # 检查是否仍有待处理的委托（只认 status == "pending"，避免已完成残留误触发超时清理）
+            has_pending = self._count_pending_delegations() > 0
             if has_pending:
                 # 超时清理：把仍 pending 的委托标记 failed 并写黑板，避免编排器
                 # _has_pending_delegations 永远返回 True 挂到 600s 上限。
@@ -363,6 +368,9 @@ class RunnerWakeupMixin:
         if pending_count > 0:
             delegation_summary += f"，还有 {pending_count} 个待处理"
 
+        _is_large = getattr(self, "tier", "") == "large"
+        _audience = "用户" if _is_large else "上级"
+
         # 根据唤醒类型构建核心提示
         if is_progress_report:
             # 进度汇报 → 确认进展正常，允许继续等待或干预
@@ -372,8 +380,8 @@ class RunnerWakeupMixin:
 
 你的选择：
 1️⃣ **继续等待**：专家运行正常，调用 continue_thinking(wait_seconds=N) 继续等待
-2️⃣ **检查进度**：如果觉得进展太慢，可以 delegate_task 给专家发送检查指令
-3️⃣ **输出部分结果**：如果已有足够信息，调用 continue_thinking(result_summary=..., continue=False)"""
+2️⃣ **检查进度**：如果觉得进展太慢或偏离目标，可以发指令检查或纠偏
+3️⃣ **如实汇报未完成**：仅当已全部验收达标，或客观受阻无法继续时，才调用 continue_thinking(result_summary=..., continue=False)（若未完成须明确列出未完成项与原因）"""
         elif is_failed_report and not has_results:
             # 下级执行失败且保留断点 → 优先引导 resume_delegation 续跑，避免从头重派
             core_prompt = f"""【下级执行失败 — 建议断点续跑】
@@ -382,7 +390,7 @@ class RunnerWakeupMixin:
 你的选择：
 1️⃣ **优先断点续跑**：调用 resume_delegation(delegation_id=<上方反馈中的 delegation_id>, wait_seconds=300)，让{tier_label}带着上一次记忆从中断处继续（不要直接 delegate_task 从头重派）
 2️⃣ **调整方案重派**：仅当原任务本身需要拆分或更换角色时，才调用 delegate_task
-3️⃣ **如实汇报**：若已多次重试仍失败，调用 continue_thinking(result_summary=..., continue=False) 如实说明失败原因"""
+3️⃣ **如实汇报**：若已多次重试仍失败，调用 continue_thinking(result_summary=..., continue=False) 向{_audience}如实说明失败原因与未完成项"""
         elif is_timeout_report:
             # 超时提醒 → 委托已超时，需要决策
             core_prompt = f"""【等待超时】
@@ -391,19 +399,18 @@ class RunnerWakeupMixin:
 你的选择：
 1️⃣ **继续等待**：专家可能仍在工作，调用 continue_thinking(wait_seconds=N)
 2️⃣ **断点续跑**：若专家已停止，调用 resume_delegation(delegation_id=..., wait_seconds=300) 从断点继续
-3️⃣ **输出部分结果**：如果已经有部分结果，汇总后输出给用户"""
+3️⃣ **如实汇报进展与缺口**：若无法继续等待，必须明确列出已完成与未验证/未完成项后向{_audience}汇报，不得假装全部完成"""
         elif has_results:
-            # 已获得结果 → 强烈引导完成
-            core_prompt = f"""【重要：任务已有结果可供输出】
-你已获得{tier_label}的委托结果。现在应该：
-1️⃣ 检查接收到的结果是否完整、清晰、可以直接回复用户
-2️⃣ 如果结果完整 → 立即调用 continue_thinking(result_summary=..., continue=False) 输出给用户
-3️⃣ 只有在结果明显不完整时才考虑再次委托
+            # 已获得结果 → 强制逐条验收，达标才收口，未达标必须返工或复核
+            core_prompt = f"""【重要：收到委托结果，必须逐条验收】
+你已获得{tier_label}的委托结果。现在必须：
+1️⃣ 逐条对照【原始任务】与本层验收标准核对结果是否完整、正确且有实际验证证据
+2️⃣ 若全部达标且已核验 → 调用 continue_thinking(result_summary=<含验收结论与证据的完整结果>, continue=False) 汇报给{_audience}
+3️⃣ 若存在缺漏、未验证、报错或不符合要求 → 必须再次呼叫对应主管/专家返工，或调用检查/验收专家，或用自身工具亲自验收（不要盲目重复发送完全相同的旧指令）
 
-【警告】
-- 你已经有了{tier_label}的结果，如果再次委托相同任务会导致无限循环
-- 必须检查是否已经有足够的信息来回答用户的问题
-- 如果有任何疑虑，使用已有结果组织回复，不要无端重复委托"""
+【纪律】
+- 不得未经验收就草率结束并向{_audience}交差
+- 不得用毫无变化的重复委托制造死循环；每次返工必须指出具体缺陷与验收标准"""
         else:
             # 还没有结果 → 可以继续委托
             total_delegations = pending_count + completed_count
@@ -635,6 +642,7 @@ class RunnerWakeupMixin:
             )
             await get_message_bus().broadcast(msg)
         except Exception as e:
+            self._pending_user_responses.pop(request_id, None)
             logger.warning(f"[ModelRunner] 交互事件发送失败: {e}")
             return {"response": "事件发送失败", "error": str(e)}
 
@@ -645,7 +653,8 @@ class RunnerWakeupMixin:
             try:
                 # 有上限等待（CORTEX_USER_INTERACTION_TIMEOUT，默认 1800s；0/负数不限时），
                 # 由前端 interactive_response 或超时兜底结束，绝不永久挂起。
-                return await asyncio.wait_for(future, timeout=timeout)
+                wait_timeout = None if (timeout is None or timeout <= 0) else timeout
+                return await asyncio.wait_for(future, timeout=wait_timeout)
             except asyncio.TimeoutError:
                 return {"response": "用户未响应（超时）", "timeout": True}
             finally:

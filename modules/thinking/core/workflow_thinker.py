@@ -187,17 +187,26 @@ class WorkflowThinker:
         response_msg: str,
         delegation_id: str = "",
         failed: bool = False,
-    ) -> None:
+    ) -> bool:
         """处理来自专家的委托回复，更新本地状态
 
         failed=True 表示委托本身失败（runner 创建失败/被拒），
         状态记为 failed 而非 completed，避免调用方误以为拿到了结果。
+        返回 True 表示成功匹配并更新；False 表示忽略（缺少 id、已终态、陈旧返工回复或失配丢弃）。
         """
         if not delegation_id:
             self.logger.warning("[委托响应处理] 缺少 delegation_id，无法更新委托状态")
-            return
+            return False
         _match_id = delegation_id
         if delegation_id not in self._pending_delegations:
+            # 已归档的历史委托（如返工前的旧 delegation_id）迟到回复严禁走唯一 pending 兜底，
+            # 否则会劫持当前正在等待的新返工委托。
+            if delegation_id in (getattr(self, "_completed_delegations", None) or {}):
+                self.logger.warning(
+                    "[委托响应处理] 忽略已归档历史委托 %s 的迟到响应，防止劫持当前 pending",
+                    delegation_id,
+                )
+                return False
             # 静默失配是委托卡死的头号元凶：回传的 delegation_id 与本地登记 key
             # 不一致时，原本直接 return，pending 永不完成、父级空等到超时。
             # 若本地恰有唯一 pending 委托，兜底匹配它并显式告警；多候选则不猜。
@@ -218,8 +227,15 @@ class WorkflowThinker:
                     "丢弃响应 (pending=%s)",
                     delegation_id, _live,
                 )
-                return
+                return False
         if _match_id in self._pending_delegations:
+            existing = self._pending_delegations[_match_id]
+            if isinstance(existing, dict) and existing.get("status") in ("completed", "failed"):
+                self.logger.warning(
+                    "[委托响应处理] 委托 %s 已处于终态 %s，忽略重复/迟到响应",
+                    _match_id, existing.get("status"),
+                )
+                return False
             status = "failed" if failed else "completed"
             self._pending_delegations[_match_id]["status"] = status
             self._pending_delegations[_match_id]["result_received"] = not failed
@@ -243,6 +259,7 @@ class WorkflowThinker:
                 )
             except Exception as e:
                 self.logger.debug(f"[Blackboard] 委托状态更新失败 (非致命): {e}")
+        return True
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerClearMemory_85344b = Structure
     def clear_memory(self) -> None:
@@ -855,27 +872,34 @@ class WorkflowThinker:
         state.current_result["continue_thinking"] = should_cont
         state.control_decision = control_decision
 
-        # 2. 检查跨模型委托
+        # 2. 检查跨模型委托（仅存在至少一条成功发起的委托时才挂起等待，避免纯失败记录误触发挂起并覆盖决策）
         if self._delegation_results:
-            self.logger.info(f"第 {state.round_num} 轮：检测到 {len(self._delegation_results)} 个委托，挂起当前流等待结果")
+            has_ok_deleg = any(
+                not isinstance(d, dict) or d.get("success", True)
+                for d in self._delegation_results
+            )
+            n_deleg = len(self._delegation_results)
             self._delegation_results.clear()
-            preserved_wait = (
-                control_decision.wait_seconds
-                if control_decision is not None and control_decision.wait_seconds is not None
-                else (
-                    self._last_control_decision.wait_seconds
-                    if self._last_control_decision is not None
-                    else None
+            if has_ok_deleg:
+                self.logger.info(f"第 {state.round_num} 轮：检测到 {n_deleg} 个委托，挂起当前流等待结果")
+                preserved_wait = (
+                    control_decision.wait_seconds
+                    if control_decision is not None and control_decision.wait_seconds is not None
+                    else (
+                        self._last_control_decision.wait_seconds
+                        if self._last_control_decision is not None
+                        else None
+                    )
                 )
-            )
-            self._last_control_decision = ThinkingControlDecision(
-                should_continue=False,
-                wait_seconds=preserved_wait,
-                reason="已委托任务给专家/主管，等待异步结果返回",
-            )
-            state.should_break = True
-            state.break_reason = "delegation"
-            return
+                self._last_control_decision = ThinkingControlDecision(
+                    should_continue=False,
+                    wait_seconds=preserved_wait,
+                    reason="已委托任务给专家/主管，等待异步结果返回",
+                )
+                state.should_break = True
+                state.break_reason = "delegation"
+                return
+            self.logger.info(f"第 {state.round_num} 轮：忽略 {n_deleg} 条失败委托记录，不挂起等待")
 
         # 3. 记录记事本与过程收集器
         # @link:block ThinkLoop_Write = Guard · Write
@@ -897,12 +921,8 @@ class WorkflowThinker:
             state.break_reason = "control_tool_stop"
             return
 
-        # 5. 文本形式的 fallback 兜底 ("continue": false 或 continue_thinking: false)
-        if (
-            '"continue": false' in state.current_thought
-            or '"continue":false' in state.current_thought
-            or 'continue_thinking: false' in state.current_thought
-        ):
+        # 5. 文本形式的 fallback 兜底（仅在无显式 continue_thinking 控制决策时生效，防止思考文本引述覆盖 continue=true）
+        if control_decision is None and text_stop:
             self.logger.info(f"第 {state.round_num} 轮：文本 continue_thinking(false) 终止")
             state.should_break = True
             state.break_reason = "text_fallback_stop"
@@ -1322,6 +1342,7 @@ class WorkflowThinker:
         max_rounds: Optional[int] = None,
         callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
         task_context: Optional[ThinkingTaskContext] = None,
+        clear_pending: bool = True,
     ) -> List[Dict[str, Any]]:
         """工作流式连续思考主调度入口
 
@@ -1339,7 +1360,15 @@ class WorkflowThinker:
         if task_context is not None:
             self._task_context = task_context
         self._last_control_decision = None
-        self._pending_delegations.clear()
+        if clear_pending:
+            self._pending_delegations.clear()
+        else:
+            # 唤醒续跑时保留仍处于 pending 状态的并行委托，仅清除已归档终态记录
+            for _dk in [
+                k for k, v in list(self._pending_delegations.items())
+                if not isinstance(v, dict) or v.get("status") != "pending"
+            ]:
+                self._pending_delegations.pop(_dk, None)
         self._delegation_results.clear()
         self._last_control_data = None
         self._process_collector.reset(
@@ -1394,7 +1423,13 @@ class WorkflowThinker:
                 _emit_topo("on_node_start", "control")
                 await self._node_control_evaluation(state)
                 if state.break_reason == "delegation":
-                    _did = next(iter(self._pending_delegations.keys()), "") if self._pending_delegations else ""
+                    _did = next(
+                        (
+                            k for k, v in self._pending_delegations.items()
+                            if isinstance(v, dict) and v.get("status") == "pending"
+                        ),
+                        "",
+                    )
                     _emit_topo("on_node_suspended", "control", delegation_id=_did)
                 else:
                     _emit_topo("on_node_end", "control")
@@ -1416,7 +1451,10 @@ class WorkflowThinker:
                 wait_seconds = self.interval
                 if state.control_decision and state.control_decision.wait_seconds is not None:
                     wait_seconds = float(state.control_decision.wait_seconds)
-                elif self._pending_delegations:
+                elif any(
+                    isinstance(v, dict) and v.get("status") == "pending"
+                    for v in self._pending_delegations.values()
+                ):
                     wait_seconds = max(wait_seconds, 8.0)
                 if state.wait_seconds_override is not None:
                     wait_seconds = max(wait_seconds, state.wait_seconds_override)
