@@ -307,11 +307,30 @@ class RunnerControlHandlersMixin:
             d = bb.get_delegation(did)
             if not d:
                 return f"【继续失败】未找到委托 {did}。"
+            # 归属与层级校验：防越权接管他人委托或伪造 return_to_model_id 劫持回传结果
+            caller_tier = str(
+                getattr(getattr(self, "identity", None), "tier", "")
+                or getattr(self, "tier", "")
+                or ""
+            ).strip().lower()
+            if caller_tier == "expert":
+                return "【继续被拒绝】专家无权续跑委托。"
+            d_session = str(d.get("return_to_session_id") or d.get("session_id") or "").strip()
+            if d_session and self.session_id and d_session != self.session_id:
+                return f"【继续被拒绝】不得跨会话续跑委托 {did}。"
+            orig_caller = str(d.get("caller_model_id") or "").strip()
+            orig_return_to = str(d.get("return_to_model_id") or "").strip()
+            orig_target_owner = orig_return_to or orig_caller or self.model_id
+            if caller_tier != "large":
+                if self.model_id not in (orig_caller, orig_return_to):
+                    return f"【继续被拒绝】主管仅可续跑自己名下的委托（{did} 归属 {orig_caller or orig_return_to}）。"
+                if return_to and return_to not in (self.model_id, orig_target_owner):
+                    return f"【继续被拒绝】主管不得将委托 {did} 的回传目标改派为无关模型（{return_to}）。"
             role = d.get("role", "")
             if not role:
                 return f"【继续失败】委托 {did} 缺少目标角色。"
             # 默认返回原委托者（委托链记录的 return_to，其次 caller）
-            final_return_to = return_to or d.get("return_to_model_id") or d.get("caller_model_id") or self.model_id
+            final_return_to = return_to or orig_target_owner
             final_task = new_task or d.get("task") or ""
             _meta_workdir = (d.get("metadata") or {}).get("workdir", "") if isinstance(d.get("metadata"), dict) else ""
             _workdir = str(d.get("workdir", "") or _meta_workdir or getattr(self, "workdir", "") or "").strip()

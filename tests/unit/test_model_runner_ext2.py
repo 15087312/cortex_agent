@@ -2752,7 +2752,7 @@ async def test_resume_delegation_default_return_to(monkeypatch):
                                        metadata={"probe_id": "probe_new", "task_id": "task_root"})
 
     monkeypatch.setattr(dp_mod.ProbeDelegationAdapter, "delegate", fake_delegate)
-    r, mcp = _tool_runner(monkeypatch, tier="supervisor")
+    r, mcp = _tool_runner(monkeypatch, tier="large")
     bb = _real_bb()
     did = bb.write_delegation("ex", "原任务", probe_id="p-orig",
                               caller_model_id="large_primary",
@@ -2786,7 +2786,7 @@ async def test_resume_delegation_explicit_return_to(monkeypatch):
                                        metadata={"probe_id": "probe_new2", "task_id": "task_root"})
 
     monkeypatch.setattr(dp_mod.ProbeDelegationAdapter, "delegate", fake_delegate)
-    r, mcp = _tool_runner(monkeypatch, tier="supervisor")
+    r, mcp = _tool_runner(monkeypatch, tier="large")
     bb = _real_bb()
     did = bb.write_delegation("ex", "原任务", probe_id="p-orig2",
                               caller_model_id="large_primary",

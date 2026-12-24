@@ -214,3 +214,54 @@ async def test_continue_thinking_and_pipeline_wait_seconds_edge_inputs():
         else:
             assert len(steps) == 1
             assert 1 <= steps[0].wait_seconds <= 600
+
+
+@pytest.mark.asyncio
+async def test_resume_delegation_blocks_cross_owner_redirect_expert_and_cross_session():
+    """证伪命题：主管不得续跑总指挥委托或改派 return_to；专家不得续跑；不得跨会话续跑。"""
+    import modules.thinking.core.delegation_port as dp_mod
+    from modules.thinking.cognition.blackboard import CognitiveBlackboard
+
+    bb = CognitiveBlackboard(session_id="sess_a", turn_id="turn_1")
+    did_large = bb.write_delegation(
+        "code_writer", "总指挥任务", probe_id="p_large_1",
+        caller_model_id="orch_001", return_to_model_id="orch_001", return_to_session_id="sess_a",
+    )
+    did_sup = bb.write_delegation(
+        "code_writer", "主管任务", probe_id="p_sup_1",
+        caller_model_id="sup_001", return_to_model_id="sup_001", return_to_session_id="sess_a",
+    )
+    did_other_sess = bb.write_delegation(
+        "code_writer", "他会话任务", probe_id="p_sess_b",
+        caller_model_id="orch_001", return_to_model_id="orch_001", return_to_session_id="sess_b",
+    )
+
+    sup = _make_runner("sup_001", "supervisor", "supervisor_code", session_id="sess_a")
+    sup.blackboard = bb
+    exp = _make_runner("exp_001", "expert", "code_writer", session_id="sess_a")
+    exp.blackboard = bb
+    large = _make_runner("orch_001", "large", "orchestrator", session_id="sess_a")
+    large.blackboard = bb
+
+    delegate_mock = AsyncMock(return_value=dp_mod.DelegationResult(
+        success=True, probe_id="p_new", metadata={"probe_id": "p_new", "target_tier": "expert"}
+    ))
+    with patch.object(dp_mod.ProbeDelegationAdapter, "delegate", delegate_mock):
+        # 1) 专家拒绝续跑
+        assert "被拒绝" in await exp._handle_resume_delegation({"delegation_id": did_sup})
+        # 2) 主管不得续跑总指挥委托（且不得将原委托标为 superseded）
+        assert "被拒绝" in await sup._handle_resume_delegation({"delegation_id": did_large})
+        assert bb.get_delegation(did_large)["status"] != "superseded"
+        # 3) 主管续跑自己委托时不得改派 return_to_model_id 到无关模型
+        assert "被拒绝" in await sup._handle_resume_delegation({
+            "delegation_id": did_sup, "return_to_model_id": "attacker_999"
+        })
+        assert bb.get_delegation(did_sup)["status"] != "superseded"
+        # 4) 不得跨会话续跑（即使是 large）
+        assert "被拒绝" in await large._handle_resume_delegation({"delegation_id": did_other_sess})
+        delegate_mock.assert_not_called()
+
+        # 5) 主管续跑自己名下委托（默认/本人 return_to）放行
+        assert "已继续委托" in await sup._handle_resume_delegation({"delegation_id": did_sup})
+        assert bb.get_delegation(did_sup)["status"] == "superseded"
+
