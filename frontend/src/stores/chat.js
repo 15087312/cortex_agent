@@ -148,11 +148,22 @@ export const useChatStore = defineStore('chat', () => {
     return run
   }
 
+  function _extractRecallCount(recallStats) {
+    if (!recallStats || typeof recallStats !== 'object') return 0
+    const totals = recallStats.totals
+    if (totals && typeof totals === 'object' && totals.items_returned != null) {
+      return Number(totals.items_returned) || 0
+    }
+    return Number(recallStats.total_injected ?? recallStats.injected ?? recallStats.count ?? 0) || 0
+  }
+
   function _applyRiskUsage(run, usage) {
     if (!usage || typeof usage !== 'object') return
-    if (usage.calls_used != null) run.callsUsed = Number(usage.calls_used) || 0
+    const usedCalls = usage.used_calls ?? usage.calls_used
+    if (usedCalls != null) run.callsUsed = Number(usedCalls) || 0
     if (usage.max_model_calls != null) run.maxModelCalls = Number(usage.max_model_calls) || 0
-    if (usage.tokens_used != null) run.tokensUsed = Number(usage.tokens_used) || 0
+    const usedTokens = usage.used_tokens ?? usage.tokens_used
+    if (usedTokens != null) run.tokensUsed = Number(usedTokens) || 0
     if (usage.max_total_tokens != null) run.maxTotalTokens = Number(usage.max_total_tokens) || 0
   }
 
@@ -198,7 +209,14 @@ export const useChatStore = defineStore('chat', () => {
         if (run.pendingTasks > 0) run.pendingTasks -= 1
       }
     } else if (event === 'private.exchanged') {
-      run.privateExchanges += Number(d.exchanges_completed || 1) || 1
+      const pairKey = String(d.thread_id || d.pair || '_default')
+      const nextCount = Number(d.exchanges_completed ?? 0) || 0
+      if (!run._privatePairCounts || typeof run._privatePairCounts !== 'object') {
+        run._privatePairCounts = {}
+      }
+      const prev = Number(run._privatePairCounts[pairKey] || 0)
+      run._privatePairCounts[pairKey] = nextCount > 0 ? Math.max(prev, nextCount) : prev + 1
+      run.privateExchanges = Object.values(run._privatePairCounts).reduce((a, b) => a + (Number(b) || 0), 0)
     } else if (event === 'round.reviewed') {
       run.state = d.continue ? 'discussing' : 'finalizing'
       if (d.completed_rounds != null) run.completedRounds = Number(d.completed_rounds) || 0
@@ -232,11 +250,9 @@ export const useChatStore = defineStore('chat', () => {
     _sendWithRetry({ type: 'stop', run_id: runId || '' })
     const run = riskRuns.value.find(r => r.runId === runId)
     if (run && ['starting', 'discussing', 'reviewing', 'finalizing', 'running'].includes(run.state)) {
-      run.state = 'cancelled'
-      run.stopReason = 'user_cancelled'
+      run.stopping = true
+      run.stopReason = run.stopReason || 'stopping'
     }
-    _processingSids.value.delete(session.sessionId)
-    finalizeStream('')
   }
 
   async function loadRiskRuns(sid) {
@@ -264,15 +280,18 @@ export const useChatStore = defineStore('chat', () => {
     for (const raw of ordered) {
       if (!raw?.run_id) continue
       const existing = riskRuns.value.find(x => x.runId === raw.run_id)
-      // 已在内存中的活跃运行保留实时状态，避免旧快照覆盖实时进度
-      if (existing && activeStates.has(existing.state)) continue
+      const rawState = String(raw.state || 'completed')
+      // 仅当内存与后端都处于活跃态时保留实时进度；若后端已进入终态，必须覆盖以免断线完成的任务一直显示讨论中
+      if (existing && activeStates.has(existing.state) && activeStates.has(rawState)) continue
       const usage = raw.usage || {}
-      const recall = raw.recall_stats || {}
-      const recallTotal = Number(recall.total_injected ?? recall.injected ?? recall.count ?? 0) || 0
+      const recallTotal = _extractRecallCount(raw.recall_stats)
+      const usedCalls = usage.used_calls ?? usage.calls_used ?? 0
+      const usedTokens = usage.used_tokens ?? usage.tokens_used ?? 0
       const mapped = {
         runId: raw.run_id,
         sessionId: raw.session_id || sid,
-        state: String(raw.state || 'completed'),
+        state: rawState,
+        stopping: false,
         targetRounds: Number(raw.target_rounds || 0),
         completedRounds: Number(raw.completed_rounds || 0),
         currentRound: Number(raw.completed_rounds || raw.attempted_rounds || 0),
@@ -282,9 +301,9 @@ export const useChatStore = defineStore('chat', () => {
         recallCount: recallTotal || existing?.recallCount || 0,
         completedTasks: existing?.completedTasks || Number(raw.completed_rounds || 0),
         pendingTasks: 0,
-        callsUsed: Number(usage.calls_used || 0),
+        callsUsed: Number(usedCalls) || 0,
         maxModelCalls: Number(usage.max_model_calls || 0),
-        tokensUsed: Number(usage.tokens_used || 0),
+        tokensUsed: Number(usedTokens) || 0,
         maxTotalTokens: Number(usage.max_total_tokens || 0),
         stopReason: String(raw.stop_reason || ''),
         finalMessageId: String(raw.final_message_id || ''),

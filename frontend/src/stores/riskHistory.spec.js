@@ -143,6 +143,109 @@ describe('Risk history replay & recovery (P4.5)', () => {
     expect(chat.riskRuns[0].members).toHaveLength(1)
   })
 
+  it('maps real backend budget/recall fields, deduplicates per-pair private exchanges, and updates finished runs on reconnect', async () => {
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    const chat = useChatStore()
+
+    chat.applyRiskEvent({
+      event: 'run.started',
+      event_id: 'ev_start',
+      session_id: 's1',
+      run_id: 'r_real',
+      data: { target_rounds: 4, round_policy: 'fixed', supervisors: ['主管A', '主管B'] },
+    })
+    // 同一线程两次推送：按成员对累计最大计数，不重复相加
+    chat.applyRiskEvent({
+      event: 'private.exchanged',
+      event_id: 'ev_dm1',
+      session_id: 's1',
+      run_id: 'r_real',
+      data: { thread_id: 'th_ab', exchanges_completed: 2 },
+    })
+    chat.applyRiskEvent({
+      event: 'private.exchanged',
+      event_id: 'ev_dm2',
+      session_id: 's1',
+      run_id: 'r_real',
+      data: { thread_id: 'th_ab', exchanges_completed: 3 },
+    })
+    chat.applyRiskEvent({
+      event: 'private.exchanged',
+      event_id: 'ev_dm3',
+      session_id: 's1',
+      run_id: 'r_real',
+      data: { thread_id: 'th_ac', exchanges_completed: 1 },
+    })
+    expect(chat.riskRuns[0].privateExchanges).toBe(4)
+
+    // 断线期间后端已完成，重连后必须用后端真实字段覆盖内存中活跃态
+    riskRunsMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        items: [
+          {
+            run_id: 'r_real',
+            session_id: 's1',
+            state: 'completed',
+            target_rounds: 4,
+            completed_rounds: 4,
+            round_policy: 'fixed',
+            stop_reason: 'fixed_completed',
+            final_message_id: 'm_final_real',
+            usage: {
+              used_calls: 9,
+              max_model_calls: 48,
+              used_tokens: 4200,
+              max_total_tokens: 320000,
+            },
+            recall_stats: {
+              totals: { items_returned: 5, private_filtered: 2 },
+            },
+          },
+        ],
+      },
+    })
+
+    await chat.loadRiskRuns('s1')
+    expect(chat.riskRuns[0]).toMatchObject({
+      runId: 'r_real',
+      state: 'completed',
+      callsUsed: 9,
+      maxModelCalls: 48,
+      tokensUsed: 4200,
+      maxTotalTokens: 320000,
+      recallCount: 5,
+      finalMessageId: 'm_final_real',
+    })
+  })
+
+  it('waits for server confirmation before marking stopRiskRun as cancelled', () => {
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    const chat = useChatStore()
+    chat.applyRiskEvent({
+      event: 'run.started',
+      event_id: 'ev_s',
+      session_id: 's1',
+      run_id: 'r_stop',
+      data: { target_rounds: 2, round_policy: 'fixed', supervisors: ['主管A'] },
+    })
+    chat.stopRiskRun('r_stop')
+    expect(chat.riskRuns[0].state).toBe('discussing')
+    expect(chat.riskRuns[0].stopping).toBe(true)
+
+    chat.applyRiskEvent({
+      event: 'run.finished',
+      event_id: 'ev_f',
+      session_id: 's1',
+      run_id: 'r_stop',
+      data: { state: 'cancelled', stop_reason: 'user_cancelled', completed_rounds: 0 },
+    })
+    expect(chat.riskRuns[0].state).toBe('cancelled')
+    expect(chat.riskRuns[0].stopReason).toBe('user_cancelled')
+  })
+
   it('renders stopReason and recovery notice for interrupted historical card collapsed by default', async () => {
     const wrapper = mount(RiskProgressCard, {
       props: {
