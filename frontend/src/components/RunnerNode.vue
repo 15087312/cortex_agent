@@ -13,6 +13,7 @@ const STATUS_META = {
   tool_loop: { key: 'tool_loop', cls: 'st-tool' },
   waiting_delegation: { key: 'waiting_delegation', cls: 'st-waiting' },
   completed: { key: 'completed', cls: 'st-done' },
+  cancelled: { key: 'cancelled', cls: 'st-cancelled' },
   error: { key: 'error', cls: 'st-error' },
   idle: { key: 'idle', cls: 'st-idle' },
 }
@@ -57,3 +58,11 @@ function detail(r) {
     <RunnerNode v-for="child in props.node.children" :key="child.model_id" :node="child" :depth="depth + 1" />
   </div>
 </template>
+
+<style scoped>
+.think-badge.st-cancelled {
+  color: var(--text-muted, var(--text-secondary, #8c8c8c));
+  background: var(--bg-muted, rgba(148, 163, 184, 0.14));
+  border-color: var(--border-color, rgba(148, 163, 184, 0.3));
+}
+</style>

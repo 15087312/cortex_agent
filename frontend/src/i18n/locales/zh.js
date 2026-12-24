@@ -1364,6 +1364,7 @@ export default {
       tool_loop: '调用工具',
       waiting_delegation: '等待委托',
       completed: '已完成',
+      cancelled: '已取消',
       error: '出错',
       idle: '待命',
     },

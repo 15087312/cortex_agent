@@ -1350,6 +1350,7 @@ export default {
       tool_loop: 'Calling tools',
       waiting_delegation: 'Waiting for delegation',
       completed: 'Completed',
+      cancelled: 'Cancelled',
       error: 'Error',
       idle: 'Idle',
     },

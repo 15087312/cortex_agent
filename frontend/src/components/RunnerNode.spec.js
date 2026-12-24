@@ -54,4 +54,16 @@ describe('RunnerNode', () => {
     })
     expect(w.text()).toContain('code_review')
   })
+
+  it('cancelled 终态渲染 st-cancelled 与专属文案而非 idle/completed', () => {
+    const w = mount(RunnerNode, {
+      props: { node: { name: '专家', model_id: 'exp_1', tier: 'expert', status: 'cancelled', children: [] } },
+      global: { plugins: [createTestPinia()] },
+    })
+    const badge = w.find('.think-badge.st-cancelled')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toBe('已取消')
+    expect(w.text()).not.toContain('待命')
+    expect(w.text()).not.toContain('已完成')
+  })
 })
