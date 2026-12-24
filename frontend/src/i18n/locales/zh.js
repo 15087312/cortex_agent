@@ -1509,4 +1509,31 @@ export default {
       missing: '未返回',
     },
   },
+
+  // ── RiskBlackboardPanel ──
+  riskBoard: {
+    title: '公共聊天黑板',
+    refresh: '刷新黑板',
+    selectRun: '运行记录',
+    filterAll: '全部',
+    loading: '正在加载公共黑板…',
+    loadFailed: '加载失败',
+    noRuns: '当前会话暂无 Risk 运行记录',
+    empty: '暂无匹配的公共发言',
+    goalRound: '初始目标',
+    roundLabel: '第 {n} 轮',
+    tier: {
+      large: '总指挥',
+      supervisor: '主管',
+      expert: '专家',
+      user: '用户',
+    },
+    kind: {
+      goal: '目标',
+      question: '议题',
+      report: '主管报告',
+      review: '总指挥评审',
+      interjection: '用户补充',
+    },
+  },
 }

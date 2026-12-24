@@ -16,6 +16,7 @@ import ModelSelector from '@/components/ModelSelector.vue'
 import ThinkingIndicator from '@/components/ThinkingIndicator.vue'
 import ThinkingStatusPanel from '@/components/ThinkingStatusPanel.vue'
 import RiskProgressCard from '@/components/RiskProgressCard.vue'
+import RiskBlackboardPanel from '@/components/RiskBlackboardPanel.vue'
 import ContextPanel from '@/components/ContextPanel.vue'
 import ToolCard from '@/components/tools/ToolCard.vue'
 import SessionSettings from '@/components/SessionSettings.vue'
@@ -233,17 +234,31 @@ const _onMessage = (d) => {
   scrollBottom()
 }
 
+const showRiskBoard = ref(false)
+const activeRiskRunId = ref('')
+const riskBoardTick = ref(0)
+
 const _onRisk = (d) => {
   if (!_isCurrent(d)) return
   if (!chat.stopped && session.sessionId && d.event !== 'run.finished') {
     chat.markProcessing(session.sessionId, true)
   }
   chat.applyRiskEvent(d)
+  if (d.run_id && !activeRiskRunId.value) {
+    activeRiskRunId.value = d.run_id
+  }
+  if (['round.opened', 'board.posted', 'round.reviewed', 'run.finished'].includes(d.event)) {
+    riskBoardTick.value += 1
+  }
   scrollBottom()
 }
 
-function handleOpenRiskBoard() {
-  toast.show(t('riskCard.boardComingSoon'), 'info')
+function handleOpenRiskBoard(runId) {
+  if (runId) activeRiskRunId.value = runId
+  else if (!activeRiskRunId.value && chat.riskRuns.length) {
+    activeRiskRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
+  }
+  showRiskBoard.value = true
 }
 
 const _onSkill = (d) => {
@@ -591,11 +606,15 @@ function handleSend({ text, attachments, webSearch, skillId }) {
 }
 
 async function handleNewSession() {
+  showRiskBoard.value = false
+  activeRiskRunId.value = ''
   // 仅重置当前视图，不中断后台运行中会话的 WS 连接与处理状态（支持多会话并行）
   await chat.startNewSession()
 }
 
 async function handleSessionSelect(sid) {
+  showRiskBoard.value = false
+  activeRiskRunId.value = ''
   // switchToSession 内部先 resetProjections() 再按 seq 读回该会话的投影
   await chat.switchToSession(sid)
   // 进入会话默认定位到最新消息（强制，不受"接近底部才滚"守卫限制）
@@ -756,6 +775,7 @@ function handleAnswerIntent(requestId, answer) {
             @click="showContext = !showContext"
           ><Icon name="activity" :size="13" /> {{ contextPctLabel }}</button>
           <button class="chat-btn-icon" :class="{ active: showContext }" @click="showContext = !showContext" :title="$t('chat.contextButton')"><Icon name="database" :size="15" /></button>
+          <button class="chat-btn-icon" :class="{ active: showRiskBoard }" @click="showRiskBoard = !showRiskBoard" v-if="session.sessionId" :title="$t('riskBoard.title')"><Icon name="message" :size="15" /></button>
           <button class="chat-btn-icon" @click="showTodos = !showTodos" :title="$t('chat.todoList')"><Icon name="list" :size="15" /></button>
           <button class="chat-btn-icon" @click="showSettings = true" v-if="session.sessionId" :title="$t('chat.sessionSettingsTitle')"><Icon name="settings" :size="15" /></button>
           <button class="chat-btn-icon" @click="chat.stop()" v-if="chat.processing" :title="$t('chat.stop')"><Icon name="square" :size="15" /></button>
@@ -888,6 +908,17 @@ function handleAnswerIntent(requestId, answer) {
       :context-window-size="contextWindowSize"
       @sync-window="(w) => { if (w > 0) chat.contextWindowSize = w }"
       @close="showContext = false"
+    />
+
+    <!-- Risk 公共聊天黑板面板（P4.3）：实时发言、按轮次分组、角色筛选、历史回放 -->
+    <RiskBlackboardPanel
+      v-if="showRiskBoard && session.sessionId"
+      :session-id="session.sessionId"
+      :run-id="activeRiskRunId"
+      :live-runs="chat.riskRuns"
+      :refresh-tick="riskBoardTick"
+      @select-run="(rid) => { activeRiskRunId = rid }"
+      @close="showRiskBoard = false"
     />
 
     <!-- todo 待办面板（模型通过 todo 工具维护，按当前会话隔离） -->

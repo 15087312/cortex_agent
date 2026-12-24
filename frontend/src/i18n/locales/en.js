@@ -1490,4 +1490,30 @@ export default {
       missing: 'Missing',
     },
   },
+
+  riskBoard: {
+    title: 'Public Blackboard',
+    refresh: 'Refresh board',
+    selectRun: 'Run history',
+    filterAll: 'All',
+    loading: 'Loading public blackboard…',
+    loadFailed: 'Failed to load',
+    noRuns: 'No Risk runs in this session yet',
+    empty: 'No matching public posts',
+    goalRound: 'Initial Goal',
+    roundLabel: 'Round {n}',
+    tier: {
+      large: 'Commander',
+      supervisor: 'Supervisor',
+      expert: 'Expert',
+      user: 'User',
+    },
+    kind: {
+      goal: 'Goal',
+      question: 'Question',
+      report: 'Supervisor Report',
+      review: 'Commander Review',
+      interjection: 'Interjection',
+    },
+  },
 }
