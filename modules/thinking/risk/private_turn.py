@@ -104,8 +104,9 @@ class PrivateTurnCoordinator:
         """发起一次双人私聊并按规则有界唤醒对方持续判断。"""
         if not self._settings.private_enabled:
             return PrivateTurnOutcome(thread_id="", exchanges_completed=0, stop_reason="private_disabled")
-        if initiator.tier != "supervisor" or peer.tier != "supervisor":
-            return PrivateTurnOutcome(thread_id="", exchanges_completed=0, stop_reason="supervisor_only")
+        allowed_tiers = {"large", "supervisor", "expert"}
+        if initiator.tier not in allowed_tiers or peer.tier not in allowed_tiers:
+            return PrivateTurnOutcome(thread_id="", exchanges_completed=0, stop_reason="invalid_member_tier")
         if initiator.member_id == peer.member_id:
             return PrivateTurnOutcome(thread_id="", exchanges_completed=0, stop_reason="same_member")
 

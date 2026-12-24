@@ -92,11 +92,30 @@ def _format_board(board_posts: List[Dict[str, Any]], max_chars: int = 8000) -> s
     return "\n".join(lines) if lines else "（公共黑板暂无记录）"
 
 
+def _looks_like_structured_or_private_payload(text: str) -> bool:
+    s = (text or "").lstrip()
+    if not s:
+        return False
+    low = s.lower()
+    if "private_requests" in low or "private_reply" in low or "private_body" in low:
+        return True
+    if s.startswith("{") or s.startswith("```json") or (s.startswith("```") and "{" in s):
+        return True
+    return False
+
+
 def _to_turn_result(raw_text: str, usage: Any, *, default_field: str = "public_post") -> ModelTurnResult:
     tokens_used = _extract_tokens(usage)
     text = (raw_text or "").strip()
     parsed = _parse_json_dict(text)
     if parsed is None:
+        if _looks_like_structured_or_private_payload(text):
+            logger.warning("[risk_model_caller] 结构化输出解析失败或疑似包含私聊字段，禁止写入公共黑板")
+            return ModelTurnResult(
+                public_post="",
+                draft_final="",
+                tokens_used=tokens_used,
+            )
         return ModelTurnResult(
             public_post=text if default_field == "public_post" else text,
             draft_final=text if default_field == "draft_final" else "",
@@ -127,6 +146,9 @@ def _to_turn_result(raw_text: str, usage: Any, *, default_field: str = "public_p
         private_requests=[
             x for x in (parsed.get("private_requests") or [])
             if isinstance(x, dict) and str(x.get("to") or "").strip() and str(x.get("body") or "").strip()
+        ],
+        assigned_supervisors=[
+            str(x).strip() for x in (parsed.get("assigned_supervisors") or []) if str(x).strip()
         ],
     )
 
@@ -426,3 +448,116 @@ class RealRiskModelCaller:
         )
         raw, usage = await self._invoke("large", sys_prompt, user_prompt)
         return _to_turn_result(raw, usage, default_field="draft_final")
+
+
+def make_default_decision_fn(
+    caller: Any,
+    spec: RunSpec,
+    budget: Any,
+    deadline: Any,
+) -> Callable[[Any], Any]:
+    """构建默认收信自主决策回调（复用 caller 客户端，纳入共享预算与截止时间）。"""
+    import asyncio
+    from datetime import datetime, timezone
+
+    async def _decide(ctx: Any) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        rem = (deadline - now).total_seconds() if deadline is not None else float(spec.settings.round_timeout_s)
+        rem = min(rem, float(spec.settings.round_timeout_s))
+        if rem <= 0:
+            return {"decision": "decline", "reason": "timeout"}
+
+        est_tokens = max(512, (len(str(getattr(ctx, "message_body", ""))) + len(str(getattr(ctx, "user_goal", "")))) // 2 + 512)
+        ok, b_reason, rsv_id = budget.reserve(category="private", estimated_tokens=est_tokens)
+        if not ok:
+            return {"decision": "decline", "reason": b_reason or "budget_exhausted"}
+
+        tier = str(getattr(ctx.recipient, "tier", "supervisor") or "supervisor")
+        if tier not in ("large", "supervisor", "expert"):
+            tier = "supervisor"
+        sys_prompt = (
+            f"你是参与 Risk 协作的「{ctx.recipient.display_name}」（层级：{tier}，角色：{ctx.recipient.role}）。"
+            "你收到一条来自队友的私信，请自主决定下一步动作，仅输出 JSON："
+            '{"decision":"decline|reply_only|investigate|consult_expert|request_scope",'
+            '"reason":"简短原因","check_kind":"readonly_check",'
+            '"structured_objective":"若需调查，填写脱敏后的客观目标",'
+            '"reply_body":"若需回复私信，填写回复正文","has_new_clue":false}。'
+        )
+        user_prompt = (
+            f"用户总目标：{ctx.user_goal}\n"
+            f"是否已有正式指派：{ctx.has_assignment}\n"
+            f"发信人：{ctx.sender.display_name}（{ctx.sender.member_id}）\n"
+            f"私信内容：{ctx.message_body}"
+        )
+        budget.mark_dispatched(rsv_id)
+        try:
+            invoke_fn = getattr(caller, "_invoke", None)
+            if invoke_fn is None:
+                budget.settle(rsv_id, actual_tokens=0)
+                return {"decision": "decline", "reason": "caller_no_invoke"}
+            raw, usage = await asyncio.wait_for(
+                invoke_fn(tier, sys_prompt, user_prompt),
+                timeout=max(0.1, rem),
+            )
+            tokens = _extract_tokens(usage)
+            budget.settle(rsv_id, actual_tokens=tokens)
+            parsed = _parse_json_dict(raw)
+            if isinstance(parsed, dict):
+                return parsed
+            return {"decision": "decline", "reason": "invalid_decision_json"}
+        except asyncio.TimeoutError:
+            budget.settle(rsv_id, actual_tokens=None)
+            return {"decision": "decline", "reason": "timeout"}
+        except Exception as exc:
+            budget.settle(rsv_id, actual_tokens=None)
+            logger.debug("[risk_model_caller] 默认自主决策调用失败: %s", exc)
+            return {"decision": "decline", "reason": "decision_error"}
+
+    return _decide
+
+
+def make_default_autonomous_runner_fn(
+    caller: Any,
+) -> Callable[[MemberSpec, str, Optional[MemberSpec], str], Any]:
+    """构建默认自主任务执行回调（复用 caller 客户端执行脱敏只读核查并汇报）。"""
+
+    async def _run(
+        supervisor: MemberSpec,
+        objective: str,
+        target_expert: Optional[MemberSpec],
+        check_kind: str,
+    ) -> Dict[str, Any]:
+        tier = "expert" if target_expert is not None else (supervisor.tier if supervisor.tier in ("large", "supervisor", "expert") else "supervisor")
+        actor = target_expert if target_expert is not None else supervisor
+        sys_prompt = (
+            f"你是「{actor.display_name}」（层级：{tier}），正在执行一次受限自主核查（类型：{check_kind}）。"
+            "请仅基于客观目标给出结论，禁止复述任何私聊原文。仅输出 JSON："
+            '{"public_evidence":"可公开的脱敏证据（可选）",'
+            '"commander_report":"向总指挥的简短汇报（可选）",'
+            '"private_reply":"回复队友的私信摘要",'
+            '"has_new_clue":false}。'
+        )
+        user_prompt = f"核查目标：{objective}"
+        invoke_fn = getattr(caller, "_invoke", None)
+        if invoke_fn is None:
+            return {"public_evidence": "", "commander_report": "", "private_reply": "", "has_new_clue": False, "tokens_used": 0}
+        raw, usage = await invoke_fn(tier, sys_prompt, user_prompt)
+        parsed = _parse_json_dict(raw)
+        tokens = _extract_tokens(usage)
+        if not isinstance(parsed, dict):
+            return {
+                "public_evidence": "",
+                "commander_report": "",
+                "private_reply": "",
+                "has_new_clue": False,
+                "tokens_used": tokens,
+            }
+        return {
+            "public_evidence": str(parsed.get("public_evidence") or "").strip(),
+            "commander_report": str(parsed.get("commander_report") or "").strip(),
+            "private_reply": str(parsed.get("private_reply") or "").strip(),
+            "has_new_clue": bool(parsed.get("has_new_clue", False)),
+            "tokens_used": tokens,
+        }
+
+    return _run

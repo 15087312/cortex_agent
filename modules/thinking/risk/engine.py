@@ -92,6 +92,7 @@ class ModelTurnResult:
     suggest_stop: bool = False
     tokens_used: Optional[int] = None
     private_requests: List[Dict[str, Any]] = field(default_factory=list)
+    assigned_supervisors: List[str] = field(default_factory=list)
 
 
 class RiskModelCaller(Protocol):
@@ -295,25 +296,51 @@ async def run_risk_session(
                 "supervisors": [s.display_name for s in supervisors],
             })
 
-            # 首次正式指派（区分正式指派成员与未指派成员）
+            # 默认记忆召回器：未显式传入时自动创建，确保真实聊天主路径具备 owner 级记忆召回
+            active_recaller = recaller
+            if active_recaller is None:
+                try:
+                    from modules.thinking.risk.recall import RiskMemoryRecaller
+                    active_recaller = RiskMemoryRecaller(cfg, deep_recall_ok=False)
+                except Exception as _rc_init_err:
+                    logger.debug("[risk_engine] 默认记忆召回器初始化跳过: %s", _rc_init_err)
+                    active_recaller = None
+
+            # 参与成员名册（允许任意两名参与 Agent 两两私聊，同时严格保留层级权限）
+            all_members_by_id: Dict[str, MemberSpec] = {commander.member_id: commander}
+            for _m in spec.roster:
+                if _m.tier in ("large", "supervisor", "expert"):
+                    all_members_by_id.setdefault(_m.member_id, _m)
+            for _s in supervisors:
+                all_members_by_id.setdefault(_s.member_id, _s)
+
+            # 区分讨论成员与正式指派负责人（开场后按总指挥指定更新，未指定时仅登记主负责人）
             assignments_by_supervisor: Dict[str, Dict[str, Any]] = {}
-            for sup in supervisors:
-                asg_rec = db.create_assignment(
-                    run_id=spec.run_id,
-                    supervisor_id=sup.member_id,
-                    issued_by=commander.member_id,
-                    objective=user_input,
-                    allowed_actions=["analyze", "post_public", "report"],
-                    criteria=[],
-                    scope_version=1,
-                )
-                assignments_by_supervisor[sup.member_id] = asg_rec if isinstance(asg_rec, dict) else {"assignment_id": f"asg_{sup.member_id}", "scope_version": 1}
+            def _assign_owners(owner_ids: List[str], objective_text: str) -> None:
+                for oid in owner_ids:
+                    if oid in assignments_by_supervisor:
+                        continue
+                    sup_obj = next((s for s in supervisors if s.member_id == oid), None)
+                    if sup_obj is None:
+                        continue
+                    asg_rec = db.create_assignment(
+                        run_id=spec.run_id,
+                        supervisor_id=sup_obj.member_id,
+                        issued_by=commander.member_id,
+                        objective=objective_text,
+                        allowed_actions=["analyze", "post_public", "report"],
+                        criteria=[],
+                        scope_version=1,
+                    )
+                    assignments_by_supervisor[sup_obj.member_id] = (
+                        asg_rec if isinstance(asg_rec, dict) else {"assignment_id": f"asg_{sup_obj.member_id}", "scope_version": 1}
+                    )
 
             async def _with_owner_memory(owner_id: str, query_text: str, rno: int, posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-                if recaller is None or not owner_id:
+                if active_recaller is None or not owner_id:
                     return posts
                 try:
-                    rec = await recaller.recall_for_owner(
+                    rec = await active_recaller.recall_for_owner(
                         owner_id=owner_id,
                         query=query_text,
                         round_no=rno,
@@ -368,6 +395,11 @@ async def run_risk_session(
                     )
                     budget.settle(rsv_id, actual_tokens=open_res.tokens_used)
                     current_question = open_res.next_question or open_res.public_post or user_input
+                    _explicit_owners = list(getattr(open_res, "assigned_supervisors", None) or [])
+                    if _explicit_owners:
+                        _assign_owners(_explicit_owners, current_question)
+                    elif supervisors:
+                        _assign_owners([supervisors[0].member_id], current_question)
                     db.append_public_post(
                         run_id=spec.run_id,
                         round_no=1,
@@ -388,6 +420,39 @@ async def run_risk_session(
                     raise
 
             sem = asyncio.Semaphore(max(1, cfg.max_parallel))
+            private_coord = None
+            default_dec_fn = decision_fn
+            default_run_fn = autonomous_runner_fn
+            if cfg.private_enabled and len(all_members_by_id) >= 2:
+                try:
+                    from modules.thinking.risk.api import is_private_isolation_ready
+                    _priv_ready = (private_repo is not None) or is_private_isolation_ready()
+                except Exception:
+                    _priv_ready = private_repo is not None
+                if _priv_ready:
+                    from modules.database.risk_private_repo import get_risk_private_repo
+                    from modules.thinking.risk.private_turn import PrivateTurnCoordinator
+                    from modules.thinking.risk.model_caller import (
+                        make_default_autonomous_runner_fn,
+                        make_default_decision_fn,
+                    )
+                    _prepo = private_repo or get_risk_private_repo()
+                    private_coord = PrivateTurnCoordinator(
+                        session_id=spec.session_id,
+                        run_id=spec.run_id,
+                        user_goal=user_input,
+                        settings=cfg,
+                        public_repo=db,
+                        private_repo=_prepo,
+                        budget=budget,
+                        assignments_by_supervisor=assignments_by_supervisor,
+                        cancel_event=active.cancel_event,
+                        deadline=deadline,
+                    )
+                    if default_dec_fn is None:
+                        default_dec_fn = make_default_decision_fn(caller, spec, budget, deadline)
+                    if default_run_fn is None:
+                        default_run_fn = make_default_autonomous_runner_fn(caller)
 
             while (
                 not active.cancel_event.is_set()
@@ -529,74 +594,52 @@ async def run_risk_session(
                     stop_reason = StopReason.ALL_SUPERVISORS_FAILED
                     break
 
-                # 主管间双人私聊与自主工作（共享预算，严格受剩余必需调用数保护）
-                if cfg.private_enabled and len(supervisors) >= 2 and not active.cancel_event.is_set():
-                    try:
-                        from modules.thinking.risk.api import is_private_isolation_ready
-                        _priv_ready = (private_repo is not None) or is_private_isolation_ready()
-                    except Exception:
-                        _priv_ready = private_repo is not None
-                    if _priv_ready:
-                        pending_dms: List[tuple[MemberSpec, MemberSpec, str]] = []
-                        sup_by_id = {s.member_id: s for s in supervisors}
-                        for _r in reports:
-                            _init = sup_by_id.get(str(_r.get("member_id") or ""))
-                            if _init is None:
+                # 任意两名参与 Agent 双人私聊与自主工作（单 run 共享计数器与预算，严格受必需调用数保护）
+                if private_coord is not None and not active.cancel_event.is_set():
+                    pending_dms: List[tuple[MemberSpec, MemberSpec, str]] = []
+                    for _r in reports:
+                        _init = all_members_by_id.get(str(_r.get("member_id") or ""))
+                        if _init is None:
+                            continue
+                        for _pr in (_r.get("private_requests") or []):
+                            if not isinstance(_pr, dict):
                                 continue
-                            for _pr in (_r.get("private_requests") or []):
-                                if not isinstance(_pr, dict):
-                                    continue
-                                _peer = sup_by_id.get(str(_pr.get("to") or "").strip())
-                                _body = str(_pr.get("body") or "").strip()
-                                if _peer is not None and _peer.member_id != _init.member_id and _body:
-                                    pending_dms.append((_init, _peer, _body))
-                        if pending_dms:
-                            from modules.database.risk_private_repo import get_risk_private_repo
-                            from modules.thinking.risk.private_turn import PrivateTurnCoordinator
-                            _prepo = private_repo or get_risk_private_repo()
-                            # 本轮主管报告已收齐，至少还需 1 次本轮评审 + 剩余轮次 + 1 次最终收尾
-                            rem_after_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else cfg.min_rounds) - completed_rounds - 1)
-                            budget.set_remaining_required_calls(1 + rem_after_cur * (len(supervisors) + 1) + 1)
-                            coord = PrivateTurnCoordinator(
-                                session_id=spec.session_id,
-                                run_id=spec.run_id,
-                                user_goal=user_input,
-                                settings=cfg,
-                                public_repo=db,
-                                private_repo=_prepo,
-                                budget=budget,
-                                assignments_by_supervisor=assignments_by_supervisor,
-                                cancel_event=active.cancel_event,
-                                deadline=deadline,
+                            _peer = all_members_by_id.get(str(_pr.get("to") or "").strip())
+                            _body = str(_pr.get("body") or "").strip()
+                            if _peer is not None and _peer.member_id != _init.member_id and _body:
+                                pending_dms.append((_init, _peer, _body))
+                    if pending_dms:
+                        # 本轮主管报告已收齐，至少还需 1 次本轮评审 + 剩余轮次 + 1 次最终收尾
+                        rem_after_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else cfg.min_rounds) - completed_rounds - 1)
+                        budget.set_remaining_required_calls(1 + rem_after_cur * (len(supervisors) + 1) + 1)
+                        for _init, _peer, _body in pending_dms:
+                            if active.cancel_event.is_set():
+                                break
+                            _pt_out = await private_coord.run_exchange(
+                                round_no=round_no,
+                                initiator=_init,
+                                peer=_peer,
+                                initial_body=_body,
+                                decision_fn=default_dec_fn,
+                                runner_fn=default_run_fn,
                             )
-                            for _init, _peer, _body in pending_dms:
-                                if active.cancel_event.is_set():
-                                    break
-                                _pt_out = await coord.run_exchange(
+                            for _crep in _pt_out.commander_reports:
+                                db.append_public_post(
+                                    run_id=spec.run_id,
                                     round_no=round_no,
-                                    initiator=_init,
-                                    peer=_peer,
-                                    initial_body=_body,
-                                    decision_fn=decision_fn,
-                                    runner_fn=autonomous_runner_fn,
+                                    sender_id=str(_crep.get("supervisor_id") or _peer.member_id),
+                                    sender_name=_peer.display_name,
+                                    sender_tier=_peer.tier,
+                                    kind="report",
+                                    body=str(_crep.get("body") or ""),
+                                    request_id=f"dm_crep_r{round_no}_{uuid.uuid4().hex[:8]}",
                                 )
-                                for _crep in _pt_out.commander_reports:
-                                    db.append_public_post(
-                                        run_id=spec.run_id,
-                                        round_no=round_no,
-                                        sender_id=str(_crep.get("supervisor_id") or _peer.member_id),
-                                        sender_name=_peer.display_name,
-                                        sender_tier="supervisor",
-                                        kind="report",
-                                        body=str(_crep.get("body") or ""),
-                                        request_id=f"dm_crep_r{round_no}_{uuid.uuid4().hex[:8]}",
-                                    )
-                                await _emit("private.exchanged", round_no, {
-                                    "thread_id": _pt_out.thread_id,
-                                    "exchanges_completed": _pt_out.exchanges_completed,
-                                    "stop_reason": _pt_out.stop_reason,
-                                    "messages_posted": _pt_out.messages_posted,
-                                })
+                            await _emit("private.exchanged", round_no, {
+                                "thread_id": _pt_out.thread_id,
+                                "exchanges_completed": _pt_out.exchanges_completed,
+                                "stop_reason": _pt_out.stop_reason,
+                                "messages_posted": _pt_out.messages_posted,
+                            })
 
                 # 固定本轮高水位，进入评审
                 public_cutoff = db.latest_public_seq(spec.run_id)
@@ -729,9 +772,9 @@ async def run_risk_session(
                     "state": RunState.FINALIZING.value,
                     "expected_generation": spec.generation,
                 }
-                if recaller is not None:
+                if active_recaller is not None:
                     try:
-                        _upd_kw["recall_stats"] = recaller.stats()
+                        _upd_kw["recall_stats"] = active_recaller.stats()
                     except Exception:
                         pass
                 db.update_run_state(spec.run_id, **_upd_kw)

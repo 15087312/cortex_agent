@@ -84,11 +84,11 @@ async def decide_after_dm(
             accepted=False,
             reason="cannot_decide_self_message",
         )
-    if ctx.recipient.tier != "supervisor":
+    if ctx.recipient.tier not in ("large", "supervisor", "expert"):
         return SupervisorDecisionResult(
             decision=PrivateDecisionChoice.DECLINE,
             accepted=False,
-            reason="recipient_not_supervisor",
+            reason="recipient_invalid_tier",
         )
 
     # 2. 防无限唤醒：普通答复且无新线索直接收敛

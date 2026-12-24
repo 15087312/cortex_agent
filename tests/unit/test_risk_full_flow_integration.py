@@ -136,6 +136,7 @@ async def test_risk_full_flow_recall_dm_autonomy_and_finalize(tmp_path, monkeypa
                     return _make_chat_response({
                         "public_post": "第1轮启动：请核查接口超时与数据库延迟。",
                         "next_question": "请主管A与主管B分别核查各自负责的稳定性指标。",
+                        "assigned_supervisors": ["sup_a", "sup_b"],
                         "evidence_refs": [],
                     })
                 if idx == 2:
