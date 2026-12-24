@@ -233,3 +233,50 @@ def test_skydive_dialog_window_handles_ai_dialog_message_and_overlay_ignores_it(
     )
     fake_ov.engine.apply_command.assert_not_called()
     fake_ov.show.assert_not_called()
+
+
+def test_privacy_risk_confirmation_only_triggers_for_genuinely_risky_actions():
+    """回归：常规操作（发普通消息、提交搜索、清空输入框、按退格/delete、打开终端等）不再弹出确认；只有真正高风险动作才确认。"""
+    from modules.desktop_pet.skydive_runtime.privacy import PrivacyAndRiskGuard
+
+    guard = PrivacyAndRiskGuard()
+
+    # 1) 常规安全操作：一律不触发二次确认
+    benign_cases = [
+        ("press", {"key": "enter"}, "按回车发送消息"),
+        ("press", {"key": "enter"}, "按回车提交搜索"),
+        ("press", {"key": "delete"}, "退格删除错别字"),
+        ("press", {"key": "backspace"}, "清空搜索框旧内容"),
+        ("click", {"x": 100, "y": 100}, "清空输入框旧文字"),
+        ("click", {"x": 120, "y": 120}, "打开终端"),
+        ("click", {"x": 140, "y": 140}, "点击提交查询"),
+        ("type", {"text": "open terminal and install guide"}, "输入搜索关键词"),
+        ("type", {"text": "tokenizer secretary"}, "输入普通英文词"),
+        ("wait", {"until_change": True}, "等待支付页面加载"),
+        ("show_dialog", {"text": "已帮你打开支付页面，请自行核对"}, "向用户展示提示"),
+    ]
+    for action, params, reason in benign_cases:
+        v = guard.assess_action_risk(action, params, reason=reason)
+        assert v.allowed is True
+        assert v.requires_confirmation is False, f"常规操作不应触发确认: {(action, params, reason)}"
+
+    # 2) 真正高风险操作：必须触发二次确认
+    risky_cases = [
+        ("click", {"x": 100, "y": 100}, "点击确认支付按钮"),
+        ("click", {"x": 100, "y": 100}, "确认转账给对方"),
+        ("click", {"x": 100, "y": 100}, "点击下单购买"),
+        ("click", {"x": 100, "y": 100}, "点击删除全部文件"),
+        ("click", {"x": 100, "y": 100}, "清空废纸篓"),
+        ("click", {"x": 100, "y": 100}, "卸载该应用"),
+        ("type", {"text": "rm -rf ./build"}, "执行清理命令"),
+        ("type", {"text": "sudo apt update"}, "提权执行命令"),
+        ("click", {"x": 100, "y": 100}, "输入密码"),
+        ("click", {"x": 100, "y": 100}, "点击发送邮件"),
+        ("click", {"x": 100, "y": 100}, "点击群发公告"),
+        ("click", {"x": 100, "y": 100}, "公开发布文章"),
+    ]
+    for action, params, reason in risky_cases:
+        v = guard.assess_action_risk(action, params, reason=reason)
+        assert v.allowed is True
+        assert v.requires_confirmation is True, f"高风险操作必须触发确认: {(action, params, reason)}"
+        assert v.code == "HIGH_RISK_CONFIRM"

@@ -98,11 +98,27 @@ DEFAULT_SENSITIVE_APPS = (
 )
 
 _HIGH_RISK_PATTERNS = (
-    r"(?:支付|付款|转账|下单|购买|结账|pay|checkout|transfer)",
-    r"(?:删除|清空|格式化|卸载|rm\s+-rf|delete|remove|uninstall)",
-    r"(?:发送|提交|发布|群发|send|submit|publish)",
-    r"(?:密码|密钥|凭据|token|api[_-]?key|password|secret|授权|grant|sudo)",
-    r"(?:安装|install|终端|terminal)",
+    # 资金与交易
+    r"(?:支付|付款|转账|汇款|下单|购买|结账|充值|提现|扣款|\b(?:pay|payment|checkout|purchase|transfer|withdraw)\b)",
+    # 明确不可逆的破坏性删除、格式化、卸载或高危命令行
+    r"(?:格式化|卸载|清空回收站|清空废纸篓|彻底删除|永久删除|批量删除|删除全部|删除所有|删库|删表|移到废纸篓|移至回收站|rm\s+-[a-zA-Z]*r[a-zA-Z]*f|rm\s+-[a-zA-Z]*f[a-zA-Z]*r|\b(?:mkfs|wipefs|uninstall|drop\s+table|drop\s+database|truncate\s+table)\b)",
+    # 凭据、密码与系统提权
+    r"(?:输入密码|填写密码|修改密码|重置密码|密码|密钥|私钥|凭据|管理员授权|提权|\b(?:password|passwd|api[_-]?key|private[_-]?key|secret[_-]?key|sudo|chmod\s+777|chown\s+-R)\b)",
+    # 不可逆的对外群发/公开发布/发送邮件
+    r"(?:群发|公开发布|发送邮件|发邮件|\b(?:broadcast|mass\s+send)\b)",
+)
+
+# 仅在非文本编辑场景下才视为高风险的删除/清空词
+_CONTEXTUAL_DELETE_PATTERN = r"(?:删除|清空|\b(?:delete|remove)\b)"
+_BENIGN_TEXT_EDIT_PATTERNS = (
+    r"(?:清空|删除|清除)(?:旧)?(?:输入|搜索|地址|文本|编辑|聊天|评论|消息)?(?:框|栏|内容|文字|文本|字符|草稿)",
+    r"(?:退格|回退|删掉多|删除多|删除错|删错|改错|重新输入)",
+    r"\b(?:clear|delete|remove)\s+(?:input|search|text|query|field|box|chars?|characters?|typo)\b",
+)
+
+# 非变更类 / 纯观察 / 提示类动作，绝不触发高风险确认
+_NON_RISKY_ACTIONS = frozenset(
+    {"wait", "move", "scroll", "show_dialog", "done", "ask", "replan_todo", "escalate", "guide_point"}
 )
 
 
@@ -317,21 +333,24 @@ class PrivacyAndRiskGuard:
         return GuardVerdict(allowed=True)
 
     def assess_action_risk(self, action: str, params: Dict[str, Any], reason: str = "") -> GuardVerdict:
-        """判定是否属于高风险操作，需要用户二次确认。"""
-        raw_keys = params.get("keys")
-        keys_text = "+".join(str(k) for k in raw_keys) if isinstance(raw_keys, (list, tuple)) else str(raw_keys or "")
+        """判定是否属于高风险操作，仅在真正有风险时要求用户二次确认。"""
+        act_norm = str(action or "").strip().lower()
+        if act_norm in _NON_RISKY_ACTIONS:
+            return GuardVerdict(allowed=True, requires_confirmation=False)
+
         raw_tool_params = params.get("params")
         tool_params_text = str(raw_tool_params) if raw_tool_params else ""
+        # 不把单纯按键名（如 key="delete"/"backspace"）拼入高风险文本，避免退格/删字误触发确认
         text = " ".join([
-            str(action or ""),
             str(reason or ""),
             str(params.get("text") or ""),
             str(params.get("target_label") or ""),
-            str(params.get("key") or ""),
-            keys_text,
             str(params.get("tool") or ""),
             tool_params_text,
-        ])
+        ]).strip()
+        if not text:
+            return GuardVerdict(allowed=True, requires_confirmation=False)
+
         for pat in _HIGH_RISK_PATTERNS:
             if re.search(pat, text, re.IGNORECASE):
                 return GuardVerdict(
@@ -339,6 +358,16 @@ class PrivacyAndRiskGuard:
                     requires_confirmation=True,
                     code="HIGH_RISK_CONFIRM",
                     message=f"检测到高风险操作（{reason or action}），需要用户二次确认后才能执行",
+                )
+
+        # 上下文删除判定：放行输入框清空/删字等日常编辑，仅对文件/数据/账号等删除触发确认
+        if re.search(_CONTEXTUAL_DELETE_PATTERN, text, re.IGNORECASE):
+            if not any(re.search(bp, text, re.IGNORECASE) for bp in _BENIGN_TEXT_EDIT_PATTERNS):
+                return GuardVerdict(
+                    allowed=True,
+                    requires_confirmation=True,
+                    code="HIGH_RISK_CONFIRM",
+                    message=f"检测到高风险删除操作（{reason or action}），需要用户二次确认后才能执行",
                 )
         return GuardVerdict(allowed=True, requires_confirmation=False)
 

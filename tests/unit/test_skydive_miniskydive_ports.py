@@ -956,8 +956,8 @@ async def test_streaming_approval_refreshes_proposal_frame_after_prior_actions()
     ndjson = "\n".join(
         [
             json.dumps({"action": "click", "x": 640, "y": 480, "reason": "点输入框"}),
-            json.dumps({"action": "type", "text": "你好", "reason": "输入你好"}),
-            json.dumps({"action": "press", "key": "enter", "reason": "按回车发送消息"}),
+            json.dumps({"action": "type", "text": "100", "reason": "输入金额"}),
+            json.dumps({"action": "press", "key": "enter", "reason": "按回车确认付款"}),
         ]
     )
 
