@@ -203,6 +203,83 @@ def _window_bg(app):
     return QColor("#0d1117") if _is_dark_mode(app) else QColor("#ffffff")
 
 
+# ── Risk Private Independent Window ───────────────────────
+
+_risk_private_windows = []
+
+
+def build_risk_private_url(base_url: str, session_id: str, run_id: str) -> str:
+    """构造受限的 Risk 私聊独立观察窗口 URL（仅同源 hash 路由，不携带任何凭证）。"""
+    import re
+    from urllib.parse import quote, urlsplit
+
+    sid = (session_id or "").strip()
+    rid = (run_id or "").strip()
+    if not sid or not rid:
+        raise ValueError("session_id and run_id are required")
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+", sid) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", rid):
+        raise ValueError("invalid session_id or run_id format")
+    parsed = urlsplit(str(base_url or "").strip())
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("risk private window only allows local loopback origin")
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    return f"{origin}/#/risk-private/{quote(sid, safe='')}/{quote(rid, safe='')}"
+
+
+class RiskPrivateWindow(QMainWindow):
+    """Risk 私聊独立顶层观察窗口：无痕 Profile、无磁盘缓存、关闭即清空页面与凭证。"""
+
+    def __init__(self, target_url: str, title: str = "Risk 私聊观察（只读）"):
+        super().__init__()
+        self._target_url = target_url
+        self._ephemeral_profile = QWebEngineProfile()
+        self._ephemeral_profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+        self._ephemeral_profile.setHttpCacheMaximumSize(0)
+        self.setWindowTitle(title)
+        self.setMinimumSize(760, 520)
+        self.resize(920, 640)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self.browser = QWebEngineView(self)
+        self._page = QWebEnginePage(self._ephemeral_profile, self.browser)
+        self.browser.setPage(self._page)
+        self.browser.setUrl(QUrl(target_url))
+        self.setCentralWidget(self.browser)
+
+    def _clear_ephemeral_state(self):
+        try:
+            self.browser.stop()
+            self.browser.setUrl(QUrl("about:blank"))
+        except RuntimeError:
+            pass
+        try:
+            self._ephemeral_profile.clearHttpCache()
+            store = self._ephemeral_profile.cookieStore()
+            if store is not None:
+                store.deleteAllCookies()
+        except (AttributeError, RuntimeError):
+            pass
+
+    def closeEvent(self, event):
+        self._clear_ephemeral_state()
+        try:
+            _risk_private_windows.remove(self)
+        except ValueError:
+            pass
+        event.accept()
+
+
+def open_risk_private_window(base_url: str, session_id: str, run_id: str) -> RiskPrivateWindow:
+    """打开一个隔离的顶层 PyQt Risk 私聊观察窗口。"""
+    target_url = build_risk_private_url(base_url, session_id, run_id)
+    win = RiskPrivateWindow(target_url)
+    _risk_private_windows.append(win)
+    win.show()
+    win.raise_()
+    win.activateWindow()
+    return win
+
+
 # ── Main Window ───────────────────────────────────────────
 
 class MainWindow(QMainWindow):

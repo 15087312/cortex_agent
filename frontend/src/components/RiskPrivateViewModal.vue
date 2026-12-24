@@ -182,6 +182,16 @@ function decisionText(code) {
   return val === key ? code : val
 }
 
+function openStandaloneWindow() {
+  if (!props.sessionId || !props.runId) return
+  const sid = encodeURIComponent(props.sessionId)
+  const rid = encodeURIComponent(props.runId)
+  const target = `${window.location.origin}${window.location.pathname}#/risk-private/${sid}/${rid}`
+  try {
+    window.open(target, '_blank', 'noopener,noreferrer,width=920,height=640')
+  } catch {}
+}
+
 onMounted(ensureGrantAndLoadThreads)
 onUnmounted(resetSecrets)
 
@@ -201,6 +211,16 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
           <span class="rpv-badge">{{ $t('riskPrivate.readOnlyBadge') }}</span>
         </div>
         <div class="rpv-head-right">
+          <button
+            v-if="sessionId && runId"
+            type="button"
+            class="chat-btn-icon"
+            data-testid="rpv-open-window"
+            title="在独立窗口中打开"
+            @click="openStandaloneWindow"
+          >
+            <Icon name="external-link" :size="14" />
+          </button>
           <button
             v-if="privateIsolationReady"
             type="button"

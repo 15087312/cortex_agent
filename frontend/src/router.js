@@ -33,6 +33,12 @@ const routes = [
   { path: '/security', name: 'Security', component: () => import('@/pages/Security.vue') },
   { path: '/system', name: 'System', component: () => import('@/pages/System.vue') },
   { path: '/settings', name: 'Settings', component: () => import('@/pages/Settings.vue') },
+  {
+    path: '/risk-private/:sessionId/:runId',
+    name: 'RiskPrivateView',
+    component: () => import('@/pages/RiskPrivateView.vue'),
+    meta: { standalone: true },
+  },
 ]
 
 const router = createRouter({
