@@ -227,6 +227,20 @@ class PromptComposer:
                 lines.append(f"{i}. {r}")
             result.append("\n".join(lines))
 
+        if req.tier == "supervisor":
+            phases = base.get("supervisor_phases") or {}
+            if isinstance(phases, dict) and phases:
+                def _phase_sort_key(item):
+                    k = str(item[0])
+                    return (0, int(k)) if k.isdigit() else (1, k)
+
+                lines = ["【主管执行阶段】"]
+                for k, v in sorted(phases.items(), key=_phase_sort_key):
+                    if v:
+                        lines.append(f"{k}. {v}")
+                if len(lines) > 1:
+                    result.append("\n".join(lines))
+
         return result
 
 # @link:block FnConfigPromptsComposerBuildSkill_c0e971 = Structure

@@ -152,3 +152,57 @@ async def test_model_runner_supervisor_has_enough_rounds_for_acceptance_loop(mon
     expert_runner._running = True
     await expert_runner._think_loop()
     assert captured["max_rounds"] == 1
+
+
+def test_prompt_composer_injects_supervisor_phases_only_for_supervisor_and_from_yaml(monkeypatch):
+    """证伪式测试：supervisor_phases 必须真正由 PromptComposer 从 base.yaml 注入且仅对 supervisor 生效。"""
+    from config.prompts.composer import PromptComposer, PromptRequest
+    from config.prompts.loader import get_loader
+
+    loader = get_loader()
+    loader.reload("base")
+    loader.reload("roles")
+    composer = PromptComposer()
+
+    sup_prompt = composer.build_system(
+        PromptRequest(tier="supervisor", role="code_supervisor", mode="edit")
+    )
+    assert "【主管执行阶段】" in sup_prompt
+    idx_1 = sup_prompt.index("【阶段：目标分析】")
+    idx_2 = sup_prompt.index("【阶段：规划与委托】")
+    idx_3 = sup_prompt.index("【阶段：等待结果】")
+    idx_4 = sup_prompt.index("【阶段：检查与验收】")
+    assert idx_1 < idx_2 < idx_3 < idx_4
+
+    # 反向对照：large 与 expert 不得注入【主管执行阶段】
+    large_prompt = composer.build_system(
+        PromptRequest(tier="large", role="orchestrator", mode="edit")
+    )
+    expert_prompt = composer.build_system(
+        PromptRequest(tier="expert", role="code_writer", mode="edit")
+    )
+    assert "【主管执行阶段】" not in large_prompt
+    assert "【主管执行阶段】" not in expert_prompt
+
+    # 证伪硬编码：覆盖 loader 返回的 supervisor_phases，输出必须随之变化且按数字升序排列
+    orig_load = composer._loader.load
+
+    def _patched_load(name: str):
+        data = dict(orig_load(name) or {})
+        if name == "base":
+            data["supervisor_phases"] = {
+                2: "【自定义阶段二】派发任务",
+                1: "【自定义阶段一】拆解验收",
+            }
+        return data
+
+    monkeypatch.setattr(composer._loader, "load", _patched_load)
+    custom_prompt = composer.build_system(
+        PromptRequest(tier="supervisor", role="code_supervisor", mode="edit")
+    )
+    assert "【主管执行阶段】" in custom_prompt
+    assert "【自定义阶段一】拆解验收" in custom_prompt
+    assert "【自定义阶段二】派发任务" in custom_prompt
+    assert custom_prompt.index("【自定义阶段一】拆解验收") < custom_prompt.index("【自定义阶段二】派发任务")
+    assert "【阶段：目标分析】" not in custom_prompt
+
