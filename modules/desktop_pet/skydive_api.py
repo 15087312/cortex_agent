@@ -343,8 +343,11 @@ async def v2_start(body: V2StartRequest, request: Request):
             reflector=reflector,
             auto_execute_default=body.auto_execute,
             enable_initial_plan=True,
+            async_initial_plan=True,
+            enable_speculative_partial=True,
+            enable_async_critic=True,
             enable_cycle_detection=True,
-            cursor_click_anim_s=0.18,
+            cursor_click_anim_s=0.06,
         )
         if (
             mode in (ControlMode.DRIVE, ControlMode.BACKGROUND)

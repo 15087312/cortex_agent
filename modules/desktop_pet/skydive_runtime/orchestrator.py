@@ -13,9 +13,11 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -157,6 +159,65 @@ def _frame_diff_mean(img_a: Image.Image, img_b: Image.Image) -> float:
     return float(ImageStat.Stat(diff).mean[0])
 
 
+def _local_roi_diff_mean(
+    img_a: Image.Image,
+    img_b: Image.Image,
+    x: int,
+    y: int,
+    *,
+    radius: int = 64,
+) -> float:
+    """计算目标坐标 (x, y) 周围 2*radius×2*radius（默认 128×128）局部 ROI 像素差均值。"""
+    if img_a.size != img_b.size:
+        return 255.0
+    w, h = img_a.size
+    x1 = max(0, int(x) - radius)
+    y1 = max(0, int(y) - radius)
+    x2 = min(w, int(x) + radius)
+    y2 = min(h, int(y) + radius)
+    if x2 <= x1 or y2 <= y1:
+        return 255.0
+    crop_a = img_a.crop((x1, y1, x2, y2)).convert("RGB")
+    crop_b = img_b.crop((x1, y1, x2, y2)).convert("RGB")
+    diff = ImageChops.difference(crop_a, crop_b).convert("L")
+    return float(ImageStat.Stat(diff).mean[0])
+
+
+_SPECULATIVE_EDGE_PUNCT_RE = re.compile(r"^[\s，。！？、；：,.!?;:~…\"'“”‘’（）()\[\]【】]+|[\s，。！？、；：,.!?;:~…\"'“”‘’（）()\[\]【】]+$")
+_SPECULATIVE_TAIL_PARTICLES = ("一下", "吧", "啊", "呢", "呀", "哦", "嘛", "哈", "啦", "呗")
+
+
+def _normalize_speculative_text(text: str) -> str:
+    """规范化指令文本用于推测命中判定：仅去首尾空白、标点及常见末尾语气词，保留实质语义。"""
+    s = _SPECULATIVE_EDGE_PUNCT_RE.sub("", str(text or "").strip())
+    changed = True
+    while changed and s:
+        changed = False
+        for p in _SPECULATIVE_TAIL_PARTICLES:
+            if s.endswith(p) and len(s) > len(p):
+                s = _SPECULATIVE_EDGE_PUNCT_RE.sub("", s[: -len(p)].strip())
+                changed = True
+                break
+    return re.sub(r"\s+", " ", s).lower()
+
+
+@dataclass
+class SpeculativePlanDraft:
+    """Partial 阶段只读推测预规划草稿（绝不直接写 KV 或触发物理执行）。"""
+
+    partial_text: str
+    norm_text: str
+    created_at: float
+    session_gen: int
+    frame: ActionFrame
+    steps: List[PlanStep]
+    raw_reply: str
+    usage: Dict[str, Any]
+    user_prompt: str
+    kv_frame: Optional[KVScreenFrame] = None
+    elapsed_ms: float = 0.0
+
+
 def action_signature(action: str, params: Optional[Dict[str, Any]] = None, *, grid_px: int = 24) -> str:
     """生成动作量化签名（坐标按 grid_px 对齐），用于多步死循环检测。"""
     act = str(action or "").strip().lower()
@@ -255,6 +316,12 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         streaming_dispatch: bool = True,
         enable_cycle_detection: bool = False,
         enable_initial_plan: bool = False,
+        async_initial_plan: bool = False,
+        enable_speculative_partial: bool = True,
+        hot_frame_ttl_s: float = 0.6,
+        speculative_ttl_s: float = 1.8,
+        speculative_min_interval_s: float = 0.45,
+        enable_async_critic: bool = False,
         auto_execute_default: bool = True,
         auto_approve_risk: bool = False,
         pause_on_no_effect: bool = False,
@@ -326,6 +393,12 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.streaming_dispatch = bool(streaming_dispatch)
         self.enable_cycle_detection = bool(enable_cycle_detection)
         self.enable_initial_plan = bool(enable_initial_plan)
+        self.async_initial_plan = bool(async_initial_plan)
+        self.enable_speculative_partial = bool(enable_speculative_partial)
+        self.hot_frame_ttl_s = max(0.0, float(hot_frame_ttl_s))
+        self.speculative_ttl_s = max(0.0, float(speculative_ttl_s))
+        self.speculative_min_interval_s = max(0.0, float(speculative_min_interval_s))
+        self.enable_async_critic = bool(enable_async_critic)
         self.task_checklist: Optional[TaskChecklist] = None
         self._checklist_goal: str = ""
         self._plan_revisions: int = 0
@@ -337,9 +410,9 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.max_plan_retries = max(0, int(max_plan_retries))
         self.retry_backoff_s = max(0.0, float(retry_backoff_s))
         # 统一使用真实鼠标/键盘操作（可叠加虚拟光标滑行提示动画）
-        # 模拟虚拟光标滑行到位后再按压点击的动画节拍（真实运行默认 0.18s；测试环境或 post_action_wait_s=0 时保持 0s）
+        # 模拟虚拟光标滑行到位后再按压点击的动画节拍（真实运行默认 0.06s；测试环境或 post_action_wait_s=0 时保持 0s）
         if cursor_click_anim_s is None:
-            self.cursor_click_anim_s = 0.18 if (self.post_action_wait_s > 0 and not os.environ.get("PYTEST_CURRENT_TEST")) else 0.0
+            self.cursor_click_anim_s = 0.06 if (self.post_action_wait_s > 0 and not os.environ.get("PYTEST_CURRENT_TEST")) else 0.0
         else:
             self.cursor_click_anim_s = max(0.0, float(cursor_click_anim_s))
         self.rolling_context = RollingVisualContext(max_images=3)
@@ -395,6 +468,18 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self._prefill_task: Optional[asyncio.Task] = None
         self._probe_task: Optional[asyncio.Task] = None
         self._close_task: Optional[asyncio.Task] = None
+        self._initial_plan_task: Optional[asyncio.Task] = None
+        self._initial_plan_launched_goal: str = ""
+        self._executed_before_initial_plan: List[str] = []
+        self._pending_initial_plan_align_note: str = ""
+        self._hot_partial_frame: Optional[ActionFrame] = None
+        self._hot_partial_frame_mono: float = 0.0
+        self._speculative_draft: Optional[SpeculativePlanDraft] = None
+        self._speculative_task: Optional[asyncio.Task] = None
+        self._last_speculative_start_mono: float = 0.0
+        self._pending_speculative_candidate: Optional[Tuple[SpeculativePlanDraft, int, str]] = None
+        self._bg_reflect_task: Optional[asyncio.Task] = None
+        self._bg_critic_suggests_done: bool = False
         self._auto_think_task: Optional[asyncio.Task] = None
         self._auto_think_stop: Optional[asyncio.Event] = None
         self._auto_think_last_reply: str = ""
@@ -463,6 +548,15 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.vision.clear_pending_storyboard()
         self.rolling_context.clear()
         self.kv_memory.clear()
+        self._cancel_initial_plan_task()
+        self._cancel_speculative_task(clear_draft=True)
+        self._cancel_bg_reflect_task()
+        self._hot_partial_frame = None
+        self._hot_partial_frame_mono = 0.0
+        self._pending_speculative_candidate = None
+        self._initial_plan_launched_goal = ""
+        self._executed_before_initial_plan.clear()
+        self._pending_initial_plan_align_note = ""
         self._pending_thinking_frames.clear()
         self._action_cycle_history.clear()
         self._next_reflection_hint = ""
@@ -546,6 +640,29 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             logger.warning("[_release_held_inputs_with_nack] 发射 pointer_nack 事件失败: %s", _exc)
         return nack
 
+    def _cancel_initial_plan_task(self, *, count_early: bool = False) -> None:
+        task = getattr(self, "_initial_plan_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            if count_early:
+                self.timing_recorder.record_async_plan_cancelled_early()
+        self._initial_plan_task = None
+
+    def _cancel_speculative_task(self, *, clear_draft: bool = True) -> None:
+        task = getattr(self, "_speculative_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._speculative_task = None
+        if clear_draft:
+            self._speculative_draft = None
+
+    def _cancel_bg_reflect_task(self) -> None:
+        task = getattr(self, "_bg_reflect_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._bg_reflect_task = None
+        self._bg_critic_suggests_done = False
+
     def _cleanup_resources(self, reason: str = "stopped") -> None:
         if self._cleaned_up:
             return
@@ -556,6 +673,12 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         if self._goal_loop_task is not None and not self._goal_loop_task.done():
             self._goal_loop_task.cancel()
         self._goal_loop_task = None
+        self._cancel_initial_plan_task(count_early=True)
+        self._cancel_speculative_task(clear_draft=True)
+        self._cancel_bg_reflect_task()
+        self._hot_partial_frame = None
+        self._hot_partial_frame_mono = 0.0
+        self._pending_speculative_candidate = None
         if self._prefill_task is not None and not self._prefill_task.done():
             self._prefill_task.cancel()
         self._prefill_task = None
@@ -1062,6 +1185,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                     window=af.window,
                     existing_checklist=existing_cl,
                     revision_reason=reason,
+                    jpeg_bytes=af.get_jpeg(75),
                 ),
                 timeout=max(self.plan_timeout_s, 10.0),
             )
@@ -1089,6 +1213,80 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                 self.session.emit_event("task_plan_updated", self.task_checklist.to_dict())
         except Exception as exc:
             logger.warning("[SkydiveOrchestrator] INITIAL_PLAN 生成/修订失败，降级直跑快速模式: %s", exc)
+        return self.task_checklist
+
+    def _launch_bg_initial_plan(self, af: ActionFrame, goal: str, gen: int) -> Optional[asyncio.Task]:
+        """阶段 1：以只读 KV 快照在后台并发启动首轮 INITIAL_PLAN，不阻塞 Turn 1 Fast 首动作。"""
+        if not goal or not self.enable_initial_plan or not self.async_initial_plan:
+            return None
+        if self._checklist_goal == goal or self._initial_plan_launched_goal == goal:
+            return None
+        dual = getattr(self.planner, "_dual_llm", None)
+        if dual is None or not dual.is_openai_compatible():
+            return None
+        if self._initial_plan_task is not None and not self._initial_plan_task.done():
+            return self._initial_plan_task
+        self._initial_plan_launched_goal = goal
+        task = asyncio.create_task(self._bg_initial_plan(af, goal, gen))
+        task.add_done_callback(lambda t: self._log_bg_task_error(t, "_bg_initial_plan"))
+        self._initial_plan_task = task
+        self.session.register_task(task)
+        return task
+
+    async def _bg_initial_plan(self, af: ActionFrame, goal: str, gen: int) -> Optional[TaskChecklist]:
+        """只读 KV 快照后台拆解待办（commit_to_kv=False），返回前严格双校验世代/目标/状态。"""
+        try:
+            plan_data = await asyncio.wait_for(
+                self.planner.generate_initial_plan(
+                    goal=goal,
+                    action_image=af.image,
+                    kv_memory=self.kv_memory,
+                    window=af.window,
+                    existing_checklist=None,
+                    revision_reason="",
+                    commit_to_kv=False,
+                    jpeg_bytes=af.get_jpeg(75),
+                ),
+                timeout=max(self.plan_timeout_s, 10.0),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("[SkydiveOrchestrator] 后台异步 INITIAL_PLAN 失败，静默降级: %s", exc)
+            return None
+        if (
+            not self.session.is_generation_current(gen)
+            or self.session.goal != goal
+            or self.session.is_paused
+            or self.session.is_stopped
+        ):
+            return None
+        steps = list(plan_data.get("steps") or [])
+        if not steps:
+            return None
+        if self.task_checklist is None or self._checklist_goal != goal:
+            self.task_checklist = TaskChecklist(goal)
+            self._checklist_goal = goal
+            self._plan_revisions = 0
+        self.task_checklist.apply_plan(
+            plan_summary=str(plan_data.get("plan_summary") or ""),
+            steps=steps,
+            first_action_hint=str(plan_data.get("first_action_hint") or ""),
+            reason="async_initial_plan",
+            keep_done=False,
+        )
+        self.timing_recorder.record_async_plan_overlapped()
+        if self._executed_before_initial_plan:
+            done_summary = "; ".join(self._executed_before_initial_plan[-4:])
+            self._pending_initial_plan_align_note = (
+                f"[异步待办已就绪] 在待办生成期间已先执行以下动作：{done_summary}。"
+                "请先核对当前画面进度，不要重复已完成步骤，按待办清单继续推进并标记已完成项。"
+            )
+        self.rolling_context.record_event(
+            "plan_todo",
+            f"async_rev={self.task_checklist.revision}: {' -> '.join(steps[:4])}",
+        )
+        self.session.emit_event("task_plan_updated", self.task_checklist.to_dict())
         return self.task_checklist
 
     async def _run_slow_reflection(
@@ -1174,6 +1372,63 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             self.history_store.log_reflection(self.session.step_count, decision, elapsed_ms=elapsed_ms)
         except (OSError, ValueError, RuntimeError) as _exc:
             logger.warning("[_run_slow_reflection] 记录 reflection 到 history_store 失败: %s", _exc)
+        return decision
+
+    async def _bg_mid_task_reflect(
+        self,
+        *,
+        gen: int,
+        goal: str,
+        af: ActionFrame,
+        trigger: str,
+        loop_note: str = "",
+    ) -> Optional[ReflectionDecision]:
+        """阶段 3：执行期异步慢脑护航（只读 KV 快照，不阻塞下一轮 Fast 执行）。"""
+        if self.reflector is None:
+            return None
+        executed_lines = "\n".join(
+            f"- {h.get('action')} ({h.get('reason', '')})" for h in list(self.session._history)[-8:]
+        )
+        session_idx = ""
+        try:
+            session_idx = self.history_store.session_index()
+        except (OSError, ValueError, RuntimeError) as _exc:
+            logger.debug("[_bg_mid_task_reflect] 读取索引跳过: %s", _exc)
+        try:
+            decision = await asyncio.wait_for(
+                self.reflector.evaluate(
+                    goal=goal,
+                    step_count=self.session.step_count,
+                    executed_summary=executed_lines,
+                    post_action_image=af.image,
+                    memory=self.kv_memory,
+                    loop_note=loop_note or f"Async mid-task observation ({trigger})",
+                    session_index=session_idx,
+                    read_only=True,
+                    jpeg_bytes=af.get_jpeg(75),
+                ),
+                timeout=max(self.plan_timeout_s, 15.0),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[_bg_mid_task_reflect] 后台护航反思异常，静默忽略: %s", exc)
+            return None
+        if (
+            not self.session.is_generation_current(gen)
+            or self.session.goal != goal
+            or self.session.is_paused
+            or self.session.is_stopped
+        ):
+            return None
+        self._last_reflection = decision
+        if decision.task_completed:
+            self._bg_critic_suggests_done = True
+            self.session.emit_event("bg_reflection_done_hint", decision.to_dict())
+        elif decision.should_continue and decision.next_action_plan:
+            self._next_reflection_hint = decision.next_action_plan
+            self.rolling_context.record_event("bg_reflect", decision.next_action_plan)
+            self.session.emit_event("bg_reflection_hint", decision.to_dict())
         return decision
 
     def _emit_goal_notice(
@@ -1304,157 +1559,207 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         consecutive_retries = 0
         consecutive_stale_cancels, max_stale_cancels = 0, 3
         escalate_replans, max_escalate_replans = 0, 2
+        executed_in_loop = 0
 
-        for _ in range(max(1, limit)):
-            if not self.session.is_generation_current(gen):
-                break
-            prev_defer = bool(getattr(self, "_defer_done_notify", False))
-            self._defer_done_notify = (self.reflector is not None)
-            try:
-                res = await self.run_step(generation=gen, auto_execute=eff_auto)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                should_retry, consecutive_retries, err_res = await self._handle_goal_loop_exception(exc, consecutive_retries)
-                if should_retry:
-                    continue
-                if err_res is not None:
-                    results.append(err_res)
-                break
-            finally:
-                self._defer_done_notify = prev_defer
-
-            results.append(res)
-            status = res.get("status")
-            if status != "failed":
-                consecutive_retries = 0
-            if status == "waiting":
-                if self.pause_on_max_waits and self._consecutive_waits >= self.max_consecutive_waits:
-                    self.session.set_state(SessionState.OBSERVING)
-                    self.session.emit_event("ask_user", {"reason": "持续观察期间画面未出现进一步进展，我先停下来等你指示。"})
+        try:
+            for _ in range(max(1, limit)):
+                if not self.session.is_generation_current(gen):
                     break
-                continue
-            self._consecutive_waits = 0
-
-            if status in ("done", "escalated") and self.reflector is not None:
-                if self._last_action_frame is not None:
+                if self._bg_critic_suggests_done and self.reflector is not None and self._last_action_frame is not None:
+                    self._bg_critic_suggests_done = False
+                    synth_res: Dict[str, Any] = {"status": "done", "reason": "后台慢脑检测到目标已完成，快速核验"}
                     outcome = await self._run_goal_reflection(
-                        trigger="escalate" if status == "escalated" else "done_verify",
-                        loop_note=str(res.get("reason") or "") if status == "escalated" else "",
+                        trigger="done_verify",
+                        loop_note="",
                         generation=gen,
-                        res=res,
+                        res=synth_res,
                         default_continue_hint="反思器判断目标尚未完整完成，请检查画面继续执行。",
-                        default_ask_msg=str(res.get("reason") or "任务尚未确认完成，请你确认。"),
+                        default_ask_msg="任务尚未确认完成，请你确认。",
                         only_break_on_done=True,
                     )
-                    if outcome == "continue":
-                        continue
                     if outcome == "break":
+                        results.append(synth_res)
                         break
-                elif status == "done":
-                    done_msg = str(res.get("reason") or "任务已完成")
-                    self._emit_goal_notice("done", done_msg, payload={"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta")})
 
-            if status == "replan_todo":
-                if self._plan_revisions < self.max_plan_revisions and self.session.is_generation_current(gen):
-                    rev_reason = str(res.get("reason") or "界面偏离预期，重新修订待办")
-                    inline_steps = res.get("steps") if isinstance(res.get("steps"), list) else None
+                prev_defer = bool(getattr(self, "_defer_done_notify", False))
+                self._defer_done_notify = (self.reflector is not None)
+                try:
+                    res = await self.run_step(generation=gen, auto_execute=eff_auto)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    should_retry, consecutive_retries, err_res = await self._handle_goal_loop_exception(exc, consecutive_retries)
+                    if should_retry:
+                        continue
+                    if err_res is not None:
+                        results.append(err_res)
+                    break
+                finally:
+                    self._defer_done_notify = prev_defer
+
+                results.append(res)
+                status = res.get("status")
+                if status == "executed":
+                    executed_in_loop += 1
+                if status != "failed":
+                    consecutive_retries = 0
+                if status == "waiting":
+                    if self.pause_on_max_waits and self._consecutive_waits >= self.max_consecutive_waits:
+                        self.session.set_state(SessionState.OBSERVING)
+                        self.session.emit_event("ask_user", {"reason": "持续观察期间画面未出现进一步进展，我先停下来等你指示。"})
+                        break
+                    continue
+                self._consecutive_waits = 0
+
+                if status in ("done", "escalated") and self.reflector is not None:
                     if self._last_action_frame is not None:
-                        await self._ensure_or_revise_checklist(self._last_action_frame, reason=rev_reason, inline_steps=inline_steps, is_revision=True)
-                    self._last_verification = None
-                    self._next_reflection_hint = f"已根据当前界面修订待办（{rev_reason}），请按新待办继续执行。"
-                    continue
-                break
-
-            if status == "cancelled":
-                executor_name = str(res.get("executor") or "")
-                if executor_name in ("focus_guard", "inter_action_guard") and self.session.is_generation_current(gen) and consecutive_stale_cancels < max_stale_cancels:
-                    consecutive_stale_cancels += 1
-                    cancel_note = str(res.get("reason") or "窗口或画面已变化，旧动作已取消")
-                    self._last_verification = None
-                    self._next_reflection_hint = f"上一步过期动作已被安全拦截（{cancel_note}）。请根据最新截图重新确认当前窗口与目标，绝不重复旧坐标。"
-                    if self.enable_initial_plan and self._last_action_frame is not None and self._plan_revisions < self.max_plan_revisions:
-                        await self._ensure_or_revise_checklist(self._last_action_frame, reason=cancel_note, is_revision=True)
-                    self.session.record_audit(action="focus_replan", executor=executor_name, status="pending", reason=cancel_note)
-                    self.session.emit_event("focus_replan", {"executor": executor_name, "attempt": consecutive_stale_cancels, "reason": cancel_note})
-                    await asyncio.sleep(0.15)
-                    continue
-                break
-            consecutive_stale_cancels = 0
-
-            if status == "escalated" and self.reflector is None:
-                if escalate_replans < max_escalate_replans and self.session.is_generation_current(gen):
-                    escalate_replans += 1
-                    esc_reason = str(res.get("reason") or "当前路径受阻，请换一种操作策略继续")
-                    self._last_verification = None
-                    self._next_reflection_hint = f"上一步尝试受阻（{esc_reason}）。不要重复原步骤，请根据最新画面切换其他可用方式（如改用 Dock 图标或先关闭弹窗/引导页）继续完成目标。"
-                    if self.enable_initial_plan and self._last_action_frame is not None and self._plan_revisions < self.max_plan_revisions:
-                        await self._ensure_or_revise_checklist(self._last_action_frame, reason=esc_reason, is_revision=True)
-                    self.session.record_audit(action="escalate_replan", executor="orchestrator", status="pending", reason=esc_reason)
-                    self.session.emit_event("escalate_replan", {"attempt": escalate_replans, "max_attempts": max_escalate_replans, "reason": esc_reason})
-                    continue
-                self._emit_goal_notice("ask_user", str(res.get("reason") or "多次尝试不同路径仍未成功，我先停下来请你接手或给出提示。"))
-                break
-
-            if status in ("done", "ask", "escalated", "waiting_approval", "blocked", "finished", "failed", "rejected"):
-                break
-            if self.session.mode in (ControlMode.DRY_RUN, ControlMode.GUIDE):
-                break
-
-            if self.enable_cycle_detection and status == "executed":
-                cycle = detect_action_cycle(self._action_cycle_history)
-                if cycle is not None:
-                    self._action_cycle_history.clear()
-                    res["cycle_detected"] = cycle
-                    self.session.emit_event("action_cycle_detected", cycle)
-                    if self.reflector is not None and self._last_action_frame is not None and cycle_escalations < max_cycle_escalations:
-                        cycle_escalations += 1
                         outcome = await self._run_goal_reflection(
-                            trigger="cycle_detected",
-                            loop_note=cycle["description"],
+                            trigger="escalate" if status == "escalated" else "done_verify",
+                            loop_note=str(res.get("reason") or "") if status == "escalated" else "",
                             generation=gen,
                             res=res,
-                            default_continue_hint=f"检测到动作死循环（{cycle['description']}），请换一种策略操作。",
-                            default_ask_msg=f"{cycle['description']}，我先停下来请你确认或接手。",
-                            extra_ask_payload={"cycle": cycle},
-                            reset_verifier=True,
+                            default_continue_hint="反思器判断目标尚未完整完成，请检查画面继续执行。",
+                            default_ask_msg=str(res.get("reason") or "任务尚未确认完成，请你确认。"),
+                            only_break_on_done=True,
                         )
                         if outcome == "continue":
                             continue
                         if outcome == "break":
                             break
-                    self._emit_goal_notice("ask_user", f"{cycle['description']}，我先停下来请你确认或接手。", payload={"reason": f"{cycle['description']}，我先停下来请你确认或接手。", "cycle": cycle})
+                    elif status == "done":
+                        done_msg = str(res.get("reason") or "任务已完成")
+                        self._emit_goal_notice("done", done_msg, payload={"tier": res.get("tier"), "reason": done_msg, "model_meta": res.get("model_meta")})
+
+                if status == "replan_todo":
+                    if self._plan_revisions < self.max_plan_revisions and self.session.is_generation_current(gen):
+                        rev_reason = str(res.get("reason") or "界面偏离预期，重新修订待办")
+                        inline_steps = res.get("steps") if isinstance(res.get("steps"), list) else None
+                        if self._last_action_frame is not None:
+                            await self._ensure_or_revise_checklist(self._last_action_frame, reason=rev_reason, inline_steps=inline_steps, is_revision=True)
+                        self._last_verification = None
+                        self._next_reflection_hint = f"已根据当前界面修订待办（{rev_reason}），请按新待办继续执行。"
+                        continue
                     break
 
-            ver = res.get("verification")
-            if isinstance(ver, dict) and not ver.get("verified", True) and (ver.get("retry_strategy", "replan_deep") == "ask_user" or ver.get("loop_detected")):
-                if self.reflector is not None and self.enable_cycle_detection and self._last_action_frame is not None and cycle_escalations < max_cycle_escalations:
-                    if self.verifier.no_effect_streak < 3:
+                if status == "cancelled":
+                    executor_name = str(res.get("executor") or "")
+                    if executor_name in ("focus_guard", "inter_action_guard") and self.session.is_generation_current(gen) and consecutive_stale_cancels < max_stale_cancels:
+                        consecutive_stale_cancels += 1
+                        cancel_note = str(res.get("reason") or "窗口或画面已变化，旧动作已取消")
+                        self._last_verification = None
+                        self._next_reflection_hint = f"上一步过期动作已被安全拦截（{cancel_note}）。请根据最新截图重新确认当前窗口与目标，绝不重复旧坐标。"
+                        if self.enable_initial_plan and self._last_action_frame is not None and self._plan_revisions < self.max_plan_revisions:
+                            await self._ensure_or_revise_checklist(self._last_action_frame, reason=cancel_note, is_revision=True)
+                        self.session.record_audit(action="focus_replan", executor=executor_name, status="pending", reason=cancel_note)
+                        self.session.emit_event("focus_replan", {"executor": executor_name, "attempt": consecutive_stale_cancels, "reason": cancel_note})
+                        await asyncio.sleep(0.15)
                         continue
-                    cycle_escalations += 1
-                    outcome = await self._run_goal_reflection(
-                        trigger="no_effect_streak",
-                        loop_note=str(ver.get("reason") or "连续多次操作未产生预期画面变化"),
-                        generation=gen,
-                        res=res,
-                        default_continue_hint="连续操作画面未变化，请换一种操作策略。",
-                        default_ask_msg="多次尝试未产生预期画面变化，我先停下来请你确认或接手。",
-                        extra_ask_payload={"verification": ver},
-                        reset_verifier=True,
-                        reset_cycle_history=True,
-                    )
-                    if outcome == "continue":
+                    break
+                consecutive_stale_cancels = 0
+
+                if status == "escalated" and self.reflector is None:
+                    if escalate_replans < max_escalate_replans and self.session.is_generation_current(gen):
+                        escalate_replans += 1
+                        esc_reason = str(res.get("reason") or "当前路径受阻，请换一种操作策略继续")
+                        self._last_verification = None
+                        self._next_reflection_hint = f"上一步尝试受阻（{esc_reason}）。不要重复原步骤，请根据最新画面切换其他可用方式（如改用 Dock 图标或先关闭弹窗/引导页）继续完成目标。"
+                        if self.enable_initial_plan and self._last_action_frame is not None and self._plan_revisions < self.max_plan_revisions:
+                            await self._ensure_or_revise_checklist(self._last_action_frame, reason=esc_reason, is_revision=True)
+                        self.session.record_audit(action="escalate_replan", executor="orchestrator", status="pending", reason=esc_reason)
+                        self.session.emit_event("escalate_replan", {"attempt": escalate_replans, "max_attempts": max_escalate_replans, "reason": esc_reason})
                         continue
-                    if outcome == "break":
+                    self._emit_goal_notice("ask_user", str(res.get("reason") or "多次尝试不同路径仍未成功，我先停下来请你接手或给出提示。"))
+                    break
+
+                if status in ("done", "ask", "escalated", "waiting_approval", "blocked", "finished", "failed", "rejected"):
+                    break
+                if self.session.mode in (ControlMode.DRY_RUN, ControlMode.GUIDE):
+                    break
+
+                if self.enable_cycle_detection and status == "executed":
+                    cycle = detect_action_cycle(self._action_cycle_history)
+                    if cycle is not None:
+                        self._action_cycle_history.clear()
+                        res["cycle_detected"] = cycle
+                        self.session.emit_event("action_cycle_detected", cycle)
+                        if self.reflector is not None and self._last_action_frame is not None and cycle_escalations < max_cycle_escalations:
+                            cycle_escalations += 1
+                            outcome = await self._run_goal_reflection(
+                                trigger="cycle_detected",
+                                loop_note=cycle["description"],
+                                generation=gen,
+                                res=res,
+                                default_continue_hint=f"检测到动作死循环（{cycle['description']}），请换一种策略操作。",
+                                default_ask_msg=f"{cycle['description']}，我先停下来请你确认或接手。",
+                                extra_ask_payload={"cycle": cycle},
+                                reset_verifier=True,
+                            )
+                            if outcome == "continue":
+                                continue
+                            if outcome == "break":
+                                break
+                        self._emit_goal_notice("ask_user", f"{cycle['description']}，我先停下来请你确认或接手。", payload={"reason": f"{cycle['description']}，我先停下来请你确认或接手。", "cycle": cycle})
                         break
-                if not self.pause_on_no_effect:
-                    self.verifier.reset()
-                    self._last_verification = None
-                    self.session.record_audit(action="retry", executor="verifier", status="pending", reason="操作未产生预期画面变化，继续重试")
-                    self.session.emit_event("no_effect_retry", {"reason": "操作未产生预期画面变化，继续尝试", "verification": ver})
-                    continue
-                self._emit_goal_notice("ask_user", "多次尝试未产生预期画面变化，我先停下来请你确认或接手。", payload={"reason": "多次尝试未产生预期画面变化，我先停下来请你确认或接手。", "verification": ver})
-                break
+
+                ver = res.get("verification")
+                if isinstance(ver, dict) and not ver.get("verified", True) and (ver.get("retry_strategy", "replan_deep") == "ask_user" or ver.get("loop_detected")):
+                    if self.reflector is not None and self.enable_cycle_detection and self._last_action_frame is not None and cycle_escalations < max_cycle_escalations:
+                        if self.verifier.no_effect_streak < 3:
+                            continue
+                        cycle_escalations += 1
+                        outcome = await self._run_goal_reflection(
+                            trigger="no_effect_streak",
+                            loop_note=str(ver.get("reason") or "连续多次操作未产生预期画面变化"),
+                            generation=gen,
+                            res=res,
+                            default_continue_hint="连续操作画面未变化，请换一种操作策略。",
+                            default_ask_msg="多次尝试未产生预期画面变化，我先停下来请你确认或接手。",
+                            extra_ask_payload={"verification": ver},
+                            reset_verifier=True,
+                            reset_cycle_history=True,
+                        )
+                        if outcome == "continue":
+                            continue
+                        if outcome == "break":
+                            break
+                    if not self.pause_on_no_effect:
+                        self.verifier.reset()
+                        self._last_verification = None
+                        self.session.record_audit(action="retry", executor="verifier", status="pending", reason="操作未产生预期画面变化，继续重试")
+                        self.session.emit_event("no_effect_retry", {"reason": "操作未产生预期画面变化，继续尝试", "verification": ver})
+                        continue
+                    self._emit_goal_notice("ask_user", "多次尝试未产生预期画面变化，我先停下来请你确认或接手。", payload={"reason": "多次尝试未产生预期画面变化，我先停下来请你确认或接手。", "verification": ver})
+                    break
+
+                # 阶段 3：执行期异步慢脑护航（不阻塞下一轮 Fast 执行；done_verify 与硬死循环仍保持同步阻塞）
+                if (
+                    self.enable_async_critic
+                    and status == "executed"
+                    and self.reflector is not None
+                    and self._last_action_frame is not None
+                    and (self._bg_reflect_task is None or self._bg_reflect_task.done())
+                ):
+                    unverified_soft = isinstance(ver, dict) and not ver.get("verified", True) and self.verifier.no_effect_streak < 3
+                    periodic_check = executed_in_loop > 0 and (executed_in_loop % 4 == 0)
+                    if unverified_soft or periodic_check:
+                        trig = "bg_unverified" if unverified_soft else "bg_periodic_4"
+                        note = str(ver.get("reason") or "") if unverified_soft else f"Periodic async critic check at step {executed_in_loop}"
+                        bg_t = asyncio.create_task(
+                            self._bg_mid_task_reflect(
+                                gen=gen,
+                                goal=self.session.goal,
+                                af=self._last_action_frame,
+                                trigger=trig,
+                                loop_note=note,
+                            )
+                        )
+                        bg_t.add_done_callback(lambda t: self._log_bg_task_error(t, "_bg_mid_task_reflect"))
+                        self._bg_reflect_task = bg_t
+                        self.session.register_task(bg_t)
+        finally:
+            # 终态退出时统一取消仍在跑的异步慢规划与后台护航，零任务泄漏与额外 Token 消耗
+            self._cancel_initial_plan_task(count_early=True)
+            self._cancel_bg_reflect_task()
 
         if self.session.state == SessionState.PLANNING:
             self.session.state = SessionState.OBSERVING
@@ -1468,6 +1773,12 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
 
     def pause_session(self, reason: str = "user_pause") -> int:
         """统一暂停会话：释放按住键鼠（必要时发 pointer_nack）、停止接管监听并暂停会话。"""
+        self._cancel_initial_plan_task(count_early=True)
+        self._cancel_speculative_task(clear_draft=True)
+        self._cancel_bg_reflect_task()
+        self._hot_partial_frame = None
+        self._hot_partial_frame_mono = 0.0
+        self._pending_speculative_candidate = None
         self._release_held_inputs_with_nack(reason)
         self.takeover.stop()
         return self.session.pause(reason)
@@ -1618,10 +1929,78 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             is_final=True,
         )
 
+    async def _run_speculative_preplan(
+        self,
+        partial_text: str,
+        af: ActionFrame,
+        gen: int,
+    ) -> Optional[SpeculativePlanDraft]:
+        """阶段 2：Partial 阶段只读推测预规划（绝不写 KV、绝不触发物理执行，仅预收集 1~4 步并预移动虚拟指针）。"""
+        self.timing_recorder.record_speculative_attempt()
+        t0 = time.monotonic()
+        try:
+            steps, raw_reply, usage, user_prompt, kv_frame = await asyncio.wait_for(
+                self.planner.speculate_fast_plan(
+                    goal=partial_text,
+                    action_image=af.image,
+                    kv_memory=self.kv_memory,
+                    window=af.window,
+                    memory_context=self.frame_buffer.summary_context(),
+                    max_actions=4,
+                    jpeg_bytes=af.get_jpeg(75),
+                ),
+                timeout=min(self.plan_timeout_s, 6.0),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("[_run_speculative_preplan] 只读推测预规划跳过: %s", exc)
+            return None
+        if (
+            not steps
+            or not self.session.is_generation_current(gen)
+            or self.session.is_paused
+            or self.session.is_stopped
+            or getattr(self.session, "_pending_approval", None) is not None
+        ):
+            return None
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        draft = SpeculativePlanDraft(
+            partial_text=partial_text,
+            norm_text=_normalize_speculative_text(partial_text),
+            created_at=time.monotonic(),
+            session_gen=gen,
+            frame=af,
+            steps=steps,
+            raw_reply=raw_reply,
+            usage=dict(usage or {}),
+            user_prompt=user_prompt,
+            kv_frame=kv_frame,
+            elapsed_ms=elapsed_ms,
+        )
+        self._speculative_draft = draft
+        first = steps[0]
+        if "x" in first.params and "y" in first.params:
+            try:
+                mapper = self._make_coord_mapper(af)
+                sx, sy = mapper.model_to_screen(first.params["x"], first.params["y"])
+                self.session.emit_overlay(
+                    OverlayCommand(
+                        kind="cursor_move",
+                        payload={"x": sx, "y": sy, "label": first.reason, "coord_space": "screen"},
+                        ttl_ms=2500,
+                        generation=gen,
+                    )
+                )
+            except Exception as _exc:
+                logger.debug("[_run_speculative_preplan] 预移动虚拟指针跳过: %s", _exc)
+        return draft
+
     async def handle_partial_voice(self, partial_text: str) -> Dict[str, Any]:
-        """边说边提前准备：只允许本地即时控制或虚拟指针预指引，绝不执行物理点击，且受隐私守卫保护。"""
+        """边说边提前准备：热帧缓存 + 只读推测预规划 + 虚拟指针预指引，绝不执行物理点击，且受隐私守卫保护。"""
         if self.session.is_stopped or self.session.is_paused:
             return {"status": "skipped", "reason": "inactive"}
+        clean = (partial_text or "").strip()
         self.frame_buffer.record_voice(partial_text, is_partial=True)
         fast = parse_fast_command(partial_text)
         if fast is not None and fast.kind in ("stop", "pause", "switch_guide", "clear_overlay"):
@@ -1629,6 +2008,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
 
         gen = self.session.generation
         self.vision.set_pace("active")
+        t_cap = time.monotonic()
         af = await self.vision.capture_action_frame()
         if af is None:
             blocked = self.vision.last_blocked_verdict
@@ -1638,7 +2018,38 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         if not self.session.is_generation_current(gen):
             return {"status": "skipped", "reason": "interrupted"}
 
-        step = await self.planner.prepare_from_partial(partial_text, af.image)
+        # 阶段 2：热帧缓存并预热 JPEG，供 final 在 TTL 内直接复用
+        jpeg_bytes = af.get_jpeg(75)
+        self.timing_recorder.record_capture_encode_ms(round((time.monotonic() - t_cap) * 1000.0, 2))
+        self._hot_partial_frame = af
+        self._hot_partial_frame_mono = time.monotonic()
+
+        # 阶段 2：只读推测预规划（单槽位串行替换 + 频率/长度/活跃态/无待审批门控）
+        now_mono = time.monotonic()
+        if (
+            self.enable_speculative_partial
+            and fast is None
+            and len(clean) >= 4
+            and getattr(self.session, "_pending_approval", None) is None
+            and not self.session.is_paused
+            and not self.session.is_stopped
+            and (now_mono - self._last_speculative_start_mono) >= self.speculative_min_interval_s
+            and self.planner.can_stream_fast_actions(
+                goal=clean,
+                kv_memory=self.kv_memory,
+                last_verification=None,
+                history_len=len(self.session._history),
+            )
+        ):
+            self._cancel_speculative_task(clear_draft=False)
+            self._last_speculative_start_mono = now_mono
+            st = asyncio.create_task(self._run_speculative_preplan(clean, af, gen))
+            st.add_done_callback(lambda t: self._log_bg_task_error(t, "_run_speculative_preplan"))
+            self._speculative_task = st
+            self.session.register_task(st)
+            return {"status": "speculating", "tier": "fast_speculative", "partial": clean}
+
+        step = await self.planner.prepare_from_partial(partial_text, af.image, jpeg_bytes=jpeg_bytes)
         if step is None or not self.session.is_generation_current(gen):
             return {"status": "prepared", "preview": None}
 
@@ -1654,6 +2065,89 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                 )
             )
         return {"status": "previewed", "tier": step.tier, "action": step.action, "params": step.params}
+
+    async def _try_execute_speculative_candidate(
+        self,
+        cand: Tuple[SpeculativePlanDraft, int, str],
+        *,
+        gen: int,
+        auto_execute: bool,
+        _defer_done_notify: bool,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[ActionFrame]]:
+        """Final 命中判定（5 道硬门禁）：全部通过才原子提交 KV 并走统一安全网关执行；任一不满足立刻丢弃回落。"""
+        draft, pre_goal_gen, final_text = cand
+        # 门禁 1：时效门禁（TTL <= 1.8s 且世代匹配）
+        if (time.monotonic() - draft.created_at) > self.speculative_ttl_s or draft.session_gen != pre_goal_gen:
+            self.timing_recorder.record_speculative_discard()
+            return None, None
+        # 门禁 2：语义等价门禁（规范化后完全一致）
+        final_norm = _normalize_speculative_text(final_text)
+        if not draft.norm_text or final_norm != draft.norm_text:
+            self.timing_recorder.record_speculative_discard()
+            return None, None
+        # 门禁 3：窗口身份门禁（实时前台窗口三元组强匹配 + 隐私守卫）
+        live_win = self.vision.get_live_window()
+        if live_win is None or live_win != draft.frame.window or not self.privacy.check_window(live_win).allowed:
+            self.timing_recorder.record_speculative_discard()
+            return None, None
+        # 门禁 4：画面与局部 ROI 围栏（整帧差 < 1.5 且每个目标 (x, y) 周围 128×128 local_diff < 6.0）
+        t_cap = time.monotonic()
+        try:
+            fresh_af = await asyncio.wait_for(self.vision.capture_action_frame(), timeout=self.capture_timeout_s)
+        except TimeoutError:
+            self.timing_recorder.record_speculative_discard()
+            return None, None
+        if fresh_af is None:
+            self.timing_recorder.record_speculative_discard()
+            return None, None
+        fresh_af.get_jpeg(75)
+        self.timing_recorder.record_capture_encode_ms(round((time.monotonic() - t_cap) * 1000.0, 2))
+        if not self.session.is_generation_current(gen):
+            self.timing_recorder.record_speculative_discard()
+            return {"status": "cancelled", "reason": "interrupted_during_speculative_fence"}, fresh_af
+        if fresh_af.window != draft.frame.window or not self.privacy.check_window(fresh_af.window).allowed:
+            self.timing_recorder.record_speculative_discard()
+            return None, fresh_af
+        if _frame_diff_mean(draft.frame.image, fresh_af.image) >= 1.5:
+            self.timing_recorder.record_speculative_discard()
+            return None, fresh_af
+        for s in draft.steps:
+            if "x" in s.params and "y" in s.params:
+                try:
+                    rx, ry = s.params["x"], s.params["y"]
+                    if isinstance(rx, bool) or isinstance(ry, bool):
+                        raise TypeError("bool coord")
+                    px, py = int(round(float(rx))), int(round(float(ry)))
+                except (TypeError, ValueError, OverflowError):
+                    self.timing_recorder.record_speculative_discard()
+                    return None, fresh_af
+                if _local_roi_diff_mean(draft.frame.image, fresh_af.image, px, py, radius=64) >= 6.0:
+                    self.timing_recorder.record_speculative_discard()
+                    return None, fresh_af
+
+        # 前 4 道门禁全部通过 → 原子落盘 KV-Cache 并走门禁 5（统一 authorize_and_dispatch 网关）
+        self.frame_fence.stamp_frame(str((fresh_af.window[0] if fresh_af.window else "") or "primary"))
+        self._last_action_frame = fresh_af
+        self.state_manager.update_frame(fresh_af.window, fresh_af.image.size, fresh_af.timestamp)
+        if draft.kv_frame is not None:
+            draft.kv_frame.seq = self.kv_memory.next_seq()
+        self.kv_memory.append_user(draft.user_prompt, frame=draft.kv_frame, tag="fast_action_speculative")
+        self.kv_memory.append_assistant(draft.raw_reply or "", tag="fast_action_speculative_reply")
+        if draft.usage:
+            self.kv_memory.record_usage(draft.usage)
+        self.timing_recorder.record_speculative_hit(saved_ms=draft.elapsed_ms)
+        if self.enable_initial_plan and self.async_initial_plan and self.session.goal and self._checklist_goal != self.session.goal:
+            self._launch_bg_initial_plan(fresh_af, self.session.goal, gen)
+        res = await self._execute_speculative_steps(
+            steps=draft.steps,
+            af=fresh_af,
+            gen=gen,
+            auto_execute=auto_execute,
+            _defer_done_notify=_defer_done_notify,
+        )
+        if res.get("status") == "executed" and self._initial_plan_task is not None and not self._initial_plan_task.done():
+            self._executed_before_initial_plan.append(f"{res.get('action')}: {res.get('reason', '')}"[:80])
+        return res, fresh_af
 
     async def handle_instruction(
         self,
@@ -1683,7 +2177,17 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         # Level 0: 本地即时规则优先（停/暂停/继续/切引导/清标注/简单滚动/回车）
         fast = parse_fast_command(clean)
         if fast is not None:
+            self._cancel_speculative_task(clear_draft=True)
+            self._pending_speculative_candidate = None
             return await self._apply_fast_command(fast, auto_execute=auto_execute)
+
+        # 在推进世代前取出已完成的推测草稿并取消在途后台任务，避免跨目标污染
+        pre_goal_gen = self.session.generation
+        spec_draft = self._speculative_draft
+        self._cancel_speculative_task(clear_draft=True)
+        self._cancel_initial_plan_task(count_early=True)
+        self._cancel_bg_reflect_task()
+        self._pending_speculative_candidate = (spec_draft, pre_goal_gen, clean) if spec_draft is not None else None
 
         # 先推进世代号中止旧任务，再清空旧目标遗留状态，防止旧任务 finally 写回污染新目标
         gen = self.session.set_goal(clean)
@@ -1692,6 +2196,9 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self._pending_thinking_frames.clear()
         self.task_checklist = None
         self._checklist_goal = ""
+        self._initial_plan_launched_goal = ""
+        self._executed_before_initial_plan.clear()
+        self._pending_initial_plan_align_note = ""
         self._plan_revisions = 0
         self._last_assistant_message = None
         self.verifier.reset()
@@ -1725,28 +2232,60 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.session.state = SessionState.PLANNING
         self.vision.set_pace("thinking")
 
+        # 阶段 2：先校验是否有可命中的只读推测预规划草稿（5 道硬门禁，未命中零副作用回落）
+        af: Optional[ActionFrame] = None
+        spec_cand = self._pending_speculative_candidate
+        self._pending_speculative_candidate = None
+        if spec_cand is not None:
+            spec_res, reused_fresh_af = await self._try_execute_speculative_candidate(
+                spec_cand,
+                gen=gen,
+                auto_execute=auto_execute,
+                _defer_done_notify=_defer_done_notify,
+            )
+            if spec_res is not None:
+                return spec_res
+            if reused_fresh_af is not None:
+                af = reused_fresh_af
+
+        # 阶段 2：Hot Frame 短期缓存复用（TTL <= 0.6s 且实时前台窗口一致 + 隐私放行）
+        if af is None and self._hot_partial_frame is not None:
+            hot = self._hot_partial_frame
+            hot_age = time.monotonic() - self._hot_partial_frame_mono
+            self._hot_partial_frame = None
+            self._hot_partial_frame_mono = 0.0
+            if hot_age <= self.hot_frame_ttl_s:
+                live_win = self.vision.get_live_window()
+                if live_win is not None and live_win == hot.window and self.privacy.check_window(live_win).allowed:
+                    af = hot
+                    self.timing_recorder.record_capture_encode_ms(0.0)
+
         # 精确操作通路：前置隐私校验 + 获取最新高清原始帧（带超时保护，避免截图挂死）
-        af = None
         cap_timed_out = False
-        for _cap_attempt in range(2):
-            try:
-                af = await asyncio.wait_for(
-                    self.vision.capture_action_frame(),
-                    timeout=self.capture_timeout_s,
-                )
-                cap_timed_out = False
-                break
-            except TimeoutError:
-                cap_timed_out = True
-                if _cap_attempt == 0 and self.session.is_generation_current(gen):
-                    self.session.record_audit(
-                        action="capture_retry",
-                        executor="vision",
-                        status="pending",
-                        reason="屏幕截图超时，自动重试一次",
+        if af is None:
+            t_cap = time.monotonic()
+            for _cap_attempt in range(2):
+                try:
+                    af = await asyncio.wait_for(
+                        self.vision.capture_action_frame(),
+                        timeout=self.capture_timeout_s,
                     )
-                    continue
-                break
+                    cap_timed_out = False
+                    break
+                except TimeoutError:
+                    cap_timed_out = True
+                    if _cap_attempt == 0 and self.session.is_generation_current(gen):
+                        self.session.record_audit(
+                            action="capture_retry",
+                            executor="vision",
+                            status="pending",
+                            reason="屏幕截图超时，自动重试一次",
+                        )
+                        continue
+                    break
+            if af is not None:
+                af.get_jpeg(75)
+                self.timing_recorder.record_capture_encode_ms(round((time.monotonic() - t_cap) * 1000.0, 2))
         if cap_timed_out:
             self.session.state = SessionState.OBSERVING
             self.session.record_audit(
@@ -1790,6 +2329,9 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         storyboard = self.vision.build_recent_storyboard(seconds=30.0, max_frames=4)
 
         plan_goal = self.session.goal
+        if self._pending_initial_plan_align_note:
+            plan_goal = f"{plan_goal}\n{self._pending_initial_plan_align_note}"
+            self._pending_initial_plan_align_note = ""
         if self._next_reflection_hint:
             plan_goal = f"{plan_goal}\n[反思纠偏计划] {self._next_reflection_hint}"
             self._next_reflection_hint = ""
@@ -1798,9 +2340,12 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self._pending_thinking_frames.clear()
 
         if self.enable_initial_plan and self.session.goal and self._checklist_goal != self.session.goal:
-            await self._ensure_or_revise_checklist(af, reason="", is_revision=False)
-            if not self.session.is_generation_current(gen):
-                return {"status": "cancelled", "reason": "interrupted_during_initial_plan"}
+            if self.async_initial_plan:
+                self._launch_bg_initial_plan(af, self.session.goal, gen)
+            else:
+                await self._ensure_or_revise_checklist(af, reason="", is_revision=False)
+                if not self.session.is_generation_current(gen):
+                    return {"status": "cancelled", "reason": "interrupted_during_initial_plan"}
         checklist_block = self.task_checklist.to_prompt_block() if self.task_checklist is not None else ""
 
         if self.streaming_dispatch and self.planner.can_stream_fast_actions(
@@ -1824,6 +2369,8 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                 _defer_done_notify=_defer_done_notify,
             )
             if streamed is not None:
+                if streamed.get("status") == "executed" and self._initial_plan_task is not None and not self._initial_plan_task.done():
+                    self._executed_before_initial_plan.append(f"{streamed.get('action')}: {streamed.get('reason', '')}"[:80])
                 return streamed
             if not self.session.is_generation_current(gen):
                 return {"status": "cancelled", "reason": "interrupted_during_streaming_fast"}
@@ -1832,6 +2379,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         think_task = asyncio.create_task(
             self._record_frames_during_think(af, gen=gen, collected=new_think_frames)
         )
+        llm_t0 = time.monotonic()
         try:
             step = None
             last_timeout = False
@@ -1852,10 +2400,14 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                             window=af.window,
                             thinking_frames=thinking_frames,
                             checklist_block=checklist_block,
+                            jpeg_bytes=af.get_jpeg(75),
                         ),
                         timeout=self.plan_timeout_s,
                     )
                     last_timeout = False
+                    self.timing_recorder.record_llm_timing(
+                        total_ms=round((time.monotonic() - llm_t0) * 1000.0, 1)
+                    )
                     break
                 except TimeoutError:
                     last_timeout = True
