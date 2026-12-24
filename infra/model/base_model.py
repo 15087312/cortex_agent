@@ -390,7 +390,7 @@ class BaseModelClient(ABC):
                 # 下次 _get_session 会重新创建
                 import asyncio
                 asyncio.ensure_future(self._session.close())
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.debug(f"[_reset_session] ignored Exception: {_swallowed_err}")
         self._session = None
     

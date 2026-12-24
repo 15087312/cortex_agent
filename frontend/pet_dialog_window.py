@@ -51,7 +51,7 @@ def _auth_headers(base: dict) -> dict:
         from frontend.pet_bridge import _local_auth_headers
 
         return _local_auth_headers(base)
-    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+    except Exception:
         headers = dict(base)
         api_key = _resolve_local_api_key()
         if api_key:
@@ -66,7 +66,7 @@ def _http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
         with _open_local_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
         return None
 
 
@@ -102,7 +102,7 @@ def _http_send_json(url: str, payload: dict, method: str = "POST", timeout: floa
         if isinstance(exc.reason, (TimeoutError, socket.timeout)):
             return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
         return {"success": False, "detail": f"无法连接后端服务（{exc.reason}）", "_error_kind": "url_error"}
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
         return None
 
 
@@ -909,7 +909,7 @@ if _QT_AVAILABLE:
                             kind = str(cmd.get("kind") or "").strip().lower()
                             if kind in ("dialog_show", "dialog_hide", "dialog_toggle", "dialog_message"):
                                 self._overlay_cmd_signal.emit(cmd)
-                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError):
+                except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
                     time.sleep(1.5)
 
         def _report_exclude_region(self, *, clear: bool = False) -> None:

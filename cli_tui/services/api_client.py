@@ -39,7 +39,7 @@ class APIClient:
             async with s.get(f"{self.api_url}{path}") as resp:
                 if resp.status == 200:
                     return await resp.json()
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
             logger.warning("API GET %s failed: %s", path, e)
         return None
 
@@ -48,7 +48,7 @@ class APIClient:
         try:
             s = await self._get_session()
             return await s.post(f"{self.api_url}{path}", **kwargs)
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
             logger.warning("API POST %s failed: %s", path, e)
             return None
 
@@ -57,7 +57,7 @@ class APIClient:
         try:
             s = await self._get_session()
             return await s.put(f"{self.api_url}{path}", **kwargs)
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
             logger.warning("API PUT %s failed: %s", path, e)
         return None
 
@@ -67,7 +67,7 @@ class APIClient:
             s = await self._get_session()
             async with s.get(f"{self.api_url}/health") as resp:
                 return resp.status == 200
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
             logger.debug("Health check failed (degradation): %s", e)
             return False
 
@@ -107,7 +107,7 @@ class APIClient:
                 path += f"?session_id={session_id}"
             resp = await self._post(path, timeout=3)
             return resp is not None and resp.status in [200, 204]
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
             logger.warning("stop_thinking request failed: %s", e)
         return False
 
@@ -125,6 +125,6 @@ class APIClient:
         try:
             resp = await self._put(f"/config/{key}", json={"value": value}, timeout=3)
             return resp is not None and resp.status in [200, 204]
-        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
             logger.warning("update_config(%s) failed: %s", key, e)
         return False

@@ -26,7 +26,7 @@ _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)
 try:
     from infra.watchdog import enable as _enable_orphan_watchdog
     _enable_orphan_watchdog()
-except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
+except Exception as e:
     print(f"[WARN] 前端代理孤儿看门狗启用失败: {e}", file=_sys.stderr)
 
 BACKEND_URL = "http://localhost:8080"
@@ -241,7 +241,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     self.wfile.flush()
                 except OSError as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入 502 终止帧失败: %s", _exc)
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as e:
             try:
                 self.wfile.write(f'event: error\ndata: {{"error":"proxy: {e}"}}\n\n'.encode())
                 self.wfile.flush()
@@ -317,7 +317,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_header(key, value)
             self.end_headers()
             self.wfile.write(e.read())
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as e:
             # 后端不可达/超时：统一 JSON 502，并附带终止性（Content-Length 明确），
             # 让前端 catch 到错误而不是挂起
             self.send_response(502)
@@ -552,7 +552,7 @@ if __name__ == "__main__":
     try:
         from infra.watchdog import bind_backend as _bind_backend
         _bind_backend()
-    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
+    except Exception as e:
         print(f"[WARN] 后端锚定失败，前端代理可能无法随后端退出: {e}", file=_sys.stderr)
     srv = create_server()
     scheme = "https" if os.getenv("CORTEX_UI_CERT") else "http"

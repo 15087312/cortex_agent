@@ -250,7 +250,7 @@ class ToolRegistry:
                 if path.exists():
                     data = json.loads(path.read_text(encoding="utf-8"))
                     cls._disabled_tools = set(data.get("disabled", []))
-            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 # 加载失败会把所有"已禁用"工具重新视为启用（权限/能力放宽），必须告警
                 cls._logger.warning(f"工具禁用状态加载失败，禁用列表按空处理: {e}", exc_info=True)
             cls._disabled_loaded = True
@@ -279,7 +279,7 @@ class ToolRegistry:
                     json.dumps({"disabled": sorted(cls._disabled_tools)}, ensure_ascii=False),
                     encoding="utf-8",
                 )
-            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 return False, f"持久化失败: {e}"
         return True, ""
 

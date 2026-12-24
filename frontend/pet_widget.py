@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     from utils.port_discovery import read_backend_port
     _BACKEND_PORT = read_backend_port()
-except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+except Exception:
     _BACKEND_PORT = 8080
 BACKEND_URL = os.environ.get("CORTEX_BACKEND_URL", f"http://127.0.0.1:{_BACKEND_PORT}")
 _PET_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -156,7 +156,7 @@ class PetWidget(QWidget):
         try:
             from frontend.pet_bridge import create_pet_bridge
             self._bridge = create_pet_bridge(self.backend_url, parent=self)
-        except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+        except Exception:
             self._bridge = None
 
         self._apply_move_signal.connect(self._apply_move)
@@ -181,7 +181,7 @@ class PetWidget(QWidget):
         try:
             from frontend.skydive_overlay import create_skydive_overlay
             self._overlay = create_skydive_overlay(self.backend_url, bridge=self._bridge)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             self._overlay = None
 
         # Skydive 专属毛玻璃胶囊指令弹窗（复用进程但默认隐藏，仅在 Skydive 活跃或显式呼出时显示）
@@ -193,7 +193,7 @@ class PetWidget(QWidget):
                 bridge=self._bridge,
                 show_immediately=False,
             )
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             self._dialog = None
 
         # 禁用独立的纯黑胶囊回复气泡窗口，避免桌宠回复时在桌面弹出黑色对话框
@@ -441,7 +441,7 @@ class PetWidget(QWidget):
                     cfg = json.loads(resp.read().decode("utf-8")).get("data", {})
                 if isinstance(cfg, dict) and "DESKTOP_PET_ENABLED" in cfg:
                     self._pet_enabled_signal.emit(bool(cfg.get("DESKTOP_PET_ENABLED", True)))
-            except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+            except Exception:
                 return
 
         threading.Thread(target=_fetch, daemon=True, name="pet-cfg-check").start()

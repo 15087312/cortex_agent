@@ -463,7 +463,7 @@ def exec_command(command: str, timeout: Optional[int] = None, workdir: Optional[
         try:
             import threading
             threading.Thread(target=_prune_old_snapshots, daemon=True).start()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.debug(f"[exec_command] ignored Exception: {_swallowed_err}")
 
     try:
@@ -549,7 +549,7 @@ def run_command(command: str, timeout: Optional[int] = None, workdir: Optional[s
         return _command_output(result, elapsed)
     except subprocess.TimeoutExpired:
         return {"error": f"超时（{effective_timeout}秒）", "exit_code": -1}
-    except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
+    except Exception as e:
         return {"error": f"执行失败: {e}", "exit_code": -1}
 
 
@@ -729,7 +729,7 @@ def rollback_snapshot(snapshot_id: str, dry_run: bool = False) -> Dict[str, Any]
 
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         return {"error": f"快照元数据损坏: {e}", "success": False}
 
     backed_up = meta.get("backed_up_files", [])

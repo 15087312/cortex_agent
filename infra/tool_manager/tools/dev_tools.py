@@ -332,7 +332,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
                     m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", line)
                     if m:
                         _add(m.group(1), line, "requirements.txt")
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 return {"error": f"读取 requirements.txt 失败: {e}"}
 
         if pyproject and pyproject.exists():
@@ -363,7 +363,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
                         m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*[<>=!~]", line)
                         if m:
                             _add(m.group(1), line, "pyproject.toml")
-                except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except Exception as e:
                     return {"error": f"读取 pyproject.toml 失败: {e}"}
 
         if not deps:
@@ -376,7 +376,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
         dists = md.distributions()
         deps = sorted([{"name": d.metadata["Name"], "version": d.version} for d in dists if "Name" in d.metadata], key=lambda x: x["name"].lower())
         return {"success": True, "count": len(deps), "dependencies": deps}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e: return {"error": str(e)}
+    except Exception as e: return {"error": str(e)}
 
 
 # ── 测试与调试 ──
@@ -481,7 +481,7 @@ print('__DEBUG_RESULT__' + json.dumps(tracer.steps, ensure_ascii=False))
             data = json.loads(output.split("__DEBUG_RESULT__")[1].strip())
             return {"success": True, "steps": data, "exit_code": r.returncode}
         return {"success": True, "stdout": output[:MAX_OUTPUT], "stderr": (r.stderr or "")[:5000], "exit_code": r.returncode}
-    except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
+    except (subprocess.SubprocessError, OSError) as e: return {"error": str(e)}
     finally: os.unlink(tmp.name)
 
 
@@ -675,7 +675,7 @@ def list_directory(path: str, **kwargs) -> Dict[str, Any]:
                 "size": stat.st_size,
                 "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
             })
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             entry_meta.append({"name": e.name, "type": "directory" if e.is_dir() else "file"})
     return {
         "success": True, "path": str(target),
@@ -794,7 +794,7 @@ async def _read_image_file(path: str, prompt: str = "",
     try:
         import asyncio
         data = await asyncio.to_thread(target.read_bytes)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         return {"error": f"读取图片失败: {e}"}
 
     # 先用 Pillow 校验并拿尺寸；解析失败说明不是有效图片，避免把坏文件塞给视觉模型
@@ -804,7 +804,7 @@ async def _read_image_file(path: str, prompt: str = "",
         with Image.open(io.BytesIO(data)) as im:
             width, height = im.size
             image_format = (im.format or suffix.lstrip(".")).lower()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         return {"error": f"不是有效图片: {e}", "path": str(target)}
 
     max_length = read_budget(max_length)
@@ -818,7 +818,7 @@ async def _read_image_file(path: str, prompt: str = "",
         from infra.data_process.core.image_analyzer import get_default_analyzer
         analyzer = await get_default_analyzer()
         result = await analyzer.analyze(data, prompt=analysis_prompt)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         return {"error": f"图片理解失败: {e}", "path": str(target)}
 
     if isinstance(result, dict) and result.get("error"):
@@ -1045,7 +1045,7 @@ def _file_diff(path: Path, before: str, after: str) -> List[str]:
             before.splitlines(), after.splitlines(),
             fromfile=f"a/{name}", tofile=f"b/{name}", lineterm="", n=2,
         ))
-    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+    except Exception:
         return []
     out: List[str] = []
     total = 0
@@ -1114,7 +1114,7 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
             backup_target = target.with_name(target.name + ".bak")
             shutil.copy2(target, backup_target)
             backup_path = str(backup_target)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             return {"error": f"备份失败: {e}"}
 
     tmp_path = target.parent / f".{target.name}.tmp.{os.getpid()}"

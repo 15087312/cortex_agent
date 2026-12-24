@@ -60,7 +60,7 @@ _raw_callback_installer: Optional[Callable[[Optional[Callable[..., None]]], None
 try:
     from utils.logger import setup_logger as _setup_logger
     logger = _setup_logger("security_gate")
-except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):  # pragma: no cover - 日志非功能性依赖
+except Exception:  # pragma: no cover - 日志非功能性依赖
     import logging as _logging
     logger = _logging.getLogger("security_gate")
 

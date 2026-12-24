@@ -57,7 +57,7 @@ def _load_persisted() -> Dict[str, Dict[str, Any]]:
         if not isinstance(data, dict):
             return {}
         return data
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[ai_tools] 持久化文件读取失败: {e}")
         return {}
 

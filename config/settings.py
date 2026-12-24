@@ -535,7 +535,7 @@ class Settings(BaseSettings):
                 r.get("speaking_style", ""),
                 r.get("expertise") or [],
             )
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             return ""
 
     # @link:block Settings_GetSystemOverride = Think
@@ -832,7 +832,7 @@ class Settings(BaseSettings):
                     # 文件内容不是 dict（如纯字符串）→ 当作空，但不抛异常（旧文件兼容）
                     return {}
                 return data
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 last_err = e
                 if attempt == 0:
                     # 并发写可能读到半写 → 稍等后重试一次
@@ -859,7 +859,7 @@ class Settings(BaseSettings):
                 _file_lock: "contextlib.AbstractContextManager[object]" = faiss_file_lock(
                     self._personas_yaml_path
                 )
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _lock_err:
+            except Exception as _lock_err:
                 logger.debug(f"[_modify_personas_yaml] faiss_file_lock 不可用，降级为仅线程锁: {_lock_err}")
                 _file_lock = contextlib.nullcontext()
             with _file_lock:
@@ -1361,7 +1361,7 @@ class Settings(BaseSettings):
                 try:
                     from utils.faiss_lock import faiss_file_lock
                     _file_lock: "contextlib.AbstractContextManager[object]" = faiss_file_lock(str(path))
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _lock_err:
+                except Exception as _lock_err:
                     logger.debug(f"[save_user_config] faiss_file_lock 不可用，降级为仅线程锁: {_lock_err}")
                     _file_lock = contextlib.nullcontext()
                 with _file_lock:
@@ -1369,7 +1369,7 @@ class Settings(BaseSettings):
                     if path.exists():
                         try:
                             data = json.loads(path.read_text(encoding="utf-8"))
-                        except (OSError, ValueError, TypeError, KeyError, AttributeError) as _read_err:
+                        except Exception as _read_err:
                             # 读不懂就不能写：旧实现静默当作 {} 再写回，会把文件里其它
                             # 已持久化的 key（模型参数/API Key 等）全部抹掉
                             # （见 docs/ERRORS_AND_FIXES.md §102）。保留原文件并向上报错。
@@ -1673,7 +1673,7 @@ class Settings(BaseSettings):
                 return cur.fetchone()[0]
             finally:
                 conn.close()
-        except (ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError):
+        except Exception:
             return 0
 
 # 全局配置实例

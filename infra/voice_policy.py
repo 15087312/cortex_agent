@@ -77,7 +77,7 @@ def evaluate_voice_policy(
                     cfg = store.get_config()
                 else:
                     cfg = {}
-            except (ImportError, RuntimeError, AttributeError, TypeError, ValueError):
+            except Exception:
                 cfg = {}
         requested_always_on = bool((cfg or {}).get("realtime_voice"))
     else:

@@ -31,6 +31,6 @@ def read_edit_history(session_id: str) -> List[Dict[str, Any]]:
     if path.exists():
         try:
             return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             return []
     return []

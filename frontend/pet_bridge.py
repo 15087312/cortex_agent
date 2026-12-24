@@ -58,7 +58,7 @@ def _local_auth_headers(base: dict) -> dict:
         from infra.local_session import proxy_secret
 
         headers["X-Cortex-Bridge"] = proxy_secret()
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+    except Exception as exc:
         logger.warning("[pet_bridge] 获取 X-Cortex-Bridge 凭证失败（请求将不含桥接密钥）: %s", exc)
     return headers
 
@@ -70,7 +70,7 @@ def http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
         with _open_local_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
         logger.debug("[pet_bridge] GET %s 失败: %s", url, exc)
         return None
 
@@ -110,7 +110,7 @@ def http_send_json(url: str, payload: dict, method: str = "POST", timeout: float
             return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
         logger.warning("[pet_bridge] %s %s 连接失败: %s", method, url, exc.reason)
         return {"success": False, "detail": f"无法连接后端服务（{exc.reason}）", "_error_kind": "url_error"}
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
         logger.warning("[pet_bridge] %s %s 失败: %s", method, url, exc)
         return None
 
@@ -327,7 +327,7 @@ if _QT_AVAILABLE:
                                             should_emit = True
                                 if should_emit:
                                     self.reply_received.emit(txt, t)
-                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
+                except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
                     logger.debug("[pet_bridge] events SSE 断开，稍后重连: %s", exc)
                     if self._running:
                         time.sleep(1.0)
@@ -353,7 +353,7 @@ if _QT_AVAILABLE:
                                 txt = str(pl.get("text") or "").strip()
                                 if txt:
                                     self.subtitle_received.emit(txt)
-                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
+                except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
                     logger.debug("[pet_bridge] Overlay SSE 连接中断，1.5s 后重连: %s", exc)
                     time.sleep(1.5)
 
@@ -383,7 +383,7 @@ if _QT_AVAILABLE:
                                 dy = int(float(m.get("dy", 0) or 0))
                                 if dx or dy:
                                     self.move_received.emit(dx, dy)
-                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
+                except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
                     logger.debug("[pet_bridge] Move SSE 连接中断，1.2s 后重连: %s", exc)
                     time.sleep(1.2)
 
@@ -489,7 +489,7 @@ def apply_macos_always_on_top(
             # 仅置顶显示，绝不激活 Qt 应用或抢夺其他应用的键盘/输入法焦点
             msg_void(ns_win, objc.sel_registerName(b"orderFrontRegardless"))
         return True
-    except (ImportError, OSError, AttributeError, TypeError, ValueError) as exc:
+    except Exception as exc:
         logger.warning("[pet_bridge] apply_macos_always_on_top 失败: %s", exc)
         return False
 
@@ -534,6 +534,6 @@ def activate_macos_window(widget) -> bool:
             return False
         msg_void_id(ns_win, objc.sel_registerName(b"makeKeyAndOrderFront:"), None)
         return True
-    except (ImportError, OSError, AttributeError, TypeError, ValueError) as exc:
+    except Exception as exc:
         logger.debug("[pet_bridge] activate_macos_window 失败: %s", exc)
         return False

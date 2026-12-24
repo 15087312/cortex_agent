@@ -57,7 +57,7 @@ def _atomic_write_json(path: str, data: dict) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -84,7 +84,7 @@ def _atomic_write_npz(path: str, arrays: Dict[str, np.ndarray]) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -127,7 +127,7 @@ def get_owner_meta_from_dir(data_dir: str) -> Optional[Dict[str, Any]]:
             norm = _normalize_meta_entry(name, entry)
             if norm.get("is_owner"):
                 return norm
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[speaker_classifier] 读取主人元数据失败: {e}")
     return None
 
@@ -321,7 +321,7 @@ class SpeakerClassifier:
                 self.backend = "campplus_onnx"
                 logger.info(f"CAM++ ONNX 声纹编码器加载成功 ({model_path}, 192 维, 中英文本无关)")
                 return
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"CAM++ ONNX 声纹编码器加载失败，尝试回退: {e}")
 
         self.encoder = None
@@ -372,7 +372,7 @@ class SpeakerClassifier:
                 with np.load(ep) as data:
                     for name in data.files:
                         self._speakers[name] = np.array(data[name], copy=True)
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"加载说话人嵌入失败: {e}")
                 self._speakers = {}
 
@@ -387,7 +387,7 @@ class SpeakerClassifier:
                 if os.path.exists(ep):
                     os.remove(ep)
             _atomic_write_json(self._profiles_path(), self._speaker_meta)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"保存说话人档案失败: {e}")
             if raise_on_error:
                 raise
@@ -453,7 +453,7 @@ class SpeakerClassifier:
         try:
             wav, sr = await asyncio.to_thread(self._decode_audio, audio_bytes, sample_rate=sample_rate)
             return await asyncio.to_thread(self._embed_wav, wav, sample_rate=sr)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.error(f"声纹提取失败: {e}")
             return None
 
@@ -475,7 +475,7 @@ class SpeakerClassifier:
 
         try:
             wav, sr = await asyncio.to_thread(self._decode_audio, audio_bytes, sample_rate=sample_rate)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             return {"ok": False, "issues": [f"音频解码失败: {e}"], "embedding": None}
 
         duration = float(len(wav)) / float(sr) if sr > 0 else 0.0

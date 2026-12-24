@@ -98,7 +98,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             self._controller.moveTo(rx, ry, duration=duration)
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"鼠标移动失败: {e}")
             return False
     
@@ -119,7 +119,7 @@ class PyAutoGUIController(HardwareInputController):
                 self._controller.moveTo(rx, ry, duration=0.0)
             self._controller.click(x=rx, y=ry, clicks=clicks, interval=interval, button=button)
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"鼠标点击失败: {e}")
             return False
     
@@ -135,7 +135,7 @@ class PyAutoGUIController(HardwareInputController):
                 self._controller.moveTo(x, y)
             self._controller.scroll(clicks)
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"滚动失败: {e}")
             return False
 
@@ -196,11 +196,11 @@ class PyAutoGUIController(HardwareInputController):
             self._controller.moveTo(sx, sy, duration=0.0)
             self._controller.drag(ex - sx, ey - sy, duration=duration, button="left")
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"拖拽失败: {e}")
             try:
                 self._controller.mouseUp(button="left", _pause=False)
-            except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+            except Exception:
                 try:
                     self._controller.mouseUp(button="left")
                 except (OSError, RuntimeError, AttributeError) as _exc:
@@ -213,7 +213,7 @@ class PyAutoGUIController(HardwareInputController):
             return (0, 0)
         try:
             return self._controller.position()
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"获取鼠标位置失败: {e}")
             return (0, 0)
     
@@ -224,7 +224,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             self._controller.press(key)
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"按键失败: {e}")
             return False
     
@@ -246,7 +246,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             self._controller.keyDown(key)
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"按下按键失败: {e}")
             return False
     
@@ -257,7 +257,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             self._controller.keyUp(key)
             return True
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"释放按键失败: {e}")
             return False
     
@@ -271,7 +271,7 @@ class PyAutoGUIController(HardwareInputController):
                 return True
             self._controller.hotkey(*keys)
             return True
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"组合键失败: {e}")
             return False
 
@@ -365,7 +365,7 @@ class PyAutoGUIController(HardwareInputController):
             return None
         try:
             return capture_screen_bytes(max_width=1280, region=region)
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"截图失败: {e}")
             return None
 
@@ -386,7 +386,7 @@ class SerialController(HardwareInputController):
             logger.info(f"串口控制器初始化成功: {port}")
         except ImportError:
             logger.error("pyserial 未安装")
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"串口初始化失败: {e}")
     
 # @link:block FnInfraHardwareInputControllerSendCommand_31d455 = Structure

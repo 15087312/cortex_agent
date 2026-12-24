@@ -151,7 +151,7 @@ async def recognize_speech_base64(
         return {"success": True, "data": result}
     except AppError:
         raise
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")
 
 
@@ -229,7 +229,7 @@ async def register_speaker(
         return JSONResponse(content=result)
     except AppError:
         raise
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+    except Exception as e:
         logger.error(f"[data_process] 说话人注册失败: {type(e).__name__}: {e}")
         raise AppError(ErrorCode.INTERNAL_ERROR, "说话人注册失败")
 
@@ -362,7 +362,7 @@ async def analyze_image(
         })
     except AppError:
         raise
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+    except Exception as e:
         logger.warning(f"[data_process] 图像分析失败: {type(e).__name__}: {e}", exc_info=True)
         return JSONResponse(
             status_code=500,
@@ -385,7 +385,7 @@ async def analyze_image_base64(
         return {"success": True, "data": result}
     except AppError:
         raise
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")
 
 
@@ -507,7 +507,7 @@ async def detect_ui_elements(
         })
     except AppError:
         raise
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")
 
 
@@ -545,7 +545,7 @@ async def analyze_with_query(
         })
     except AppError:
         raise
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")
 
 
@@ -577,5 +577,5 @@ async def draw_ui_elements(
         return Response(content=result_bytes, media_type="image/png")
     except AppError:
         raise
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "服务暂时不可用，请稍后重试")

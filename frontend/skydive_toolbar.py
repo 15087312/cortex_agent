@@ -73,7 +73,7 @@ class SkydivePermissionPrefs:
             return cls()
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             return cls()
         return cls.from_dict(raw)
 

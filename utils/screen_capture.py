@@ -52,7 +52,7 @@ def init_screen_permission():
     try:
         # macOS 10.15+：只检查是否已授权，不触发权限请求
         SCREENSHOT_ENABLED = _preflight_screen_capture()
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except Exception:
         # 两种权限查询方式都不可用时退回一次性 screencapture 检测
         try:
             import subprocess
@@ -230,17 +230,17 @@ def _grab_image(max_width: int, region: tuple = None):
     if sys.platform == "darwin":
         try:
             img = _try_screencapture()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             img = None
     else:
         try:
             img = _try_imagegrab()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             img = None
         if img is None:
             try:
                 img = _try_screencapture()
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+            except Exception:
                 img = None
     if img is None:
         return None
@@ -264,7 +264,7 @@ def _try_imagegrab():
     try:
         from PIL import ImageGrab
         return ImageGrab.grab()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return None
 
 

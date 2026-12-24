@@ -48,11 +48,11 @@ class ErrorReporter:
         payload = asdict(report)
         try:
             self.logger.error("[ERROR_REPORT] %s", payload)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.warning(f"错误报告结构化序列化失败: {e}")
             try:
                 self.logger.error("[ERROR_REPORT] %s", str(payload))
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.debug("错误报告字符串序列化也失败: %s", e)
 
 
