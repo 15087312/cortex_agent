@@ -437,7 +437,8 @@ class SkydiveHistoryStore:
     @staticmethod
     def _sanitize_params_for_log(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         safe = dict(params or {})
-        if action.strip().lower() == "type" and isinstance(safe.get("text"), str):
+        act = action.strip().lower()
+        if act in ("type", "type_text", "input", "paste") and isinstance(safe.get("text"), str):
             safe["text"] = f"[REDACTED len={len(safe['text'])}]"
         return safe
 

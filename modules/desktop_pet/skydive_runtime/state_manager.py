@@ -67,10 +67,16 @@ class RealTimeStateManager:
         frame_ts: Optional[float] = None,
         now: Optional[float] = None,
     ) -> bool:
+        import math as _math
+
         ts = self.frame_ts if frame_ts is None else float(frame_ts)
+        if not _math.isfinite(ts):
+            return True
         if ts <= 0.0:
             return False
         cur = float(now if now is not None else time.time())
+        if not _math.isfinite(cur):
+            return True
         return ((cur - ts) * 1000.0) > self.max_frame_age_ms
 
     def snapshot(self, *, now: Optional[float] = None) -> Dict[str, Any]:
@@ -125,8 +131,16 @@ class RealTimeStateManager:
                 )
 
         ts = self.frame_ts if frame_ts is None else float(frame_ts)
-        if ts > 0.0:
+        if ts > 0.0 or (ts != ts):
+            import math as _math
+
             cur = float(now if now is not None else time.time())
+            if not (_math.isfinite(ts) and _math.isfinite(cur)):
+                return (
+                    False,
+                    "FRAME_STALE",
+                    "视觉帧时间戳非法，已 fail-closed 取消动作",
+                )
             age_ms = (cur - ts) * 1000.0
             if age_ms > self.max_frame_age_ms:
                 return (

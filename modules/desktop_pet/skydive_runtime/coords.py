@@ -90,8 +90,11 @@ class CoordinateMapper:
 
     def full_image_to_screen(self, full_x: float, full_y: float) -> Tuple[int, int]:
         """将完整截图坐标映射到逻辑桌面坐标（兼容 Retina 与多屏偏移）。"""
-        sx = self.desktop.x + (float(full_x) / self.full_width) * self.desktop.width
-        sy = self.desktop.y + (float(full_y) / self.full_height) * self.desktop.height
+        fx, fy = float(full_x), float(full_y)
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            raise ValueError(f"非法非有限坐标: ({full_x!r}, {full_y!r})")
+        sx = self.desktop.x + (fx / self.full_width) * self.desktop.width
+        sy = self.desktop.y + (fy / self.full_height) * self.desktop.height
         return int(round(sx)), int(round(sy))
 
     def model_to_screen(self, x: float, y: float) -> Tuple[int, int]:
@@ -104,7 +107,9 @@ class CoordinateMapper:
         region: Tuple[int, int, int, int],
     ) -> Tuple[int, int, int, int]:
         """将桌面逻辑区域 (x1, y1, x2, y2) 转为当前（已裁剪 ROI 后的）图像区域，用于掩码排除。"""
-        x1, y1, x2, y2 = region
+        x1, y1, x2, y2 = (float(v) for v in region)
+        if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+            raise ValueError(f"非法非有限区域坐标: {region!r}")
         ix1 = int(round(((x1 - self.desktop.x) / max(1, self.desktop.width)) * self.full_width)) - self.offset_x
         iy1 = int(round(((y1 - self.desktop.y) / max(1, self.desktop.height)) * self.full_height)) - self.offset_y
         ix2 = int(round(((x2 - self.desktop.x) / max(1, self.desktop.width)) * self.full_width)) - self.offset_x

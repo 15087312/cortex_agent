@@ -165,9 +165,14 @@ class PrivacyAndRiskGuard:
         image_size: Optional[Tuple[int, int]] = None,
     ) -> Optional[Tuple[int, int, int, int]]:
         """将按比例授权的区域动态换算为当前画面的真实像素矩形（支持任意屏幕分辨率）。"""
+        import math as _math
+
         if self.allowed_region_ratio is not None and image_size is not None:
             w, h = max(1, int(image_size[0])), max(1, int(image_size[1]))
             rx1, ry1, rx2, ry2 = self.allowed_region_ratio
+            vals = (rx1, ry1, rx2, ry2)
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and _math.isfinite(float(v)) for v in vals):
+                raise ValueError("allowed_region_ratio contains non-finite value")
             return (
                 int(round(rx1 * w)),
                 int(round(ry1 * h)),
@@ -319,7 +324,14 @@ class PrivacyAndRiskGuard:
                 code="REGION_UNVERIFIED",
                 message="已配置按比例授权区域但缺少画面尺寸，已 fail-closed 拒绝操作",
             )
-        region = self.resolve_allowed_region(image_size)
+        try:
+            region = self.resolve_allowed_region(image_size)
+        except (TypeError, ValueError, OverflowError):
+            return GuardVerdict(
+                allowed=False,
+                code="INVALID_REGION",
+                message="授权区域比例参数非法，已 fail-closed 拒绝操作",
+            )
         if not region:
             return GuardVerdict(allowed=True)
         x1, y1, x2, y2 = region

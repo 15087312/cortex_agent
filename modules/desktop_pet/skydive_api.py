@@ -206,11 +206,35 @@ class V2ApproveRequest(BaseModel):
     continue_loop: bool = False
 
 
+_ALLOWED_OVERLAY_KINDS = frozenset({
+    "cursor_move", "cursor_click", "circle", "rect", "arrow", "label",
+    "stroke", "ink", "curve", "polyline", "erase", "eraser", "undo",
+    "clear", "hide", "clear_annotations", "subtitle", "pointer_mode",
+})
+_MAX_OVERLAY_PAYLOAD_BYTES = 65536
+
+
 class V2OverlayRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: str
+    kind: str = Field(min_length=1, max_length=32)
     payload: dict = Field(default_factory=dict)
     ttl_ms: int = Field(default=3500, ge=0, le=30000)
+
+    @field_validator("kind")
+    @classmethod
+    def _check_kind(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in _ALLOWED_OVERLAY_KINDS:
+            raise ValueError(f"不支持的覆盖层指令类型: {v}")
+        return norm
+
+    @field_validator("payload")
+    @classmethod
+    def _check_payload_size(cls, v: dict) -> dict:
+        encoded = json.dumps(v, ensure_ascii=False).encode("utf-8")
+        if len(encoded) > _MAX_OVERLAY_PAYLOAD_BYTES:
+            raise ValueError(f"覆盖层载荷超过上限 ({_MAX_OVERLAY_PAYLOAD_BYTES} bytes)")
+        return v
 
 
 class V2ExcludeRegionsRequest(BaseModel):
