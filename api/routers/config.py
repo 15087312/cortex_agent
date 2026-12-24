@@ -243,7 +243,7 @@ async def update_model_params(role: str, body: dict = None):
 
         await get_model_factory().reload_from_config()
         logger.info(f"模型参数已更新并重建实例: {role}")
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.warning(f"模型参数已保存但实例重建失败: {e}")
     return {"success": True, "data": {"role": role, "params": settings.get_model_params(role)}}
 
@@ -364,7 +364,7 @@ async def update_config(key: str, body: PutConfigRequest):
 
                 await get_model_factory().reload_from_config()
                 logger.info(f"模型配置已变更，重建模型实例: {key_upper}")
-            except Exception as _reload_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _reload_err:
                 logger.warning(f"模型实例重建失败（可手动重启后端）: {_reload_err}")
         if key_upper in {
             "LARGE_MODEL_CONTEXT_LENGTH",
@@ -377,7 +377,7 @@ async def update_config(key: str, body: PutConfigRequest):
 
                 _proj.sync_active_context_window()
                 logger.info(f"上下文窗口配置已同步到活跃会话: {key_upper} = {validated}")
-            except Exception as _ctx_sync_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _ctx_sync_err:
                 logger.warning(f"活跃会话上下文窗口同步失败: {_ctx_sync_err}")
         if key_upper in m._MEMORY_MODEL_CONFIG_KEYS:
             try:

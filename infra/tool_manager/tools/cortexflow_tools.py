@@ -127,7 +127,7 @@ def _request(method: str, path: str, *, json_body: Any = None,
                 "在 cortexflow 目录执行 python run.py"
             ),
         }
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError) as e:
         return {"success": False, "error": f"请求失败：{type(e).__name__}: {e}"}
 
     if resp.status_code == 401:

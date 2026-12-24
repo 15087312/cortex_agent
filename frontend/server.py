@@ -192,7 +192,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                         if not chunk:
                             break
                         chunks.put(chunk)
-                except Exception as e:
+                except (http.client.HTTPException, OSError, ValueError, TypeError) as e:
                     # 浏览器主动断连触发 finally 关闭 resp/conn 时，HTTPResponse.read1
                     # 可能因 fp 已被置空抛出 AttributeError("'NoneType' object has no attribute 'close'")，
                     # 属于正常收尾，不再向已断开的浏览器发送错误帧或打印误报警告。
@@ -241,7 +241,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     self.wfile.flush()
                 except OSError as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入 502 终止帧失败: %s", _exc)
-        except Exception as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
             try:
                 self.wfile.write(f'event: error\ndata: {{"error":"proxy: {e}"}}\n\n'.encode())
                 self.wfile.flush()
@@ -317,7 +317,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_header(key, value)
             self.end_headers()
             self.wfile.write(e.read())
-        except Exception as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
             # 后端不可达/超时：统一 JSON 502，并附带终止性（Content-Length 明确），
             # 让前端 catch 到错误而不是挂起
             self.send_response(502)
@@ -408,7 +408,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
-        except Exception as e:
+        except (OSError, ValueError, TypeError) as e:
             self.send_error(500, str(e))
 
     def do_POST(self):

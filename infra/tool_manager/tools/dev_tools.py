@@ -709,7 +709,7 @@ def _read_text_file(path: str, max_length: int = 0, start_line: int = 0,
     try:
         with target.open("r", encoding="utf-8", errors="replace", newline="") as source:
             content = source.read()
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError) as e:
         return {"error": f"读取失败: {e}"}
     # 二进制文件（非图片）用 UTF-8 解码会返回大量 \ufffd / NUL，直接报错比返回乱码有用
     if "\x00" in content:
@@ -794,7 +794,7 @@ async def _read_image_file(path: str, prompt: str = "",
     try:
         import asyncio
         data = await asyncio.to_thread(target.read_bytes)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         return {"error": f"读取图片失败: {e}"}
 
     # 先用 Pillow 校验并拿尺寸；解析失败说明不是有效图片，避免把坏文件塞给视觉模型
@@ -1114,7 +1114,7 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
             backup_target = target.with_name(target.name + ".bak")
             shutil.copy2(target, backup_target)
             backup_path = str(backup_target)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             return {"error": f"备份失败: {e}"}
 
     tmp_path = target.parent / f".{target.name}.tmp.{os.getpid()}"

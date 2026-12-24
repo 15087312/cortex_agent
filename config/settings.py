@@ -1398,7 +1398,7 @@ class Settings(BaseSettings):
                             except OSError as _exc:
                                 logger.debug("[save_user_config] 忽略 OSError: %s", _exc)
                             _os.replace(tmp, path)
-                        except Exception:
+                        except (OSError, ValueError, TypeError, KeyError):
                             try:
                                 if tmp.exists():
                                     tmp.unlink()
@@ -1444,7 +1444,7 @@ class Settings(BaseSettings):
                         return data
                 # 无配置或 libs 为空 → 返回默认库（不必重试）
                 break
-            except Exception as e:
+            except (OSError, ValueError, TypeError, KeyError) as e:
                 # 读到半写/损坏内容 → 稍等后重试一次；最终回退默认库必须可诊断
                 logger.warning(f"[get_memory_libs] 记忆库配置读取失败，重试中: {e}")
                 time.sleep(0.05)

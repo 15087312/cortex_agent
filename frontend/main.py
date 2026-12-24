@@ -7,7 +7,9 @@
 """
 
 import sys
+import http.client
 import os
+import urllib.error
 import threading
 import time
 import signal
@@ -479,7 +481,7 @@ def _stop_server():
         try:
             _server_instance.shutdown()
             print("[OK] 服务已停止")
-        except Exception as _exc:
+        except (OSError, RuntimeError, AttributeError) as _exc:
             import logging as _logging; _logging.getLogger(__name__).debug("[_stop_server] 忽略 BARE: %s", _exc)
 
 
@@ -498,7 +500,7 @@ def _local_auth_headers(base: dict) -> dict:
     try:
         from pet_bridge import _local_auth_headers as _pet_auth_headers
         return _pet_auth_headers(base)
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
         return dict(base)
 
 
@@ -642,7 +644,7 @@ def _pid_looks_like_backend(pid: int) -> bool:
         )
         cmd = (chk.stdout or "").lower()
         return any(k in cmd for k in ("uvicorn", "api.main", "cortex"))
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
         return True
 
 
@@ -668,7 +670,7 @@ def _frontend_healthy(port=8765, timeout=1.0):
                 return False
             data = json.loads(resp.read().decode("utf-8"))
             return isinstance(data, dict) and "port" in data
-    except Exception:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError):
         return False
 
 
@@ -793,7 +795,7 @@ def _ensure_backend(port=8080):
                 with open(log_path, "ab", buffering=0) as log_f:
                     _spawn_backend(log_f)
                 print(f"[..] 后端日志: {log_path}", flush=True)
-            except Exception:
+            except (OSError, ValueError, TypeError):
                 _spawn_backend(subprocess.DEVNULL)
     except Exception as e:
         print(f"[..] 后端启动失败: {e}", flush=True)
@@ -843,7 +845,7 @@ def main():
     try:
         import multiprocessing as _mp
         print(f"[MAIN] pid={os.getpid()} ppid={os.getppid()} proc={_mp.current_process().name} argv={sys.argv}", flush=True)
-    except Exception as _e:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as _e:
         print(f"[MAIN] pid={os.getpid()} ppid={os.getppid()} (mp err {_e})", flush=True)
 
     # 未捕获异常打印（定位"自动退出"根因）
@@ -981,7 +983,7 @@ def main():
             if _cfg.get("DESKTOP_PET_ENABLED") is False:
                 print("[..] 桌宠已关闭（遵循上次设置），不自动启动", flush=True)
                 return
-        except Exception as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
             if attempt < 30:
                 QTimer.singleShot(2000, _create_pet_later)
                 return
@@ -1004,7 +1006,7 @@ def main():
                     print(f"[OK] 桌宠已启动（独立进程 pid={d.get('pid')}，后端监管）", flush=True)
             else:
                 print(f"[..] 桌宠启动被拒绝: {(data.get('error') if isinstance(data, dict) else None) or 'unknown'}")
-        except Exception as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
             if attempt < 30:
                 QTimer.singleShot(2000, _create_pet_later)
             else:

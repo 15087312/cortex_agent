@@ -44,7 +44,7 @@ def _parse_sse_line(raw_line: bytes) -> Optional[Dict[str, Any]]:
         return None
     try:
         cmd = json.loads(bytes(raw_line[5:]).strip())
-    except Exception:
+    except (ValueError, TypeError):
         return None
     return cmd if isinstance(cmd, dict) else None
 

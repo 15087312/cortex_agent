@@ -157,7 +157,7 @@ async def health_check():
         checks["model_manager"] = "ok" if ready else "not_initialized"
         if not ready:
             all_healthy = False
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug("健康检查: 模型管理器不可用: %s", e)
         checks["model_manager"] = "unavailable"
         all_healthy = False

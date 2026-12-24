@@ -271,7 +271,7 @@ class PyAutoGUIController(HardwareInputController):
                 return True
             self._controller.hotkey(*keys)
             return True
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error(f"组合键失败: {e}")
             return False
 

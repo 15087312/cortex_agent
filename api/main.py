@@ -347,7 +347,7 @@ async def lifespan(app: FastAPI):
         try:
             from infra.process_registry import shutdown_all_children
             _push(stack, shutdown_all_children)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"[lifespan] 进程收尾注册失败，子进程/锚点可能无法清理: {e}", exc_info=True)
 
         try:
@@ -377,7 +377,7 @@ async def lifespan(app: FastAPI):
             for sub in ("debug", "skills", "plans", "todos", "edits", "memories", "projects"):
                 (base / sub).mkdir(parents=True, exist_ok=True)
             logger.info("✓ ~/.cordex/ 本地存储目录已就绪")
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"~/.cordex/ 目录初始化失败 (非致命): {e}")
 
         try:
@@ -437,7 +437,7 @@ async def lifespan(app: FastAPI):
             await initialize_system()
             logger.debug("流式思考系统就绪")
             logger.info("✓ 流式思考系统已初始化")
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error(f"✗ 流式思考系统初始化失败: {e}")
 
         # @link:block App_Write = Write

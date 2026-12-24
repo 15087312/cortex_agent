@@ -181,7 +181,7 @@ class PetWidget(QWidget):
         try:
             from frontend.skydive_overlay import create_skydive_overlay
             self._overlay = create_skydive_overlay(self.backend_url, bridge=self._bridge)
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             self._overlay = None
 
         # Skydive 专属毛玻璃胶囊指令弹窗（复用进程但默认隐藏，仅在 Skydive 活跃或显式呼出时显示）
@@ -193,7 +193,7 @@ class PetWidget(QWidget):
                 bridge=self._bridge,
                 show_immediately=False,
             )
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             self._dialog = None
 
         # 禁用独立的纯黑胶囊回复气泡窗口，避免桌宠回复时在桌面弹出黑色对话框

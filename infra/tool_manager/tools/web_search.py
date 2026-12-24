@@ -717,7 +717,7 @@ def _check_ddg_reachable() -> bool:
             headers=_HEADERS,
         )
         _ddg_reachable = (True, now)
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError) as e:
         # 探测失败会把 DDG 系引擎禁用 5 分钟，必须可见
         logger.warning(f"[web_search] DDG 连通性探测失败，5 分钟内跳过 DDG 系引擎: {e}")
         _ddg_reachable = (False, now)
@@ -833,7 +833,7 @@ def _fetch_page_content(url: str) -> Optional[str]:
         if len(text) > _MAX_CONTENT_LEN:
             text = text[:_MAX_CONTENT_LEN] + "..."
         return text if text else None
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError) as e:
         logger.debug(f"网页内容抓取失败: {e}")
         return None
 

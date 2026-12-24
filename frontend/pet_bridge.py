@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import http.client
 import logging
 import os
 import socket
@@ -57,7 +58,7 @@ def _local_auth_headers(base: dict) -> dict:
         from infra.local_session import proxy_secret
 
         headers["X-Cortex-Bridge"] = proxy_secret()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
         logger.warning("[pet_bridge] 获取 X-Cortex-Bridge 凭证失败（请求将不含桥接密钥）: %s", exc)
     return headers
 
@@ -69,7 +70,7 @@ def http_get_json(url: str, timeout: float = 3.0) -> Optional[dict]:
         with _open_local_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         return data if isinstance(data, dict) else None
-    except Exception as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
         logger.debug("[pet_bridge] GET %s 失败: %s", url, exc)
         return None
 
@@ -109,7 +110,7 @@ def http_send_json(url: str, payload: dict, method: str = "POST", timeout: float
             return {"success": False, "detail": "请求超时，后端响应过慢", "_error_kind": "timeout"}
         logger.warning("[pet_bridge] %s %s 连接失败: %s", method, url, exc.reason)
         return {"success": False, "detail": f"无法连接后端服务（{exc.reason}）", "_error_kind": "url_error"}
-    except Exception as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
         logger.warning("[pet_bridge] %s %s 失败: %s", method, url, exc)
         return None
 
@@ -119,7 +120,7 @@ def parse_sse_data(raw_line: bytes) -> Optional[dict]:
         return None
     try:
         obj = json.loads(bytes(raw_line[5:]).strip())
-    except Exception as exc:
+    except (ValueError, TypeError) as exc:
         logger.debug("[pet_bridge] 解析 SSE JSON 失败: %s", exc)
         return None
     return obj if isinstance(obj, dict) else None
@@ -326,7 +327,7 @@ if _QT_AVAILABLE:
                                             should_emit = True
                                 if should_emit:
                                     self.reply_received.emit(txt, t)
-                except Exception as exc:
+                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
                     logger.debug("[pet_bridge] events SSE 断开，稍后重连: %s", exc)
                     if self._running:
                         time.sleep(1.0)
@@ -352,7 +353,7 @@ if _QT_AVAILABLE:
                                 txt = str(pl.get("text") or "").strip()
                                 if txt:
                                     self.subtitle_received.emit(txt)
-                except Exception as exc:
+                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
                     logger.debug("[pet_bridge] Overlay SSE 连接中断，1.5s 后重连: %s", exc)
                     time.sleep(1.5)
 
@@ -382,7 +383,7 @@ if _QT_AVAILABLE:
                                 dy = int(float(m.get("dy", 0) or 0))
                                 if dx or dy:
                                     self.move_received.emit(dx, dy)
-                except Exception as exc:
+                except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as exc:
                     logger.debug("[pet_bridge] Move SSE 连接中断，1.2s 后重连: %s", exc)
                     time.sleep(1.2)
 

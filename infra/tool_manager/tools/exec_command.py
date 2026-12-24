@@ -463,7 +463,7 @@ def exec_command(command: str, timeout: Optional[int] = None, workdir: Optional[
         try:
             import threading
             threading.Thread(target=_prune_old_snapshots, daemon=True).start()
-        except Exception as _swallowed_err:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
             logger.debug(f"[exec_command] ignored Exception: {_swallowed_err}")
 
     try:

@@ -113,7 +113,7 @@ class WSClient:
             async with aiohttp.ClientSession(headers=self._make_headers(), trust_env=True) as s:
                 async with s.get(f"{self.api_url}/health", ssl=False) as resp:
                     return resp.status == 200
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError) as e:
             logger.debug("API health check failed (degradation): %s", e)
             return False
 
@@ -125,7 +125,7 @@ class WSClient:
                     if resp.status == 200:
                         data = await resp.json()
                         return data.get("data", {}).get("session_id", str(uuid.uuid4()))
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError, TypeError, KeyError) as e:
             logger.warning("后端会话创建失败，改用本地 UUID（后端可能无会话状态）: %s", e)
         return str(uuid.uuid4())
 
@@ -141,7 +141,7 @@ class WSClient:
                     msg = await self._ws.receive()
                 except asyncio.CancelledError:
                     break
-                except Exception as e:
+                except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
                     await self._incoming.put({"type": "error", "content": str(e)})
                     break
 
@@ -225,7 +225,7 @@ class WSClient:
                 ws_url, heartbeat=15, receive_timeout=300,
                 headers=self._make_headers(), ssl=False,
             )
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.warning("WebSocket connect failed: %s", e)
             if self._session:
                 await self._session.close()
@@ -292,7 +292,7 @@ class WSClient:
             msg = {"type": "input", "content": content}
             await self._ws.send_json(msg)
             return True
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.warning("send_input failed: %s", e)
             return False
 
@@ -304,7 +304,7 @@ class WSClient:
         try:
             await self._ws.send_json({"type": "stop"})
             return True
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.warning("send_stop failed: %s", e)
             return False
 
@@ -317,7 +317,7 @@ class WSClient:
             raise
         except asyncio.CancelledError:
             raise
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             err_str = str(e)
             if "SSL" in err_str or "ssl" in err_str or "certificate" in err_str:
                 hint = f"接收失败: {err_str} — 请检查代理(Clash/VPN)是否拦截了 localhost 连接"
@@ -639,7 +639,7 @@ class WSClient:
                 "approved": approved,
                 "reason": reason,
             })
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.error(f"发送安全审查响应失败: {e}")
 
 # @link:block FnCliTuiServicesWsClientSendInteractiveResponse_b9f9c9 = Structure
@@ -653,7 +653,7 @@ class WSClient:
                 "request_id": request_id,
                 **response,
             })
-        except Exception as e:
+        except (aiohttp.ClientError, TimeoutError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             logger.error(f"发送交互式响应失败: {e}")
 
     # ── 一轮完整的处理 ──
