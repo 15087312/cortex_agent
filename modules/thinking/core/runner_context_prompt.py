@@ -338,7 +338,7 @@ class RunnerContextPromptMixin:
                 )
             if bb is not None and hasattr(bb, "persist"):
                 bb.persist()
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             logger.debug(f"[ModelRunner] 上下文总结记录失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPersistContextSummary_3ca8d7 = Structure
@@ -519,7 +519,7 @@ class RunnerContextPromptMixin:
                         f"以下工具可用但未附带参数定义：{', '.join(names)}\n"
                         "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
                     )
-            except Exception as _swallowed_err:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
                 logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
 
             extra_context = ""
@@ -658,7 +658,7 @@ class RunnerContextPromptMixin:
         try:
             if "knowledge_search" not in self._visible_tool_whitelist():
                 return ""
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             logger.debug(f"[ModelRunner] 知识库指引跳过: {e}")
             return ""
 
@@ -717,7 +717,7 @@ class RunnerContextPromptMixin:
                     f"以下工具可用但未附带参数定义：{', '.join(names)}\n"
                     "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
                 )
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             logger.debug(f"[ModelRunner] 非核心工具列表构建失败 (非致命): {e}")
 
         return (

@@ -585,7 +585,7 @@ class RunnerToolExecutorMixin:
                             )
                         try:
                             dlg_result = await ProbeDelegationAdapter().delegate(request)
-                        except Exception:
+                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                             _budget.refund(_origin_tid, counted_as_rework=_counted_rw, count=1)
                             raise
                         if not dlg_result.success:
@@ -648,7 +648,7 @@ class RunnerToolExecutorMixin:
                     result = self._handle_update_persona(args)
                 else:
                     result = f"【未知角色管理工具】{tc.name}"
-            except Exception as e:
+            except (ValueError, TypeError, KeyError) as e:
                 result = f"【{tc.name} 执行异常】{e}"
                 logger.warning(f"[ModelRunner] {tc.name} 异常: {e}")
             tc_id = getattr(tc, "id", None)
@@ -842,7 +842,7 @@ class RunnerToolExecutorMixin:
                                     m for m in (peeked or [])
                                     if getattr(getattr(m, "msg_type", None), "value", "") != "broadcast"
                                 ]
-                            except Exception:
+                            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                                 msgs = []
                         if msgs:
                             ctx_parts.append(self._format_messages_for_context(msgs[-10:]))
@@ -857,7 +857,7 @@ class RunnerToolExecutorMixin:
                                 caller_role=getattr(self.identity, "role", ""),
                                 session_id=self.session_id,
                             )
-                        except Exception as gate_err:
+                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as gate_err:
                             # Gate 异常 → 硬停，报错到 TUI
                             error_msg = f"安全门控异常，停止执行: {gate_err}"
                             logger.error(f"[ModelRunner] {error_msg}", exc_info=True)
@@ -940,7 +940,7 @@ class RunnerToolExecutorMixin:
                                             f"工具 {tc.name} 执行超过 "
                                             f"{self.TOOL_CALL_TIMEOUT:.0f}s，已中止等待",
                                         )
-                                    except Exception as _swallowed_err:
+                                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
                                         logger.debug(
                                             f"[tool_timeout] 黑板写入失败 (非致命): {_swallowed_err}"
                                         )

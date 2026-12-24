@@ -6,6 +6,7 @@ ModelRunnerManager — 多模型 Runner 生命周期与探针命令管理器
 - 监听 MessageBus 上的 probe_started / probe_stopped / terminate_session 命令
 - 孤儿 runner 定时清扫与交互式 Future 响应路由
 """
+from sqlalchemy.exc import SQLAlchemyError
 import asyncio
 import json
 import re as _re
@@ -228,7 +229,7 @@ class ModelRunnerManager:
                     from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
 
                     _wd = _resolve_wd("", "")
-                except Exception:
+                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
                     _wd = ""
             runner.workdir = _wd
             if _wd:
@@ -260,7 +261,7 @@ class ModelRunnerManager:
                     runner._instance_dialog_history = get_messages(
                         _explicit_inst_id, session_id=self.session_id, limit=20,
                     )
-                except Exception as _inst_err:
+                except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _inst_err:
                     logger.debug(f"[ModelRunnerManager] 连续实例状态/对话加载跳过: {_inst_err}")
 
             # 断点续跑：从源委托加载已保存的 ReAct 断点记忆，让专家从中断处继续
@@ -540,7 +541,7 @@ class ModelRunnerManager:
         self._orphan_event.set()
         try:
             await self._bus.unsubscribe(self._channel, self._on_runner_message)
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             logger.debug(f"[ModelRunnerManager] 取消订阅失败 (非致命): {e}")
         if self._listen_task and not self._listen_task.done():
             self._listen_task.cancel()
@@ -766,7 +767,7 @@ class ModelRunnerManager:
             try:
                 await runner.stop()
                 logger.info(f"[ModelRunnerManager] 已终止 runner: {model_id}")
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 logger.warning(f"[ModelRunnerManager] 终止 runner 失败: {model_id} {e}")
 
         self._running = False

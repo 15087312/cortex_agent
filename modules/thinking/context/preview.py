@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from sqlalchemy.exc import SQLAlchemyError
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -68,7 +69,7 @@ def serialize_tools_for_tokens(tools: Optional[List[Any]]) -> Tuple[List[str], s
                 names.append(str(tool.get("name")).strip())
             try:
                 serialized_parts.append(json.dumps(tool, ensure_ascii=False, sort_keys=True))
-            except Exception:
+            except (ValueError, TypeError):
                 serialized_parts.append(str(tool))
         elif isinstance(tool, str) and tool.strip():
             tname = tool.strip()
@@ -77,7 +78,7 @@ def serialize_tools_for_tokens(tools: Optional[List[Any]]) -> Tuple[List[str], s
             if resolved is not None:
                 try:
                     serialized_parts.append(json.dumps(resolved, ensure_ascii=False, sort_keys=True))
-                except Exception:
+                except (ValueError, TypeError):
                     serialized_parts.append(tname)
             else:
                 serialized_parts.append(tname)
@@ -230,7 +231,7 @@ def capture_context_snapshot(
         repo = get_session_repo()
         if hasattr(repo, "save_context_snapshot"):
             repo.save_context_snapshot(session_id, snap)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[context_preview] 持久化上下文快照跳过: {e}")
 
 
@@ -246,7 +247,7 @@ def clear_context_snapshot(session_id: str) -> None:
         repo = get_session_repo()
         if hasattr(repo, "delete_context_snapshot"):
             repo.delete_context_snapshot(session_id)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[context_preview] 清理持久化上下文快照跳过: {e}")
 
 
@@ -267,7 +268,7 @@ def _snapshot(session_id: str) -> Dict[str, Any]:
                         _snapshots.pop(next(iter(_snapshots)), None)
                     _snapshots[session_id] = dict(persisted)
                 return dict(persisted)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[context_preview] 回源持久化快照失败: {e}")
     return {}
 
@@ -349,7 +350,7 @@ def _summary_and_rows(session_id: str, mode: str):
         from modules.database.session_repo import get_session_repo
 
         state = get_session_repo().get_context_summary(session_id)
-    except Exception as e:
+    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[context_preview] 读取滚动摘要失败 (非致命): {e}")
         state = None
     if state and str(state.get("summary") or "").strip():
@@ -391,7 +392,7 @@ def _count_entries_tokens(entries: List[Dict[str, Any]], tools_text: str) -> Tup
         msg_tokens = controller.count_messages_tokens(entries)
         tools_tokens = controller.count_tokens(tools_text) if tools_text else 0
         return int(msg_tokens), int(tools_tokens)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[context_preview] ContextController 不可用，降级离线估算: {e}")
         msg_tokens = 0
         for entry in entries:

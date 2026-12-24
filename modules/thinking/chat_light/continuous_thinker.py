@@ -8,6 +8,7 @@ Flow per user message:
 4. Run model (streaming to user via queue)
 5. Memory extraction is threshold-triggered on message persist (see threshold_extract.py)
 """
+from sqlalchemy.exc import SQLAlchemyError
 import asyncio
 import threading
 from typing import Dict
@@ -51,7 +52,7 @@ class ContinuousThinker:
             from config.settings import settings as _cfg
             role = resolve_active_large_role()
             return _cfg.get_model_params(role) or {}
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             return {}
 
     # @link:block LightThink_Think = Retrieve · Think · Emit
@@ -210,7 +211,7 @@ class ContinuousThinker:
                             "identity_name": "总指挥",
                             "tier": "large",
                         })
-                except Exception as _swallowed_err:
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
                     logger.debug(f"[think] ignored Exception: {_swallowed_err}")
                 # 5. Assistant 响应由调用方（_consume_turn）保存到 DB
                 #    此处不再写入，避免重复且无 id
@@ -240,7 +241,7 @@ class ContinuousThinker:
                 return ""
             from modules.knowledge.service import get_knowledge_service
             return (get_knowledge_service().search_text(query) or "").strip()
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[ChatLight] 知识库召回失败（非致命）: {e}")
             return ""
 
@@ -261,7 +262,7 @@ class ContinuousThinker:
                     m for m in db_msgs
                     if m.get("role") in ("user", "assistant") and m.get("content")
                 ]
-            except Exception as e:
+            except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.debug(f"[历史对话检查] 失败: {e}")
             if not prior_msgs:
                 return ""
@@ -283,7 +284,7 @@ class ContinuousThinker:
                     deep_result = await scheduler.deep_recall(query, max_results=10)
                     if deep_result.success and not deep_result.fallback:
                         parts.append(format_deep_recall_result(deep_result))
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 logger.debug(f"Deep recall failed: {e}")
 
             # 浅层全局事件记忆（标注"曾经发生的事"，提示优先当前会话）
