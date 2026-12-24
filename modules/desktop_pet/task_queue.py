@@ -48,7 +48,7 @@ class PetTask:
         try:
             if self.future is not None and not self.future.done():
                 self.future.set_result(result)
-        except Exception as _swallowed_err:
+        except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as _swallowed_err:
             logger.debug(f"[_set_result] ignored Exception: {_swallowed_err}") # 提交方循环已关闭等场景：结果无人接收，静默丢弃
 
 # @link:block FnModulesDesktopPetTaskQueueSetException_5b08dc = Structure
@@ -56,7 +56,7 @@ class PetTask:
         try:
             if self.future is not None and not self.future.done():
                 self.future.set_exception(exc)
-        except Exception as _swallowed_err:
+        except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as _swallowed_err:
             logger.debug(f"[_set_exception] ignored Exception: {_swallowed_err}")
 
 # @link:block FnModulesDesktopPetTaskQueueExecute_800391 = Structure
@@ -176,7 +176,7 @@ class PetTaskQueue:
     def pending(self) -> int:
         try:
             return self._queue.qsize() if self._queue else 0
-        except Exception:
+        except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError):
             return 0
 
     # ── worker ──

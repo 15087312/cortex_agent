@@ -445,7 +445,7 @@ async def pet_chat_stream(body: PetChatRequest):
                     path = await asyncio.to_thread(pet_tts.synthesize, reply_text)
                     if path:
                         audio_url = "/audio/" + os.path.basename(path)
-                except Exception as e:
+                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                     logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
             next_delay = float(getattr(getattr(engine, "loop", None), "_last_next_delay", 0.0) or 0.0)
             yield {
@@ -781,7 +781,7 @@ async def pet_voice_status():
     try:
         from modules.desktop_pet.voice import tts as pet_tts
         data["tts_backend"] = pet_tts.active_backend()
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         data["tts_backend"] = "unknown"
     return {"success": True, "data": data}
 

@@ -439,7 +439,7 @@ class SkydivePetMemory:
             for i, f in enumerate(picked, 1):
                 try:
                     date = time.strftime("%Y-%m-%d", time.localtime(float(f.get("created_at") or 0)))
-                except Exception:
+                except (ValueError, TypeError, OverflowError, OSError):
                     date = "未知日期"
                 lines.append(f"  [{i}] ({date} · {f.get('kind', 'fact')}) {str(f.get('text', ''))[:160]}")
             sections.append("\n".join(lines))

@@ -297,7 +297,7 @@ class PetWindowSupervisor:
             try:
                 from infra.process_registry import register
                 register("pet_window", proc)
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"[PetWindow] 子进程登记失败，退出时可能残留 pid={proc.pid}: {e}")
             logger.info(f"[PetWindow] 已拉起桌宠窗口进程 pid={proc.pid}")
             return {"ok": True, "already_running": False, "pid": proc.pid}
@@ -519,7 +519,7 @@ class PetWindowSupervisor:
             try:
                 from infra.process_registry import register
                 register("pet_window", proc)
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"[PetWindow] 子进程登记失败，退出时可能残留 pid={proc.pid}: {e}")
 
 # @link:block FnModulesDesktopPetWindowSupervisorShutdown_cd6fb8 = Structure

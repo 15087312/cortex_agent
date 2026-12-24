@@ -40,7 +40,7 @@ class PetContextMixin:
                 frag = await PerceptionSource().collect()
                 if frag and getattr(frag, "content", ""):  # type: ignore[arg-type]
                     extras.append(frag.content)
-            except Exception as _swallowed_err:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                 logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
         try:
             from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
@@ -112,7 +112,7 @@ class PetContextMixin:
             from modules.desktop_pet.skydive_runtime.native_capture import release_shared_sck_stream
 
             release_shared_sck_stream(self._PET_SCK_OWNER)
-        except Exception as exc:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             logger.debug("[Pet] 释放共享 ScreenCaptureKit 引用失败: %s", exc)
 
     def _get_pet_rolling_visual(self, max_images: int = 3):

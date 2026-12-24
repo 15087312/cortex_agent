@@ -274,7 +274,7 @@ class PetStore:
             out["tools_whitelist"] = (
                 json.loads(raw_wl) if raw_wl else self._default_tools_whitelist()
             )
-        except Exception:
+        except (ValueError, TypeError, KeyError, AttributeError):
             out["tools_whitelist"] = self._default_tools_whitelist()
         return out
 

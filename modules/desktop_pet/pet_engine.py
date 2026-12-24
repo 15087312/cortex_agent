@@ -731,7 +731,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 queue.put_nowait(t)
                 if t != ROUND_DONE and not (isinstance(t, str) and (t.startswith(TOOL_PREFIX) or t.startswith(SLEEP_PREFIX))):
                     collected.append(t)
-            except Exception as _swallowed_err:
+            except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as _swallowed_err:
                 logger.warning(f"[on_token] 增量推送失败，前端流式文本可能缺失: {_swallowed_err}")
 
 # @link:block FnModulesDesktopPetPetEngineOnTool_8eacd3 = Structure
