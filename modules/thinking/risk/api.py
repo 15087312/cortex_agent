@@ -1,0 +1,255 @@
+"""Risk 模式 HTTP API 路由。
+
+路由分层：
+- config_router: GET/PUT /config/risk（必须在 /config/{key} 之前注册！）
+- stream_risk_router: /stream/risk/*（公共运行历史、状态与黑板增量）
+- risk_view_router: /risk-view/*（用户只读独立私聊窗口，短期凭证 + no-store）
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Header, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from modules.database.risk_private_repo import get_risk_private_repo
+from modules.database.risk_repo import get_risk_repo
+from modules.thinking.risk.access import get_private_view_grant_store
+from modules.thinking.risk.config_store import (
+    ConfigVersionConflictError,
+    get_risk_config_store,
+)
+from modules.thinking.risk.contracts import RiskSettingsModel
+
+config_router = APIRouter(tags=["Risk配置"])
+stream_risk_router = APIRouter(prefix="/stream/risk", tags=["Risk讨论"])
+risk_view_router = APIRouter(prefix="/risk-view", tags=["Risk私聊只读"])
+
+
+class PutRiskConfigRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_version: Optional[int] = None
+    settings: Dict[str, Any]
+
+
+@config_router.get("/config/risk")
+async def get_risk_config():
+    store = get_risk_config_store()
+    version, cfg = store.get()
+    return {
+        "success": True,
+        "data": {
+            "version": version,
+            "settings": cfg.model_dump(mode="json"),
+            "effective_limits": cfg.effective_limits(private_isolation_ok=True, deep_recall_ok=False),
+            "estimate": cfg.estimate_calls(),
+            "capabilities": {
+                "risk_enabled": True,
+                "private_isolation_ready": True,
+                "deep_recall_isolated": False,
+            },
+        },
+    }
+
+
+@config_router.put("/config/risk")
+async def put_risk_config(body: PutRiskConfigRequest):
+    store = get_risk_config_store()
+    try:
+        validated = RiskSettingsModel.model_validate(body.settings)
+    except ValidationError as exc:
+        safe_errors = [
+            {
+                "loc": list(err.get("loc", ())),
+                "msg": str(err.get("msg", "")),
+                "type": str(err.get("type", "")),
+            }
+            for err in exc.errors(include_context=False)
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Risk 配置校验失败",
+                    "details": safe_errors,
+                },
+            },
+        )
+    try:
+        version, saved = store.save(validated, expected_version=body.expected_version)
+    except ConfigVersionConflictError as exc:
+        return JSONResponse(
+            status_code=409,
+            content={"success": False, "error": {"code": "VERSION_CONFLICT", "message": str(exc)}},
+        )
+    return {
+        "success": True,
+        "data": {
+            "version": version,
+            "settings": saved.model_dump(mode="json"),
+            "effective_limits": saved.effective_limits(private_isolation_ok=True, deep_recall_ok=False),
+            "estimate": saved.estimate_calls(),
+        },
+    }
+
+
+@stream_risk_router.get("/{session_id}/runs")
+async def list_risk_runs(session_id: str, limit: int = Query(default=50, ge=1, le=200)):
+    runs = get_risk_repo().list_runs(session_id, limit=limit)
+    return {"success": True, "data": {"items": runs, "has_more": False, "next_cursor": None}}
+
+
+@stream_risk_router.get("/{session_id}/runs/{run_id}")
+async def get_risk_run_detail(session_id: str, run_id: str):
+    repo = get_risk_repo()
+    run = repo.get_run(run_id, session_id=session_id)
+    if run is None:
+        return JSONResponse(status_code=404, content={"success": False, "error": {"code": "NOT_FOUND", "message": "运行不存在"}})
+    return {
+        "success": True,
+        "data": {
+            "run": run,
+            "members": repo.list_members(run_id),
+            "rounds": repo.list_rounds(run_id),
+            "latest_public_seq": repo.latest_public_seq(run_id),
+        },
+    }
+
+
+@stream_risk_router.get("/{session_id}/runs/{run_id}/board")
+async def get_risk_board(
+    session_id: str,
+    run_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    before_seq: Optional[int] = Query(default=None, ge=1),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    repo = get_risk_repo()
+    if repo.get_run(run_id, session_id=session_id) is None:
+        return JSONResponse(status_code=404, content={"success": False, "error": {"code": "NOT_FOUND", "message": "运行不存在"}})
+    if after_seq > 0 and before_seq is not None:
+        return JSONResponse(
+            status_code=422,
+            content={"success": False, "error": {"code": "VALIDATION_ERROR", "message": "after_seq 与 before_seq 互斥"}},
+        )
+    page = repo.list_public_posts(run_id, after_seq=after_seq, before_seq=before_seq, limit=limit)
+    return {"success": True, "data": page}
+
+
+# ── 用户只读私聊独立窗口端点（no-store + 短期凭证） ────────────────────
+
+
+@risk_view_router.post("/{session_id}/{run_id}/grant")
+async def issue_private_view_grant(
+    session_id: str,
+    run_id: str,
+    x_risk_window_id: str = Header(default="default"),
+):
+    if get_risk_repo().get_run(run_id, session_id=session_id) is None:
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error": {"code": "NOT_FOUND", "message": "运行不存在"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    grant = get_private_view_grant_store().issue(
+        session_id=session_id,
+        run_id=run_id,
+        window_id=x_risk_window_id,
+    )
+    return JSONResponse(
+        content={"success": True, "data": grant},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _require_view_token(token: str, session_id: str, run_id: str) -> Optional[JSONResponse]:
+    if not token:
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "error": {"code": "UNAUTHORIZED", "message": "缺少私聊查看凭证"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    if not get_private_view_grant_store().verify(token, session_id=session_id, run_id=run_id):
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error": {"code": "NOT_FOUND", "message": "凭证无效或无权访问"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    return None
+
+
+@risk_view_router.get("/{session_id}/{run_id}/threads")
+async def list_private_threads_for_user(
+    session_id: str,
+    run_id: str,
+    x_risk_view_token: str = Header(default=""),
+):
+    denied = _require_view_token(x_risk_view_token, session_id, run_id)
+    if denied is not None:
+        return denied
+    threads = get_risk_private_repo().list_threads_for_user(session_id, run_id)
+    return JSONResponse(
+        content={"success": True, "data": {"items": threads}},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@risk_view_router.get("/{session_id}/{run_id}/threads/{thread_id}/messages")
+async def get_private_thread_messages_for_user(
+    session_id: str,
+    run_id: str,
+    thread_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=200),
+    x_risk_view_token: str = Header(default=""),
+):
+    denied = _require_view_token(x_risk_view_token, session_id, run_id)
+    if denied is not None:
+        return denied
+    data = get_risk_private_repo().read_thread_for_user(
+        session_id=session_id,
+        run_id=run_id,
+        thread_id=thread_id,
+        after_seq=after_seq,
+        limit=limit,
+    )
+    if data is None:
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error": {"code": "NOT_FOUND", "message": "线程不存在"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content={"success": True, "data": data},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@risk_view_router.delete("/{session_id}/{run_id}/threads/{thread_id}")
+async def delete_private_thread_for_user(
+    session_id: str,
+    run_id: str,
+    thread_id: str,
+    x_risk_view_token: str = Header(default=""),
+):
+    # 只读凭证不能用于删除操作
+    if x_risk_view_token:
+        return JSONResponse(
+            status_code=403,
+            content={"success": False, "error": {"code": "FORBIDDEN", "message": "只读凭证不能执行删除"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    deleted = get_risk_private_repo().delete_thread(session_id, run_id, thread_id)
+    if not deleted:
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "error": {"code": "NOT_FOUND", "message": "线程不存在"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content={"success": True, "data": {"deleted": thread_id}},
+        headers={"Cache-Control": "no-store"},
+    )

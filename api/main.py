@@ -1066,6 +1066,15 @@ def register_module_routers(app: FastAPI) -> None:
     app.include_router(output_router)
     app.include_router(security_router)
     app.include_router(system_router)
+    from modules.thinking.risk.api import (
+        config_router as risk_config_router,
+        risk_view_router,
+        stream_risk_router,
+    )
+    # 静态 /config/risk 必须在 /config/{key} 前注册，防止跳过整组组合校验
+    app.include_router(risk_config_router)
+    app.include_router(stream_risk_router)
+    app.include_router(risk_view_router)
     app.include_router(config_router)
     app.include_router(knowledge_router)
     app.include_router(custom_management_router)
