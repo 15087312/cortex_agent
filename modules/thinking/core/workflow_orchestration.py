@@ -176,8 +176,13 @@ def validate_pipeline_steps(
 
         raw_wait = item.get("wait_seconds", DEFAULT_STEP_WAIT_SECONDS)
         try:
-            wait_seconds = max(1, min(600, int(raw_wait or DEFAULT_STEP_WAIT_SECONDS)))
-        except (TypeError, ValueError):
+            import math as _math
+            if isinstance(raw_wait, bool) or raw_wait is None:
+                wait_seconds = DEFAULT_STEP_WAIT_SECONDS
+            else:
+                fw = float(raw_wait)
+                wait_seconds = max(1, min(600, int(fw))) if _math.isfinite(fw) and fw > 0 else DEFAULT_STEP_WAIT_SECONDS
+        except (TypeError, ValueError, OverflowError):
             wait_seconds = DEFAULT_STEP_WAIT_SECONDS
 
         if exec_mode == "plan" and write_keywords:
@@ -798,11 +803,22 @@ def _unregister_pipeline(pipeline_id: str) -> None:
 
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationCancelDelegationPipeline_17d19 = Structure
-def cancel_delegation_pipeline(pipeline_id: str, reason: str = "用户/上级中止") -> bool:
-    """按 pipeline_id（或 pipeline::xxx）取消活跃接力工作流。"""
+def cancel_delegation_pipeline(
+    pipeline_id: str,
+    reason: str = "用户/上级中止",
+    *,
+    session_id: Optional[str] = None,
+) -> bool:
+    """按 pipeline_id（或 pipeline::xxx）取消活跃接力工作流；提供 session_id 时强制校验同会话归属。"""
     key = pipeline_id.replace("pipeline::", "", 1) if pipeline_id.startswith("pipeline::") else pipeline_id
     runner = _active_pipelines.get(key)
     if runner is None:
+        return False
+    if session_id and getattr(runner, "session_id", "") != session_id:
+        logger.warning(
+            "[DelegationPipeline] 拒绝跨会话取消 pipeline=%s (owner=%s, caller_session=%s)",
+            key, getattr(runner, "session_id", ""), session_id,
+        )
         return False
     runner.cancel(reason=reason)
     return True

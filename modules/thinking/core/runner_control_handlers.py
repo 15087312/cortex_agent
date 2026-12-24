@@ -69,9 +69,33 @@ class RunnerControlHandlersMixin:
             return "【创建角色被拒绝】主管只能创建专家，不能创建总指挥或主管。"
 
         from config.prompts.loader import get_loader
+        from config.settings import settings as _cfg
         builtin_roles = ((get_loader().load("roles") or {}).get("roles") or {})
-        if role in builtin_roles:
-            return f"【创建角色失败】角色「{role}」与内置角色冲突，请换一个名字。"
+        norm_role = role.lower().replace("-", "_")
+        builtin_norm = {
+            str(k).lower().replace("-", "_")
+            for k in builtin_roles
+        } | {
+            str(v.get("role") or "").lower().replace("-", "_")
+            for v in builtin_roles.values()
+            if isinstance(v, dict) and v.get("role")
+        } | {
+            str(v.get("name") or "").strip().lower()
+            for v in builtin_roles.values()
+            if isinstance(v, dict) and v.get("name")
+        }
+        if role in builtin_roles or norm_role in builtin_norm:
+            return f"【创建角色失败】角色「{role}」与内置角色冲突（含别名），请换一个名字。"
+        try:
+            existing_custom = _cfg.get_custom_agents() or []
+        except Exception as _exc:
+            logger.debug("[_handle_create_agent] 读取已有自定义角色失败: %s", _exc)
+            existing_custom = []
+        for ca in existing_custom:
+            ca_role = str(ca.get("role") or "").strip()
+            ca_norm = ca_role.lower().replace("-", "_")
+            if ca_role and (ca_role == role or ca_norm == norm_role):
+                return f"【创建角色失败】自定义角色「{ca_role}」已存在，请勿覆盖（如需调整请走受权修改流程）。"
 
         personality = str(args.get("personality") or "").strip()
         speaking_style = str(args.get("speaking_style") or "").strip()
@@ -81,7 +105,7 @@ class RunnerControlHandlersMixin:
         elif not isinstance(expertise, list):
             expertise = []
 
-        # 可选：从内置模板继承默认值（人格/风格/擅长/模型）
+        # 可选：从内置模板继承默认值（人格/风格/擅长/模型）；禁止主管借高权限模板继承 reserved model_id
         model_id = str(args.get("model_id") or "").strip()
         tpl_key = str(args.get("template_key") or "").strip()
         if tpl_key:
@@ -89,13 +113,25 @@ class RunnerControlHandlersMixin:
             try:
                 resolved = id_mod.resolve_template_key(tpl_key) if hasattr(id_mod, "resolve_template_key") else tpl_key
                 tpl = id_mod.ModelIdentity.from_template(resolved)
+                tpl_tier = str(getattr(tpl, "tier", "") or "").lower()
+                if caller == "supervisor" and tpl_tier in ("large", "supervisor"):
+                    return f"【创建角色被拒绝】主管不得继承高层级模板「{resolved}」。"
                 personality = personality or str(getattr(tpl, "personality", "") or "")
                 speaking_style = speaking_style or str(getattr(tpl, "speaking_style", "") or "")
                 if not expertise:
                     expertise = list(getattr(tpl, "expertise", []) or [])
-                model_id = model_id or str(getattr(tpl, "model_id", "") or "")
+                if not (caller == "supervisor" and tpl_tier in ("large", "supervisor")):
+                    model_id = model_id or str(getattr(tpl, "model_id", "") or "")
             except Exception as e:
                 logger.debug(f"[_handle_create_agent] 模板继承失败: {e}")
+
+        reserved_mids = {
+            str(v.get("model_id") or "").strip()
+            for v in builtin_roles.values()
+            if isinstance(v, dict) and v.get("model_id")
+        }
+        if model_id and model_id in reserved_mids and role not in builtin_roles:
+            return f"【创建角色被拒绝】model_id「{model_id}」为内置保留标识，禁止复用。"
 
         responsibilities = str(args.get("responsibilities") or "").strip()
         if responsibilities:
@@ -173,6 +209,10 @@ class RunnerControlHandlersMixin:
             pass
         else:
             return "【修改人设被拒绝】当前角色无权修改人设。"
+
+        # 防止主管/专家通过 update_persona 持久化写入 system_override 抹除安全规则、只读模式与验收义务
+        if caller != "large" and system_override is not None:
+            return "【修改人设被拒绝】仅总指挥或系统设置可修改 system_override，防止绕过安全与验收规则。"
 
         try:
             from config.settings import settings
@@ -954,6 +994,14 @@ class RunnerControlHandlersMixin:
         allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
         if not allowed or inst is None:
             return f"【拒绝访问】{err}"
+
+        mgr = getattr(self, "manager", None)
+        if mgr is not None and hasattr(mgr, "get_active_runners"):
+            try:
+                if inst_id in (mgr.get_active_runners() or {}):
+                    return f"【续跑被拒绝】{inst['display_name']} ({inst_id}) 仍在运行中，请勿并发重复拉起；如需补充指示请使用 talk_to_agent。"
+            except Exception as _exc:
+                logger.debug("[_handle_resume_agent] 检查活跃实例失败: %s", _exc)
 
         resume_did = str(inst.get("last_delegation_id") or "").strip()
         task_text = instruction or str(inst.get("last_task") or "").strip() or "从中断处继续完成任务"

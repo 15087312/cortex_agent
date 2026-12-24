@@ -173,9 +173,24 @@ class RunnerToolExecutorMixin:
                 args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
                 result = ""
                 if tc.name == "continue_thinking":
-                    ctrl = {"continue": args.get("continue", True)}
-                    if "wait_seconds" in args:
-                        ctrl["wait_seconds"] = max(1, min(600, int(args["wait_seconds"])))
+                    import math as _math
+                    raw_cont = args.get("continue", True)
+                    if isinstance(raw_cont, bool):
+                        cont_val = raw_cont
+                    elif isinstance(raw_cont, str) and raw_cont.strip().lower() in ("true", "false"):
+                        cont_val = raw_cont.strip().lower() == "true"
+                    else:
+                        cont_val = bool(raw_cont)
+                    ctrl = {"continue": cont_val}
+                    if "wait_seconds" in args and args["wait_seconds"] is not None:
+                        raw_ws = args["wait_seconds"]
+                        try:
+                            if not isinstance(raw_ws, bool):
+                                fw = float(raw_ws)
+                                if _math.isfinite(fw):
+                                    ctrl["wait_seconds"] = max(1, min(600, int(fw)))
+                        except (TypeError, ValueError, OverflowError) as _ws_err:
+                            logger.debug("[continue_thinking] 忽略非法 wait_seconds=%r: %s", raw_ws, _ws_err)
                     if "result_summary" in args:
                         ctrl["result_summary"] = args["result_summary"]
                     if self._thinker:
@@ -294,23 +309,39 @@ class RunnerToolExecutorMixin:
                             f"[ModelRunner] {self.model_id} 停止任务: {target} ({reason})"
                         )
                         from modules.thinking.core.workflow_orchestration import cancel_delegation_pipeline
-                        if cancel_delegation_pipeline(target, reason=reason):
+                        caller_tier = str(getattr(self, "tier", "") or "")
+                        if caller_tier == "expert":
+                            result = "【停止被拒绝】专家无权停止其他任务。"
+                        elif cancel_delegation_pipeline(target, reason=reason, session_id=self.session_id):
                             result = (
                                 f"【接力工作流已停止】已中止接力流水线 {target}，原因: {reason}\n"
                                 f"你可以重新调用 delegate_task 或 delegate_pipeline。"
                             )
                         elif self.manager and hasattr(self.manager, 'stop_runner'):
-                            success = await self.manager.stop_runner(target)
-                            if success:
-                                result = (
-                                    f"【任务已停止】已停止 {target}，原因: {reason}\n"
-                                    f"你可以重新 delegate_task 来分派任务。"
-                                )
+                            # 权限校验：主管不得停止总指挥或其他主管
+                            denied_msg = ""
+                            if caller_tier == "supervisor":
+                                active_map = self.manager.get_active_runners() if hasattr(self.manager, "get_active_runners") else {}
+                                tgt_runner = active_map.get(target)
+                                tgt_tier = str(getattr(tgt_runner, "tier", "") or "")
+                                if target == self.model_id:
+                                    denied_msg = "【停止被拒绝】请使用 continue_thinking 结束自身任务，不要 stop_task 自己。"
+                                elif tgt_runner is not None and tgt_tier in ("large", "supervisor"):
+                                    denied_msg = f"【停止被拒绝】主管无权停止同级或上级任务（{target}）。"
+                            if denied_msg:
+                                result = denied_msg
                             else:
-                                result = (
-                                    f"【停止失败】无法找到 {target}，"
-                                    f"可能已自然结束或被其他主管停止。"
-                                )
+                                success = await self.manager.stop_runner(target)
+                                if success:
+                                    result = (
+                                        f"【任务已停止】已停止 {target}，原因: {reason}\n"
+                                        f"你可以重新 delegate_task 来分派任务。"
+                                    )
+                                else:
+                                    result = (
+                                        f"【停止失败】无法找到 {target}，"
+                                        f"可能已自然结束或被其他主管停止。"
+                                    )
                         else:
                             result = "【停止失败】当前上下文无法操作 runner 管理器。"
                     else:
