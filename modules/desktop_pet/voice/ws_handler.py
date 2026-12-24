@@ -102,8 +102,10 @@ class VoiceWebSocketHandler:
                 sender_task.cancel()
                 try:
                     await asyncio.wait_for(sender_task, timeout=0.5)
-                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                except (asyncio.TimeoutError, asyncio.CancelledError):
                     pass
+                except Exception as _cancel_err:
+                    logger.debug("WS sender_task 关闭收尾异常: %s", _cancel_err)
 
         except Exception as e:
             logger.error(f"实时语音 WS 启动失败: {e}")

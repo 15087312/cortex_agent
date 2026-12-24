@@ -20,11 +20,11 @@ logger = setup_logger("browser_control")
 try:
     from playwright.sync_api import Error as _PlaywrightError
     _BROWSER_EXC: tuple[type[BaseException], ...] = (
-        _PlaywrightError, ImportError, OSError, RuntimeError, TimeoutError, ValueError, TypeError, KeyError, AttributeError,
+        _PlaywrightError, ImportError, OSError, TimeoutError,
     )
 except ImportError:
     _BROWSER_EXC = (
-        ImportError, OSError, RuntimeError, TimeoutError, ValueError, TypeError, KeyError, AttributeError,
+        ImportError, OSError, TimeoutError,
     )
 
 # ── 会话单例（一个 browser，多 page 按需开）──

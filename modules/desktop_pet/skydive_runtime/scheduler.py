@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -18,6 +19,8 @@ from modules.desktop_pet.skydive_runtime.session import (
     SessionState,
     SkydiveSession,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -221,8 +224,10 @@ class ActionScheduler:
                     task.cancel()
                     try:
                         await task
-                    except (asyncio.CancelledError, Exception):
+                    except asyncio.CancelledError:
                         pass
+                    except Exception as _cancel_err:
+                        logger.debug("[SkydiveScheduler] 取消子任务收尾异常: %s", _cancel_err)
                 self._session.record_audit(
                     action=item.action,
                     executor=item.executor_hint,

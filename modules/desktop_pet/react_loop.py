@@ -382,7 +382,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                                 "call_id": tool_call_id, "name": tool_name,
                                 "args": tool_params, "status": "running",
                             })
-                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+                        except Exception as e:
                             logger.warning(f"[Pet] on_tool(tool_call) 失败，工具卡片可能不显示: {e}")
                     tool_ok = True
                     if tools_enabled and tool_name in allowed:
@@ -404,7 +404,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                                 "args": tool_params, "status": "ok" if tool_ok else "error",
                                 "preview": str(obs)[:400],
                             })
-                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+                        except Exception as e:
                             logger.warning(f"[Pet] on_tool(tool_result) 失败，工具结果卡片可能不显示: {e}")
                     # @link:block PetObserve = Observe
                     obs = self._observe(obs, max_chars=obs_limit)
@@ -507,7 +507,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             if on_cycle_done:
                 try:
                     on_cycle_done(1, "")
-                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+                except Exception as _exc:
                     logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
             return ""
 
@@ -568,7 +568,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             if on_cycle_done:
                 try:
                     on_cycle_done(1, "")
-                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+                except Exception as _exc:
                     logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
             return ""
 
@@ -583,7 +583,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             try:
                 from modules.desktop_pet.store import PetStore
                 same_as_db_last = PetContextMixin._last_assistant_same_as(None, answer, PetStore.get_instance())
-            except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            except (sqlite3.Error, ImportError, OSError):
                 same_as_db_last = False
             if same_as_db_last:
                 logger.info("[Pet] 本轮主动思考答案与上一条重复，跳过上报")
@@ -591,7 +591,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 if on_cycle_done:
                     try:
                         on_cycle_done(1, "")
-                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+                    except Exception as _exc:
                         logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
                 return ""
 
@@ -604,7 +604,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         if on_cycle_done:
             try:
                 on_cycle_done(1, answer)
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+            except Exception as _exc:
                 logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
         logger.info(f"[Pet] Custom 单轮思考完成 (input_len={len(text)}, reply_len={len(answer)})")
         # @link:block PetEmit = Emit
@@ -780,7 +780,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         msgs = list(messages)
         try:
             exploration_on = CustomLoop._exploration_enabled(engine.config)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             exploration_on = False
         # spark 等本地服务器对「assistant 结尾续写」返回空；持续循环每轮思考后
         # messages 以 assistant 产出结尾，补一条弱引导 user 消息触发本轮生成。
@@ -889,7 +889,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                             await asyncio.to_thread(sample_fn)
                     except asyncio.CancelledError:
                         return
-                    except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
+                    except Exception:
                         return
 
                 mid_think_task = asyncio.create_task(_mid_think_sampler())
@@ -910,8 +910,10 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 mid_think_task.cancel()
                 try:
                     await mid_think_task
-                except (asyncio.CancelledError, Exception):
+                except asyncio.CancelledError:
                     pass
+                except Exception as _cancel_err:
+                    logger.debug("[Pet] 取消 mid_think_task 收尾异常: %s", _cancel_err)
         raw = (response.message.content or "").strip() if response and response.message else ""
         # spark 系模型 content 恒空（输出全在 reasoning_content），兜底取之
         if not raw and response is not None and getattr(response, "message", None) is not None:
@@ -999,6 +1001,6 @@ def build_react_loop(loop_type: str = "direct") -> PetReactLoop:
         cls = DirectLoop
     try:
         return cls()
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+    except Exception as e:
         logger.error(f"[Pet] 循环实例化失败 {cls.name}: {e}")
         return DirectLoop()
