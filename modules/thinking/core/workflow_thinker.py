@@ -106,8 +106,10 @@ class WorkflowThinker:
         process_collector: Optional[ThinkingProcessCollector] = None,
         blackboard: Optional[Any] = None,
         runner_ref: Optional[Any] = None,
+        synthesis_fn: Optional[Callable[[str], Awaitable[str]]] = None,
     ):
         self.think_fn = think_fn
+        self.synthesis_fn = synthesis_fn
         self.max_rounds = max_rounds
         self.interval = interval
         self.memory = memory_manager
@@ -1144,17 +1146,21 @@ class WorkflowThinker:
         results: List[Dict[str, Any]],
         control_decision: Optional[ThinkingControlDecision] = None,
     ) -> Optional[Dict[str, Any]]:
-        """连续思考循环结束后进行一次最终整合，净化输出并生成唯一可发布结果。"""
-        if not self.think_fn:
+        """连续思考循环结束后进行一次最终整合，净化输出并生成唯一可发布结果（优先走无工具只读合成通道）。"""
+        synth_fn = getattr(self, "synthesis_fn", None) or getattr(self, "think_fn", None)
+        if not synth_fn:
             return None
         prompt = self._build_final_synthesis_prompt(question, results, control_decision)
         try:
             start_time = time.time()
-            final_text = await self.think_fn(prompt)
+            final_text = await synth_fn(prompt)
             duration_ms = (time.time() - start_time) * 1000
             # 用带正则的清洗（清 probe_start/continue_thinking/MessageBus 等内部协议），
             # 不能用只压换行的 _strip_control_markers——后者会原样输出控制标记给用户。
             final_text = self._sanitize_final_context_text(str(final_text or ""))
+            if not final_text.strip():
+                self.logger.warning("[最终总结] 合成返回空正文，回退候选结果")
+                return None
             record = {
                 "thought": final_text,
                 "final_output": final_text,
@@ -1300,7 +1306,7 @@ class WorkflowThinker:
             results.append(final_synthesis)
         elif (
             results
-            and self.think_fn
+            and (getattr(self, "synthesis_fn", None) or getattr(self, "think_fn", None))
             and error is None
             and getattr(self, "_last_break_reason", "") != "delegation"
         ):

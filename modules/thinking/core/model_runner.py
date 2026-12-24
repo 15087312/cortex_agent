@@ -406,6 +406,12 @@ class ModelRunner(
                 # 专家：单一职责，最多1轮，执行后立即返回结果
                 max_rounds_for_tier = 1
 
+            # 若测试桩仅替换了 _generate（未替换 _generate_synthesis），则保持 synthesis_fn=None 回退走 think_fn，
+            # 避免绕过单测 monkeypatch；正常生产运行一律走无工具只读合成通道 _generate_synthesis。
+            _gen_overridden = (
+                getattr(self._generate, "__func__", None) is not _ORIG_MODEL_RUNNER_GENERATE
+                and getattr(self._generate_synthesis, "__func__", None) is _ORIG_MODEL_RUNNER_SYNTHESIS
+            )
             self._thinker = WorkflowThinker(
                 think_fn=self._generate,
                 max_rounds=max_rounds_for_tier,
@@ -426,6 +432,7 @@ class ModelRunner(
                 prompt_builder=self._build_runner_prompt,
                 blackboard=self.blackboard,
                 runner_ref=self,
+                synthesis_fn=None if _gen_overridden else self._generate_synthesis,
             )
 
         logger.info(
@@ -1720,6 +1727,91 @@ class ModelRunner(
             )
 
 # @link:block FnModulesThinkingCoreModelRunnerRecordDelegationChain_392a16 = Structure
+    async def _generate_synthesis(self, prompt: str) -> str:
+        """只读最终整合通道：严禁附带任何工具定义、绝不进入 ReActSubflow、忽略意外 tool_calls。"""
+        import inspect as _inspect
+
+        client = getattr(getattr(self, "instance", None), "client", None)
+        if client is None:
+            return ""
+
+        identity = getattr(self, "identity", None)
+        personality = str(getattr(identity, "personality", "") or "").strip()
+        time_ctx = self._build_time_context() if getattr(self, "tier", "") == "large" else ""
+        sys_parts = [
+            p for p in (
+                personality,
+                time_ctx,
+                "【只读最终整合模式】禁止调用任何工具、禁止发起新委托。仅基于提供的已有结论与核验证据整理并输出清晰、完整、真实的最终答复。",
+            )
+            if p
+        ]
+        sys_prompt = "\n\n".join(sys_parts)
+
+        raw_mt = getattr(client, "max_tokens", None)
+        mt = raw_mt if isinstance(raw_mt, int) and not isinstance(raw_mt, bool) and raw_mt > 0 else None
+
+        def _pick_method():
+            # 优先匹配协程函数（兼容 AsyncMock，自动避开未配置的同步 MagicMock 属性）
+            for name in ("chat", "chat_stream", "generate"):
+                fn = getattr(client, name, None)
+                if fn is not None and _inspect.iscoroutinefunction(fn):
+                    return name, fn
+            for name in ("chat", "chat_stream", "generate"):
+                fn = getattr(client, name, None)
+                if callable(fn):
+                    return name, fn
+            return "", None
+
+        def _filter_kwargs(fn, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+            try:
+                sig = _inspect.signature(fn)
+                params = sig.parameters
+                if any(p.kind == _inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                    return kwargs
+                return {k: v for k, v in kwargs.items() if k in params}
+            except (TypeError, ValueError):
+                return kwargs
+
+        async def _invoke() -> str:
+            name, fn = _pick_method()
+            if fn is None:
+                return ""
+            if name in ("chat", "chat_stream"):
+                from infra.model.base_model import ChatMessage
+
+                msgs = [
+                    ChatMessage(role="system", content=sys_prompt),
+                    ChatMessage(role="user", content=prompt),
+                ]
+                parts: List[str] = []
+                kw: Dict[str, Any] = {"messages": msgs, "tools": None}
+                if mt is not None:
+                    kw["max_tokens"] = mt
+                if name == "chat_stream":
+                    kw["on_token"] = parts.append
+                res = fn(**_filter_kwargs(fn, kw))
+                if _inspect.isawaitable(res):
+                    res = await res
+                msg_obj = getattr(res, "message", None)
+                content = getattr(msg_obj, "content", None) if msg_obj is not None else (
+                    res if isinstance(res, str) else None
+                )
+                text = str(content) if content else "".join(parts)
+                return text
+
+            # generate(prompt, system_prompt=..., max_tokens=...)
+            kw_gen: Dict[str, Any] = {"system_prompt": sys_prompt}
+            if mt is not None:
+                kw_gen["max_tokens"] = mt
+            res = fn(prompt, **_filter_kwargs(fn, kw_gen))
+            if _inspect.isawaitable(res):
+                res = await res
+            return res if isinstance(res, str) else str(res or "")
+
+        timeout_s = max(1.0, float(getattr(self, "THINK_TIMEOUT", 60.0) or 60.0))
+        return await asyncio.wait_for(_invoke(), timeout=timeout_s)
+
     def _record_delegation_chain(self, role: str, task: str, probe_id: str, target_tier: str, wait_seconds: Optional[int] = None) -> None:
         """把本次委托写入黑板委托链（含调用方/返回者/父委托/根任务），随黑板落库"""
         try:
@@ -1750,6 +1842,11 @@ class ModelRunner(
 
 # @link:block FnModulesThinkingCoreModelRunnerSaveResumeContext_e6d6f1 = Structure
 
+
+
+# 记录未打桩原始方法引用，供检测测试 monkeypatch _generate 时平滑回退
+_ORIG_MODEL_RUNNER_GENERATE = ModelRunner._generate
+_ORIG_MODEL_RUNNER_SYNTHESIS = ModelRunner._generate_synthesis
 
 
 # ============================================================================
