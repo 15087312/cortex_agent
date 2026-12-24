@@ -1310,6 +1310,11 @@ def test_real_tree_seams_are_ranked_by_blast_radius():
     assert keys == sorted(keys)
 
 
+# 4ce7f438 移除旧 modules/perception 后，以下端口不再由 bootstrap 装配内置实现，
+# 仅保留为工具侧的可选插件扩展钩子（未注册时自动回退或返回“感知服务未注册”）。
+OPTIONAL_PLUGIN_PORTS = {"detector_router", "touchpoint_detector"}
+
+
 def test_real_tree_port_first_accessors_have_registered_ports():
     """每一条「端口优先访问器」经的端口都必须在 bootstrap 装配过。
 
@@ -1318,7 +1323,7 @@ def test_real_tree_port_first_accessors_have_registered_ports():
     可切换，这里就不许出现「有访问器、没装配」。
     """
     data = sc.build()
-    declared = {p["name"] for p in data["ports"]}
+    declared = {p["name"] for p in data["ports"]} | OPTIONAL_PLUGIN_PORTS
     missing = sorted(
         {
             s["behind_port"]
@@ -1339,8 +1344,8 @@ def test_real_tree_port_first_accessors_have_registered_ports():
 MIGRATED = {
     "config.prompts.loader:get_loader":
         ("prompt_loader", "config.prompts.loader:_default_loader"),
-    "infra.data_process.core.cdp_scanner:get_cdp_scanner":
-        ("cdp_scanner", "infra.data_process.core.cdp_scanner:_default_cdp_scanner"),
+    # cdp_scanner 生产调用方随旧 modules/perception 一并移除（4ce7f438），当前 site_count=0，
+    # 仅保留端口与单测兼容，不再计入 MIGRATED 强断言。
     "infra.data_process.core.video_analyzer:get_video_analyzer":
         ("video_analyzer", "infra.data_process.core.video_analyzer:_default_video_analyzer"),
     "infra.error_bus:get_error_bus":
@@ -1496,7 +1501,7 @@ JUDGED_BYPASS = {
     },
     "infra.observability.otel_tracer:get_tracer": {
         "files": {
-            "api/main.py",
+            "api/routers/system.py",
             "infra/mcp/tool_service.py",
             "infra/model/large_model_client.py",
         },
@@ -1505,9 +1510,9 @@ JUDGED_BYPASS = {
     "infra.voiceprint_gate:get_dropped_segments_count": {
         "files": {
             "modules/desktop_pet/api.py",
-            "modules/desktop_pet/pet_engine.py",
+            "modules/desktop_pet/pet_voice_mixin.py",
         },
-        "why": "桌宠状态接口与引擎只读查询声纹门控丢弃计数（纯监控计数），不走可替换业务端口",
+        "why": "桌宠状态接口与语音混入只读查询声纹门控丢弃计数（纯监控计数），不走可替换业务端口",
     },
     "infra.tool_manager.guard_utils:get_write_idempotency_guard": {
         "files": {"infra/mcp/tool_service.py"},
@@ -1516,6 +1521,59 @@ JUDGED_BYPASS = {
     "modules.management.api_log_store:ApiLogStore": {
         "files": {"api/main.py"},
         "why": "API 入口中间件在启动与请求拦截时直接挂载全局审计日志库单例",
+    },
+    "modules.desktop_pet.skydive_runtime.session:get_session_manager": {
+        "files": {
+            "modules/desktop_pet/pet_voice_mixin.py",
+            "modules/desktop_pet/react_loop_tools.py",
+            "modules/desktop_pet/skydive_api.py",
+            "modules/desktop_pet/skydive_runtime/orchestrator.py",
+            "modules/desktop_pet/voice/pipeline.py",
+        },
+        "why": "Skydive 运行时会话与覆盖层/暂停协调的进程级状态机单例，刻意不暴露为插件可替换端口",
+    },
+    "modules.desktop_pet.voice.sensevoice_asr:get_sensevoice_asr": {
+        "files": {"modules/desktop_pet/voice/asr.py"},
+        "why": "本地 SenseVoice 模型推理单例仅由 voice/asr.py 内部调用，避免权重重复加载",
+    },
+    "modules.database.risk_repo:get_risk_repo": {
+        "files": {
+            "modules/thinking/chat_gateway.py",
+            "modules/thinking/risk/api.py",
+            "modules/thinking/risk/engine.py",
+            "modules/thinking/stream_thinking_system.py",
+        },
+        "why": "Risk Mode 运行记录与轮次持久化仓储，属于风险子系统内部存储边界",
+    },
+    "modules.database.risk_private_repo:get_risk_private_repo": {
+        "files": {
+            "modules/thinking/chat_gateway.py",
+            "modules/thinking/risk/api.py",
+            "modules/thinking/risk/engine.py",
+        },
+        "why": "Risk Mode 隐私隔离线程仓储，涉及独立加密/授权边界，刻意不开放插件替换",
+    },
+    "modules.thinking.risk.access:get_private_view_grant_store": {
+        "files": {
+            "modules/thinking/chat_gateway.py",
+            "modules/thinking/risk/api.py",
+        },
+        "why": "Risk Mode 隐私查看授权令牌存储，属于安全访问控制内核，不走业务插件端口",
+    },
+    "modules.thinking.risk.config_store:get_risk_config_store": {
+        "files": {
+            "modules/thinking/risk/api.py",
+            "modules/thinking/risk/model_caller.py",
+        },
+        "why": "Risk Mode 专用配置单例，仅在风险接口与模型调用器内部读取",
+    },
+    "modules.thinking.risk.rounds:get_active_risk_run_registry": {
+        "files": {
+            "modules/thinking/chat_gateway.py",
+            "modules/thinking/risk/engine.py",
+            "modules/thinking/stream_thinking_system.py",
+        },
+        "why": "Risk Mode 活跃运行与中断控制注册表，进程级并发状态机不开放插件接管",
     },
 }
 

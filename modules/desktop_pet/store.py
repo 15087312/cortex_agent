@@ -258,9 +258,9 @@ class PetStore:
                 "realtime_voice": False, "auto_speak": False, "active_persona_id": 1,
                 "tools_whitelist": self._default_tools_whitelist(),
             }
-        from infra.secret_store import resolve
+        from infra.secret_store import resolve as resolve_secret
         out = dict(row)
-        out["api_key"] = resolve("pet.api_key", out["api_key"])
+        out["api_key"] = resolve_secret("pet.api_key", out["api_key"])
         # 布尔列统一为 bool（get_config 与 update_config 返回结构一致）
         for key in (
             "memory_enabled", "tools_enabled", "self_exploration_enabled",
