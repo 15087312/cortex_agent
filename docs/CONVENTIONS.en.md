@@ -92,6 +92,23 @@ Review every test—especially AI-generated tests—against these six questions:
    - Invalid coordinates rejected without `allowed_region`, and partial stream timeouts setting `timed_out=True` with a `stream_timeout` audit entry.
 3. **Reproduce dirty state first**: recreate the real failing condition before patching (see §149 stale dead PID). Never weaken assertions or shrink production safety thresholds (e.g., changing anti-truncation silence duration from `0.8s` to `0.3s`) to appease stale tests.
 4. **Strict isolation**: never touch production databases or live `~/.cortex/backend_pid.json`. Use temp directories, `monkeypatch`, and `try/finally` teardown for global registries, background threads, and pipes.
+5. **Mock external LLM API calls**: never hit live external LLM endpoints in unit or integration tests. Always mock model clients and streaming responses (including counterexamples such as malformed/truncated chunks, empty replies, multiple `tool_calls`, and token exhaustion) while keeping internal message buses, authorization gateways, persistence, and state machines real.
+
+### 4.5 Historical Bug Hotspots & Priority Test Focus
+
+Based on 164 fix-related commits across the latest 400 commits in this repository, the following areas are recurring defect hotspots and should receive priority during review and test authoring:
+
+| Hotspot Module / File | Fix Count | Recurring Failure Modes | Priority Falsification & Regression Focus |
+|---|---|---|---|
+| `modules/thinking/core/model_runner.py` (plus `workflow_thinker.py`, `multi_model_orchestrator.py`) | 29 (77 in module) | Cross-session delegation bleed, zombie `pending` delegations, rework loops, cancel cross-writes, stale reply hijacking, lost `result_summary` on timeout | Dual-session concurrency with real `ModelMessageBus` + mocked LLM: slow replies, out-of-order returns, mismatched `delegation_id`, and mid-flight cancellation |
+| `frontend/src` (`Settings.vue` 17, `Chat.vue` 16, `chat.js` 13, `api.js` 8) | 226 | Bubble replay mismatch, dual-session WS bleed, silent 404s after backend route removal, stale `dist/` builds | Keep `test_frontend_api_contract.py` green; when retiring backend routes, remove matching frontend pages, router entries, and API calls and run Vitest |
+| `modules/thinking/api_stream.py` + `chat_gateway.py` | 18 + 9 | SSE/WS disconnect cleanup errors, broken approval/question callbacks causing hangs, streaming vs. persistence degradation drift | Test client mid-stream disconnect cleanup, persistence failure degradation contracts, and parallel approval timeouts |
+| `config/settings.py` + `api/main.py` | 18 + 11 | Loopback auth bypasses, leaked secrets in logs/responses, concurrent config write loss | Regression-test unified fail-closed auth (missing key, spoofed `X-Forwarded-For`, non-loopback IPs) and secret redaction |
+| `modules/desktop_pet/skydive_runtime` + `voice` | 34 + 17 | Unregistered single-step cancellation, coordinate/region guard bypasses (e.g., `bool`/non-finite inputs), lock re-entrancy, silent WAV false positives | Verify immediate cancellation during execution/approval waits, invalid coordinate & exclusion-region rejection, zero physical side effects in `dry_run`/`guide`, and audible WAV checks |
+| `infra/tool_manager` + `modules/security_system` | 45 + 25 | Privilege/parameter boundary bugs in `update_persona`/`create_agent`/`resume_agent`/`stop_task`, parallel approval races, gateway bypasses | Verify permission boundaries, parameter bounds, and single-gateway routing (`authorize_and_dispatch`) for high-risk tools (including `send_owner_email`) |
+| `infra/model/large_model_client.py` | 12 (33 in module) | Thinking-model token exhaustion, dropped multi-`tool_calls`, secret leakage in logs, inconsistent empty-response fallbacks | Feed mocked streaming chunk edge cases (truncation, partial JSON, multiple `tool_calls`, empty content) and verify log redaction and fallback text |
+
+> **Keep structural guard tests green**: repository-wide guardrails (`test_frontend_api_contract.py`, `test_exception_hygiene.py`, `test_seam_catalogue.py`) catch silent regressions; fix underlying code, frontend references, or catalogue drift promptly instead of leaving them red or weakening assertions.
 
 ## 5. File Size & Long-Function Governance
 

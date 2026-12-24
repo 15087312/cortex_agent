@@ -92,6 +92,23 @@ Mock 可以用来主动注入故障和构造罕见场景，关键在于 **Mock �
    - 无 `allowed_region` 的非法坐标拒绝、部分超时标记 `timed_out=True` 与 `stream_timeout` 审计。
 3. **先负向复现、后验证修复**：修复前应先用最坏/脏状态复现失败（参考 §149 陈旧死 PID），严禁通过弱化断言或改小生产阈值（如将防截断静音时长 `0.8s` 改成 `0.3s`）来迁就过期测试。
 4. **测试隔离**：禁止触碰生产数据库/真实 `~/.cortex/backend_pid.json`；使用临时目录、`monkeypatch` 与 `try/finally` 回收全局注册表/后台线程/管道（防止跨测试泄漏）。
+5. **外部大模型 API 统一 Mock**：单元与集成测试中禁止直连真实外部大模型（LLM）接口；统一 Mock 模型客户端/流式响应（包括异常 chunk、空响应、多 `tool_calls`、token 耗尽等反例），同时保持内部总线、权限网关、持久化与状态机走真实实现。
+
+### 4.5 历史高频缺陷热点与优先测试方向
+
+基于仓库最近 400 条提交中的 164 条修复类提交统计，以下模块为历史 Bug 频出重灾区，评审与补测时应按优先级倾斜投入：
+
+| 热点模块 / 文件 | 历史修复频次 | 高频故障模式 | 优先补测与证伪方向 |
+|---|---|---|---|
+| `modules/thinking/core/model_runner.py`（及 `workflow_thinker.py`、`multi_model_orchestrator.py`） | 29（核心模块合计 77） | 多会话委托串台、僵尸 `pending`、返工死循环、取消任务串写、陈旧回复劫持、超时丢失 `result_summary` | 双并发会话隔离：用真实 `ModelMessageBus` + Mock LLM 构造慢响应、乱序回传、`delegation_id` 失配与中途取消 |
+| `frontend/src`（`Settings.vue` 17、`Chat.vue` 16、`chat.js` 13、`api.js` 8） | 226 | 气泡重放错乱、双会话 WS 串流、后端删改路由导致前端 404 被静默吞掉、构建产物与源码脱节 | 保持 `test_frontend_api_contract.py` 全绿；删除后端废弃路由时同步清理前端页面、路由与 API 调用并跑 Vitest |
+| `modules/thinking/api_stream.py` + `chat_gateway.py` | 18 + 9 | SSE/WS 断连清理异常、审批/提问回调断链导致交互卡死、流式推送与持久化降级契约漂移 | 覆盖客户端中途断连时的上游关闭与资源回收、持久化异常降级字段契约及并行审批超时 |
+| `config/settings.py` + `api/main.py` | 18 + 11 | 鉴权回环豁免漏洞、密钥脱敏漏网、敏感配置并发写丢数据 | 统一 fail-closed 鉴权回归（无 Key / 伪造 `X-Forwarded-For` / 非回环 IP），以及日志与配置脱敏检查 |
+| `modules/desktop_pet/skydive_runtime` + `voice` | 34 + 17 | 单步任务取消漏注册、坐标/区域校验绕过（如 `bool`/非有限数）、全双工抢占与锁重入、本地 TTS 静音假成功 | 覆盖执行中/审批等待中取消即时性、非法坐标与排除区域拒绝、`dry_run`/`guide` 零物理副作用、音频可听性校验 |
+| `infra/tool_manager` + `modules/security_system` | 45 + 25 | `update_persona`/`create_agent`/`resume_agent`/`stop_task` 越权与参数边界、并行审批竞态、旁路绕过网关 | 覆盖高危工具（含 `send_owner_email` 等外发动作）的权限边界、参数校验与单一授权网关 `authorize_and_dispatch` |
+| `infra/model/large_model_client.py` | 12（模型层合计 33） | 思考模型 token 耗尽截断、单轮多 `tool_calls` 丢弃、日志泄露密钥、空响应兜底不一致 | 用 Mock 流式 chunk 序列构造截断、半截 JSON、多 `tool_calls` 与空响应反例，核验脱敏日志与兜底文案 |
+
+> **工程防线维护**：静态/结构守护测试（如 `test_frontend_api_contract.py`、`test_exception_hygiene.py`、`test_seam_catalogue.py`）属于“防静默退化”防线，发现漂移时必须同步修复代码、前端引用或目录登记，严禁长期挂红或通过放宽断言掩盖问题。
 
 ## 5. 代码体量与超长函数治理
 
