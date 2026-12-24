@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PROD_DIRS = ("modules", "infra", "utils", "config", "api", "cortex", "frontend", "cli_tui", "scripts")
 
-# 宽泛 except Exception / BaseException 棘轮上限（治理后当前基线 895，只降不升）
-BROAD_EXCEPT_RATCHET_MAX = 895
+# 宽泛 except Exception / BaseException 棘轮上限（治理后当前基线 823，只降不升）
+BROAD_EXCEPT_RATCHET_MAX = 823
 
 
 def _iter_prod_py_files():
