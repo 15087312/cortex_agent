@@ -468,9 +468,10 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 messages.append(_tool_message(listing))
 
         is_user_turn = bool((text or "").strip())
-        # 用户主动发消息时清除上轮残留的自主额外休眠，保证及时响应
+        # 用户主动发消息时清除上轮残留的自主额外休眠与长定时延迟，保证可立即打断睡眠
         if is_user_turn:
             self._extra_sleep = 0.0
+            self._last_next_delay = 0.0
         budget_chars = self._resolve_context_budget(cfg)
         tools_chars = len(json.dumps(native_tools, ensure_ascii=False)) if native_tools else 0
 

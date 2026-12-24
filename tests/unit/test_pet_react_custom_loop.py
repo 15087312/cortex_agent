@@ -1253,6 +1253,26 @@ async def test_self_exploration_toggle_takes_effect_on_next_timed_cycle(monkeypa
     assert "web_search" in CustomLoop._run_allowed_tools
 
 
+@pytest.mark.asyncio
+async def test_user_message_interrupts_pet_sleep_immediately(monkeypatch, _pet_db):
+    """桌宠调用 sleep(300) 进入长休眠后，用户发消息必须立刻打断，不能被 300s 延迟阻塞。"""
+    e = _engine(monkeypatch, {"min_think_interval": 0, "max_loop_rounds": 0})
+    loop = CustomLoop()
+    await loop._run_tool(e, "sleep", {"seconds": 300, "reason": "主人专注工作中"})
+    loop.compute_next_delay(e.config, consume_extra_sleep=True)
+    loop._last_think_end = time.time()
+    assert loop._last_next_delay == 300.0
+
+    e._client = _FakeClient(["醒来啦！"])
+    t0 = time.monotonic()
+    reply = await loop.run(e, "在吗")
+    elapsed = time.monotonic() - t0
+    assert reply == "醒来啦！"
+    assert elapsed < 1.0
+    assert loop._extra_sleep == 0.0
+    assert loop._last_next_delay == 0.0
+
+
 async def _noop_coro():
     return None
 
