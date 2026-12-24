@@ -602,6 +602,9 @@ class ModelRunner(
                 self._task_description = (
                     f"【原始任务】\n{self._original_task_description}\n\n{awakening_prompt}"
                 )
+        except asyncio.CancelledError:
+            was_cancelled = True
+            raise
         finally:
             # 无论正常退出、异常还是 CancelledError，都唤醒阻塞中的等待线程并释放 MessageBus 订阅
             self._running = False
@@ -616,14 +619,14 @@ class ModelRunner(
                 logger.debug(f"[ModelRunner] {self.model_id} MessageBus 取消订阅失败 (非致命): {e}")
             self._wakeup_event = None
 
-            if not was_cancelled:
-                # 清理本轮会话临时检查点（正常结束）
-                try:
-                    from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
-                    get_checkpoint_manager().delete_checkpoint(f"{self.session_id}_{self.model_id}")
-                except Exception as e:
-                    logger.warning(f"[ModelRunner] 清理检查点失败 session={self.session_id} model={self.model_id}: {e}")
+            # 无论正常结束还是被显式取消，均清理本轮会话临时检查点，防止死 SUSPENDED 检查点残留
+            try:
+                from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
+                get_checkpoint_manager().delete_checkpoint(f"{self.session_id}_{self.model_id}")
+            except Exception as e:
+                logger.warning(f"[ModelRunner] 清理检查点失败 session={self.session_id} model={self.model_id}: {e}")
 
+            if not was_cancelled:
                 # 通知 orchestrator 思考已完成
                 await self._notify_thinking_complete()
 
@@ -1827,6 +1830,22 @@ async def remove_runner_manager(session_id: str) -> None:
             await mgr.shutdown()
         except Exception as e:
             logger.warning(f"[remove_runner_manager] shutdown 异常: {e}")
+        try:
+            import inspect as _inspect
+            from modules.thinking.communication.interface import get_message_bus_port
+            _bus = get_message_bus_port()
+            _cleanup = getattr(_bus, "cleanup", None)
+            if callable(_cleanup):
+                _res = _cleanup()
+                if _inspect.isawaitable(_res):
+                    await _res
+        except Exception as _bus_err:
+            logger.debug(f"[remove_runner_manager] MessageBus 清理跳过: {_bus_err}")
+        try:
+            from modules.thinking.core.workflow_checkpoint import prune_default_checkpoints_throttled
+            prune_default_checkpoints_throttled()
+        except Exception as _cp_err:
+            logger.debug(f"[remove_runner_manager] 检查点过期清理跳过: {_cp_err}")
     finally:
         with _runner_managers_lock:
             if _runner_managers.get(session_id) is mgr:

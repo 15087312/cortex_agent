@@ -578,13 +578,22 @@ class ModelRunnerManager:
 
                 now = time.time()
                 if now - last_orphan_check >= orphan_check_interval:
-                    self._sweep_orphaned_runners()
                     last_orphan_check = now
+                    self._sweep_orphaned_runners()
+                    try:
+                        import inspect as _inspect
+                        cleanup_fn = getattr(self._bus, "cleanup", None)
+                        if callable(cleanup_fn):
+                            res = cleanup_fn()
+                            if _inspect.isawaitable(res):
+                                await res
+                    except Exception as _bus_clean_err:
+                        logger.debug(f"[ModelRunnerManager] MessageBus 定期清理跳过: {_bus_clean_err}")
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 consecutive_errors += 1
-                backoff = min(5.0, 0.1 * (2 ** min(consecutive_errors - 1, 6)))
+                backoff = min(5.0, 0.04 * (2 ** min(consecutive_errors - 1, 7)))
                 logger.warning(
                     f"[ModelRunnerManager] 监听循环异常（连续 {consecutive_errors} 次，{backoff:.2f}s 后重试）: {e}",
                     exc_info=True,

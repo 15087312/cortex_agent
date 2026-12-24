@@ -45,6 +45,7 @@ class DelegationWorkflowOrchestrator:
         delegation_id: str,
         target_role: str,
         task_desc: str,
+        scope: str = "",
     ) -> WorkflowCheckpoint:
         """上级模型发起委托时，保存现场并挂起"""
         state_to_save = dict(state)
@@ -60,6 +61,7 @@ class DelegationWorkflowOrchestrator:
             node_id=current_node_id,
             state=state_to_save,
             waiting_delegation_id=delegation_id,
+            scope=scope,
         )
         logger.info(
             f"[Orchestrator] 会话[{session_id[:8]}] 模型 {model_id} 已挂起，"
@@ -683,8 +685,9 @@ class DelegationPipelineRunner:
             "step_results": [],
             "aborted": False,
         }
+        scoped_cp_id = ""
         try:
-            self._orchestrator.suspend_for_delegation(
+            cp = self._orchestrator.suspend_for_delegation(
                 session_id=self.session_id,
                 model_id=self.caller_model_id,
                 current_node_id="delegate_pipeline",
@@ -692,100 +695,109 @@ class DelegationPipelineRunner:
                 delegation_id=self.pipeline_id,
                 target_role=self.role_chain,
                 task_desc=f"接力工作流 ({len(self.steps)} 步): {self.role_chain}",
+                scope=f"pipeline:{self.pipeline_id}",
             )
+            scoped_cp_id = getattr(cp, "checkpoint_id", "")
         except Exception as e:
             logger.debug(f"[Pipeline:{self.pipeline_id}] 检查点挂起跳过: {e}")
 
         try:
-            engine = self._build_workflow_engine()
-            async for ev in engine.run_stream(final_state):
-                if ev.event == EventType.WORKFLOW_END.value:
-                    fs = ev.payload.get("final_state")
-                    if isinstance(fs, dict):
-                        final_state = fs
-        except asyncio.CancelledError:
-            self._cancelled = True
-            logger.info(f"[Pipeline:{self.pipeline_id}] 接力工作流任务被取消")
-        except Exception as e:
-            logger.warning(f"[Pipeline:{self.pipeline_id}] 接力工作流运行异常: {e}")
-            final_state["aborted"] = True
-            err_results = list(final_state.get("step_results") or [])
-            err_results.append(
-                PipelineStepResult(
-                    index=len(err_results),
-                    role=self.steps[min(len(err_results), len(self.steps) - 1)].role,
-                    success=False,
-                    error=str(e),
-                )
-            )
-            final_state["step_results"] = err_results
-        finally:
             try:
-                await bus.unsubscribe(self._bus_addr, self._on_bus_message)
-                if self._bus_addr != self.mailbox_id:
-                    await bus.unsubscribe(self.mailbox_id, self._on_bus_message)
-            except (KeyError, RuntimeError) as _exc:
-                logger.warning("[run] 取消订阅消息总线失败: %s", _exc)
-            _unregister_pipeline(self.pipeline_id)
-
-        results: List[PipelineStepResult] = list(final_state.get("step_results") or [])
-        self._step_results = results
-        aborted = bool(final_state.get("aborted"))
-        report = _format_pipeline_final_report(
-            self.steps, results, aborted=aborted, cancelled=self._cancelled
-        )
-
-        last_model = str(final_state.get("last_source_model_id") or "") or self.mailbox_id
-        last_tier = str(final_state.get("last_source_tier") or (self.steps[-1].target_tier if self.steps else "supervisor"))
-
-        try:
-            self._orchestrator.resume_from_delegation(
-                delegation_id=self.pipeline_id,
-                result_content=report,
-                source_model_id=last_model,
-            )
-        except Exception as e:
-            logger.debug(f"[Pipeline:{self.pipeline_id}] 检查点唤醒跳过: {e}")
-
-        # 一次性唤醒最初发起接力的上级模型（总指挥或主管）
-        try:
-            from modules.thinking.communication.interface import Message, MessageType
-            from modules.thinking.communication.addressing import return_bus_addr
-
-            await bus.send(
-                Message(
-                    msg_type=MessageType.SYSTEM,
-                    sender=last_model,
-                    recipient=return_bus_addr(
-                        self.caller_model_id,
-                        self.return_to_session_id or self.session_id,
-                    ),
-                    content={
-                        "action": "thinking_result",
-                        "delegation_id": self.pipeline_id,
-                        "task_id": self.task_id,
-                        "from_model_id": last_model,
-                        "to_model_id": self.caller_model_id,
-                        "source_model_id": last_model,
-                        "source_tier": last_tier,
-                        "source_role": self.role_chain,
-                        "result": report,
-                        "session_id": self.return_to_session_id,
-                        "caller_tier": self.caller_tier,
-                        "pipeline_id": self.pipeline_id,
-                        "pipeline_completed": not aborted and not self._cancelled,
-                        "failed": bool(aborted or self._cancelled),
-                    },
+                engine = self._build_workflow_engine()
+                async for ev in engine.run_stream(final_state):
+                    if ev.event == EventType.WORKFLOW_END.value:
+                        fs = ev.payload.get("final_state")
+                        if isinstance(fs, dict):
+                            final_state = fs
+            except asyncio.CancelledError:
+                self._cancelled = True
+                logger.info(f"[Pipeline:{self.pipeline_id}] 接力工作流任务被取消")
+            except Exception as e:
+                logger.warning(f"[Pipeline:{self.pipeline_id}] 接力工作流运行异常: {e}")
+                final_state["aborted"] = True
+                err_results = list(final_state.get("step_results") or [])
+                err_results.append(
+                    PipelineStepResult(
+                        index=len(err_results),
+                        role=self.steps[min(len(err_results), len(self.steps) - 1)].role,
+                        success=False,
+                        error=str(e),
+                    )
                 )
-            )
-            logger.info(
-                f"[Pipeline:{self.pipeline_id}] 接力完成，已一次性回传唤醒上级 {self.caller_model_id} "
-                f"({len(results)}/{len(self.steps)} 步)"
-            )
-        except Exception as e:
-            logger.warning(f"[Pipeline:{self.pipeline_id}] 回传上级失败: {e}")
+                final_state["step_results"] = err_results
+            finally:
+                try:
+                    await bus.unsubscribe(self._bus_addr, self._on_bus_message)
+                    if self._bus_addr != self.mailbox_id:
+                        await bus.unsubscribe(self.mailbox_id, self._on_bus_message)
+                except (KeyError, RuntimeError) as _exc:
+                    logger.warning("[run] 取消订阅消息总线失败: %s", _exc)
+                _unregister_pipeline(self.pipeline_id)
 
-        return report
+            results: List[PipelineStepResult] = list(final_state.get("step_results") or [])
+            self._step_results = results
+            aborted = bool(final_state.get("aborted"))
+            report = _format_pipeline_final_report(
+                self.steps, results, aborted=aborted, cancelled=self._cancelled
+            )
+
+            last_model = str(final_state.get("last_source_model_id") or "") or self.mailbox_id
+            last_tier = str(final_state.get("last_source_tier") or (self.steps[-1].target_tier if self.steps else "supervisor"))
+
+            try:
+                self._orchestrator.resume_from_delegation(
+                    delegation_id=self.pipeline_id,
+                    result_content=report,
+                    source_model_id=last_model,
+                )
+            except Exception as e:
+                logger.debug(f"[Pipeline:{self.pipeline_id}] 检查点唤醒跳过: {e}")
+
+            # 一次性唤醒最初发起接力的上级模型（总指挥或主管）
+            try:
+                from modules.thinking.communication.interface import Message, MessageType
+                from modules.thinking.communication.addressing import return_bus_addr
+
+                await bus.send(
+                    Message(
+                        msg_type=MessageType.SYSTEM,
+                        sender=last_model,
+                        recipient=return_bus_addr(
+                            self.caller_model_id,
+                            self.return_to_session_id or self.session_id,
+                        ),
+                        content={
+                            "action": "thinking_result",
+                            "delegation_id": self.pipeline_id,
+                            "task_id": self.task_id,
+                            "from_model_id": last_model,
+                            "to_model_id": self.caller_model_id,
+                            "source_model_id": last_model,
+                            "source_tier": last_tier,
+                            "source_role": self.role_chain,
+                            "result": report,
+                            "session_id": self.return_to_session_id,
+                            "caller_tier": self.caller_tier,
+                            "pipeline_id": self.pipeline_id,
+                            "pipeline_completed": not aborted and not self._cancelled,
+                            "failed": bool(aborted or self._cancelled),
+                        },
+                    )
+                )
+                logger.info(
+                    f"[Pipeline:{self.pipeline_id}] 接力完成，已一次性回传唤醒上级 {self.caller_model_id} "
+                    f"({len(results)}/{len(self.steps)} 步)"
+                )
+            except Exception as e:
+                logger.warning(f"[Pipeline:{self.pipeline_id}] 回传上级失败: {e}")
+
+            return report
+        finally:
+            if scoped_cp_id:
+                try:
+                    self._checkpoint_mgr.delete_checkpoint(scoped_cp_id)
+                except Exception as _cp_del_err:
+                    logger.debug(f"[Pipeline:{self.pipeline_id}] 清理检查点失败 (非致命): {_cp_del_err}")
 
 
 # ── 全局活跃接力流水线登记表（供 stop_task / 会话结束清理）──
