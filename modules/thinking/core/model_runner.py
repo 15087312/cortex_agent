@@ -350,7 +350,7 @@ class ModelRunner(
             await self._think_loop()
         except asyncio.CancelledError:
             logger.info(f"[ModelRunner] {self.model_id} 思考循环被取消")
-            self._status = "completed"
+            self._status = "cancelled"
         except Exception as e:
             logger.error(f"[ModelRunner] {self.model_id} 思考循环崩溃: {e}")
             self._status = "error"
@@ -1022,17 +1022,19 @@ class ModelRunner(
         request_id = f"review_mode_change_{uuid.uuid4().hex[:8]}"
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
-        ToolSecurityGate._pending_reviews[request_id] = future
-        # 关联审批到会话：前端断开时由 ToolSecurityGate.reject_session_reviews 批量拒绝
-        ToolSecurityGate._pending_review_sessions[request_id] = self.session_id
-        _emit_security_event(
-            "等待用户审批", "request_mode_change", self.model_id, True,
-            f"请求将执行模式切换为「{suggested_mode}」\n原因: {reason or '(未说明)'}",
-            request_id=request_id,
-            session_id=self.session_id,
-        )
-        Suspension.suspend()  # 等待审批期间暂停所有计时
+        suspended = False
         try:
+            ToolSecurityGate._pending_reviews[request_id] = future
+            # 关联审批到会话：前端断开时由 ToolSecurityGate.reject_session_reviews 批量拒绝
+            ToolSecurityGate._pending_review_sessions[request_id] = self.session_id
+            _emit_security_event(
+                "等待用户审批", "request_mode_change", self.model_id, True,
+                f"请求将执行模式切换为「{suggested_mode}」\n原因: {reason or '(未说明)'}",
+                request_id=request_id,
+                session_id=self.session_id,
+            )
+            Suspension.suspend()  # 等待审批期间暂停所有计时
+            suspended = True
             # 与工具审批共用同一上限：事件丢失 / 用户不答时自动拒绝并释放挂起，
             # 否则 Future 永久 pending + Suspension 引用计数永不归零 → 全局冻结。
             result = await asyncio.wait_for(
@@ -1042,7 +1044,8 @@ class ModelRunner(
         except asyncio.TimeoutError:
             approved = False
         finally:
-            Suspension.resume()
+            if suspended:
+                Suspension.resume()
             ToolSecurityGate._pending_reviews.pop(request_id, None)
             ToolSecurityGate._pending_review_sessions.pop(request_id, None)
 
@@ -1798,30 +1801,39 @@ def get_runner_manager(
 
 # @link:block FnModulesThinkingCoreModelRunnerRemoveRunnerManager_23fc0f = Structure
 async def remove_runner_manager(session_id: str) -> None:
-    """移除指定 session 的 ModelRunnerManager（先 shutdown 再移除）"""
+    """移除指定 session 的 ModelRunnerManager（先 shutdown 再移除，避免关停窗口期丢失会话引用）"""
     global _runner_managers
     with _runner_managers_lock:
-        mgr = _runner_managers.pop(session_id, None)
-        # 会话结束：清理事件记忆/临时上下文缓存，防多会话无界增长
-        _session_memory_context.pop(session_id, None)
-        _session_extra_context.pop(session_id, None)
-    # 会话结束：取消该会话下所有活跃接力流水线
+        mgr = _runner_managers.get(session_id)
+        if mgr is None:
+            _session_memory_context.pop(session_id, None)
+            _session_extra_context.pop(session_id, None)
+            return
+        mgr._draining = True
     try:
-        from modules.thinking.core.workflow_orchestration import cancel_session_pipelines
-        cancel_session_pipelines(session_id, reason="会话移除")
-    except Exception as _swallowed_err:
-        logger.warning(f"[remove_runner_manager] 清理接力工作流失败 (非致命): {_swallowed_err}", exc_info=True)
-    # 会话结束：清理活动时钟（仍有引用的地方继续可用，只是不再被复用）
-    try:
-        from utils.activity import drop_activity_clock
-        drop_activity_clock(session_id)
-    except Exception as _swallowed_err:
-        logger.warning(f"[remove_runner_manager] 清理活动时钟失败 (非致命): {_swallowed_err}", exc_info=True)
-    if mgr:
+        # 会话结束：取消该会话下所有活跃接力流水线
+        try:
+            from modules.thinking.core.workflow_orchestration import cancel_session_pipelines
+            cancel_session_pipelines(session_id, reason="会话移除")
+        except Exception as _swallowed_err:
+            logger.warning(f"[remove_runner_manager] 清理接力工作流失败 (非致命): {_swallowed_err}", exc_info=True)
+        # 会话结束：清理活动时钟（仍有引用的地方继续可用，只是不再被复用）
+        try:
+            from utils.activity import drop_activity_clock
+            drop_activity_clock(session_id)
+        except Exception as _swallowed_err:
+            logger.warning(f"[remove_runner_manager] 清理活动时钟失败 (非致命): {_swallowed_err}", exc_info=True)
         try:
             await mgr.shutdown()
         except Exception as e:
             logger.warning(f"[remove_runner_manager] shutdown 异常: {e}")
+    finally:
+        with _runner_managers_lock:
+            if _runner_managers.get(session_id) is mgr:
+                _runner_managers.pop(session_id, None)
+            # 会话结束：清理事件记忆/临时上下文缓存，防多会话无界增长
+            _session_memory_context.pop(session_id, None)
+            _session_extra_context.pop(session_id, None)
 
 
 # @link:block FnModulesThinkingCoreModelRunnerRejectSessionUserResponses_f7c2b3 = Structure

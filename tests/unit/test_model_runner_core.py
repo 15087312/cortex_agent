@@ -270,7 +270,7 @@ def test_run_task_cancelled(monkeypatch):
     r._think_loop = cancel_loop
     import asyncio
     asyncio.run(r._run_task())
-    assert r._status == "completed"
+    assert r._status == "cancelled"
 
 
 def test_run_task_manager_cleanup(monkeypatch):

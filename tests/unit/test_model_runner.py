@@ -312,4 +312,4 @@ def test_run_task_cancelled(monkeypatch):
     monkeypatch.setattr(runner, "_think_loop", cancel)
     runner.manager = None
     _run(runner._run_task())
-    assert runner._status == "completed"
+    assert runner._status == "cancelled"
