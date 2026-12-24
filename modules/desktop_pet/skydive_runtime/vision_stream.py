@@ -559,15 +559,33 @@ class DualPathVisionStream:
             win_before = _get_active_window_tuple()
             if win_before is None:
                 return None
+            last_win = getattr(self, "_last_observed_win", None)
+            if last_win is None or last_win != win_before:
+                self._last_observed_win = win_before
+                self._last_window_change_ts = time.time()
+            last_win_change_ts = float(getattr(self, "_last_window_change_ts", 0.0) or 0.0)
+
+            def _is_pkt_fresh_for_window(packet: Any) -> bool:
+                import math as _math
+                raw = getattr(packet, "timestamp", None) or getattr(packet, "ts", None)
+                if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+                    return False
+                ts_val = float(raw)
+                return _math.isfinite(ts_val) and ts_val > last_win_change_ts
+
             pkt = None
             if fresh:
-                pkt = sck.get_latest_frame(max_age_s=0.35)
+                cached = sck.get_latest_frame(max_age_s=0.35)
+                if cached is not None and _is_pkt_fresh_for_window(cached):
+                    pkt = cached
                 if pkt is None and hasattr(sck, "request_fresh_frame"):
                     pkt = sck.request_fresh_frame(timeout_s=2.5)
                 if pkt is None and self._running and hasattr(sck, "capture_fresh_once"):
                     pkt = sck.capture_fresh_once(timeout_s=3.5)
             else:
-                pkt = sck.get_latest_frame(max_age_s=1.5)
+                cached = sck.get_latest_frame(max_age_s=1.5)
+                if cached is not None and _is_pkt_fresh_for_window(cached):
+                    pkt = cached
             if pkt is not None:
                 win_after = _get_active_window_tuple()
                 if win_after is None or win_after != win_before:

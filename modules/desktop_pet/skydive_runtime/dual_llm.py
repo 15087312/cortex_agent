@@ -298,25 +298,43 @@ class DualModeVisionLLM:
         t0 = time.perf_counter()
 
         from contextlib import aclosing
+        import asyncio
 
-        async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
-            if resp.status_code >= 400:
-                body = (await resp.aread()).decode("utf-8", errors="replace")[:1024]
-                # 部分 OpenAI 兼容网关拒绝未知扩展字段 chat_template_kwargs / reasoning / provider 时自动去掉重发一次
-                if resp.status_code == 400 and ("chat_template_kwargs" in body or "reasoning" in body or "provider" in body):
-                    fallback_payload = {k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning", "provider")}
-                    async with client.stream("POST", endpoint, headers=headers, json=fallback_payload) as resp2:
-                        if resp2.status_code >= 400:
-                            body2 = (await resp2.aread()).decode("utf-8", errors="replace")
-                            raise RuntimeError(f"Fast LLM HTTP {resp2.status_code}: {_redact_error_text(body2, 200)}")
-                        async with aclosing(self._iter_sse_deltas(resp2, t0)) as deltas:
-                            async for tok in deltas:
-                                yield tok
-                    return
-                raise RuntimeError(f"Fast LLM HTTP {resp.status_code}: {_redact_error_text(body, 260)}")
-            async with aclosing(self._iter_sse_deltas(resp, t0)) as deltas:
-                async for tok in deltas:
-                    yield tok
+        async def _read_error_prefix(response: httpx.Response, limit: int = 4096) -> str:
+            chunks: List[bytes] = []
+            total = 0
+            async for chunk in response.aiter_bytes():
+                if not chunk:
+                    continue
+                rem = limit - total
+                if rem <= 0:
+                    break
+                chunks.append(chunk[:rem])
+                total += len(chunk[:rem])
+                if total >= limit:
+                    break
+            return b"".join(chunks).decode("utf-8", errors="replace")
+
+        total_deadline_s = max(30.0, float(getattr(self, "timeout_s", 30.0) or 30.0) * 3.0)
+        async with asyncio.timeout(total_deadline_s):
+            async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+                if resp.status_code >= 400:
+                    body = (await _read_error_prefix(resp, 4096))[:1024]
+                    # 部分 OpenAI 兼容网关拒绝未知扩展字段 chat_template_kwargs / reasoning / provider 时自动去掉重发一次
+                    if resp.status_code == 400 and ("chat_template_kwargs" in body or "reasoning" in body or "provider" in body):
+                        fallback_payload = {k: v for k, v in payload.items() if k not in ("chat_template_kwargs", "reasoning", "provider")}
+                        async with client.stream("POST", endpoint, headers=headers, json=fallback_payload) as resp2:
+                            if resp2.status_code >= 400:
+                                body2 = await _read_error_prefix(resp2, 4096)
+                                raise RuntimeError(f"Fast LLM HTTP {resp2.status_code}: {_redact_error_text(body2, 200)}")
+                            async with aclosing(self._iter_sse_deltas(resp2, t0)) as deltas:
+                                async for tok in deltas:
+                                    yield tok
+                        return
+                    raise RuntimeError(f"Fast LLM HTTP {resp.status_code}: {_redact_error_text(body, 260)}")
+                async with aclosing(self._iter_sse_deltas(resp, t0)) as deltas:
+                    async for tok in deltas:
+                        yield tok
 
     async def _iter_sse_deltas(self, resp: httpx.Response, t0: float) -> AsyncIterator[str]:
         from contextlib import aclosing

@@ -456,8 +456,9 @@ def parse_v2_decision(raw: str, size: Tuple[int, int]) -> Dict[str, Any]:
     target_label = str(obj.get("target_label") or "").strip()[:120]
 
     if act in ("wait", "noop", "observe", "silent", ""):
+        raw_mw = obj.get("max_wait_s", obj.get("seconds", 5.0))
         try:
-            max_wait = float(obj.get("max_wait_s", obj.get("seconds", 5.0)) or 5.0)
+            max_wait = 5.0 if raw_mw is None or isinstance(raw_mw, bool) else float(raw_mw)
         except (TypeError, ValueError, OverflowError):
             max_wait = 5.0
         if not math.isfinite(max_wait):
@@ -471,7 +472,14 @@ def parse_v2_decision(raw: str, size: Tuple[int, int]) -> Dict[str, Any]:
             "max_wait_s": max_wait,
         }
         if isinstance(obj.get("done_steps"), list):
-            w_ids = [int(r) for r in obj["done_steps"] if not isinstance(r, bool) and str(r).isdigit()]
+            w_ids = []
+            for r in obj["done_steps"]:
+                if isinstance(r, bool):
+                    continue
+                try:
+                    w_ids.append(int(r))
+                except (TypeError, ValueError):
+                    continue
             if w_ids:
                 out_wait["_todo_meta"] = {"done_steps": w_ids}
         return out_wait
@@ -672,13 +680,21 @@ class IncrementalActionStreamParser:
     每当一条完整动作 JSON 的 `}` 闭合即刻吐出，无需等待整条 SSE 回复结束。
     """
 
-    def __init__(self, *, max_actions: int = 6):
+    def __init__(self, *, max_actions: int = 6, max_buf_chars: int = 65_536, max_depth: int = 32):
         self.max_actions = max(1, int(max_actions))
+        self.max_buf_chars = max(1024, int(max_buf_chars))
+        self.max_depth = max(4, int(max_depth))
         self._in_string = False
         self._escape = False
         self._depth = 0
         self._buf: List[str] = []
         self._emitted = 0
+
+    def _reset_buf(self) -> None:
+        self._buf = []
+        self._depth = 0
+        self._in_string = False
+        self._escape = False
 
     def feed(self, delta: str) -> List[Dict[str, Any]]:
         if not delta or self._emitted >= self.max_actions:
@@ -695,6 +711,9 @@ class IncrementalActionStreamParser:
                     self._escape = False
                 continue
 
+            if len(self._buf) >= self.max_buf_chars:
+                self._reset_buf()
+                continue
             self._buf.append(ch)
             if self._in_string:
                 if self._escape:
@@ -709,6 +728,8 @@ class IncrementalActionStreamParser:
                 self._in_string = True
             elif ch == "{":
                 self._depth += 1
+                if self._depth > self.max_depth:
+                    self._reset_buf()
             elif ch == "}":
                 self._depth -= 1
                 if self._depth == 0:
@@ -730,10 +751,7 @@ class IncrementalActionStreamParser:
         return ready
 
     def finish(self) -> List[Dict[str, Any]]:
-        self._buf = []
-        self._depth = 0
-        self._in_string = False
-        self._escape = False
+        self._reset_buf()
         return []
 
 
@@ -1093,7 +1111,7 @@ class HybridPlanner:
         if existing_checklist is not None and existing_checklist.items:
             lines.append("Previous checklist:")
             lines.append(existing_checklist.to_prompt_block())
-            lines.append(f"Revision reason: {revision_reason or 'UI diverged from expectations'}")
+            lines.append(f"Revision reason: {_sanitize_prompt_field(revision_reason, 200) or 'UI diverged from expectations'}")
             lines.append("Revise ONLY the remaining unfinished steps based on the CURRENT screenshot.")
         else:
             lines.append("Think briefly about the current screen state and break the goal into 2-6 concise actionable steps.")
