@@ -117,6 +117,39 @@ def _to_turn_result(raw_text: str, usage: Any, *, default_field: str = "public_p
     )
 
 
+def _resolve_can_delegate_experts(role_key: str, raw_meta: Dict[str, Any]) -> bool:
+    """从实际角色配置与 ModelPermissions 解析主管是否有权委派专家。"""
+    perms = raw_meta.get("permissions")
+    if isinstance(perms, dict):
+        if "can_delegate" in perms:
+            can_del = bool(perms.get("can_delegate"))
+            tiers = perms.get("delegatable_tiers")
+            if isinstance(tiers, (list, tuple, set)):
+                return can_del and ("expert" in tiers)
+            return can_del
+    elif perms is not None and hasattr(perms, "can_delegate_to"):
+        try:
+            return bool(perms.can_delegate_to("expert"))
+        except Exception:
+            pass
+    if "can_delegate_experts" in raw_meta:
+        return bool(raw_meta.get("can_delegate_experts"))
+    if "can_delegate" in raw_meta:
+        can_del = bool(raw_meta.get("can_delegate"))
+        tiers = raw_meta.get("delegatable_tiers")
+        if isinstance(tiers, (list, tuple, set)):
+            return can_del and ("expert" in tiers)
+        return can_del
+    try:
+        from modules.thinking.identity import ModelIdentity
+        ident = ModelIdentity.from_template(role_key)
+        if getattr(ident, "permissions", None) is not None:
+            return bool(ident.permissions.can_delegate_to("expert"))
+    except Exception:
+        pass
+    return False
+
+
 def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ...]:
     """从配置解析当前激活的总指挥与主管名册。"""
     if settings_obj is None:
@@ -161,6 +194,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
             if mid in seen_ids:
                 continue
             seen_ids.add(mid)
+            can_del = _resolve_can_delegate_experts(key, ident)
             roster.append(
                 MemberSpec(
                     member_id=mid,
@@ -169,7 +203,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
                     tier="supervisor",
                     display_name=str(ident.get("name") or key),
                     role=key,
-                    can_delegate_experts=True,
+                    can_delegate_experts=can_del,
                 )
             )
     except Exception as exc:
@@ -190,6 +224,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
             if role in seen_ids:
                 continue
             seen_ids.add(role)
+            can_del = _resolve_can_delegate_experts(role, ca)
             roster.append(
                 MemberSpec(
                     member_id=role,
@@ -198,7 +233,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
                     tier="supervisor",
                     display_name=str(ca.get("name") or role),
                     role=role,
-                    can_delegate_experts=True,
+                    can_delegate_experts=can_del,
                 )
             )
     except Exception as exc:
@@ -219,13 +254,10 @@ def build_risk_run_spec(
 ) -> RunSpec:
     """在受理消息时冻结配置版本、设置快照与名册，生成不可变 RunSpec。"""
     store = config_store or get_risk_config_store()
-    snap = store.snapshot()
-    raw_settings = snap.get("settings") or {}
-    if isinstance(raw_settings, RiskSettingsModel):
-        cfg = raw_settings
-    else:
-        cfg = RiskSettingsModel.model_validate(raw_settings)
-    version = int(snap.get("version", 1) or 1)
+    version, cfg = store.get()
+    if not isinstance(cfg, RiskSettingsModel):
+        cfg = RiskSettingsModel.model_validate(cfg)
+    version = int(version or 0)
     effective_roster = roster if roster is not None else build_roster_from_settings()
     return RunSpec(
         session_id=session_id,
