@@ -184,14 +184,14 @@ class InputController:
             rect = detect_primary_desktop_rect()
             if rect.width > 0 and rect.height > 0:
                 return (int(rect.width), int(rect.height))
-        except (ImportError, OSError, AttributeError, RuntimeError, ValueError) as _exc:
+        except Exception as _exc:
             logger.debug("[InputController] 检测主屏尺寸回退: %s", _exc)
         try:
             import pyautogui
             sw, sh = pyautogui.size()
             if sw > 0 and sh > 0:
                 return (int(sw), int(sh))
-        except (ImportError, OSError, AttributeError, RuntimeError, ValueError) as _exc:
+        except Exception as _exc:
             logger.debug("[InputController] pyautogui 获取屏幕尺寸回退: %s", _exc)
         return (1920, 1080)
 

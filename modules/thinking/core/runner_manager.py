@@ -126,7 +126,7 @@ class ModelRunnerManager:
                         f"[ModelRunnerManager] {identity_key} 已被禁用（编排页激活开关），拒绝启动"
                     )
                     return None
-            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.debug(f"[start_runner] ignored Exception: {_swallowed_err}")
 
             # ── 多实例支持与原子占座：容量检查、序号分配与占位在同一把锁临界区内完成 ──
@@ -222,14 +222,14 @@ class ModelRunnerManager:
                     from infra.workspace import get_current_workdir
 
                     _wd = get_current_workdir()
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                except Exception:
                     _wd = ""
             if not _wd:
                 try:
                     from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
 
                     _wd = _resolve_wd("", "")
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                except Exception:
                     _wd = ""
             runner.workdir = _wd
             if _wd:
@@ -261,7 +261,7 @@ class ModelRunnerManager:
                     runner._instance_dialog_history = get_messages(
                         _explicit_inst_id, session_id=self.session_id, limit=20,
                     )
-                except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _inst_err:
+                except (SQLAlchemyError, ImportError, OSError) as _inst_err:
                     logger.debug(f"[ModelRunnerManager] 连续实例状态/对话加载跳过: {_inst_err}")
 
             # 断点续跑：从源委托加载已保存的 ReAct 断点记忆，让专家从中断处继续
@@ -343,7 +343,7 @@ class ModelRunnerManager:
                 from config.settings import settings as _settings
 
                 forced_skill_id = _settings.get_forced_skill()
-            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
+            except Exception:
                 forced_skill_id = ""
             if forced_skill_id:
                 effective_skill_id = forced_skill_id
@@ -435,7 +435,7 @@ class ModelRunnerManager:
             from modules.thinking.model_factory import get_model_factory
 
             get_model_factory().destroy(model_id)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunnerManager] 销毁实例失败: {e}")
 
         logger.info(
@@ -520,7 +520,7 @@ class ModelRunnerManager:
             from modules.thinking.identity import load_external_identities
 
             load_external_identities()
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunnerManager] 外部身份加载跳过: {e}")
 
         self._running = True
@@ -541,7 +541,7 @@ class ModelRunnerManager:
         self._orphan_event.set()
         try:
             await self._bus.unsubscribe(self._channel, self._on_runner_message)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunnerManager] 取消订阅失败 (非致命): {e}")
         if self._listen_task and not self._listen_task.done():
             self._listen_task.cancel()
@@ -588,7 +588,7 @@ class ModelRunnerManager:
                             res = cleanup_fn()
                             if _inspect.isawaitable(res):
                                 await res
-                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _bus_clean_err:
+                    except Exception as _bus_clean_err:
                         logger.debug(f"[ModelRunnerManager] MessageBus 定期清理跳过: {_bus_clean_err}")
             except asyncio.CancelledError:
                 break
@@ -767,7 +767,7 @@ class ModelRunnerManager:
             try:
                 await runner.stop()
                 logger.info(f"[ModelRunnerManager] 已终止 runner: {model_id}")
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"[ModelRunnerManager] 终止 runner 失败: {model_id} {e}")
 
         self._running = False

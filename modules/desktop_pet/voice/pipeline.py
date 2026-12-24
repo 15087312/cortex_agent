@@ -51,7 +51,7 @@ def apply_skydive_voice_profile(voice_bridge: Any) -> int:
     for p in targets:
         try:
             voice_bridge.apply_low_latency_profile(p)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[voice] 注入 Skydive 低延迟参数失败: {e}")
     return len(targets)
 
@@ -75,7 +75,7 @@ def _get_active_skydive_orchestrator() -> Any:
         from modules.desktop_pet.skydive_runtime.session import get_session_manager
 
         return get_session_manager().active_orchestrator
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return None
 
 
@@ -97,7 +97,7 @@ def notify_reply_started() -> None:
     for p in _notify_targets():
         try:
             p.on_reply_started()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.warning(f"[voice] reply_started 通知失败: {e}")
 
 
@@ -107,7 +107,7 @@ def notify_tts_ready(audio_url: str) -> None:
     for p in _notify_targets():
         try:
             p.notify_tts_ready(audio_url)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.warning(f"[voice] tts_ready 通知失败: {e}")
 
 
@@ -117,7 +117,7 @@ def notify_tts_finished() -> None:
     for p in _notify_targets():
         try:
             p.notify_tts_finished()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             # 通知失败会让状态机停在 SPEAKING，后续语音轮次无法开始
             logger.warning(f"[voice] tts_finished 通知失败，状态机可能卡住: {e}")
     with _active_lock:
@@ -198,7 +198,7 @@ class RealtimeVoicePipeline:
         try:
             from modules.perception.events.bus import get_event_bus
             self._event_bus = get_event_bus()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             # 拿不到事件总线 = 整个实时语音管线启动后不会发布任何事件
             logger.error(f"[start] 获取事件总线失败，实时语音不会触发回复: {e}", exc_info=True)
 
@@ -324,7 +324,7 @@ class RealtimeVoicePipeline:
         if ws_send:
             try:
                 ws_send({"state": state.value})
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"WS 状态推送失败: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineOnInterrupt_75d593 = Structure
@@ -334,20 +334,20 @@ class RealtimeVoicePipeline:
         if ws_send:
             try:
                 ws_send({"action": "interrupt_tts"})
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"WS 打断推送失败: {e}")
         try:
             from modules.desktop_pet.pet_engine import PetEngine
             engine = PetEngine.get_instance()
             engine.interrupt_speech()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[voice] 打断后端播放失败（可能未在播放）: {e}")
         # P0-06：同步全链路打断活跃的 Skydive 2.0 会话（取消推理、待确认动作与鼠标队列）
         active_orch = _get_active_skydive_orchestrator()
         if active_orch is not None:
             try:
                 active_orch.voice.interrupt_all("voice_barge_in")
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.debug(f"[voice] 打断 Skydive 失败: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineOnPartial_2b4bb6 = Structure
@@ -356,7 +356,7 @@ class RealtimeVoicePipeline:
         if self._ws_send:
             try:
                 self._ws_send({"partial_text": text})
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"WS partial 推送失败: {e}")
         active_orch = _get_active_skydive_orchestrator()
         if active_orch is not None:
@@ -463,7 +463,7 @@ class RealtimeVoicePipeline:
                                 ws_payload["speaker"] = speaker
                                 ws_payload["speaker_similarity"] = similarity
                             self._ws_send(ws_payload)
-                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
+                        except Exception as _swallowed_err:
                             logger.warning(f"[_on_final] Skydive 路由结果推送失败: {_swallowed_err}")
                     # B1：推进至 THINKING（而非 reset 为 IDLE），以便 Skydive 规划/执行/TTS 期间用户插话能触发打断
                     self._turn_manager.on_thinking_start()
@@ -478,7 +478,7 @@ class RealtimeVoicePipeline:
                     ws_payload["speaker"] = speaker
                     ws_payload["speaker_similarity"] = similarity
                 self._ws_send(ws_payload)
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.warning(f"[_on_final] 最终结果推送失败: {_swallowed_err}")
 
         dispatched_via_bus = False
@@ -517,7 +517,7 @@ class RealtimeVoicePipeline:
                         owner_verified=is_owner,
                         speaker_role=speaker_role,
                     )
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"实时语音直连桌宠引擎失败: {e}")
 
         self._turn_manager.on_thinking_start()
@@ -533,7 +533,7 @@ class RealtimeVoicePipeline:
         if self._ws_send:
             try:
                 self._ws_send({"tts_url": audio_url})
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"WS TTS 推送失败，前端不会播放音频: {e}")
 
 # @link:block FnModulesDesktopPetVoicePipelineNotifyTtsFinished_b7698b = Structure

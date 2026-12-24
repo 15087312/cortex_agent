@@ -528,7 +528,7 @@ class DualModeVisionLLM:
             if resp.status_code >= 400:
                 return None
             data = resp.json()
-        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError) as exc:
+        except (httpx.HTTPError, TimeoutError, OSError) as exc:
             logger.debug(f"[DualLLM] 探测 /models max_model_len 失败: {exc}")
             return None
 

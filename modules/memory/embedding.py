@@ -132,7 +132,7 @@ class EmbeddingEngine:
                     import faiss
                     old = faiss.read_index(index_path)
                     old_dim = old.d
-                except (ImportError, OSError, RuntimeError, ValueError, TypeError) as e:
+                except Exception as e:
                     # 读失败（文件锁/损坏）绝不能走下面的"维度不匹配"分支：
                     # 那会删掉索引和 id_map，导致整个向量库被静默清空。
                     logger.warning(
@@ -196,7 +196,7 @@ class EmbeddingEngine:
                 if norm > 1e-12:
                     vec = vec / norm
                 return vec.tolist()
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError) as e:
+        except Exception as e:
             logger.warning(f"[Embedding] 编码失败: {e}")
             return None
 
@@ -219,7 +219,7 @@ class EmbeddingEngine:
                 norms = np.sqrt((vecs ** 2).sum(axis=1)).reshape(-1, 1)
                 vecs = np.divide(vecs, norms, out=np.zeros_like(vecs), where=norms > 1e-12)
                 return [v.tolist() for v in vecs]
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError) as e:
+        except Exception as e:
             logger.warning(f"[Embedding] 批量编码失败: {e}")
             return [None] * len(texts)
 

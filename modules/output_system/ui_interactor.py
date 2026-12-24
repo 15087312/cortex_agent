@@ -102,7 +102,7 @@ class UIInteractor:
             real_width = pyautogui.size().width
             if shot_width > 0 and real_width > shot_width:
                 return real_width / shot_width
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"屏幕缩放比例计算失败，按 1.0 处理，点击坐标可能偏移: {e}")
         return 1.0
 
@@ -112,14 +112,14 @@ class UIInteractor:
             try:
                 from modules.output_system.input_controller import InputController
                 self.controller = InputController()
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"无法初始化输入控制器: {e}")
         
         if self.image_analyzer is None:
             try:
                 from infra.data_process.core.image_analyzer import ImageAnalyzer
                 self.image_analyzer = ImageAnalyzer()
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"无法初始化图像分析器: {e}")
     
 # @link:block FnModulesOutputSystemUiInteractorCaptureScreen_2152ef = Structure
@@ -148,7 +148,7 @@ class UIInteractor:
             if location:
                 center = pyautogui.center(location)
                 return (center.x, center.y)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"查找图像失败: {e}")
         return None
     
@@ -169,7 +169,7 @@ class UIInteractor:
             for location in pyautogui.locateAllOnScreen(template_path, confidence=confidence):
                 center = pyautogui.center(location)
                 results.append((center.x, center.y))
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"查找图像失败: {e}")
         return results
     

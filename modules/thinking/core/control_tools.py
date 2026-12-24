@@ -848,7 +848,7 @@ def _register_control_tools_port() -> None:
     try:
         from infra import ports as _ports
         _ports.register("thinking.control_tools", _ControlToolsProvider())
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"端口注册失败 thinking.control_tools: {e}", exc_info=True)
 
 

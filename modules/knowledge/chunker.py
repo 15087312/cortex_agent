@@ -49,7 +49,7 @@ def count_tokens(text: str) -> int:
         try:
             import tiktoken
             _ENCODER = tiktoken.get_encoding("cl100k_base")
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             _ENCODER_FAILED = True
     if _ENCODER is not None:
         try:

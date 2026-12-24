@@ -520,7 +520,7 @@ def release_shared_sck_stream(owner: str) -> None:
         try:
             to_stop.stop()
             logger.info("[shared-sck] 所有使用者已释放，停止共享 ScreenCaptureKit 单实例")
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+        except Exception as exc:
             logger.debug("[shared-sck] 停止共享采集流异常: %s", exc)
 
 

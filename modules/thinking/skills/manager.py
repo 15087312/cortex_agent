@@ -61,7 +61,7 @@ class SkillManager:
                         seen_ids.add(skill.id)
                         count += 1
                         logger.debug(f"[技能] 加载 SKILL.md: {skill.id} ({skill.name})")
-                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+                except Exception as e:
                     logger.warning(f"[技能] SKILL.md 加载失败 {skill_md_path}: {e}")
 
             # .yaml fallback（旧格式，向前兼容）
@@ -73,7 +73,7 @@ class SkillManager:
                             self._skills[skill.id] = skill
                             count += 1
                             logger.debug(f"[技能] 加载 YAML: {skill.id} ({skill.name})")
-                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+                    except Exception as e:
                         logger.warning(f"[技能] 加载失败 {file_path.name}: {e}")
 
         self._loaded = True
@@ -211,7 +211,7 @@ class SkillManager:
         try:
             from config.settings import settings
             visible = settings.get_role_skills(role)
-        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
+        except Exception:
             return skills
         if not visible or "*" in visible:
             return skills

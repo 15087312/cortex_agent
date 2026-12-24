@@ -92,6 +92,6 @@ class WorkflowTopologyProjector:
             from modules.thinking.projections import emit_projection
             snapshot = self.get_snapshot()
             return emit_projection(self.session_id, PROJECTION_KEY_WORKFLOW, snapshot)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[WorkflowProjection] 投影发射异常 (非致命): {e}")
             return None

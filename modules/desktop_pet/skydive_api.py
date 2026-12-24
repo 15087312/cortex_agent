@@ -125,7 +125,7 @@ def _estimate_capture_size(orch: Optional[SkydiveOrchestrator]) -> List[int]:
         if sw > 1280:
             return [1280, max(1, int(round(sh * 1280.0 / sw)))]
         return [sw, sh]
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError):
+    except Exception:
         return [1280, 720]
 
 
@@ -389,7 +389,7 @@ async def v2_start(body: V2StartRequest, request: Request):
                         prompt_system=True,
                     )
                     sess.emit_event("permission_required", {"permission": "accessibility", **permission_warning})
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError) as _perm_exc:
+            except Exception as _perm_exc:
                 import logging as _logging
                 _logging.getLogger(__name__).warning("[v2_start] 辅助功能权限检查/引导失败: %s", _perm_exc)
         orch.start(auto_run_goal=body.auto_run_goal, auto_execute=body.auto_execute)
@@ -628,7 +628,7 @@ async def skydive_events_ws(websocket: WebSocket):
             async with send_lock:
                 await websocket.send_json(payload)
             return True
-        except (WebSocketDisconnect, RuntimeError, OSError, ValueError, TypeError):
+        except (WebSocketDisconnect, RuntimeError, OSError):
             return False
 
     # 建连后立刻推送当前会话快照，便于前端刷新/重连恢复状态

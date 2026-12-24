@@ -78,7 +78,7 @@ def _load_from_yaml() -> Dict[str, dict]:
         data = loader.load("roles") or {}
         # 浅拷贝：不能直接改 loader 缓存的共享 dict（自定义 agent 会污染后续加载）
         roles = dict(data.get("roles", {}) or {})
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[Identity] 从 YAML 加载角色失败，使用空配置: {e}")
         roles = {}
     # 合并编排页创建的自定义 agent（personas.yaml）→ 身份模板结构，
@@ -104,7 +104,7 @@ def _load_from_yaml() -> Dict[str, dict]:
                 "weaknesses": [],
                 "tool_whitelist": [],
             }
-    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+    except Exception as e:
         logger.debug(f"[Identity] 合并自定义 agent 失败（非致命）: {e}")
     return roles
 
@@ -139,7 +139,7 @@ def _builtin_load_external_identities(directory: str = None) -> Dict[str, dict]:
         from modules.thinking.identity_loader import load_and_merge
         _merged_identities = load_and_merge(_load_from_yaml(), directory)
         logger.debug(f"[Identity] 外部身份加载完成: {len(_merged_identities)} 个")
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[Identity] 外部身份加载失败: {e}")
         _merged_identities = _load_from_yaml()
     return _merged_identities
@@ -390,7 +390,7 @@ class ModelIdentity:
             mp = _cfg.get_model_params(template_key)
             if mp:
                 data.update({k: v for k, v in mp.items() if v is not None})
-        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.debug(f"[from_template] ignored Exception: {_swallowed_err}")
         return cls(**data)
 
@@ -450,7 +450,7 @@ def _register_identity_port() -> None:
     try:
         from infra import ports as _ports
         _ports.register("security.identities", _IdentityProvider())
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"端口注册失败 security.identities: {e}", exc_info=True)
 
 

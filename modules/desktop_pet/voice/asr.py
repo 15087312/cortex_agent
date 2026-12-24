@@ -82,7 +82,7 @@ def load_whisper(preferred: Optional[str] = None):
             _MODEL_CACHE[size] = model
             logger.info(f"Whisper 模型已加载并缓存: {size}")
             return model
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"Whisper 模型加载失败（{size}）: {e}")
             return None
 
@@ -150,7 +150,7 @@ def transcribe_pcm(
                 sv_text = sv.transcribe_pcm(pcm_data, sample_rate=sample_rate)
                 if sv_text:
                     return sv_text
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as sv_err:
+        except Exception as sv_err:
             logger.debug(f"SenseVoice 识别回落 Whisper: {sv_err}")
         model = load_whisper(size)
         if model is None:

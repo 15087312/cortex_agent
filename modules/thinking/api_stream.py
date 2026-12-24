@@ -100,7 +100,7 @@ def _ws_auth_ok(websocket: WebSocket) -> bool:
         from config.settings import settings as _cfg
         expected = getattr(_cfg, "SIMPLE_API_KEY", "") or ""
         fail_closed = bool(getattr(_cfg, "AUTH_FAIL_CLOSED", False))
-    except (ImportError, RuntimeError, TypeError, ValueError, KeyError, AttributeError) as e:
+    except Exception as e:
         # 配置读取异常绝不能等价于"没配 key"→ 否则整条 WS 链路变成免鉴权。
         logger.warning(f"[ws_auth] 读取 SIMPLE_API_KEY 失败，拒绝握手: {e}", exc_info=True)
         return False
@@ -177,7 +177,7 @@ def _resolve_identity_name(model_id: str) -> str:
                 name = ident.get("name", "")
                 _identity_name_cache[model_id] = name
                 return name
-    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+    except Exception as e:
         logger.debug("获取模型身份名称失败: %s", e)
     _identity_name_cache[model_id] = ""
     return ""
@@ -193,7 +193,7 @@ def _resolve_active_identity_name() -> str:
     try:
         from modules.thinking.multi_model_orchestrator import resolve_active_large_role
         role = resolve_active_large_role()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         role = ""
     name = _resolve_identity_name(role) if role else ""
     if name:
@@ -224,7 +224,7 @@ def _record_event(session_id: str, envelope: Dict[str, Any]) -> int:
     try:
         from modules.database.session_events import get_session_event_repo
         seq = get_session_event_repo().append_envelope(session_id, envelope)
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[EventLog] 事件落库失败 (非致命): {e}")
     if seq is None:
         seq = _event_seq.get(session_id, 0) + 1
@@ -249,7 +249,7 @@ def _resolve_context_window(tier: str = "large") -> int:
     try:
         from config.settings import settings as _cfg
         return int(_cfg.get_context_length(tier) or 0)
-    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, OSError):
+    except Exception:
         return 0
 
 
@@ -382,7 +382,7 @@ async def _safe_think(
                 session_id, "assistant", error_text,
                 identity_name=_resolve_active_identity_name(),
             )
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, OSError) as _swallowed_err:
             logger.debug(f"[_safe_think] ignored Exception: {_swallowed_err}")
         try:
             await system._emit(
@@ -411,17 +411,17 @@ def _cleanup_session_on_disconnect(session_id: str, tag: str = "WS") -> None:
         from infra.security_gate import get_tool_security_gate_cls as _get_gate_cls
         ToolSecurityGate = _get_gate_cls()
         ToolSecurityGate.reject_session_reviews(session_id)
-    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+    except Exception as e:
         logger.warning(f"[{tag}] 清理待审批失败，审批 Future 可能永久挂起 session={session_id}: {e}", exc_info=True)
     try:
         from modules.thinking.core.model_runner import reject_session_user_responses
         reject_session_user_responses(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[{tag}] 清理待交互失败，提问 Future 可能永久挂起 session={session_id}: {e}", exc_info=True)
     try:
         from modules.thinking import pending_requests as _pending
         _pending.clear(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[{tag}] 清理待办卡片失败，旧卡片可能残留 session={session_id}: {e}", exc_info=True)
 
 
@@ -504,14 +504,14 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
     try:
         from modules.thinking import projections
         projections.push_current(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Projection] 补发投影失败 (非致命): {e}")
 
     # Phase 4.b：待审批/待回答请求也补发一次——刷新后用快照重建横幅，用户才能继续作答
     try:
         from modules.thinking import pending_requests
         pending_requests.broadcast(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Pending] 补发待办快照失败 (非致命): {e}")
 
     try:
@@ -725,14 +725,14 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                         from infra.security_gate import get_tool_security_gate_cls as _get_gate_cls
                         ToolSecurityGate = _get_gate_cls()
                         ToolSecurityGate.resolve_review(request_id, approved, reason, session_id=session_id)
-                    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+                    except Exception as e:
                         logger.warning(f"[安全审查] 响应处理失败: {e}")
                     try:
                         from modules.thinking import pending_requests as _pending
                         _pending.resolve_and_broadcast(
                             session_id, request_id, {"approved": bool(approved)}
                         )
-                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    except Exception as e:
                         logger.debug(f"[Pending] 结束审批失败 (非致命): {e}")
 
             elif msg_type == "interactive_response":
@@ -760,7 +760,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                             session_id, request_id,
                             {"answer": str(msg_data.get("answer", ""))},
                         )
-                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    except Exception as e:
                         logger.debug(f"[Pending] 结束提问失败 (非致命): {e}")
             else:
                 await connection_manager.send_json(
@@ -857,7 +857,7 @@ async def _stream_sse(
         from modules.thinking import projections as _projections
         _projections.push_current(session_id)
         _pending.broadcast(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[SSE] 补发投影/待办失败 (非致命): {e}")
 
     task = asyncio.create_task(
@@ -996,7 +996,7 @@ async def close_session(session_id: str):
     if repo:
         try:
             repo.delete_session(session_id)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除会话失败 session={session_id}: {e}", exc_info=True)
@@ -1004,7 +1004,7 @@ async def close_session(session_id: str):
     try:
         from modules.database.session_events import get_session_event_repo
         get_session_event_repo().clear(session_id)
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.warning(f"[EventLog] 清理会话事件失败，旧轨迹可能回放 session={session_id}: {e}", exc_info=True)
     _event_buffers.pop(session_id, None)
     _event_seq.pop(session_id, None)
@@ -1013,7 +1013,7 @@ async def close_session(session_id: str):
     try:
         from modules.thinking.probes.probe_tools import clear_session_guidance
         clear_session_guidance(session_id=session_id)
-    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+    except Exception as e:
         logger.warning(f"[close_session] 引导文本清理失败: {e}")
     try:
         # 修正：此前误 import 了不存在的 modules.thinking.model_runner，
@@ -1023,7 +1023,7 @@ async def close_session(session_id: str):
         )
         _session_memory_context.pop(session_id, None)
         _session_extra_context.pop(session_id, None)
-    except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
+    except Exception as e:
         logger.warning(f"[close_session] 模型上下文清理失败: {e}")
     if not persisted:
         return {
@@ -1048,7 +1048,7 @@ async def update_session_title(session_id: str, body: dict = None):
     if repo:
         try:
             repo.set_session_title(session_id, title[:200])
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 设置标题失败 session={session_id}: {e}", exc_info=True)
@@ -1080,7 +1080,7 @@ async def delete_message(session_id: str, message_id: str):
     if repo:
         try:
             repo.delete_message(session_id, message_id, include_thoughts=True)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
@@ -1117,7 +1117,7 @@ async def update_message(session_id: str, message_id: str, body: dict = None):
     if repo:
         try:
             repo.update_message(session_id, message_id, content)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 更新消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
@@ -1165,11 +1165,11 @@ async def get_sessions():
                 exclude_ids=list(active_sessions),
                 min_idle_minutes=10,
             )
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             logger.debug(f"[SessionRepo] 清理空会话失败: {e}")
         try:
             db_sessions = repo.get_all_sessions(limit=50)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             logger.warning(f"[SessionRepo] 查询会话失败: {e}", exc_info=True)
             return {
                 "success": False,
@@ -1197,7 +1197,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
             exclude_roles=("thought",), include_delegation=True,
         )
         return {"success": True, "data": messages}
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, OSError) as e:
         db_err = e
         logger.warning(f"[SessionRepo] 读取消息失败，尝试内存兜底: {e}", exc_info=True)
     if before_id:
@@ -1241,7 +1241,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         events = repo.list_events(session_id, after_seq=after_seq, limit=limit)
         last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.warning(f"[EventLog] 读取会话事件失败: {e}", exc_info=True)
         return {
             "success": False,

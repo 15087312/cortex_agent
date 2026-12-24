@@ -51,7 +51,7 @@ class SecurityAuditLogger:
         self._save_local(log_entry)
         try:
             logger.info(f"[审计] {level} {event_type}: {log_entry['result']}")
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+        except Exception as e:
             logger.warning(f"审计日志输出失败 event={event_type}: {e}")
 
 # @link:block FnModulesSecuritySystemAuditLoggerSaveLocal_18e088 = Structure
@@ -60,7 +60,7 @@ class SecurityAuditLogger:
             with self._write_lock:
                 with open(self.archive_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.error(f"审计日志写入失败: {e}")
 
 # @link:block FnModulesSecuritySystemAuditLoggerGetRecentLogs_322ab0 = Structure

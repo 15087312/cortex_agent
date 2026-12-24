@@ -61,7 +61,7 @@ def _resolve_persist_identity(role: str, explicit: str = "") -> str:
         return explicit
     try:
         return _api_stream._resolve_active_identity_name() or ""
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+    except Exception as e:
         logger.debug(f"[前端通道] 解析身份名失败: {e}")
         return ""
 
@@ -77,7 +77,7 @@ def _stream_sessions(cm=None) -> list:
         cm = cm or _connections()
         fn = getattr(cm, "stream_sessions", None)
         return list(fn() or ()) if callable(fn) else []
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+    except Exception as e:
         logger.debug(f"[连接确认] 读取 SSE 订阅失败: {e}")
         return []
 
@@ -149,7 +149,7 @@ async def _confirm_async(session_id: str = None) -> bool:
         try:
             await cm.send_json(sid, event)
             return True
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             continue
     return False
 
@@ -199,7 +199,7 @@ async def confirm_frontend_delivery(session_id: str = None, timeout: float = 1.5
         try:
             await cm.send_json(sid, event)
             sent_any = True
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             continue
     if not sent_any:
         # 没有出口可发探针：不等待 ack，直接走原存在性判断
@@ -266,7 +266,7 @@ async def _persist_message(session_id: Optional[str], role: str, content: str,
                     from modules.memory.threshold_extract import record_message, check_and_extract
                     if record_message(repo, ident, msg_id):
                         asyncio.create_task(check_and_extract(session_id))
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except Exception as e:
                     logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
     except Exception as e:
         logger.error(f"消息持久化失败: {e}")
@@ -314,7 +314,7 @@ async def push_content(
             try:
                 await cm.send_json(sid, event_obj)
                 sent_any = True
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+            except Exception:
                 continue
         if not sent_any and persist:
             logger.warning(

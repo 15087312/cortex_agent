@@ -236,7 +236,7 @@ class ModelRunner(
                 return identity.context_length
             from config.settings import settings as _cfg
             return _cfg.get_context_length(self.tier)
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
+        except Exception:
             return 128000
 
 # @link:block FnModulesThinkingCoreModelRunnerSupervisor_0347b7 = Structure
@@ -463,7 +463,7 @@ class ModelRunner(
             except asyncio.CancelledError:
                 was_cancelled = True
                 raise
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.debug(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
 
             while self._running:
@@ -593,7 +593,7 @@ class ModelRunner(
                 if _cp_mgr is not None and _waiting_did:
                     try:
                         _cp_mgr.resume(_waiting_did, str(wakeup)[:500])
-                    except (RuntimeError, ValueError, TypeError, KeyError, OSError) as _cp_err:
+                    except Exception as _cp_err:
                         logger.debug(f"[ModelRunner] 工作流检查点唤醒跳过 (非致命): {_cp_err}")
 
                 wakeup_cycles += 1
@@ -633,7 +633,7 @@ class ModelRunner(
             try:
                 from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
                 get_checkpoint_manager().delete_checkpoint(f"{self.session_id}_{self.model_id}")
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"[ModelRunner] 清理检查点失败 session={self.session_id} model={self.model_id}: {e}")
 
             if not was_cancelled:
@@ -828,7 +828,7 @@ class ModelRunner(
                     snapshot = self._thinker.get_process_snapshot()
                     final_thought = getattr(snapshot, "final_result", "") or ""
                     control_decision = getattr(snapshot, "control_decision", None)
-                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except Exception as e:
                     logger.warning(f"[ModelRunner] 获取最终快照失败: {e}")
                     final_thought = ""
 
@@ -1067,7 +1067,7 @@ class ModelRunner(
             try:
                 from config.settings import settings as _cfg
                 object.__setattr__(_cfg, "EXECUTION_MODE", target_mode)
-            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+            except Exception as e:
                 # 写模式失败却返回"已切换"= 假成功，模型会按新模式继续执行
                 logger.warning(f"[_handle_mode_change_request] 写入执行模式失败: {e}", exc_info=True)
                 return f"【模式切换失败】用户已同意切换到 {target_mode}，但写入失败，请维持当前模式。错误: {e}"
@@ -1225,7 +1225,7 @@ class ModelRunner(
                 try:
                     from modules.database.session_repo import get_session_repo
                     state = get_session_repo().get_context_summary(self.session_id)
-                except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _e:
+                except (SQLAlchemyError, ImportError, OSError) as _e:
                     logger.debug(f"[ModelRunner] 读取滚动摘要失败 (非致命): {_e}")
                     state = None
                 if state and str(state.get("summary") or "").strip():
@@ -1388,7 +1388,7 @@ class ModelRunner(
         try:
             from modules.thinking import projections
             projections.record_token_usage(self.session_id, self.tier, usage)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 记录 token 用量失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPushTodoUpdate_c307e1 = Structure
@@ -1400,7 +1400,7 @@ class ModelRunner(
             projections.emit_projection(
                 self.session_id, "todos", projections.build_todos(self.session_id)
             )
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] todo 投影推送失败 (非致命): {e}")
         try:
             from modules.thinking.api_stream import connection_manager, _build_event
@@ -1567,7 +1567,7 @@ class ModelRunner(
                                   tier=self.tier,
                                   metadata={"identity_name": self.identity.name or self.identity.role,
                                             "entry_type": "thinking"})
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError) as _swallowed_err:
             logger.warning(f"[_push_expert_output] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.api_stream import connection_manager, _build_event
@@ -1609,7 +1609,7 @@ class ModelRunner(
                     f"[ModelRunner] {self.model_id} 前端不可达，但后台继续生成 "
                     f"(session={self.session_id[:8]})"
                 )
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 握手失败 (非致命): {e}")
 
         client = self.instance.client
@@ -1626,7 +1626,7 @@ class ModelRunner(
             _frag = await PerceptionSource().collect()
             if _frag and _frag.content:
                 _perception_content = _frag.content
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 感知上下文收集失败: {e}")
 
         # 大模型注入时间感知 + 用户身份（专家/主管不需要）
@@ -1923,13 +1923,13 @@ async def remove_runner_manager(session_id: str) -> None:
         try:
             from modules.thinking.core.workflow_orchestration import cancel_session_pipelines
             cancel_session_pipelines(session_id, reason="会话移除")
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.warning(f"[remove_runner_manager] 清理接力工作流失败 (非致命): {_swallowed_err}", exc_info=True)
         # 会话结束：清理活动时钟（仍有引用的地方继续可用，只是不再被复用）
         try:
             from utils.activity import drop_activity_clock
             drop_activity_clock(session_id)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.warning(f"[remove_runner_manager] 清理活动时钟失败 (非致命): {_swallowed_err}", exc_info=True)
         try:
             await mgr.shutdown()
@@ -1944,12 +1944,12 @@ async def remove_runner_manager(session_id: str) -> None:
                 _res = _cleanup()
                 if _inspect.isawaitable(_res):
                     await _res
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _bus_err:
+        except Exception as _bus_err:
             logger.debug(f"[remove_runner_manager] MessageBus 清理跳过: {_bus_err}")
         try:
             from modules.thinking.core.workflow_checkpoint import prune_default_checkpoints_throttled
             prune_default_checkpoints_throttled()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _cp_err:
+        except Exception as _cp_err:
             logger.debug(f"[remove_runner_manager] 检查点过期清理跳过: {_cp_err}")
     finally:
         with _runner_managers_lock:

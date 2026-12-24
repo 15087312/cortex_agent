@@ -244,7 +244,7 @@ class SkydiveVoiceBridge:
                 from modules.desktop_pet.skydive_runtime.dual_llm import DualModeVisionLLM
                 llm = DualModeVisionLLM(action_max_tokens=160)
                 owns_llm = True
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _exc:
+            except Exception as _exc:
                 logger.debug("[route_with_model] 创建 DualModeVisionLLM 失败，回落本地规则: %s", _exc)
                 return self.route_utterance(clean, owner_verified=owner_verified, is_partial=False)
 

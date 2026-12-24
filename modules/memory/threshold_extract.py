@@ -123,7 +123,7 @@ def _list_owners(repo: Any) -> List[str]:
             for r in rows:
                 try:
                     meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
-                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                except Exception:
                     meta = {}
                 ident = str(meta.get("identity_name") or "")
                 if ident:
@@ -151,7 +151,7 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> 
                     api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
                     enable_thinking=False,
                 )
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.debug(f"[threshold_extract] 模型客户端创建失败: {e}")
 
         reducer = EventReducer(

@@ -496,7 +496,7 @@ class ToolPermissionController:
                                 tier_fallback_cats = cats
                 if tier_fallback_cats is not None:
                     return ModelPermissions(allowed_tool_categories=tier_fallback_cats)
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as yaml_err:
+            except Exception as yaml_err:
                 # 单层 YAML 解析失败不致命（外层还有 template_key 回退），但必须留痕
                 logger.warning(
                     f"[权限] YAML 身份权限解析失败 (回退 template_key，可能放宽): "

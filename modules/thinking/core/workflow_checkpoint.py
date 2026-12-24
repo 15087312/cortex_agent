@@ -234,7 +234,7 @@ class WorkflowCheckpointManager:
                                 if exists is None:
                                     self._persist_row(cp)
                                     self._put_cache_locked(cp)
-                            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
+                            except (sqlite3.Error, OSError) as e:
                                 logger.warning(f"[Checkpoint] 迁移旧文件 {p} 失败: {e}")
                     finally:
                         conn.close()
@@ -407,7 +407,7 @@ class WorkflowCheckpointManager:
                     cp = self._row_to_cp(row)
                     self._put_cache_locked(cp)
                     return cp
-            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
+            except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 回查 SQLite 失败 checkpoint_id={checkpoint_id}: {e}")
             return None
 
@@ -452,7 +452,7 @@ class WorkflowCheckpointManager:
                     )
                     conn.execute("COMMIT")
                     deleted = max(0, int(cur.rowcount or 0))
-                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+                except (sqlite3.Error, OSError):
                     try:
                         conn.execute("ROLLBACK")
                     except sqlite3.Error:
@@ -490,7 +490,7 @@ class WorkflowCheckpointManager:
                         removed = True
                 finally:
                     conn.close()
-            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
+            except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 删除 SQLite 记录失败: {e}")
             path = self._get_path(checkpoint_id)
             if path.exists():

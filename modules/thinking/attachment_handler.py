@@ -115,7 +115,7 @@ async def parse_attachments(attachments) -> str:
                 res = await ImageAnalyzer().analyze(img_bytes, prompt="请详细描述这张图片的内容（物体/场景/文字等）")
                 desc = str(res.get("description") or res.get("error") or "(无法识别图片)")
                 parts.append(f"[用户上传图片: {name or atype}] 图片内容：{desc[:500]}")
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 parts.append(f"[用户上传图片: {name or atype}]（图片解析失败: {e}）")
         elif _is_video(att):
             parts.append(await _analyze_video_attachment(att))

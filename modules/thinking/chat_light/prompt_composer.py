@@ -30,7 +30,7 @@ class PromptComposer:
                 data = yaml.safe_load(f)
             self._identity = data.get("identity", "")
             self._base_mtime = mtime
-        except (yaml.YAMLError, OSError, ValueError, TypeError, KeyError) as e:
+        except (yaml.YAMLError, OSError, ValueError) as e:
             logger.warning(f"Failed to load prompts: {e}, using defaults")
             self._identity = ""
 
@@ -47,7 +47,7 @@ class PromptComposer:
                 self._identity = data.get("identity", "")
                 self._base_mtime = mtime
                 logger.info("[PromptComposer] 检测到 base.yaml 变更，已热重载 identity")
-        except (yaml.YAMLError, OSError, ValueError, TypeError, KeyError) as _swallowed_err:
+        except (yaml.YAMLError, OSError, ValueError) as _swallowed_err:
             logger.debug(f"[_ensure_fresh_identity] ignored Exception: {_swallowed_err}")
 
 # @link:block FnModulesThinkingChatLightPromptComposerBuildSystem_c6079c = Structure
@@ -89,7 +89,7 @@ class PromptComposer:
                             if p:
                                 custom_persona = p
                         break
-        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.debug(f"[build_system] ignored Exception: {_swallowed_err}")
         # 人设优先：用户显式设置的人设（personas[role]）应覆盖可能陈旧的
         # system_override（savePersona/apply_persona_preset 只写 personas、不清 override）。
@@ -134,6 +134,6 @@ class PromptComposer:
             perception = data.get("perception", [])
             if perception:
                 return "【被动感知系统】\n" + "\n".join(perception)
-        except (yaml.YAMLError, OSError, ValueError, TypeError, KeyError) as e:
+        except (yaml.YAMLError, OSError, ValueError) as e:
             logger.warning(f"加载感知说明失败: {e}")
         return ""

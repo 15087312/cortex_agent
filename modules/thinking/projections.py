@@ -28,7 +28,7 @@ def emit_projection(session_id: str, key: str, value: Any) -> Optional[Dict[str,
     try:
         from modules.database.session_projections import get_projection_repo
         frame = get_projection_repo().upsert(session_id, key, value)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         # 投影落库失败会让前端状态永久与服务端不一致（纯推送失败才保持 debug）
         logger.warning(f"[Projection] 投影落库失败 key={key} session={session_id}: {e}", exc_info=True)
         return None
@@ -77,7 +77,7 @@ def _refresh_window_in_frames(frames: List[Dict[str, Any]]) -> List[Dict[str, An
     try:
         from modules.thinking.api_stream import _resolve_context_window
         current_win = _int(_resolve_context_window("large"))
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         current_win = 0
     if current_win <= 0:
         return frames
@@ -115,7 +115,7 @@ def current_projections(session_id: str) -> List[Dict[str, Any]]:
         from modules.database.session_projections import get_projection_repo
         frames = get_projection_repo().list_frames(session_id)
         return _refresh_window_in_frames(frames)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[Projection] 读取失败: {e}")
         return []
 
@@ -178,7 +178,7 @@ def clear_projections(session_id: str) -> None:
     try:
         from modules.database.session_projections import get_projection_repo
         get_projection_repo().clear(session_id)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[Projection] 清理失败: {e}")
 
 
@@ -191,7 +191,7 @@ def build_todos(session_id: str) -> Dict[str, Any]:
     try:
         from infra.tool_manager.tools.todo import _load_todos
         todos = _load_todos(session_id) or []
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Projection] 读取 todo 失败: {e}")
     if not isinstance(todos, list):
         todos = []
@@ -348,7 +348,7 @@ def _read_value(session_id: str, key: str) -> Any:
         from modules.database.session_projections import get_projection_repo
         row = get_projection_repo().get(session_id, key)
         return row.get("value") if row else None
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[Projection] 读取 {key} 失败: {e}")
         return None
 

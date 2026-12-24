@@ -104,7 +104,7 @@ def _context_window_size() -> int:
         window = int(getattr(settings, "CONTEXT_WINDOW_SIZE", 0) or 0)
         if window > 0:
             return window
-    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
+    except Exception as _swallowed_err:
         logger.debug(f"[_context_window_size] ignored Exception: {_swallowed_err}")
     return 0
 
@@ -175,7 +175,7 @@ def load_dialog_from_db(
             try:
                 from datetime import datetime as _dt
                 ts = _dt.fromisoformat(created).timestamp()
-            except (ImportError, ValueError, TypeError, OverflowError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"[dialog_memory] 消息时间戳解析失败，按 0 处理: {e}")
                 ts = 0.0
         # identity_name 随消息落库在 metadata 里（含多 agent 场景：总指挥/主管/专家各自的名字）。
@@ -202,7 +202,7 @@ def _keep_from_newest(messages: List[Dict[str, Any]], threshold: int) -> List[Di
     try:
         from modules.thinking.context.compression import get_compression_engine
         engine = get_compression_engine()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return messages
 
     kept: List[Dict[str, Any]] = []

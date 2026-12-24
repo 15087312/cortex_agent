@@ -96,7 +96,7 @@ def resolve_active_large_role() -> str:
         for ca in _cfg.get_custom_agents():
             if ca.get("tier") == "large" and ca.get("role") and _cfg.get_agent_active(ca["role"]):
                 return ca["role"]
-    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
+    except Exception as _swallowed_err:
         logger.debug(f"[resolve_active_large_role] ignored Exception: {_swallowed_err}")
     return "orchestrator"
 
@@ -119,7 +119,7 @@ async def _push_mental_activity(session_id: str, inner_thoughts: str) -> None:
             data={"label": "心理活动"},
             persist=True,
         )
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[编排器] 心理活动推送失败 (非致命): {e}")
 
 
@@ -212,7 +212,7 @@ class MultiModelOrchestrator:
                         # 异步调用 process()，获取结果
                         result = await self.process(user_input, session_id=session_id, **kwargs)
                         await result_queue.put(("success", result))
-                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+                    except Exception as e:
                         logger.error(f"[Orchestrator] 会话处理异常: {e}")
                         await result_queue.put(("error", str(e)))
                     finally:
@@ -335,7 +335,7 @@ class MultiModelOrchestrator:
         # 通知差异检测器有活动
         try:
             self._get_activity_notifier().notify_activity()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[活动通知] 非致命错误: {e}")
 
         # @link:block Orch_Guard = Guard
@@ -409,7 +409,7 @@ class MultiModelOrchestrator:
             from modules.thinking.context.controller import get_context_controller
             from config.settings import settings as _cfg
             get_context_controller().set_mode(_cfg.effective_execution_mode)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"Orchestrator 设置执行模式失败: {e}")
 
         # @link:block Orch_Retrieve = Retrieve
@@ -539,7 +539,7 @@ class MultiModelOrchestrator:
             if forced:
                 logger.info(f"[编排器] 强制技能生效: {forced}")
                 return forced
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[编排器] 读取强制技能失败 (非致命): {e}")
         try:
             from modules.thinking.skills import get_skill_manager
@@ -547,7 +547,7 @@ class MultiModelOrchestrator:
             if skill:
                 logger.info(f"[编排器] 技能匹配: {skill.id} ({skill.name})")
                 return skill.id
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[编排器] 技能匹配失败 (非致命): {e}")
         return ""
 
@@ -625,7 +625,7 @@ class MultiModelOrchestrator:
             try:
                 from infra.security_gate import get_tool_security_gate
                 get_tool_security_gate().set_active_blackboard(blackboard)
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+            except Exception as e:
                 logger.warning("注入 Blackboard 到 SecurityGate 失败，安全判定可能缺少上下文: %s", e, exc_info=True)
         return turn_context, blackboard
 
@@ -685,13 +685,13 @@ class MultiModelOrchestrator:
                         content=history_text,
                         metadata={"context_type": "conversation_history"},
                     )
-                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _obs_err:
+                except Exception as _obs_err:
                     logger.debug(f"[_inject_blackboard_context] 写入对话历史到黑板失败 (非致命): {_obs_err}")
                 try:
                     global _session_dialog_history, _session_dialog_history_lock
                     with _session_dialog_history_lock:
                         _session_dialog_history[session_id or ""] = history_text
-                except (RuntimeError, AttributeError, KeyError, IndexError, TypeError, ValueError) as _swallowed_err:
+                except Exception as _swallowed_err:
                     logger.debug(f"[_inject_blackboard_context] ignored Exception: {_swallowed_err}")
                 logger.info(f"[编排器] 注入对话历史到黑板: {len(history_lines)} 条, {len(history_text)} 字符")
         else:
@@ -708,7 +708,7 @@ class MultiModelOrchestrator:
             try:
                 from modules.thinking.probes.probe_tools import set_session_guidance
                 set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+            except Exception as e:
                 logger.debug(f"[编排器] 会话引导注入失败 (非致命): {e}")
             await _push_mental_activity(session_id or "", inner_thoughts)
 
@@ -755,7 +755,7 @@ class MultiModelOrchestrator:
                                 pending = getattr(r._thinker, "_pending_delegations", None) or {}
                                 if any(isinstance(v, dict) and v.get("status") == "pending" for v in pending.values()):
                                     return True
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.debug("检查 pending_delegations 失败: %s", e)
             return False
 
@@ -829,7 +829,7 @@ class MultiModelOrchestrator:
         finally:
             try:
                 await bus.unsubscribe(orch_channel, _on_orchestrator_msg)
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"[编排器] 取消订阅失败，回调可能残留到下一轮 session={session_id}: {e}", exc_info=True)
 
         return final_response, completed, time.time() - t_wait_start
@@ -917,7 +917,7 @@ class MultiModelOrchestrator:
             if blackboard is not None and hasattr(blackboard, "persist"):
                 try:
                     blackboard.persist()
-                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _persist_err:
+                except Exception as _persist_err:
                     logger.debug(f"[编排器] 本轮黑板收尾持久化失败 (非致命): {_persist_err}")
 
             _advance_turn_state(turn_context, TurnState.INTEGRATING, session_id or "")
@@ -945,7 +945,7 @@ class MultiModelOrchestrator:
             try:
                 from modules.thinking.core.model_runner import remove_runner_manager
                 await remove_runner_manager(session_id or "")
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"[编排器] runner_manager 清理失败，下一轮可能复用旧状态 session={session_id}: {e}", exc_info=True)
 
 # @link:block FnModulesThinkingMultiModelOrchestratorIsUserVisibleResponse_ce66f4 = Structure

@@ -267,7 +267,7 @@ class RunnerContextPromptMixin:
                 trimmed_body.pop(0)
             messages[:] = ([base] if base is not None else []) + trimmed_body
             logger.info(f"[ModelRunner] 摘要失败，已按预算兜底裁剪: {len(rows)} → {len(trimmed_body)} 条")
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 兜底裁剪失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerSummarize_68ad10 = Structure
@@ -338,7 +338,7 @@ class RunnerContextPromptMixin:
                 )
             if bb is not None and hasattr(bb, "persist"):
                 bb.persist()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 上下文总结记录失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPersistContextSummary_3ca8d7 = Structure
@@ -399,7 +399,7 @@ class RunnerContextPromptMixin:
                 getattr(self, "session_id", ""),
                 getattr(self, "_task_id", ""),
             )
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.warning(f"[ModelRunner] 自限范围读取失败: {e}")
             narrowed = None
         if narrowed is None:
@@ -425,7 +425,7 @@ class RunnerContextPromptMixin:
             self._narrowed_tools = None
             from infra.security_gate import clear_ai_narrowed_tools as _clear
             _clear(*self._narrow_scope())
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.warning(f"[ModelRunner] 自限清除失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerBuildSystemPromptForMode_469aa0 = Structure
@@ -487,7 +487,7 @@ class RunnerContextPromptMixin:
                 inner = guidance.get("inner_thoughts", "")
                 if inner:
                     conscience_guidance = inner
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
             result = composer.build_system(PromptRequest(
                 tier=self.tier,
@@ -519,7 +519,7 @@ class RunnerContextPromptMixin:
                         f"以下工具可用但未附带参数定义：{', '.join(names)}\n"
                         "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
                     )
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
 
             extra_context = ""
@@ -658,7 +658,7 @@ class RunnerContextPromptMixin:
         try:
             if "knowledge_search" not in self._visible_tool_whitelist():
                 return ""
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 知识库指引跳过: {e}")
             return ""
 
@@ -717,7 +717,7 @@ class RunnerContextPromptMixin:
                     f"以下工具可用但未附带参数定义：{', '.join(names)}\n"
                     "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
                 )
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[ModelRunner] 非核心工具列表构建失败 (非致命): {e}")
 
         return (
@@ -746,7 +746,7 @@ class RunnerContextPromptMixin:
                 return True
             required = info.to_json_schema().get("required", [])
             return all(str(name) in args and args.get(str(name)) not in (None, "") for name in required)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"[参数验证] _has_required_tool_args 异常: {e}")
             return True
 
@@ -759,7 +759,7 @@ class RunnerContextPromptMixin:
                 return []
             required = info.to_json_schema().get("required", [])
             return [str(name) for name in required if str(name) not in args or args.get(str(name)) in (None, "")]
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"[参数验证] _missing_required_tool_args 异常: {e}")
             return []
 
@@ -804,7 +804,7 @@ class RunnerContextPromptMixin:
                 ) is not None
                 or getattr(self, "_narrowed_tools", None) is not None
             )
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
+        except Exception:
             _is_narrowed = True
         control_tool_names = perm_ctrl.get_control_tools(
             tier=self.tier,
@@ -941,7 +941,7 @@ class RunnerContextPromptMixin:
                     mode="agent",
                     turn=0,
                 )
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+            except Exception as e:
                 logger.debug(f"[ModelRunner] 上下文快照记录失败 (非致命): {e}")
 
         # 追踪完整上下文大小：与 context_preview 共用同一套工具 schema 序列化与 token 计数口径，

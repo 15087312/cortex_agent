@@ -45,7 +45,7 @@ def _resolve_control_tool_schema(name: str) -> Optional[Dict[str, Any]]:
         ctl = get_control_tools()
         if isinstance(ctl, dict) and name in ctl and isinstance(ctl[name], dict):
             return ctl[name]
-    except (ImportError, AttributeError, TypeError, KeyError, RuntimeError) as _exc:
+    except Exception as _exc:
         logger.debug("[preview] 读取控制工具定义跳过: %s", _exc)
     return None
 
@@ -231,7 +231,7 @@ def capture_context_snapshot(
         repo = get_session_repo()
         if hasattr(repo, "save_context_snapshot"):
             repo.save_context_snapshot(session_id, snap)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[context_preview] 持久化上下文快照跳过: {e}")
 
 
@@ -247,7 +247,7 @@ def clear_context_snapshot(session_id: str) -> None:
         repo = get_session_repo()
         if hasattr(repo, "delete_context_snapshot"):
             repo.delete_context_snapshot(session_id)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[context_preview] 清理持久化上下文快照跳过: {e}")
 
 
@@ -268,7 +268,7 @@ def _snapshot(session_id: str) -> Dict[str, Any]:
                         _snapshots.pop(next(iter(_snapshots)), None)
                     _snapshots[session_id] = dict(persisted)
                 return dict(persisted)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[context_preview] 回源持久化快照失败: {e}")
     return {}
 
@@ -309,7 +309,7 @@ def _fallback_system_prompt(chat_mode: str = "") -> str:
         try:
             from modules.thinking.multi_model_orchestrator import resolve_active_large_role
             role = resolve_active_large_role() or "orchestrator"
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             role = "orchestrator"
         from config.prompts.composer import PromptComposer, PromptRequest
         return PromptComposer().build_system(PromptRequest(
@@ -327,7 +327,7 @@ def _resolve_window() -> int:
         from modules.thinking.api_stream import _resolve_context_window
 
         return int(_resolve_context_window("large") or 0)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return 0
 
 
@@ -350,7 +350,7 @@ def _summary_and_rows(session_id: str, mode: str):
         from modules.database.session_repo import get_session_repo
 
         state = get_session_repo().get_context_summary(session_id)
-    except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[context_preview] 读取滚动摘要失败 (非致命): {e}")
         state = None
     if state and str(state.get("summary") or "").strip():
@@ -376,7 +376,7 @@ def _fallback_estimate_tokens(text: str) -> int:
     try:
         from modules.thinking.context.compression import get_compression_engine
         return max(1, int(get_compression_engine().estimate_tokens(text)))
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
         other = len(text) - cjk
         return max(1, int(cjk * 1.5 + other / 4))
@@ -392,7 +392,7 @@ def _count_entries_tokens(entries: List[Dict[str, Any]], tools_text: str) -> Tup
         msg_tokens = controller.count_messages_tokens(entries)
         tools_tokens = controller.count_tokens(tools_text) if tools_text else 0
         return int(msg_tokens), int(tools_tokens)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[context_preview] ContextController 不可用，降级离线估算: {e}")
         msg_tokens = 0
         for entry in entries:

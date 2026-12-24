@@ -148,7 +148,7 @@ class ReActInferenceNode(StreamingNode):
                             content=f"[系统通知] 执行模式已从 {last_mode} 切换为 {current_mode}，请按新模式策略执行。",
                         ))
                     runner._last_known_mode = current_mode
-            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"[ModelRunner] 执行模式检查失败: {e}")
 
         partial_parts: List[str] = []
@@ -226,7 +226,7 @@ class ReActInferenceNode(StreamingNode):
                         mode="agent",
                         turn=turn,
                     )
-                except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _snap_err:
+                except Exception as _snap_err:
                     logger.debug(f"[ReActInferenceNode] 捕获真实请求快照跳过: {_snap_err}")
 
         if self.client and hasattr(self.client, "chat_stream"):

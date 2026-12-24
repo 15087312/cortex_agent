@@ -42,13 +42,13 @@ class RunnerControlHandlersMixin:
             tier = str(info.get("tier") or "").lower()
             if tier:
                 return tier
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
         try:
             from config.prompts.loader import get_loader
             builtin = ((get_loader().load("roles") or {}).get("roles") or {}).get(role) or {}
             return str(builtin.get("tier") or "").lower()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
         return ""
 
@@ -88,7 +88,7 @@ class RunnerControlHandlersMixin:
             return f"【创建角色失败】角色「{role}」与内置角色冲突（含别名），请换一个名字。"
         try:
             existing_custom = _cfg.get_custom_agents() or []
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+        except Exception as _exc:
             logger.debug("[_handle_create_agent] 读取已有自定义角色失败: %s", _exc)
             existing_custom = []
         for ca in existing_custom:
@@ -155,7 +155,7 @@ class RunnerControlHandlersMixin:
             # 总指挥层只能有一个激活：新角色激活时停用同层其他 agent
             if tier == "large":
                 settings.deactivate_and_set_active(role, "large", builtin_roles, True)
-        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+        except Exception as e:
             return f"【创建角色失败】持久化失败: {e}"
 
         # 运行期身份表立即生效（set_custom_agent 已让缓存失效，这里注册动态身份）
@@ -167,7 +167,7 @@ class RunnerControlHandlersMixin:
                 "speaking_style": speaking_style or "自然",
                 "expertise": expertise, "weaknesses": [], "tool_whitelist": [],
             })
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[_handle_create_agent] 动态身份注册失败: {e}")
 
         logger.info(f"[ModelRunner] create_agent: role={role}, tier={tier}, caller={caller}")
@@ -217,7 +217,7 @@ class RunnerControlHandlersMixin:
         try:
             from config.settings import settings
             settings.set_persona_and_override(role, persona, system_override)
-        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+        except Exception as e:
             return f"【修改人设失败】持久化失败: {e}"
 
         # 自定义角色的运行期身份同步更新，下一轮 prompt 无需重启
@@ -231,7 +231,7 @@ class RunnerControlHandlersMixin:
                     id_mod.register_dynamic_identity(
                         role, {**ident, "personality": persona or str(ident.get("personality") or "")},
                     )
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[_handle_update_persona] 动态身份同步失败: {e}")
 
         logger.info(f"[ModelRunner] update_persona: role={role}, caller={caller}")
@@ -372,7 +372,7 @@ class RunnerControlHandlersMixin:
             )
             try:
                 dlg_result = await ProbeDelegationAdapter().delegate(request)
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+            except Exception:
                 _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
                 raise
             if not dlg_result.success:
@@ -530,7 +530,7 @@ class RunnerControlHandlersMixin:
                         entries = [e for e in bb.read_dialog(limit=500)
                                    if e.get("tier") == d.get("tier") and e.get("model_id") == target]
                         entries = entries[-limit:]
-                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+                    except Exception:
                         entries = []
                 for e in entries:
                     et = e.get("type", "?")
@@ -668,7 +668,7 @@ class RunnerControlHandlersMixin:
             try:
                 from infra.security_gate import set_ai_narrowed_tools as _set_narrowed
                 _set_narrowed(self.model_id, set(effective), self.session_id, self._task_id)
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+            except Exception as e:
                 logger.warning(f"[ModelRunner] 自限登记失败: {e}")
                 return f"【收窄异常】登记失败: {e}"
             msg = f"【已收窄】本轮可见工具 → {', '.join(effective)}。"
@@ -686,12 +686,12 @@ class RunnerControlHandlersMixin:
         try:
             from infra.security_gate import set_ai_narrowed_tools as _set_narrowed
             _set_narrowed(self.model_id, None, self.session_id, self._task_id)
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.warning(f"[ModelRunner] 自限恢复失败: {e}")
         try:
             base = self._visible_tool_whitelist()
             return f"【已恢复】可见工具回到用户设置默认值，共 {len(base)} 个。"
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.warning(f"[ModelRunner] 可见工具读取失败: {e}")
             return "【已恢复】可见工具回到用户设置默认值。"
 
@@ -763,7 +763,7 @@ class RunnerControlHandlersMixin:
         )
         try:
             dlg_result = await ProbeDelegationAdapter().delegate(request)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
             raise
         if not dlg_result.success:
@@ -1055,7 +1055,7 @@ class RunnerControlHandlersMixin:
             try:
                 if inst_id in (mgr.get_active_runners() or {}):
                     return f"【续跑被拒绝】{inst['display_name']} ({inst_id}) 仍在运行中，请勿并发重复拉起；如需补充指示请使用 talk_to_agent。"
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+            except Exception as _exc:
                 logger.debug("[_handle_resume_agent] 检查活跃实例失败: %s", _exc)
 
         resume_did = str(inst.get("last_delegation_id") or "").strip()

@@ -252,7 +252,7 @@ class CognitiveBlackboard:
         try:
             from modules.database.blackboard_repo import save_observation
             save_observation(self._session_id, obs)
-        except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError) as _swallowed_err:
             logger.debug(f"[add_observation] ignored Exception: {_swallowed_err}")
         logger.debug(f"[CognitiveBlackboard] 添加观察: {observation_id}")
         return observation_id
@@ -1033,7 +1033,7 @@ class CognitiveBlackboard:
         try:
             from modules.database.blackboard_repo import save_blackboard
             save_blackboard(self.to_state_dict())
-        except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, ImportError, OSError) as e:
             # 黑板快照是中断回复的恢复源；落库失败必须可见
             logger.warning(f"[persist] 黑板快照落库失败 session={self._session_id}: {e}", exc_info=True)
 
@@ -1044,7 +1044,7 @@ class CognitiveBlackboard:
         try:
             from modules.database.blackboard_repo import load_blackboard
             data = load_blackboard(session_id, blackboard_id)
-        except (SQLAlchemyError, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, ImportError, OSError) as e:
             logger.warning(f"[CognitiveBlackboard] 读取黑板快照失败 session={session_id} bb={blackboard_id}: {e}", exc_info=True)
             data = None
         if not data:

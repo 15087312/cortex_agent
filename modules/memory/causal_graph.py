@@ -241,7 +241,7 @@ class CausalGraph:
             self._metrics["node_count"] = row[0] if row else 0
             row = conn.execute("SELECT COUNT(*) FROM edges").fetchone()
             self._metrics["edge_count"] = row[0] if row else 0
-        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
+        except (sqlite3.Error, OSError) as e:
             # 指标重算失败会让 get_metrics() 返回陈旧值，属静默失真，按 §130-5 至少告警
             logger.warning(f"[因果图] 指标重算失败: {e}")
 
@@ -687,7 +687,7 @@ class CausalGraph:
                         # 合并到 scored
                         if node.id not in scored:
                             scored[node.id] = (node, 0.0)
-        except (ImportError, sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
+        except (sqlite3.Error, ImportError, OSError) as e:
             logger.debug(f"[CausalGraph] 语义相似度计算失败，降级到关键词匹配: {e}")
 
         # ── 3. 加权融合 ──

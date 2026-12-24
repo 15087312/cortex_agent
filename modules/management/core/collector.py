@@ -120,7 +120,7 @@ class StatusCollector:
                     results[module_name] = collector()
                 else:
                     results[module_name] = self._collect_generic(module_name)
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.error(f"收集 {module_name} 状态失败: {e}")
                 results[module_name] = {"status": "error", "error": "Module collection failed"}
         return results
@@ -146,7 +146,7 @@ class StatusCollector:
                 "note": "事件驱动记忆 (EventReducer + EventStore + EventRetrieval)",
                 "event_count": count,
             }
-        except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (sqlite3.Error, ImportError, OSError) as e:
             logger.warning(f"[_collect_memory] 记忆库状态探测失败: {e}")
             return {"status": "error", "error": "Memory store unavailable", "event_count": 0}
     
@@ -218,7 +218,7 @@ class StatusCollector:
             from modules.management.core.interfaces import get_perception_status_port
 
             return get_perception_status_port().get_status()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             return {"status": "error", "error": "Resource collection failed"}
 
 # @link:block FnModulesManagementCoreCollectorCollectSecurity_a00914 = Structure
@@ -228,7 +228,7 @@ class StatusCollector:
             from modules.management.core.interfaces import get_security_status_port
 
             return get_security_status_port().get_status()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             return {"status": "error", "error": "Resource collection failed"}
 
 # @link:block FnModulesManagementCoreCollectorCollectOutput_fda1af = Structure
@@ -283,7 +283,7 @@ class StatusCollector:
                         safe_table = quote_sqlite_ident(table, allow_any=True)
                         cursor.execute(f"SELECT COUNT(*) FROM {safe_table}")
                         row_counts[table] = cursor.fetchone()[0]
-                    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    except (sqlite3.Error, ImportError, OSError) as e:
                         logger.warning(f"统计表 {table} 行数失败: {e}")
             except Exception as e:
                 db_ok = False
@@ -319,7 +319,7 @@ class StatusCollector:
                 "available": count > 0,
                 "tool_count": count,
             }
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"[_collect_tool_manager] 工具注册表探测失败: {e}")
             return {"status": "error", "error": "Resource collection failed"}
 

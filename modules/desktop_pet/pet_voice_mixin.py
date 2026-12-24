@@ -318,7 +318,7 @@ class PetVoiceMixin:
         from infra.voice_policy import evaluate_voice_policy
         try:
             cfg = self.config
-        except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError):
+        except Exception:
             cfg = {}
         policy = evaluate_voice_policy(pet_config=cfg)
         want_always_on = policy["effective_mode"] == "always_on"
@@ -355,7 +355,7 @@ class PetVoiceMixin:
         }
         try:
             cfg = self.config
-        except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError):
+        except Exception:
             cfg = {}
         policy = evaluate_voice_policy(pet_config=cfg)
         last_rejected = (

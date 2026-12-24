@@ -269,7 +269,7 @@ class RunnerToolExecutorMixin:
                             try:
                                 from config.settings import settings as _settings
                                 _forced = _settings.get_forced_skill()
-                            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
+                            except Exception:
                                 _forced = ""
                             if _forced and _forced != skill_id:
                                 result = f"【技能切换被拒绝】系统已强制使用技能 '{_forced}'，不可切换到其他技能。使用 list_skills 查看当前可用技能。"
@@ -292,7 +292,7 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings as _settings
                         _forced = _settings.get_forced_skill()
-                    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
+                    except Exception:
                         _forced = ""
                     if _forced:
                         result = f"【技能停用被拒绝】系统已强制使用技能 '{_forced}'，不可停用。"
@@ -585,7 +585,7 @@ class RunnerToolExecutorMixin:
                             )
                         try:
                             dlg_result = await ProbeDelegationAdapter().delegate(request)
-                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+                        except Exception:
                             _budget.refund(_origin_tid, counted_as_rework=_counted_rw, count=1)
                             raise
                         if not dlg_result.success:
@@ -611,7 +611,7 @@ class RunnerToolExecutorMixin:
                                 if t.get("role")
                             ))
                             role_hint = "、".join(available_roles) if available_roles else "（无可用角色）"
-                        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
+                        except Exception:
                             role_hint = "（无法获取角色列表）"
                         return (
                             f"【委托失败】角色「{role}」不存在或不可用。错误：{error_msg}\n"
@@ -842,7 +842,7 @@ class RunnerToolExecutorMixin:
                                     m for m in (peeked or [])
                                     if getattr(getattr(m, "msg_type", None), "value", "") != "broadcast"
                                 ]
-                            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+                            except Exception:
                                 msgs = []
                         if msgs:
                             ctx_parts.append(self._format_messages_for_context(msgs[-10:]))
@@ -857,7 +857,7 @@ class RunnerToolExecutorMixin:
                                 caller_role=getattr(self.identity, "role", ""),
                                 session_id=self.session_id,
                             )
-                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as gate_err:
+                        except Exception as gate_err:
                             # Gate 异常 → 硬停，报错到 TUI
                             error_msg = f"安全门控异常，停止执行: {gate_err}"
                             logger.error(f"[ModelRunner] {error_msg}", exc_info=True)
@@ -916,7 +916,7 @@ class RunnerToolExecutorMixin:
                                 if _runner_wd:
                                     from infra.workspace import set_current_workdir
                                     _wd_token = set_current_workdir(_runner_wd)
-                            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+                            except Exception as _swallowed_err:
                                 logger.debug(f"[workdir_ctx] ignored Exception: {_swallowed_err}")
                             try:
                                 mcp_result = await asyncio.wait_for(
@@ -940,7 +940,7 @@ class RunnerToolExecutorMixin:
                                             f"工具 {tc.name} 执行超过 "
                                             f"{self.TOOL_CALL_TIMEOUT:.0f}s，已中止等待",
                                         )
-                                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
+                                    except Exception as _swallowed_err:
                                         logger.debug(
                                             f"[tool_timeout] 黑板写入失败 (非致命): {_swallowed_err}"
                                         )
@@ -958,7 +958,7 @@ class RunnerToolExecutorMixin:
                                     try:
                                         from infra.workspace import reset_current_workdir
                                         reset_current_workdir(_wd_token)
-                                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+                                    except Exception as _swallowed_err:
                                         logger.debug(f"[workdir_ctx] reset ignored: {_swallowed_err}")
                             if mcp_result.success:
                                 raw = mcp_result.result if mcp_result.result is not None else "(无返回值)"
@@ -1012,7 +1012,7 @@ class RunnerToolExecutorMixin:
                                 import json as _json
                                 r = _json.loads(result) if result.startswith("{") else {}
                                 exit_code = r.get("exit_code", "?")
-                            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+                            except Exception as _swallowed_err:
                                 logger.debug(f"[_on_token] ignored Exception: {_swallowed_err}")
                             summary = f"{tc.name}: {cmd} → exit={exit_code}"
                         elif tc.name == "git_status":

@@ -48,7 +48,7 @@ def _output_dir() -> Path:
     try:
         from config.settings import settings
         p = Path(getattr(settings, "OUTPUT_TTS_OUTPUT_DIR", "data/output"))
-    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
+    except Exception:
         p = Path("data/output")
     return p if p.is_absolute() else _PROJECT_ROOT / p
 
@@ -121,7 +121,7 @@ def _piper_voice():
             _VOICE_CACHE[key] = voice
             logger.info(f"Piper 语音已加载: {model.name}")
             return voice
-        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"Piper 语音加载失败: {e}")
             return None
 
@@ -426,7 +426,7 @@ def _synth_edge(text: str) -> Optional[str]:
         path = TTSEngine().synthesize_sync(text)
         _EDGE_HINT["ok"] = path is not None
         return path
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         _EDGE_HINT["ok"] = False
         logger.debug(f"edge-tts 兜底失败: {e}")
         return None
@@ -453,7 +453,7 @@ def _synth_api(text: str) -> Optional[str]:
     try:
         from modules.output_system.tts import TTSEngine
         return TTSEngine()._synthesize_api(text)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"云端 TTS 合成失败，回退本地链路: {e}")
         return None
 

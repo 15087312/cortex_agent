@@ -42,7 +42,7 @@ def detect_primary_desktop_rect() -> DesktopRect:
                 height=max(1, int(bounds.size.height)),
                 scale=1.0,
             )
-    except (ImportError, OSError, AttributeError, RuntimeError, ValueError) as _exc:
+    except Exception as _exc:
         logger.debug("[detect_primary_desktop_rect] Quartz 获取主屏尺寸失败，回退 pyautogui: %s", _exc)
     try:
         import pyautogui

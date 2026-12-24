@@ -118,7 +118,7 @@ class ProjectionRepository:
                 return repo.bump_seq_at_least(session_id, target)
             seq = repo.next_seq(session_id)
             return max(seq, target)
-        except (SQLAlchemyError, ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (SQLAlchemyError, ImportError, OSError) as e:
             logger.debug(f"[Projection] 申请 seq 失败，退回时间戳: {e}")
             import time
             return max(target, int(time.time() * 1000))
@@ -173,7 +173,7 @@ def _next_seq(session_id: str) -> int:
     try:
         from modules.database.session_events import get_session_event_repo
         return get_session_event_repo().next_seq(session_id)
-    except (SQLAlchemyError, ImportError, OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[Projection] 申请 seq 失败，退回时间戳: {e}")
         import time
         return int(time.time() * 1000)

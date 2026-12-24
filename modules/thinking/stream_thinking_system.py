@@ -70,7 +70,7 @@ class StreamThinkingSystem:
             try:
                 from modules.database.session_repo import get_session_repo
                 self._session_repo = get_session_repo()
-            except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except (SQLAlchemyError, ImportError, OSError) as e:
                 logger.debug(f"[SessionRepo] 初始化失败 (非致命): {e}")
         return getattr(self, "_session_repo", None)
 
@@ -107,7 +107,7 @@ class StreamThinkingSystem:
                                 for m in recent
                             ]
                             logger.info(f"[SessionRepo] 恢复 {len(recent)} 条历史消息: session={session_id[:8]}")
-                    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+                    except Exception as e:
                         logger.debug(f"[SessionRepo] 恢复消息失败: {e}")
             else:
                 self.sessions[session_id]["running"] = True
@@ -119,7 +119,7 @@ class StreamThinkingSystem:
         if repo:
             try:
                 repo.create_session(session_id)
-            except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except (SQLAlchemyError, OSError) as e:
                 logger.debug(f"[SessionRepo] 创建会话记录失败: {e}")
 
         # SessionLifecycle 由 orchestrator 内部创建，无需提前创建
@@ -146,7 +146,7 @@ class StreamThinkingSystem:
                         return
                 elif active_risk is not None:
                     reg.stop(session_id, run_id=None)
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _re:
+            except Exception as _re:
                 logger.debug(f"[stop] Risk 停止检查跳过: {_re}")
         async with self._lock:
             if session_id:
@@ -161,7 +161,7 @@ class StreamThinkingSystem:
                     try:
                         from modules.thinking.probes.probe_tools import clear_session_guidance
                         clear_session_guidance(session_id=session_id)
-                    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+                    except Exception as e:
                         logger.warning(f"[stop] 引导文本清理失败: {e}")
             else:
                 self._running = False
@@ -207,7 +207,7 @@ class StreamThinkingSystem:
                         from modules.memory.threshold_extract import record_message
                         if record_message(repo, identity_name, msg_id):
                             asyncio.create_task(self.maybe_extract_memory(session_id))
-                    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    except (SQLAlchemyError, ImportError, OSError) as e:
                         logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
             except Exception as e:
                 logger.debug(f"[SessionRepo] 保存消息失败: {e}")
@@ -242,7 +242,7 @@ class StreamThinkingSystem:
         try:
             repo.save_message(session_id, "thought", content, tier=tier,
                               metadata=metadata or None)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             logger.debug(f"[SessionRepo] 保存思考步骤失败: {e}")
 
 # @link:block FnModulesThinkingApiStreamPersistProcess_e5a501 = Structure
@@ -265,7 +265,7 @@ class StreamThinkingSystem:
             repo.save_message(session_id, "process", flow_text or "",
                               tier="process",
                               metadata=metadata if metadata else None)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             logger.debug(f"[SessionRepo] 保存过程流失败: {e}")
 
 # @link:block FnModulesThinkingApiStreamCollectProcessSnapshot_ca3edf = Structure
@@ -533,7 +533,7 @@ class StreamThinkingSystem:
         busy_msg_id = ""
         try:
             busy_msg_id = await self._append_message(session_id, "user", user_input)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, OSError) as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
         interjected = False
         try:
@@ -541,7 +541,7 @@ class StreamThinkingSystem:
             active_risk = get_active_risk_run_registry().get(session_id)
             if active_risk is not None and not active_risk.cancel_event.is_set():
                 interjected = active_risk.enqueue_interjection(busy_msg_id, user_input)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _re:
+        except Exception as _re:
             logger.debug(f"[think] Risk 插话投递跳过: {_re}")
         if not interjected:
             interjected = await self._inject_user_interjection(session_id, user_input)
@@ -639,7 +639,7 @@ class StreamThinkingSystem:
         try:
             from modules.thinking import pending_requests as _pending
             _pending.register_from_stage_event(session_id, formatted)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"[Pending] 登记可应答请求失败 (非致命): {e}", exc_info=True)
 
         fmt_data = formatted.get("data") or {}
@@ -698,7 +698,7 @@ class StreamThinkingSystem:
                 identity_name=formatted.get("data", {}).get("identity_name", ""),
                 entry_type=_inject_entry_type,
             )
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, OSError) as _swallowed_err:
             logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
 
         await self._emit(
@@ -728,7 +728,7 @@ class StreamThinkingSystem:
                 rm = _runner_managers.get(session_id)
             if rm and rm.blackboard:
                 partial_response = rm.blackboard.final_response or ""
-        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
+        except Exception as e:
             logger.debug("获取取消后的部分响应失败: %s", e)
 
         if not partial_response:
@@ -751,7 +751,7 @@ class StreamThinkingSystem:
                     session_id, "assistant", partial_response,
                     identity_name=_resolve_active_identity_name(),
                 )
-            except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+            except (SQLAlchemyError, OSError) as _swallowed_err:
                 logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
             await self._emit(
                 session_id,
@@ -840,12 +840,12 @@ class StreamThinkingSystem:
             from modules.thinking.probes.probe_tools import get_session_guidance
             g = get_session_guidance(model_id, session_id)
             meta["inner_monologue"] = g.get("inner_thoughts", "") or ""
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.core.model_runner import _session_memory_context
             meta["event_memory"] = _session_memory_context.get(session_id, "") or ""
-        except (ImportError, RuntimeError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.multi_model_orchestrator import (
@@ -853,7 +853,7 @@ class StreamThinkingSystem:
             )
             with _session_dialog_history_lock:
                 meta["conversation_history"] = _session_dialog_history.get(session_id, "") or ""
-        except (ImportError, RuntimeError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
+        except Exception as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         return meta
 
@@ -865,24 +865,24 @@ class StreamThinkingSystem:
                 sched_t = sess_ref.pop("scheduler_task", None) if sess_ref else None
             if sched_t is not None and not sched_t.done():
                 sched_t.cancel()
-        except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as _sched_err:
+        except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError) as _sched_err:
             logger.debug(f"[think] 取消 scheduler_task 失败: {_sched_err}")
         try:
             from modules.thinking.communication import get_message_bus
             get_message_bus().set_event_emitter(None, session_id=session_id)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"[消息总线] 清理事件发射器失败，会话回调可能残留 session={session_id}: {e}", exc_info=True)
         try:
             from infra.security_gate import unset_security_event_callback
             unset_security_event_callback(session_id)
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.warning(f"[安全门控] 清理事件回调失败，会话可能继续收到交互事件 session={session_id}: {e}", exc_info=True)
         try:
             from modules.thinking.session_graph import get_session_graph_store
             from modules.database.session_repo import get_session_repo
             snap = get_session_graph_store().snapshot(session_id)
             get_session_repo().set_session_metadata(session_id, {"session_graph": snap})
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError) as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
         await self._set_processing(session_id, False)
 
@@ -1037,19 +1037,19 @@ class StreamThinkingSystem:
             def scheduler_event_callback(event: Dict[str, Any]):
                 try:
                     loop.call_soon_threadsafe(stage_queue.put_nowait, event)
-                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as e:
+                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError) as e:
                     logger.warning(f"[调度回调] 阶段/安全事件投递失败，前端卡片可能丢失: {e}", exc_info=True)
 
             try:
                 from modules.thinking.communication import get_message_bus
                 get_message_bus().set_event_emitter(scheduler_event_callback, session_id=session_id)
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.warning(f"[消息总线] 设置事件发射器失败 (非致命): {e}")
 
             try:
                 from infra.security_gate import set_security_event_callback
                 set_security_event_callback(scheduler_event_callback, session_id=session_id)
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+            except Exception as e:
                 logger.warning(f"[安全门控] 设置事件回调失败 (非致命): {e}")
 
             async with self._lock:
@@ -1359,7 +1359,7 @@ class StreamThinkingSystem:
                 if proc_flow or proc_snapshot:
                     await self._persist_process(session_id, proc_flow, proc_snapshot)
                 self.sessions.setdefault(session_id, {})["_process_flow"] = []
-            except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except (SQLAlchemyError, OSError) as e:
                 logger.debug(f"[Process] 持久化过程流失败: {e}")
 
             try:
@@ -1369,7 +1369,7 @@ class StreamThinkingSystem:
                     fallback_tokens=last_ctx_tokens,
                     fallback_window=last_ctx_window,
                 )
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.debug(f"[Projection] 发射模型状态失败 (非致命): {e}")
 
             await self._emit(

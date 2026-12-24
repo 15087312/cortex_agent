@@ -58,7 +58,7 @@ class ModelInstance:
             if "*" in visible:
                 return True
             return tool_name in visible
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
+        except Exception:
             whitelist = self.tool_whitelist
             if "*" in whitelist:
                 return True
@@ -388,7 +388,7 @@ class ModelInstanceFactory:
         try:
             self.ensure_ready()
             logger.info("[工厂] 配置变更，已按最新配置重建默认实例")
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.error(f"[工厂] 配置变更后重建实例失败: {e}")
 
 
@@ -452,7 +452,7 @@ def _register_model_factory_port() -> None:
     try:
         from infra import ports as _ports
         _ports.register("thinking.model_factory", _FactoryProvider())
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"端口注册失败 thinking.model_factory: {e}", exc_info=True)
 
 

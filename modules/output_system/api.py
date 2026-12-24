@@ -87,7 +87,7 @@ async def text_output(text: str = Body(..., embed=True, min_length=1, max_length
         output_system = OutputSystem()
         output_system.output_text(text, stream=False)
         return {"success": True, "data": {"output": text}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -131,7 +131,7 @@ async def mouse_move(request: MouseMoveRequest):
             "success": success,
             "data": {"x": request.x, "y": request.y, "action": "move_to"}
         }
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -147,7 +147,7 @@ async def mouse_click(request: MouseClickRequest):
             "success": success,
             "data": {"x": pos_x, "y": pos_y, "action": f"click_{request.button}_{request.clicks}x"}
         }
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -161,7 +161,7 @@ async def mouse_double_click(
     try:
         success = input_controller.double_click(x, y)
         return {"success": success, "data": {"x": x or 0, "y": y or 0, "action": "double_click"}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -175,7 +175,7 @@ async def mouse_right_click(
     try:
         success = input_controller.right_click(x, y)
         return {"success": success, "data": {"x": x or 0, "y": y or 0, "action": "right_click"}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -190,7 +190,7 @@ async def mouse_scroll(
     try:
         success = input_controller.scroll(clicks, x, y)
         return {"success": success, "data": {"clicks": clicks}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -201,7 +201,7 @@ async def mouse_drag(request: MouseDragRequest):
     try:
         success = input_controller.drag(request.start_x, request.start_y, request.end_x, request.end_y, request.duration)
         return {"success": success, "data": {"x": request.end_x, "y": request.end_y, "action": "drag"}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -212,7 +212,7 @@ async def get_mouse_position():
     try:
         x, y = input_controller.get_current_position()
         return {"success": True, "data": {"x": x, "y": y}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -225,7 +225,7 @@ async def keyboard_press(request: KeyboardPressRequest):
     try:
         success = input_controller.press(request.key)
         return {"success": success, "data": {"key": request.key, "action": "press"}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -236,7 +236,7 @@ async def keyboard_type(request: KeyboardTypeRequest):
     try:
         success = input_controller.typewrite(request.text, request.interval)
         return {"success": success, "data": {"text": request.text, "length": len(request.text)}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -247,7 +247,7 @@ async def keyboard_hotkey(request: HotkeyRequest):
     try:
         success = input_controller.hotkey(*request.keys)
         return {"success": success, "data": {"keys": request.keys}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -258,7 +258,7 @@ async def keyboard_key_down(key: str = Body(..., embed=True, min_length=1, max_l
     try:
         success = input_controller.key_down(key)
         return {"success": success, "data": {"key": key}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -269,7 +269,7 @@ async def keyboard_key_up(key: str = Body(..., embed=True, min_length=1, max_len
     try:
         success = input_controller.key_up(key)
         return {"success": success, "data": {"key": key}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -292,7 +292,7 @@ async def ui_screenshot(
             import base64
             return {"success": True, "data": base64.b64encode(screenshot).decode(), "format": "base64_png"}
         return {"success": False, "message": "截图失败"}
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -358,7 +358,7 @@ async def ui_hover(
     try:
         success = input_controller.move_to(x, y, duration=0.3)
         return {"success": success, "data": {"x": x, "y": y}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 
@@ -377,7 +377,7 @@ async def ui_type(
         
         success = input_controller.typewrite(text)
         return {"success": success, "data": {"text": text}}
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         raise AppError(ErrorCode.INTERNAL_ERROR, "输出系统错误")
 
 

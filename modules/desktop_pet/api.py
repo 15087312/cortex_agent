@@ -116,7 +116,7 @@ def _broadcast_pet_window_event(payload: dict) -> None:
                 with contextlib.suppress(asyncio.QueueEmpty):
                     q.get_nowait()
             q.put_nowait(payload)
-        except (asyncio.QueueFull, asyncio.QueueEmpty, RuntimeError, ValueError, TypeError) as _swallowed_err:
+        except (asyncio.QueueFull, asyncio.QueueEmpty, RuntimeError) as _swallowed_err:
             logger.debug(f"[pet_window] ignored Exception: {_swallowed_err}")
 
 router = APIRouter(prefix="/stream/pet", tags=["桌宠"])
@@ -129,7 +129,7 @@ async def pet_last_reply():
     try:
         from modules.desktop_pet.pet_engine import PetEngine
         return {"success": True, "data": PetEngine.get_instance().last_reply or None}
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return {"success": True, "data": None}
 
 # @link:block FnModulesDesktopPetApiPetMove_0c4a69 = Structure
@@ -381,7 +381,7 @@ async def pet_chat_stream(body: PetChatRequest):
                 try:
                     async for t in stream_gen:
                         await token_q.put(("token", t))
-                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.CancelledError, RuntimeError, AttributeError) as e:
+                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.CancelledError, RuntimeError) as e:
                     await token_q.put(("error", str(e)))
                 finally:
                     await token_q.put(("done", None))
@@ -446,7 +446,7 @@ async def pet_chat_stream(body: PetChatRequest):
                     path = await asyncio.to_thread(pet_tts.synthesize, reply_text)
                     if path:
                         audio_url = "/audio/" + os.path.basename(path)
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except Exception as e:
                     logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
             next_delay = float(getattr(getattr(engine, "loop", None), "_last_next_delay", 0.0) or 0.0)
             yield {
@@ -532,7 +532,7 @@ async def pet_update_config(body: PetConfigRequest):
                 if hasattr(engine, "bind_event_loop"):
                     engine.bind_event_loop(asyncio.get_running_loop())
                 engine.refresh_voice()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"实时语音开关应用失败: {e}")
     out = dict(cfg)
     out["api_key_set"] = bool(cfg.get("api_key"))
@@ -584,7 +584,7 @@ async def pet_persona_delete(pid: int):
     try:
         from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
         SkydivePetMemory.get_instance().delete_persona(pid)
-    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (sqlite3.Error, ImportError, RuntimeError, OSError) as e:
         # DB 行已删除，文件残留且响应报成功 → 孤儿记忆永远不会被清理
         logger.warning(f"[pet] 清理人设 {pid} Skydive 记忆目录失败（DB 记录已删除）: {e}", exc_info=True)
         return {"success": True, "warning": f"记忆文件清理失败: {e}"}
@@ -611,7 +611,7 @@ async def pet_memory_events(limit: int = 50):
         items = SkydivePetMemory.get_instance().list_events(
             pid, limit=max(1, min(200, limit))
         )
-    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (sqlite3.Error, RuntimeError, OSError) as e:
         logger.debug(f"[pet] 读取 Skydive 记忆事件失败: {e}")
         items = []
     return {"success": True, "data": {"items": items, "persona_id": pid}}
@@ -777,12 +777,12 @@ async def pet_voice_status():
     try:
         from modules.desktop_pet.store import PetStore
         data["last_history_id"] = PetStore.get_instance().get_last_history_id()
-    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (sqlite3.Error, ImportError, RuntimeError, OSError):
         data["last_history_id"] = 0
     try:
         from modules.desktop_pet.voice import tts as pet_tts
         data["tts_backend"] = pet_tts.active_backend()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         data["tts_backend"] = "unknown"
     return {"success": True, "data": data}
 
@@ -839,7 +839,7 @@ async def pet_voice_transcribe(
         recognizer = await get_default_recognizer()
         res = await recognizer.recognize(audio_bytes, language=language or "zh")
         text = str((res.get("text") if isinstance(res, dict) else res) or "").strip()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[Pet] 手动录音转写失败: {e}")
         return JSONResponse(
             status_code=500,

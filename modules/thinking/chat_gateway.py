@@ -38,7 +38,7 @@ def _large_identity_name() -> str:
     try:
         from modules.thinking.api_stream import _resolve_active_identity_name
         return _resolve_active_identity_name()
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return ""
 
 
@@ -174,22 +174,22 @@ def _cleanup_session_risk_data(session_id: str) -> None:
     try:
         from modules.thinking.risk.rounds import get_active_risk_run_registry
         get_active_risk_run_registry().stop(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Risk] 停止会话活跃任务失败 (非致命): {e}")
     try:
         from modules.thinking.risk.access import get_private_view_grant_store
         get_private_view_grant_store().revoke_session(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Risk] 撤销会话私聊凭证失败 (非致命): {e}")
     try:
         from modules.database.risk_repo import get_risk_repo
         get_risk_repo().delete_session_runs(session_id)
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[Risk] 删除会话运行记录失败 (非致命): {e}")
     try:
         from modules.database.risk_private_repo import get_risk_private_repo
         get_risk_private_repo().delete_session_private_data(session_id)
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[Risk] 删除会话私聊数据失败 (非致命): {e}")
 
 
@@ -198,7 +198,7 @@ def _clear_session_events(session_id: str) -> None:
     try:
         from modules.database.session_events import get_session_event_repo
         get_session_event_repo().clear(session_id)
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.debug(f"[EventLog] 清理会话事件失败 (非致命): {e}")
 
 
@@ -212,23 +212,23 @@ def _clear_session_projections(session_id: str) -> None:
     try:
         from modules.thinking import projections
         projections.clear_projections(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Projection] 清理会话投影失败 (非致命): {e}")
     try:
         from modules.thinking.context.preview import clear_context_snapshot
         clear_context_snapshot(session_id)
-    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+    except Exception as e:
         logger.debug(f"[ContextPreview] 清理会话上下文快照失败 (非致命): {e}")
     try:
         from modules.thinking import pending_requests
         pending_requests.clear(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Pending] 清理会话待办失败 (非致命): {e}")
     try:
         # todo 的 JSON 文件才是真源：不清它，清空消息/删除会话后任务会复活
         from infra.tool_manager.tools.todo import clear_todos
         clear_todos(session_id)
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[Todo] 清理会话任务文件失败 (非致命): {e}")
 
 
@@ -285,7 +285,7 @@ async def _safe_ws_send(websocket: WebSocket, data: dict) -> bool:
     try:
         await websocket.send_json(data)
         return True
-    except (WebSocketDisconnect, RuntimeError, OSError, ValueError, TypeError):
+    except (WebSocketDisconnect, RuntimeError, OSError):
         return False
 
 
@@ -323,7 +323,7 @@ async def _consume_turn(
                 session_id, "error", "connection_lost", "前端连接已断开，本轮请求已跳过", "system",
             ))
             return
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.debug(f"[chat_gateway] 对话握手失败 (非致命): {e}")
     think_task = asyncio.create_task(thinker.think(
         session_id, content, queue, enable_web_search=web_search, skill_id=skill_id,
@@ -407,7 +407,7 @@ async def _consume_turn(
                                       "identity_name": tok.get("identity_name", "总指挥"),
                                       "tier": tok.get("tier", "large")},
                         )
-                    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+                    except (SQLAlchemyError, OSError) as _swallowed_err:
                         logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
                     try:
                         from modules.database.session_events import get_session_event_repo
@@ -438,7 +438,7 @@ async def _consume_turn(
                 if _mental:
                     try:
                         repo.save_message(session_id, "mental", _mental)
-                    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+                    except (SQLAlchemyError, OSError) as _swallowed_err:
                         logger.warning(f"[_consume_turn] ignored Exception: {_swallowed_err}", exc_info=True)
                     try:
                         from modules.database.session_events import get_session_event_repo
@@ -501,7 +501,7 @@ async def _consume_turn(
                 from modules.memory.threshold_extract import record_message, check_and_extract
                 if record_message(repo, identity_name, assistant_msg_id):
                     _asyncio.create_task(check_and_extract(session_id))
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
         if not await _safe_ws_send(websocket, _envelope(
             session_id, "message", "assistant_message", text, "main",
@@ -535,7 +535,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
         from modules.thinking.api_stream import connection_manager
         await connection_manager.connect(session_id, websocket)
         _ws_registered = True
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+    except Exception as _swallowed_err:
         logger.warning(f"[_chatonly_ws] connection_manager.connect 失败，降级直连: {_swallowed_err}", exc_info=True)
         await websocket.accept()
 
@@ -546,13 +546,13 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
         await websocket.send_json(
             _envelope(session_id, "ack", "session_ready", "WebSocket 会话已建立", "system")
         )
-    except (WebSocketDisconnect, RuntimeError, OSError, ValueError, TypeError):
+    except (WebSocketDisconnect, RuntimeError, OSError):
         # 客户端已断开（如 voice 会话瞬时连接）→ 仅注销自身连接，避免误踢新连接
         if _ws_registered:
             try:
                 from modules.thinking.api_stream import connection_manager
                 await connection_manager.disconnect(session_id, websocket)
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
         return
 
@@ -654,7 +654,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                     await websocket.send_json(
                         _envelope(session_id, "ack", "pong", "pong", "system")
                     )
-                except (WebSocketDisconnect, RuntimeError, OSError, ValueError, TypeError):
+                except (WebSocketDisconnect, RuntimeError, OSError):
                     break
 
             elif msg_type == "stop":
@@ -666,7 +666,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                     await websocket.send_json(
                         _envelope(session_id, "done", "stopped", "会话已停止", "system")
                     )
-                except (WebSocketDisconnect, RuntimeError, OSError, ValueError, TypeError):
+                except (WebSocketDisconnect, RuntimeError, OSError):
                     break
                 # 与 api_stream 一致：不 break，保持连接允许后续新消息
 
@@ -681,11 +681,11 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
             try:
                 from modules.thinking.api_stream import connection_manager
                 await connection_manager.disconnect(session_id, websocket)
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             await websocket.close()
-        except (WebSocketDisconnect, RuntimeError, OSError, ValueError, TypeError) as _swallowed_err:
+        except (WebSocketDisconnect, RuntimeError, OSError) as _swallowed_err:
             logger.warning(f"[_chatonly_ws] ignored Exception: {_swallowed_err}", exc_info=True)
 
 
@@ -821,7 +821,7 @@ async def _chatonly_sse(session_id: str, question: str):
                     from modules.memory.threshold_extract import record_message, check_and_extract
                     if record_message(repo, identity_name, assistant_msg_id):
                         _asyncio.create_task(check_and_extract(session_id))
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except Exception as e:
                     logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
             yield {
                 "event": "assistant_message",
@@ -943,7 +943,7 @@ async def get_context(session_id: str):
                 # 不再硬编码 20 条：显示/恢复条数随「上下文管理」配置（此前长会话只能看到近 20 条）
                 from modules.thinking.context.dialog_memory import load_dialog_from_db
                 ctx_messages = load_dialog_from_db(session_id, repo=repo)
-            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
+            except Exception:
                 ctx_messages = []
         # 同步到 api_stream 会话缓存。模块本身没有 sessions 属性：
         # get_context() 已经调用过 get_thinking_system()，这里复用同一单例。
@@ -977,7 +977,7 @@ async def close_session(session_id: str):
         )
         _session_memory_context.pop(session_id, None)
         _session_extra_context.pop(session_id, None)
-    except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
+    except Exception as e:
         logger.warning(f"[close_session] 模型上下文清理失败: {e}", exc_info=True)
     if _resolve_mode() == "chatonly":
         return {"success": True, "data": {"message": "会话已关闭"}}
@@ -1001,7 +1001,7 @@ async def batch_delete_sessions(body: dict = None):
             continue
         try:
             removed = repo.delete_session(sid)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (SQLAlchemyError, OSError) as e:
             # 落库失败却仍把 sid 计入 deleted，响应会谎报成功（§130-3 静默失败）
             logger.warning(f"[batch_delete_sessions] 删除会话失败 sid={sid}: {e}", exc_info=True)
             failed.append(sid)
@@ -1033,7 +1033,7 @@ async def clear_session_messages(session_id: str):
             async with system._lock:
                 if session_id in system.sessions:
                     system.sessions[session_id]["messages"] = []
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[Agent] 清空消息后同步 sessions 缓存失败: {e}")
     return {"success": True, "data": {"session_id": session_id}}
 
@@ -1052,7 +1052,7 @@ async def get_session_graph(session_id: str):
             if snap.get("nodes"):
                 store.restore(session_id, snap)
                 g = store.get_graph(session_id)
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, OSError) as _swallowed_err:
             logger.warning(f"[get_session_graph] ignored Exception: {_swallowed_err}", exc_info=True)
     # 返回前持久化：前端每次读图谱都确保 metadata 最新，
     # 切换会话/重启后端后能恢复一致（不只是思考结束 finally 才写）
@@ -1061,7 +1061,7 @@ async def get_session_graph(session_id: str):
             from modules.database.session_repo import get_session_repo
             get_session_repo().set_session_metadata(
                 session_id, {"session_graph": store.snapshot(session_id)})
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError) as _swallowed_err:
             logger.warning(f"[get_session_graph] ignored Exception: {_swallowed_err}", exc_info=True)
     return {"success": True, "data": {"session_id": session_id, "graph": g}}
 
@@ -1150,7 +1150,7 @@ async def get_sessions():
                 exclude_ids=connection_manager.push_sessions(),
                 min_idle_minutes=10,
             )
-        except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError) as _swallowed_err:
             logger.warning(f"[get_sessions] ignored Exception: {_swallowed_err}", exc_info=True)
         sessions = _get_chat_session_repo().get_all_sessions(limit=50)
         return {"success": True, "data": sessions}
@@ -1187,7 +1187,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         events = repo.list_events(session_id, after_seq=after_seq, limit=limit)
         last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
-    except (SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (SQLAlchemyError, ImportError, OSError) as e:
         logger.warning(f"[EventLog] 读取会话事件失败: {e}")
         return {
             "success": False,
@@ -1207,7 +1207,7 @@ async def get_session_projections(session_id: str):
     try:
         from modules.thinking import projections
         return {"success": True, "data": {"projections": projections.current_projections(session_id)}}
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         logger.warning(f"[Projection] 读取会话投影失败: {e}")
         return {
             "success": False,
@@ -1227,7 +1227,7 @@ async def get_context_preview(session_id: str):
     try:
         from modules.thinking.context.preview import build_context_preview
         return {"success": True, "data": build_context_preview(session_id)}
-    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+    except Exception as e:
         logger.warning(f"[ContextPreview] 构建上下文预览失败: {e}", exc_info=True)
         return {"success": False, "error": {"message": str(e)}}
 

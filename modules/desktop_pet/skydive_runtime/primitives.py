@@ -174,7 +174,7 @@ def _grab_screen_image() -> Image.Image:
     for attempt in range(2):
         try:
             return ImageGrab.grab().convert("RGB")
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+        except Exception as exc:
             last_exc = exc
             if attempt == 0:
                 time.sleep(0.12)
@@ -211,7 +211,7 @@ def capture() -> Frame:
     if detector.is_available():
         try:
             win_before = detector.get_active_window_with_identity()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+        except Exception:
             win_before = detector._get_active_window()
     img = _grab_screen_image()
     if detector.is_available():
@@ -222,7 +222,7 @@ def capture() -> Frame:
             win_before = win_after
         except DiveError:
             raise
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _exc:
+        except Exception as _exc:
             logger.debug("[capture] 抓屏后二次校验前台窗口身份失败: %s", _exc)
     return Frame(image=img, window=win_before)
 
@@ -245,7 +245,7 @@ def _tag_ai_event(Quartz: Any, ev: Any) -> None:
         Quartz.CGEventSetIntegerValueField(
             ev, Quartz.kCGEventSourceUserData, AI_EVENT_USER_DATA_TAG
         )
-    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError) as _exc:
+    except Exception as _exc:
         logger.debug("[_tag_ai_event] 写入 CGEventSourceUserData 失败: %s", _exc)
 
 
@@ -294,11 +294,11 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
             time.sleep(0.002)
             try:
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-            except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+            except Exception:
                 if posted_down:
                     try:
                         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-                    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError) as _retry_exc:
+                    except Exception as _retry_exc:
                         logger.debug("[_macos_instant_warp_click] 重试释放鼠标左键失败: %s", _retry_exc)
                 raise
             if double and st == 1:
@@ -317,7 +317,7 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
             if move_back is not None:
                 _tag_ai_event(Quartz, move_back)
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, move_back)
-        except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError) as _restore_exc:
+        except Exception as _restore_exc:
             logger.debug("[_macos_instant_warp_click] 归位物理光标失败: %s", _restore_exc)
 
 
@@ -418,7 +418,7 @@ def _paste_unicode_text(text: str, input_controller: Any) -> bool:
                     data_map[str(t)] = bytes(d)
             if data_map:
                 saved_items.append(data_map)
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
+    except Exception:
         backup_ok = False
         saved_items = []
 
@@ -489,7 +489,7 @@ def execute(frame: Frame, decision: Decision, cancelled: Callable[[], bool]) -> 
                     raise DiveError(info.get("message") or "请在系统设置中授予辅助功能权限")
                 except DiveError:
                     raise
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _exc:
+                except Exception as _exc:
                     logger.debug("[execute] 打开辅助功能权限引导失败: %s", _exc)
             raise DiveError("请在系统设置中授予辅助功能权限")
 

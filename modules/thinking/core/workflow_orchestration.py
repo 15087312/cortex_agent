@@ -467,7 +467,7 @@ class DelegationPipelineRunner:
         try:
             self._projector.update_node(f"step_{step_index}", status, metadata=meta or {})
             self._projector.emit_snapshot()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+        except Exception as e:
             logger.debug(f"[Pipeline:{self.pipeline_id}] 拓扑投影更新跳过: {e}")
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationRecordHandoffEdge_691f72 = Structure
@@ -596,7 +596,7 @@ class DelegationPipelineRunner:
         adapter = self._get_adapter()
         try:
             dlg_result = await adapter.delegate(request)
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _dlg_exc:
+        except Exception as _dlg_exc:
             _budget.refund(self.origin_task_id, counted_as_rework=_counted_rw, count=1)
             err = f"启动角色「{step.role}」异常: {_dlg_exc}"
             self._project_step(step_index, "failed", {"error": err})
@@ -806,7 +806,7 @@ class DelegationPipelineRunner:
             except asyncio.CancelledError:
                 self._cancelled = True
                 logger.info(f"[Pipeline:{self.pipeline_id}] 接力工作流任务被取消")
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.warning(f"[Pipeline:{self.pipeline_id}] 接力工作流运行异常: {e}")
                 final_state["aborted"] = True
                 err_results = list(final_state.get("step_results") or [])
@@ -844,7 +844,7 @@ class DelegationPipelineRunner:
                     result_content=report,
                     source_model_id=last_model,
                 )
-            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except Exception as e:
                 logger.debug(f"[Pipeline:{self.pipeline_id}] 检查点唤醒跳过: {e}")
 
             # 一次性唤醒最初发起接力的上级模型（总指挥或主管）
@@ -892,7 +892,7 @@ class DelegationPipelineRunner:
             if scoped_cp_id:
                 try:
                     self._checkpoint_mgr.delete_checkpoint(scoped_cp_id)
-                except (OSError, ValueError, TypeError, KeyError, AttributeError) as _cp_del_err:
+                except Exception as _cp_del_err:
                     logger.debug(f"[Pipeline:{self.pipeline_id}] 清理检查点失败 (非致命): {_cp_del_err}")
 
 

@@ -76,7 +76,7 @@ def _recent_api_requests(limit: int = 50) -> list:
         store = ApiLogStore.get_instance()
         store.flush()
         return store.query(limit=limit, include_body=False)
-    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except (sqlite3.Error, ImportError, OSError) as e:
         logger.warning(f"读取 API 请求日志失败，仪表盘将显示空列表: {e}")
         return []
 
@@ -297,7 +297,7 @@ async def set_forced_skill(body: dict = None):
             return {"success": False, "error": {"code": "SKILL_DISABLED", "message": f"技能已禁用: {skill_id}"}}
     try:
         settings.set_forced_skill(skill_id)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         return {"success": False, "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}}
     skill = None
     if skill_id:
@@ -413,7 +413,7 @@ async def update_role_skills(role: str, body: dict = None):
         return {"success": False, "error": {"code": "VALIDATION_ERROR", "message": "skills 需为数组"}}
     try:
         settings.set_role_skills(role, ids)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+    except Exception as e:
         return {"success": False, "error": {"code": "SAVE_FAILED", "message": f"保存失败: {e}"}}
     return {"success": True, "data": {"role": role, "skills": settings.get_role_skills(role)}}
 
@@ -435,7 +435,7 @@ async def orchestration_preview(body: dict = None):
         )
         prompt = PromptComposer().build_system(composer)
         return {"success": True, "data": {"role": role, "tier": tier, "prompt": prompt}}
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+    except Exception as e:
         return {"success": False, "error": {"code": "PREVIEW_ERROR", "message": str(e)}}
 
 
@@ -477,7 +477,7 @@ def _pick_folder_native(initial_dir: str = "", prompt: str = "选择工作区文
             p = Path(initial_dir).expanduser().resolve()
             if p.is_dir():
                 init_path = str(p)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except Exception:
             init_path = ""
 
     if _sys.platform == "darwin":
@@ -549,7 +549,7 @@ async def pick_folder(body: dict = None):
     try:
         picked, cancelled = await _asyncio.to_thread(_pick_folder_native, initial, prompt)
         return {"success": True, "data": {"path": picked, "cancelled": cancelled}}
-    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError) as e:
+    except (subprocess.SubprocessError, OSError) as e:
         return {"success": False, "error": {"code": "PICK_FOLDER_FAILED", "message": str(e)}}
 
 
@@ -578,7 +578,7 @@ async def list_vision_models():
                     with open(cfg) as f:
                         c = json.load(f)
                     model_type = c.get("model_type", "")
-                except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except Exception as e:
                     logger.warning(f"[list_vision_models] 读取模型类型失败 path={cfg}: {e}")
             models.append({
                 "name": item.name,
@@ -1079,7 +1079,7 @@ async def get_causal_graph(
     try:
         events = event_store.list_events(limit=500)
         linked_events = sum(1 for e in events if e.causal_node_ids)
-    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
+    except Exception as _swallowed_err:
         logger.warning(f"[get_causal_graph] 关联事件统计失败，仪表盘将显示 0: {_swallowed_err}")
 
     # 使用优化的统计查询
@@ -1287,7 +1287,7 @@ async def get_database_info():
             try:
                 from modules.database.connection import get_db_manager
                 db_path = getattr(getattr(get_db_manager(), "config", None), "sqlite_path", "") or ""
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            except Exception:
                 db_path = ""
         if not db_path:
             db_path = str(PROJECT_ROOT / "data" / "memory.db")
@@ -1313,7 +1313,7 @@ async def get_database_info():
                         "row_count": count,
                         "columns": columns
                     })
-                except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                except (sqlite3.Error, OSError) as e:
                     logger.warning(f"读取表 {table} 信息失败: {e}")
             conn.close()
         except Exception as e:
@@ -1438,7 +1438,7 @@ async def get_security_status():
                 "available": audit_ok
             }
         }
-    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
+    except Exception as e:
         logger.warning(f"获取安全模块状态失败: {e}")
         return {
             "success": True,

@@ -296,7 +296,7 @@ class CustomLoopToolsMixin:
                 text = str(result.get("result") or result.get("data") or result)
             else:
                 text = f"失败：{result.get('error') or result}"
-        except (RuntimeError, TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except Exception:
             text = str(result)
         text = (text or "").strip()
         if len(text) > max_chars:
@@ -313,7 +313,7 @@ class CustomLoopToolsMixin:
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"[Pet] 工具列表不可用，本轮提示词将没有任何工具: {e}")
             return ""
         if not available or not any(k in allowed for k in available):
@@ -350,7 +350,7 @@ class CustomLoopToolsMixin:
         try:
             from infra.tool_manager.tool_manager import ToolManager
             available = ToolManager().list_available_tools()
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[Pet] 原生工具列表不可用: {e}")
             return []
         if not available or not any(k in allowed for k in available):

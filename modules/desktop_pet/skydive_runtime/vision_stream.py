@@ -161,7 +161,7 @@ def _detect_pet_window_pids() -> List[int]:
         st = get_pet_window_supervisor().status()
         pid = int(st.get("pid") or 0)
         return [pid] if pid > 0 else []
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return []
 
 

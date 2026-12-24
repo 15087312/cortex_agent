@@ -236,7 +236,7 @@ class ScheduledTaskManager:
                 from config.prompts.loader import get_loader
                 roles = (get_loader().load("roles") or {}).get("roles") or {}
                 tier = (roles.get(agent_type) or {}).get("tier", "large")
-            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
+            except Exception as _swallowed_err:
                 logger.debug(f"[_handle_chat] ignored Exception: {_swallowed_err}")
         from modules.thinking.model_factory import get_model_factory
         from infra.model.base_model import ChatMessage

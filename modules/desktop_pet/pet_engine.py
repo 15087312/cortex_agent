@@ -215,7 +215,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 logger.debug("[stop] 停止播放器失败: %s", _exc)
         try:
             self.reset_continuous_visual_context()
-        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _sck_err:
+        except Exception as _sck_err:
             logger.debug("[stop] 清理桌宠持续视觉上下文与共享 SCK 失败: %s", _sck_err)
         if self._event_bus and self._sub_id:
             try:
@@ -332,7 +332,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             return
         try:
             cfg = self.config
-        except (RuntimeError, OSError, AttributeError, KeyError, TypeError, ValueError):
+        except Exception:
             cfg = {}
         if int(cfg.get("max_loop_rounds") or 0) != 0:
             return
@@ -437,7 +437,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             await fut
         except asyncio.CancelledError:
             return
-        except (RuntimeError, asyncio.CancelledError, OSError, ValueError, TypeError, AttributeError) as e:
+        except (asyncio.CancelledError, RuntimeError) as e:
             logger.error(f"[Pet] 定时思考执行失败: {e}")
             return
 
@@ -507,7 +507,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         sm = SkydivePetMemory.get_instance()
                         sm.log_turn(pid, "user", text, source="chat")
                         sm.log_turn(pid, "assistant", clean or reply, source="chat")
-                    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _mem_err:
+                    except (sqlite3.Error, ImportError, OSError) as _mem_err:
                         logger.warning(f"[Pet] chat Skydive 记忆写入失败: {_mem_err}")
             return reply or ""
         except Exception as e:
@@ -616,7 +616,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         sm.log_turn(pid, "user", clean_user, source="chat")
                         sm.log_turn(pid, "assistant", clean, source="chat")
                         memory_scheduled = True
-                    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _mem_err:
+                    except (sqlite3.Error, ImportError, OSError) as _mem_err:
                         logger.warning(f"[Pet] Skydive 记忆写入失败: {_mem_err}")
             except Exception as ex:
                 logger.error(f"[Pet] 持续循环持久化失败: {ex}")
@@ -732,7 +732,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 queue.put_nowait(t)
                 if t != ROUND_DONE and not (isinstance(t, str) and (t.startswith(TOOL_PREFIX) or t.startswith(SLEEP_PREFIX))):
                     collected.append(t)
-            except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError, LookupError, TypeError, ValueError, AttributeError) as _swallowed_err:
+            except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.InvalidStateError, RuntimeError) as _swallowed_err:
                 logger.warning(f"[on_token] 增量推送失败，前端流式文本可能缺失: {_swallowed_err}")
 
 # @link:block FnModulesDesktopPetPetEngineOnTool_8eacd3 = Structure
@@ -753,7 +753,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                             name, args, {"result": payload.get("preview", "")},
                             payload.get("status", "ok"),
                         )
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                except Exception:
                     payload["view"] = None
                 queue.put_nowait(TOOL_PREFIX + json.dumps(payload, ensure_ascii=False))
             except Exception as _swallowed_err:
@@ -784,7 +784,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                     continue
             # 任务异常 → 向上传播，让 SSE 层发 error 帧（绝不再把已流式推送过的 collected 重复 yield）
             await task
-        except (RuntimeError, asyncio.CancelledError, asyncio.QueueEmpty, ValueError, TypeError, AttributeError) as e:
+        except (asyncio.CancelledError, asyncio.QueueEmpty, RuntimeError) as e:
             logger.error(f"[Pet] 流式对话失败: {e}")
             raise
         finally:
@@ -814,7 +814,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         try:
             cfg = self.config
             return bool(cfg.get("api_key") or cfg.get("api_url") or cfg.get("api_model"))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError, RuntimeError, OSError):
+        except Exception:
             return False
 
 # @link:block FnModulesDesktopPetPetEngineStreamTask_075c7f = Structure
@@ -928,7 +928,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         sm.log_turn(pid, "user", text, source="chat")
                         sm.log_turn(pid, "assistant", m, source="chat")
                         memory_scheduled = True
-                    except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as _mem_err:
+                    except (sqlite3.Error, ImportError, OSError) as _mem_err:
                         logger.warning(f"[Pet] Skydive 记忆写入失败: {_mem_err}")
                 # 通知 SSE 层一轮完整回复已产出（前端结束"接收中"，准备下一轮）
                 on_token("\x00ROUND_DONE\x00")
@@ -958,7 +958,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                                 tname, targs, {"result": info.get("preview", "")},
                                 info.get("status", "ok"),
                             )
-                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                    except Exception:
                         view = None
                 if kind == "tool_call":
                     round_tools.append({
@@ -1034,7 +1034,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 try:
                     from modules.desktop_pet.store import PetStore
                     PetStore.get_instance().add_history("user", text)
-                except (sqlite3.Error, ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as ex:
+                except (sqlite3.Error, ImportError, OSError) as ex:
                     logger.error(f"[Pet] 用户消息持久化失败: {ex}")
 
 # @link:block FnModulesDesktopPetPetEngineGetMemoryModelClient_d7afba = Structure

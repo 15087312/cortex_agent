@@ -274,7 +274,7 @@ class RunnerWakeupMixin:
                             has_more = (await _get_qsize(self._get_bus_addr())) > 0
                         else:
                             has_more = len(msgs) >= 10
-                    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                    except Exception:
                         has_more = len(msgs) >= 10
                     if has_more:
                         consecutive_drains += 1
@@ -562,7 +562,7 @@ class RunnerWakeupMixin:
                 try:
                     from modules.thinking.core.delegation_budget import get_session_budget
                     budget_exhausted = get_session_budget(getattr(self, "session_id", "")).is_exhausted(origin_tid)
-                except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                except Exception:
                     budget_exhausted = False
             if budget_exhausted:
                 payload = {

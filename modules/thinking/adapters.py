@@ -21,7 +21,7 @@ class DifferenceDetectorActivityNotifier:
             detector = resolve("perception.activity_notifier")
             if detector is not None:
                 detector.notify_activity()
-        except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.debug(f"[活动通知] 差异检测器通知失败 (非致命): {e}")
 
 
@@ -35,7 +35,7 @@ class SecurityApiAdapter:
 
             api = get_security_api()
             return api.validate_input(user_input)
-        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
+        except Exception as e:
             logger.warning(f"[安全] 验证异常，拒绝输入: {e}")
             return False, f"[安全系统异常] 输入验证失败: {e}"
 
@@ -54,7 +54,7 @@ class PreGenExpertGuidanceAdapter:
             conscience._model_client = client
             thoughts = await conscience.think(user_input, owner_id=owner_id)
             return {"inner_thoughts": thoughts} if thoughts else {}
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"良知系统失败: {e}")
             return {}
 
@@ -77,6 +77,6 @@ class OutputSystemReviewAdapter:
             # 两侧共用同一份规则，不会漂移。
             from infra.text_cleanup import clean_response
             return clean_response(raw_response)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.debug(f"[输出清洗] clean_response 失败，使用原始响应: {e}")
             return raw_response
