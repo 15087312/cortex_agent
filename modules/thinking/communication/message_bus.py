@@ -319,7 +319,9 @@ class ModelMessageBus:
     async def receive(self, recipient_id: str, limit: int = 10) -> List[Message]:
         """接收消息（推荐用于 async 上下文）"""
         async with self.lock:
-            queue = self._queues.get(recipient_id, deque())
+            queue = self._queues.get(recipient_id)
+            if queue is None:
+                return []
             messages = []
             for _ in range(min(limit, len(queue))):
                 msg = queue.popleft()
@@ -328,6 +330,8 @@ class ModelMessageBus:
                 else:
                     self._stats["expired"] += 1
             self._stats["received"] += len(messages)
+            if len(queue) == 0 and not self._subscriptions.get(recipient_id):
+                self._queues.pop(recipient_id, None)
             return messages
 
     # @link:block BusReceiveOne = Retrieve
