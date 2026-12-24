@@ -48,13 +48,14 @@ def _env_float(name: str, default: float) -> float:
 # Future 永久 pending + Suspension 全局计时冻结。
 USER_INTERACTION_TIMEOUT = _env_float("CORTEX_USER_INTERACTION_TIMEOUT", 1800.0)
 
-# 任务增强提示词 — 首次思考时注入，引导模型正确完成并输出结果
+# 任务增强提示词 — 首次思考时注入，引导模型严格验收后再结束并输出结果
 _TASK_ENHANCEMENT_PROMPT = (
-    "\n\n【重要提示 - 完成标准】\n"
-    "✓ 当收集到足够信息后，必须整理结果并明确输出给用户\n"
-    "✓ 即使还有待处理的委托，如果已收到结果也应该汇总并展示\n"
-    "✓ 调用 continue_thinking(result_summary=<完整整理的结果>, continue=False) 来结束任务\n"
-    "✓ result_summary 中要包含用户实际需要的全部信息，不要跳过\n"
+    "\n\n【重要提示 - 验收与完成标准】\n"
+    "✓ 必须逐条对照用户原始要求/本层任务标准进行检查与验收，未达标严禁结束或提交\n"
+    "✓ 若结果不完整、未验证或不符合要求，必须再次呼叫主管/专家返工，或调用检查/验收专家（如 code_reviewer/tester/customer），或使用自身可用工具亲自验收\n"
+    "✓ 仍有待处理的关键委托且未验收完成时，不得提前结束草率交差（若客观受阻，须如实说明未完成项与原因）\n"
+    "✓ 全部验收通过后，调用 continue_thinking(result_summary=<含实际核验证据的完整结果>, continue=False) 结束任务\n"
+    "✓ result_summary 中要包含用户/上级实际需要的全部信息与验收结论，不要跳过\n"
     "\n现在开始执行任务："
 )
 
@@ -91,6 +92,8 @@ class ModelRunner(
 
     MAX_ROUNDS = 10       # 最多思考轮次
     MAX_IDLE_ROUNDS = 5   # 连续无消息最大空闲轮次
+    MAX_WAKEUP_CYCLES_SUPERVISOR = 8   # 主管外层唤醒/返工上限，防止无限验收打回死循环
+    MAX_WAKEUP_CYCLES_LARGE = 12       # 总指挥外层唤醒/返工上限
     THINK_INTERVAL = 2.0  # 轮间间隔
 
     THINK_TIMEOUT = 300.0  # 单次思考轮次的“静默”超时（秒）：AI 无产出超过该时长才判定卡死，有产出自动重新计时；可被 settings.MODEL_THINK_TIMEOUT / 上级委托覆盖
@@ -296,6 +299,9 @@ class ModelRunner(
             logger.warning(f"[ModelRunner] 自限清除失败: {e}")
         if self._thinker:
             await self._thinker.close()
+        _wev = getattr(self, "_wakeup_event", None)
+        if _wev is not None:
+            _wev.set()
         if hasattr(self, '_task') and self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -386,8 +392,8 @@ class ModelRunner(
             # supervisor/expert tier 限制轮次（快速委托或执行，不要深度思考）
             max_rounds_for_tier = self.MAX_ROUNDS
             if self.tier == "supervisor":
-                # 主管：3轮，1目标分析 + 2规划与委托 + 3等待整合，委托后等专家结果唤醒
-                max_rounds_for_tier = 3
+                # 主管：6轮，覆盖 1目标分析 + 2规划委托 + 3等待 + 4检查验收及打回返工/调验收专家
+                max_rounds_for_tier = 6
             elif self.tier == "expert":
                 # 专家：单一职责，最多1轮，执行后立即返回结果
                 max_rounds_for_tier = 1
@@ -416,7 +422,7 @@ class ModelRunner(
 
         logger.info(
             f"[ModelRunner] {self.model_id} 开始思考循环 "
-            f"(max_rounds={self.MAX_ROUNDS})"
+            f"(max_rounds={max_rounds_for_tier})"
         )
 
         # 事件驱动唤醒：订阅 MessageBus，收到消息时立即唤醒
@@ -429,159 +435,170 @@ class ModelRunner(
         except Exception as e:
             logger.debug(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
 
-        # 大模型支持多次循环（委托后被唤醒），其他模型单次执行
-        while self._running:
-            try:
-                # 增强任务描述（只在大模型第一次时）
-                task_desc = self._task_description
-                if self.tier in ("large", "supervisor") and not hasattr(self, '_task_enhanced'):
-                    task_desc = self._task_description + _TASK_ENHANCEMENT_PROMPT
-                    self._task_enhanced = True
-                else:
-                    task_desc = self._task_description
-
-                # @link:block RunnerLoop_Think = Think
-                results = await self._thinker.continuous_think(task_desc)
-                logger.info(
-                    f"[ModelRunner] {self.model_id} 思考循环结束 "
-                    f"(共 {len(results)} 轮)"
-                )
-            # @link:block RunnerLoop_Write = Write
-            except asyncio.CancelledError:
-                if self._thinker:
-                    self._thinker._running = False
-                logger.info(f"[ModelRunner] {self.model_id} 思考循环被取消")
-                # 保存已有的部分输出
-                await self._save_partial_result()
-                return
-            except Exception as e:
-                logger.error(f"[ModelRunner] {self.model_id} 思考循环异常: {e}")
-                import traceback
-                logger.error(traceback.format_exc())
-                break
-
-            # 写入最终结果
-            await self._write_final_result()
-
-            # @link:block RunnerLoop_Guard = Guard
-            # 专家：单次执行后立即退出
-            if self.tier == "expert":
-                break
-
-            # 主管和大模型：等待专家结果或用户新输入，有则重启循环
-            # 仅当发出了委托时才需要等待（有待处理的委托）
-            has_pending = (
-                self._thinker is not None
-                and bool(self._thinker._pending_delegations)
-            )
-            if not has_pending:
-                # 无待处理委托，直接退出
-                break
-
-            # 工作流检查点挂起落盘（防止进程重启后委托上下文丢失）
-            _waiting_did = ""
-            _cp_mgr = None
-            try:
-                from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
-                _cp_mgr = get_checkpoint_manager()
-                _pending_map = getattr(self._thinker, "_pending_delegations", None) or {}
-                # §130 制作经验：隔离键必须用完整 session_id（同前缀会话会碰撞串台）
-                _waiting_did = next(iter(_pending_map.keys()), "") or f"deleg_{self.session_id}"
-                _cp_mgr.suspend(
-                    session_id=self.session_id,
-                    model_id=self.model_id,
-                    node_id="control",
-                    state={
-                        "task_description": self._task_description,
-                        "history_thoughts": list(getattr(self._thinker, "history_thoughts", []) or []),
-                    },
-                    waiting_delegation_id=_waiting_did,
-                )
-            except Exception as _cp_err:
-                logger.debug(f"[ModelRunner] 工作流检查点挂起保存跳过 (非致命): {_cp_err}")
-
-            # 等待超时由工具（continue_thinking wait_seconds）自行设置，不再硬编码
-            # 模型未设置时用默认（模型输入上下文长度无关的等待兜底）
-            wait_timeout = 300.0
-            try:
-                if self._thinker is not None and self._thinker._last_control_decision is not None:
-                    _ws = getattr(self._thinker._last_control_decision, "wait_seconds", None)
-                    if _ws:
-                        wait_timeout = float(_ws)
-            except Exception as _swallowed_err:
-                logger.warning(f"[_think_loop] ignored Exception: {_swallowed_err}", exc_info=True)
-            progress_interval = self.PROGRESS_INTERVAL
-            wakeup = await self._wait_for_wakeup_event(
-                timeout=wait_timeout,
-                progress_interval=progress_interval,
-            )
-            if not self._running:
-                break
-            if wakeup is None:
-                # 等待超时（工具设定时间到）→ 自动激活上一级查看进度/继续委托
-                # 修复：把仍处于 pending 的委托标记为 failed，避免编排器
-                # _has_pending_delegations 永远返回 True 导致无限挂机。
+        # 大模型与主管支持多次循环（委托后被唤醒），受 MAX_WAKEUP_CYCLES 硬上限保护防无限返工死循环
+        max_wakeups = (
+            self.MAX_WAKEUP_CYCLES_SUPERVISOR
+            if self.tier == "supervisor"
+            else (self.MAX_WAKEUP_CYCLES_LARGE if self.tier == "large" else 1)
+        )
+        wakeup_cycles = 0
+        was_cancelled = False
+        try:
+            while self._running:
                 try:
-                    _pending = getattr(self._thinker, "_pending_delegations", None) or {}
-                    _failed_n = 0
-                    for _k, _v in _pending.items():
-                        if isinstance(_v, dict) and _v.get("status") == "pending":
-                            _v["status"] = "failed"
-                            _v["error"] = "等待委托结果超时"
-                            _v["reply_time"] = time.time()
-                            _failed_n += 1
-                    if _failed_n:
-                        logger.warning(
-                            f"[ModelRunner] {self.model_id} 等待超时，"
-                            f"已将 {_failed_n} 条 pending 委托标记为 failed"
-                        )
-                except Exception as _e:
-                    logger.debug(f"[ModelRunner] pending 委托清理失败 (非致命): {_e}")
-                await self._notify_timeout_to_parent()
-                break
+                    # 增强任务描述（只在大模型/主管第一次时）
+                    if self.tier in ("large", "supervisor") and not hasattr(self, '_task_enhanced'):
+                        task_desc = self._task_description + _TASK_ENHANCEMENT_PROMPT
+                        self._task_enhanced = True
+                    else:
+                        task_desc = self._task_description
 
-            # 唤醒工作流检查点
-            if _cp_mgr is not None and _waiting_did:
+                    # @link:block RunnerLoop_Think = Think
+                    results = await self._thinker.continuous_think(task_desc)
+                    logger.info(
+                        f"[ModelRunner] {self.model_id} 思考循环结束 "
+                        f"(共 {len(results)} 轮)"
+                    )
+                # @link:block RunnerLoop_Write = Write
+                except asyncio.CancelledError:
+                    was_cancelled = True
+                    if self._thinker:
+                        self._thinker._running = False
+                    logger.info(f"[ModelRunner] {self.model_id} 思考循环被取消")
+                    # 保存已有的部分输出
+                    await self._save_partial_result()
+                    return
+                except Exception as e:
+                    logger.error(f"[ModelRunner] {self.model_id} 思考循环异常: {e}")
+                    import traceback
+                    logger.error(traceback.format_exc())
+                    break
+
+                # 写入最终结果
+                await self._write_final_result()
+
+                # @link:block RunnerLoop_Guard = Guard
+                # 专家：单次执行后立即退出
+                if self.tier == "expert":
+                    break
+
+                # 主管和大模型：仅当仍有 status == "pending" 的委托时才等待唤醒（避免已完成残留挂死 300s）
+                has_pending = self._count_pending_delegations() > 0
+                if not has_pending:
+                    break
+
+                if wakeup_cycles >= max_wakeups:
+                    logger.warning(
+                        f"[ModelRunner] {self.model_id} 达到最大唤醒/返工上限 ({max_wakeups})，强制收口避免无限循环"
+                    )
+                    await self._notify_timeout_to_parent()
+                    break
+
+                # 工作流检查点挂起落盘（防止进程重启后委托上下文丢失）
+                _waiting_did = ""
+                _cp_mgr = None
                 try:
-                    _cp_mgr.resume(_waiting_did, str(wakeup)[:500])
+                    from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
+                    _cp_mgr = get_checkpoint_manager()
+                    _pending_map = getattr(self._thinker, "_pending_delegations", None) or {}
+                    # §130 制作经验：隔离键必须用完整 session_id（同前缀会话会碰撞串台）
+                    _waiting_did = next(iter(_pending_map.keys()), "") or f"deleg_{self.session_id}"
+                    _cp_mgr.suspend(
+                        session_id=self.session_id,
+                        model_id=self.model_id,
+                        node_id="control",
+                        state={
+                            "task_description": self._task_description,
+                            "history_thoughts": list(getattr(self._thinker, "history_thoughts", []) or []),
+                        },
+                        waiting_delegation_id=_waiting_did,
+                    )
                 except Exception as _cp_err:
-                    logger.debug(f"[ModelRunner] 工作流检查点唤醒跳过 (非致命): {_cp_err}")
+                    logger.debug(f"[ModelRunner] 工作流检查点挂起保存跳过 (非致命): {_cp_err}")
 
-            # 保留原始任务描述，避免唤醒提示词把用户原始问题覆盖掉
-            if not getattr(self, "_original_task_description", ""):
-                self._original_task_description = self._task_description
+                # 等待超时由工具（continue_thinking wait_seconds）自行设置，不再硬编码
+                wait_timeout = 300.0
+                try:
+                    if self._thinker is not None and self._thinker._last_control_decision is not None:
+                        _ws = getattr(self._thinker._last_control_decision, "wait_seconds", None)
+                        if _ws:
+                            wait_timeout = float(_ws)
+                except Exception as _swallowed_err:
+                    logger.warning(f"[_think_loop] ignored Exception: {_swallowed_err}", exc_info=True)
+                progress_interval = self.PROGRESS_INTERVAL
+                wakeup = await self._wait_for_wakeup_event(
+                    timeout=wait_timeout,
+                    progress_interval=progress_interval,
+                )
+                if not self._running:
+                    break
+                if wakeup is None:
+                    try:
+                        _pending = getattr(self._thinker, "_pending_delegations", None) or {}
+                        _failed_n = 0
+                        for _k, _v in _pending.items():
+                            if isinstance(_v, dict) and _v.get("status") == "pending":
+                                _v["status"] = "failed"
+                                _v["error"] = "等待委托结果超时"
+                                _v["reply_time"] = time.time()
+                                _failed_n += 1
+                        if _failed_n:
+                            logger.warning(
+                                f"[ModelRunner] {self.model_id} 等待超时，"
+                                f"已将 {_failed_n} 条 pending 委托标记为 failed"
+                            )
+                    except Exception as _e:
+                        logger.debug(f"[ModelRunner] pending 委托清理失败 (非致命): {_e}")
+                    await self._notify_timeout_to_parent()
+                    break
 
-            # 重置状态，用唤醒消息重启循环
-            self._thinker.reset_for_continuation()
+                # 唤醒工作流检查点
+                if _cp_mgr is not None and _waiting_did:
+                    try:
+                        _cp_mgr.resume(_waiting_did, str(wakeup)[:500])
+                    except Exception as _cp_err:
+                        logger.debug(f"[ModelRunner] 工作流检查点唤醒跳过 (非致命): {_cp_err}")
 
-            # 生成智能唤醒提示词：告知当前进度、已完成的委托和选择
-            awakening_prompt = self._build_awakening_prompt(wakeup)
-            self._thinker.add_external_prompt(
-                "【唤醒指令】已收到下级反馈，请结合【原始任务】与【已收到的反馈】立即做出决策。"
-            )
-            self._task_description = (
-                f"【原始任务】\n{self._original_task_description}\n\n{awakening_prompt}"
-            )
+                wakeup_cycles += 1
+                # 保留原始任务描述，避免唤醒提示词把用户原始问题覆盖掉
+                if not getattr(self, "_original_task_description", ""):
+                    self._original_task_description = self._task_description
 
-        # @link:block RunnerLoop_Emit = Emit
-        # 取消 MessageBus 订阅
-        try:
-            from modules.thinking.communication.interface import get_message_bus_port
-            _bus = get_message_bus_port()
-            await _bus.unsubscribe(self._get_bus_addr(), self._on_wakeup_message)
-        except Exception as e:
-            logger.debug(f"[ModelRunner] {self.model_id} MessageBus 取消订阅失败 (非致命): {e}")
-        self._wakeup_event = None
+                # 重置状态，用唤醒消息重启循环
+                self._thinker.reset_for_continuation()
 
-        # 清理本轮会话临时检查点（正常结束）
-        try:
-            from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
-            get_checkpoint_manager().delete_checkpoint(f"{self.session_id}_{self.model_id}")
-        except Exception as e:
-            logger.warning(f"[ModelRunner] 清理检查点失败 session={self.session_id} model={self.model_id}: {e}")
+                # 生成智能唤醒提示词：告知当前进度、已完成的委托和选择
+                awakening_prompt = self._build_awakening_prompt(wakeup)
+                self._thinker.add_external_prompt(
+                    "【唤醒指令】已收到下级反馈，请结合【原始任务】与【已收到的反馈】立即做出决策。"
+                )
+                self._task_description = (
+                    f"【原始任务】\n{self._original_task_description}\n\n{awakening_prompt}"
+                )
+        finally:
+            # 无论正常退出、异常还是 CancelledError，都唤醒阻塞中的等待线程并释放 MessageBus 订阅
+            self._running = False
+            _wev = self._wakeup_event
+            if _wev is not None:
+                _wev.set()
+            try:
+                from modules.thinking.communication.interface import get_message_bus_port
+                _bus = get_message_bus_port()
+                await _bus.unsubscribe(self._get_bus_addr(), self._on_wakeup_message)
+            except Exception as e:
+                logger.debug(f"[ModelRunner] {self.model_id} MessageBus 取消订阅失败 (非致命): {e}")
+            self._wakeup_event = None
 
-        # 通知 orchestrator 思考已完成
-        await self._notify_thinking_complete()
+            if not was_cancelled:
+                # 清理本轮会话临时检查点（正常结束）
+                try:
+                    from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
+                    get_checkpoint_manager().delete_checkpoint(f"{self.session_id}_{self.model_id}")
+                except Exception as e:
+                    logger.warning(f"[ModelRunner] 清理检查点失败 session={self.session_id} model={self.model_id}: {e}")
+
+                # 通知 orchestrator 思考已完成
+                await self._notify_thinking_complete()
 
 # @link:block FnModulesThinkingCoreModelRunnerEmitStreamingContent_b27187 = Structure
     def _emit_streaming_content(self, delta: str, turn: int):

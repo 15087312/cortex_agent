@@ -859,8 +859,18 @@ class WorkflowThinker:
         if self._delegation_results:
             self.logger.info(f"第 {state.round_num} 轮：检测到 {len(self._delegation_results)} 个委托，挂起当前流等待结果")
             self._delegation_results.clear()
+            preserved_wait = (
+                control_decision.wait_seconds
+                if control_decision is not None and control_decision.wait_seconds is not None
+                else (
+                    self._last_control_decision.wait_seconds
+                    if self._last_control_decision is not None
+                    else None
+                )
+            )
             self._last_control_decision = ThinkingControlDecision(
                 should_continue=False,
+                wait_seconds=preserved_wait,
                 reason="已委托任务给专家/主管，等待异步结果返回",
             )
             state.should_break = True
@@ -1007,11 +1017,12 @@ class WorkflowThinker:
 
         if tier == "supervisor":
             control_hint = (
-                "⚠️ 【硬性规则】你是主管，必须通过工具调用来控制和委托，不能输出纯文本分析！\n"
-                "- 分析完毕后，【必须】使用 delegate_task 工具向专家委托任务。\n"
+                "⚠️ 【硬性规则】你是项目主管，必须通过工具调用来控制、委托和验收，不能输出纯文本分析！\n"
+                "- 分析完毕后，【必须】使用 delegate_task / delegate_pipeline 向专家委托任务，并在任务中写明完成与验收标准。\n"
                 "- 禁止输出'我需要...'、'应该...'等自然语言分析；系统只接收工具调用。\n"
                 "- 你的每一轮输出都会被检查：如果没有工具调用，会被拒绝并要求重新尝试。\n"
-                "- 整合阶段：使用 continue_thinking(continue=false) 结束循环并返回 result_summary 给指挥。"
+                "- 【检查与验收义务】收到专家产出后严禁直接转发或敷衍交差，必须逐条对照任务标准核验：未达标则再次委托专家返工、调用检查/验收专家（code_reviewer / tester / customer）独立验收，或用自身只读工具亲自核验。\n"
+                "- 【结束门禁】仅在全部任务标准验收通过（或客观受阻已如实列明缺口）后，才调用 continue_thinking(continue=false, result_summary=...) 提交验收结果与核验证据给总指挥。"
             )
         elif tier == "expert":
             dispatcher = _readable(ctx.origin_model_id) or "上级"
@@ -1026,9 +1037,10 @@ class WorkflowThinker:
         else:  # large
             control_hint = (
                 "- 【自动推进】: 调用普通工具后系统会自动把结果返回给你继续处理，无需手动暂停或等待下一轮。\n"
-                "- 【继续思考】continue_thinking: continue=true 重建全局上下文（你会看到更新后的记忆、发现、进度），"
+                "- 【继续思考】continue_thinking: continue=true 重建全局上下文（你会看到更新后的记忆、发现、进度）；"
                 "continue=false 结束任务并返回 result_summary 给用户。\n"
-                "- 【委托】delegate_task: 委托给主管→专家执行。调用后思考暂停，等待后你会被唤醒并看到新的黑板状态。\n"
+                "- 【委托】delegate_task / delegate_pipeline: 委托给主管→专家执行（请写明可验证的验收标准）。调用后思考暂停，等待后你会被唤醒并看到新的黑板状态。\n"
+                "- 【总指挥终审验收门禁】结束并提交给用户前，必须逐条核验是否完全满足用户原始要求：若不满足或缺乏证据，禁止提前结束，必须再次呼叫对应主管返工、调用检查/验收专家（code_reviewer / tester / customer）复核，或使用自身工具亲自验收；确认全部达标（或如实说明客观缺口与原因）后再回复用户。\n"
                 "- 【回查上一轮协作】若用户追问上一轮主管或专家的分析细节而当前上下文未包含，可先调用 read_context 或 inspect_delegation 查看上一轮黑板记录。\n"
                 "- 不要把内部工具名、委托协议、控制标记写进自然语言回复。"
             )
