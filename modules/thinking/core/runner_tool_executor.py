@@ -193,6 +193,14 @@ class RunnerToolExecutorMixin:
                             logger.debug("[continue_thinking] 忽略非法 wait_seconds=%r: %s", raw_ws, _ws_err)
                     if "result_summary" in args:
                         ctrl["result_summary"] = args["result_summary"]
+                    if "failed" in args:
+                        raw_failed = args["failed"]
+                        if isinstance(raw_failed, bool):
+                            ctrl["failed"] = raw_failed
+                        elif isinstance(raw_failed, str) and raw_failed.strip().lower() in ("true", "false"):
+                            ctrl["failed"] = raw_failed.strip().lower() == "true"
+                        else:
+                            ctrl["failed"] = bool(raw_failed)
                     if self._thinker:
                         self._thinker.record_control_decision(ctrl)
                 elif tc.name == "set_memory_focus":

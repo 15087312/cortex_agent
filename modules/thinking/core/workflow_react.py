@@ -410,17 +410,23 @@ class ReActToolDispatchNode(StreamingNode):
                     f"任务：{task_desc[:150]} 建议：重试一次或更换模型。"
                 )
             is_empty_failure = not (content and content.strip())
+            # 落入此分支的 supervisor 均属于无工具违约强退（耗尽 max_rej 或最后一轮未调工具），
+            # 必须标 failed=True，防止上级误把违规纯文本当成功交付。
+            is_failed = is_empty_failure or (tier == "supervisor")
+            if is_failed and runner is not None:
+                runner._last_generation_failed = True
+                runner._last_generation_error = response_text[:500]
             if runner and getattr(runner, "_thinker", None):
                 runner._thinker.record_control_decision({
                     "continue": False,
                     "result_summary": response_text,
-                    "failed": is_empty_failure,
+                    "failed": is_failed,
                 })
             return {
                 "is_finished": True,
                 "final_output": response_text,
                 "needs_retry": False,
-                "failed": is_empty_failure,
+                "failed": is_failed,
             }
 
         # 2. 对工具进行分类
@@ -781,8 +787,15 @@ class ReActSubflow:
                         msg = "[工具调用达到上限]\n\n[工具调用失败记录]\n" + "\n".join(f"  - {e}" for e in expert_errors)
                     else:
                         msg = "[工具调用达到上限，返回当前结果]"
+                    if runner is not None:
+                        runner._last_generation_failed = True
+                        runner._last_generation_error = msg[:500]
                     if runner and getattr(runner, "_thinker", None):
-                        runner._thinker.record_control_decision({"continue": False, "result_summary": msg})
+                        runner._thinker.record_control_decision({
+                            "continue": False,
+                            "result_summary": msg,
+                            "failed": True,
+                        })
                     return msg
 
                 return final_state.get("final_output", "") or final_state.get("current_content", "")

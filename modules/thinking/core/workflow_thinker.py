@@ -80,6 +80,7 @@ class WorkflowThinkingState:
     break_reason: str = ""
     consecutive_dup_count: int = 0
     wait_seconds_override: Optional[float] = None
+    empty_summary_rejected: bool = False
 
 
 class WorkflowThinker:
@@ -905,6 +906,45 @@ class WorkflowThinker:
                 state.break_reason = "delegation"
                 return
             self.logger.info(f"第 {state.round_num} 轮：忽略 {n_deleg} 条失败委托记录，不挂起等待")
+
+        # 2.5 空 result_summary 单次打回保护（仅 large/supervisor，豁免 failed=True、有 pending 委托暂停及最后一轮）
+        _has_real_pending = any(
+            isinstance(v, dict) and v.get("status") == "pending"
+            for k, v in (self._pending_delegations or {}).items()
+            if k != "natural_delegation"
+        )
+        if (
+            self._tier in ("large", "supervisor")
+            and control_decision is not None
+            and not control_decision.should_continue
+            and not control_decision.failed
+            and not (control_decision.result_summary or "").strip()
+            and not _has_real_pending
+            and state.round_num < state.max_rounds
+            and not state.empty_summary_rejected
+        ):
+            self.logger.warning(
+                f"第 {state.round_num} 轮：{self._tier} 调用 continue_thinking(false) 但 result_summary 为空，打回 1 次要求补全验收结论"
+            )
+            state.empty_summary_rejected = True
+            self._last_control_decision = None
+            state.control_decision = None
+            state.current_result["continue_thinking"] = True
+            self.add_external_prompt(
+                "【系统退回】result_summary 为空，严禁以空摘要结束任务。"
+                "请逐条对照验收标准，补充完整结论与核验证据后再调用 continue_thinking(continue=false, result_summary=...)。",
+                persistent=False,
+            )
+            cleaned = self._strip_control_markers(state.current_thought)
+            self._process_collector.record_step(
+                round_num=state.round_num,
+                content=cleaned,
+                duration_ms=state.current_duration_ms,
+                metadata={"has_control_decision": True, "empty_summary_rejected": True},
+            )
+            if self.notebook is not None:
+                self.notebook.append(cleaned, is_finished=False)
+            return
 
         # 3. 记录记事本与过程收集器
         # @link:block ThinkLoop_Write = Guard · Write

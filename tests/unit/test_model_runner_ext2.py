@@ -589,7 +589,8 @@ def test_system_prompt_composer_fallback(monkeypatch):
     r._visible_tool_whitelist = lambda: []
     _stub_composer(monkeypatch, raise_build=True)
     sp = r._build_system_prompt_for_mode()
-    assert sp == "你是总指挥"
+    assert "你是总指挥" in sp
+    assert "安全规则" in sp
 
 
 # ── _build_time_context ───────────────────────────────────────────────────
