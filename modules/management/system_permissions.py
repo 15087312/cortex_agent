@@ -144,7 +144,7 @@ def _get_main_bundle_id() -> Optional[str]:
 
         bid = NSBundle.mainBundle().bundleIdentifier()
         return str(bid) if bid else None
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
@@ -349,7 +349,7 @@ def accessibility_status() -> Dict[str, Any]:
             permission="accessibility",
             message="未授予辅助功能权限；授权后可能需要重启应用生效",
         )
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         logger.debug(f"[permissions] 辅助功能权限检测不可用: {e}")
         return _make_perm(
             "unknown",
@@ -440,7 +440,7 @@ def guide_accessibility_permission(
                     permission="accessibility",
                     message="辅助功能权限已授予",
                 ) | {"granted": True, "settings_opened": False, "throttled": False}
-        except Exception as exc:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
             logger.debug("[permissions] 触发辅助功能系统提示跳过: %s", exc)
     if open_settings:
         settings_opened = open_system_settings("accessibility")
@@ -485,7 +485,7 @@ def notification_status() -> Dict[str, Any]:
             def _cb(settings_obj: Any) -> None:
                 try:
                     box["status"] = int(settings_obj.authorizationStatus())
-                except Exception:
+                except (ValueError, TypeError, AttributeError):
                     box["status"] = None
                 done.set()
 

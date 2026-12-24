@@ -61,7 +61,7 @@ def tokenize_terms(text: str) -> List[str]:
             import jieba
             jieba.setLogLevel(60)
             _JIEBA = jieba
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             _JIEBA_FAILED = True
 
     if _JIEBA is not None:
@@ -420,7 +420,7 @@ class KnowledgeStore:
             for t in texts:
                 try:
                     out.append(self._embed_fn(t))
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                     logger.warning(f"[knowledge] 注入向量化失败: {e}")
                     out.append(None)
             return out
@@ -456,7 +456,7 @@ class KnowledgeStore:
             if os.path.exists(self._index_path):
                 try:
                     idx = faiss.read_index(self._index_path)
-                except Exception as e:
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                     logger.warning(f"[knowledge] 索引读取失败，重建: {e}")
                     idx = None
             else:
@@ -478,7 +478,7 @@ class KnowledgeStore:
                             # 兼容纯列表格式：位置即内层顺序（IndexIDMap2 自增 ID）
                             self._id_map = {str(i + 1): v for i, v in enumerate(data)}
                             self._next_id = len(self._id_map) + 1
-                    except Exception as e:
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                         logger.warning(f"[knowledge] id_map 读取失败，按空处理: {e}")
                         self._id_map, self._next_id = {}, 1
             self._index = idx
@@ -495,7 +495,7 @@ class KnowledgeStore:
                 with _open(self._id_map_path, "w", encoding="utf-8") as f:
                     json.dump({"next_id": self._next_id, "ids": self._id_map},
                               f, ensure_ascii=False)
-            except Exception as e:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.warning(f"[knowledge] 索引保存失败: {e}")
 
     # @link:block Knowledge_AddVectors = Write
@@ -552,7 +552,7 @@ class KnowledgeStore:
         import faiss
         try:
             return int(faiss.read_index(self._index_path).d)
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             logger.debug(f"[knowledge] 读取索引维度失败: {e}")
             return 0
 
@@ -682,7 +682,7 @@ class KnowledgeStore:
                 import faiss
                 if os.path.exists(self._index_path):
                     dim = faiss.read_index(self._index_path).d
-            except Exception:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
                 dim = None
         return {
             "enabled": bool(getattr(settings, "KNOWLEDGE_ENABLED", True)),
