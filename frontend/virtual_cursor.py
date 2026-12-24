@@ -3,7 +3,9 @@
 核心原则：
 - 桌宠拥有独立的虚拟指针坐标，绝不改动用户的系统物理鼠标；
 - 纯数据结构与数学插值层与 PyQt6 绘制解耦，支持在无头测试环境中精确验证 60 FPS 动画、
-  速度倾斜（velocity tilt）、呼吸光晕、点击闪光/波纹、丝带拖尾、圆圈/矩形/箭头标注与自动淡出。
+  速度倾斜（velocity tilt）、呼吸光晕、点击闪光/波纹、丝带拖尾、圆圈/矩形/箭头标注与自动淡出；
+- 支持无限持久批注（`persistent=True`）：历史笔画通过 `pop_flatten_queue()` 压平到底图 `QPixmap`，
+  千级笔画下 `paintEvent` 仍保持零卡顿；同时保留撤销、局部橡皮擦、一键清除批注与双模式指针手感。
 """
 from __future__ import annotations
 
@@ -11,6 +13,10 @@ import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+
+POINTER_MODE_SMOOTH = "smooth_first"
+POINTER_MODE_SPEED = "speed_first"
+_VALID_POINTER_MODES = frozenset({POINTER_MODE_SMOOTH, POINTER_MODE_SPEED})
 
 
 def _point_to_segment_distance(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
@@ -36,6 +42,34 @@ def _ease_out_back_soft(t: float, overshoot: float = 0.72) -> float:
     t = max(0.0, min(1.0, float(t)))
     u = t - 1.0
     return 1.0 + u * u * ((overshoot + 1.0) * u + overshoot)
+
+
+def smooth_polyline_segments(
+    points: List[Tuple[float, float]],
+) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """将原始折线点列转换为中点二次贝塞尔控制段 `[(ctrl, end), ...]`，供渲染器 `quadTo` 平滑绘笔。"""
+    clean: List[Tuple[float, float]] = []
+    for px, py in points:
+        try:
+            fx, fy = float(px), float(py)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fx) and math.isfinite(fy):
+            clean.append((fx, fy))
+    if len(clean) < 2:
+        return []
+    if len(clean) == 2:
+        p0, p1 = clean[0], clean[1]
+        mid = ((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5)
+        return [(mid, p1)]
+    segs: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    for i in range(1, len(clean) - 1):
+        ctrl = clean[i]
+        nxt = clean[i + 1]
+        mid = ((ctrl[0] + nxt[0]) * 0.5, (ctrl[1] + nxt[1]) * 0.5)
+        segs.append((ctrl, mid))
+    segs.append((clean[-1], clean[-1]))
+    return segs
 
 
 @dataclass
@@ -73,7 +107,7 @@ class ClickRipple:
 
 @dataclass
 class AnnotationItem:
-    kind: str  # circle / rect / arrow / label
+    kind: str  # circle / rect / arrow / label / stroke
     x: float
     y: float
     created_at: float
@@ -87,17 +121,24 @@ class AnnotationItem:
     color: str = "#38bdf8"
     points: List[Tuple[float, float]] = field(default_factory=list)
     stroke_width: float = 3.0
+    stroke_mode: str = "pen"  # "pen" | "highlighter"
+    persistent: bool = False
     display_id: Optional[int] = None
 
     def opacity(self, now: float) -> float:
+        if self.persistent:
+            return 0.42 if self.stroke_mode == "highlighter" else 1.0
         age = max(0.0, now - self.created_at)
         if age >= self.ttl:
             return 0.0
         fade_window = min(0.6, self.ttl * 0.25)
         remain = self.ttl - age
-        return 1.0 if remain >= fade_window else max(0.0, remain / max(0.05, fade_window))
+        base = 0.42 if self.stroke_mode == "highlighter" else 1.0
+        return base if remain >= fade_window else base * max(0.0, remain / max(0.05, fade_window))
 
     def alive(self, now: float) -> bool:
+        if self.persistent:
+            return True
         return (now - self.created_at) < self.ttl
 
 
@@ -121,10 +162,20 @@ def _finite_float(val: Any, default: float = 0.0) -> float:
 
 
 def _safe_hex_color(val: Any, default: str = "#38bdf8") -> str:
+    """校验十六进制颜色字符串，防御非法格式或纯黑异常透明度引发渲染 NaN。"""
     s = str(val or "").strip()
     if s.startswith("#") and len(s) in (4, 7, 9) and all(ch in "0123456789abcdefABCDEF" for ch in s[1:]):
+        low = s.lower()
+        # 纯黑在部分深色光晕/亮度归一化算法里可能产生除零或 NaN，统一提升为可辨识深炭色
+        if low in ("#000", "#000000", "#00000000", "#000000ff"):
+            return "#0f172a" if len(low) in (4, 7) else f"#0f172a{low[7:]}"
         return s
     return default
+
+
+def _normalize_stroke_mode(val: Any) -> str:
+    mode = str(val or "pen").strip().lower()
+    return "highlighter" if mode in ("highlighter", "highlight", "marker") else "pen"
 
 
 def map_image_to_screen(
@@ -148,10 +199,20 @@ class VirtualCursorEngine:
     MAX_TILT_DEG = 16.0
     BREATH_PERIOD_S = 2.6
     CLICK_FLASH_DURATION = 0.22
+    FLATTEN_THRESHOLD = 16  # 持久批注超过该数量时移交底图压平，保障千级笔画零卡顿
 
-    def __init__(self, *, color: str = "#38bdf8", max_trail: int = 32):
-        self.color = color
+    def __init__(
+        self,
+        *,
+        color: str = "#38bdf8",
+        max_trail: int = 32,
+        pointer_mode: str = POINTER_MODE_SMOOTH,
+        flatten_threshold: int = FLATTEN_THRESHOLD,
+    ):
+        self.color = _safe_hex_color(color)
         self.max_trail = max_trail
+        self.pointer_mode = pointer_mode if pointer_mode in _VALID_POINTER_MODES else POINTER_MODE_SMOOTH
+        self.flatten_threshold = max(1, int(flatten_threshold))
         self.visible: bool = False
         self.x: float = 0.0
         self.y: float = 0.0
@@ -186,6 +247,19 @@ class VirtualCursorEngine:
         self.ripples: List[ClickRipple] = []
         self.annotations: List[AnnotationItem] = []
 
+        # 无限持久批注管理：待压平队列 + 已压平历史（供撤销与局部擦除后重建底图）
+        self._pending_flatten: List[AnnotationItem] = []
+        self.flattened_annotations: List[AnnotationItem] = []
+        self.has_flattened_content: bool = False
+        self.backing_dirty: bool = False  # 撤销或擦除已压平内容时置 True，通知渲染层重建底图
+
+    def set_pointer_mode(self, mode: str) -> str:
+        """切换指针手感：`smooth_first`（滑到位后二次复核）或 `speed_first`（零等待即时落点）。"""
+        m = str(mode or "").strip().lower()
+        if m in _VALID_POINTER_MODES:
+            self.pointer_mode = m
+        return self.pointer_mode
+
     def breath_phase(self, now: Optional[float] = None) -> float:
         """返回平滑呼吸光晕相位 `[0.0, 1.0]`，让静止悬停的虚拟鼠标保持生命感。"""
         t = time.monotonic() if now is None else now
@@ -212,6 +286,7 @@ class VirtualCursorEngine:
         now: Optional[float] = None,
     ) -> None:
         t = time.monotonic() if now is None else now
+        eff_dur = 0.0 if self.pointer_mode == POINTER_MODE_SPEED else max(0.0, float(duration))
         if not self.visible:
             self.x, self.y = float(x), float(y)
             self._anim_start_x, self._anim_start_y = self.x, self.y
@@ -221,7 +296,7 @@ class VirtualCursorEngine:
         self._anim_target_x = float(x)
         self._anim_target_y = float(y)
         self._anim_started_at = t
-        self._anim_duration = max(0.0, float(duration))
+        self._anim_duration = eff_dur
         self.visible = True
         self.label = label or ""
         self._cursor_until = t + max(0.5, float(ttl))
@@ -245,7 +320,7 @@ class VirtualCursorEngine:
         self.visible = True
         self._cursor_until = max(self._cursor_until, t + 3.2)
         count = max(1, min(2, int(clicks or 1)))
-        d = max(0.0, float(delay))
+        d = 0.0 if self.pointer_mode == POINTER_MODE_SPEED else max(0.0, float(delay))
         if d <= 0.001:
             self._fire_click_visual(cx, cy, t, double_ring=double_ring)
             if count >= 2:
@@ -268,6 +343,9 @@ class VirtualCursorEngine:
         if len(self.ripples) > 24:
             self.ripples = self.ripples[-24:]
 
+    def total_annotation_count(self) -> int:
+        return len(self.flattened_annotations) + len(self._pending_flatten) + len(self.annotations)
+
     def add_annotation(
         self,
         kind: str,
@@ -283,37 +361,106 @@ class VirtualCursorEngine:
         color: Optional[str] = None,
         points: Optional[List[Tuple[float, float]]] = None,
         stroke_width: float = 3.0,
+        stroke_mode: str = "pen",
+        persistent: bool = False,
         display_id: Optional[int] = None,
         ttl: float = 3.5,
         now: Optional[float] = None,
     ) -> AnnotationItem:
         t = time.monotonic() if now is None else now
+        safe_sw = _finite_float(stroke_width, 3.0)
+        safe_sw = max(1.0, min(64.0, safe_sw))
         item = AnnotationItem(
             kind=kind,
-            x=float(x),
-            y=float(y),
+            x=_finite_float(x, 0.0),
+            y=_finite_float(y, 0.0),
             created_at=t,
-            ttl=max(0.2, float(ttl)),
-            radius=float(radius),
-            width=float(width),
-            height=float(height),
-            end_x=float(end_x),
-            end_y=float(end_y),
+            ttl=max(0.2, _finite_float(ttl, 3.5)),
+            radius=max(1.0, _finite_float(radius, 28.0)),
+            width=max(0.0, _finite_float(width, 0.0)),
+            height=max(0.0, _finite_float(height, 0.0)),
+            end_x=_finite_float(end_x, 0.0),
+            end_y=_finite_float(end_y, 0.0),
             label=label,
-            color=color or self.color,
+            color=_safe_hex_color(color, self.color),
             points=list(points or []),
-            stroke_width=max(1.0, float(stroke_width or 3.0)),
+            stroke_width=safe_sw,
+            stroke_mode=_normalize_stroke_mode(stroke_mode),
+            persistent=bool(persistent),
             display_id=display_id,
         )
         self.annotations.append(item)
-        if len(self.annotations) > 32:
-            self.annotations = self.annotations[-32:]
+        # 持久批注不设上限，超过阈值自动排入待压平队列，防止 60 FPS 全量矢量重绘卡顿
+        if item.persistent:
+            persistent_active = [a for a in self.annotations if a.persistent]
+            overflow = len(persistent_active) - self.flatten_threshold
+            if overflow > 0:
+                to_flatten: List[AnnotationItem] = []
+                kept: List[AnnotationItem] = []
+                for a in self.annotations:
+                    if a.persistent and len(to_flatten) < overflow:
+                        to_flatten.append(a)
+                    else:
+                        kept.append(a)
+                self.annotations = kept
+                self._pending_flatten.extend(to_flatten)
+        else:
+            # 仅对临时淡出标注保留 64 条活跃窗口上限，持久批注无上限
+            transient = [a for a in self.annotations if not a.persistent]
+            if len(transient) > 64:
+                drop_ids = {id(a) for a in transient[:-64]}
+                self.annotations = [a for a in self.annotations if id(a) not in drop_ids]
         return item
+
+    def pop_flatten_queue(self) -> List[AnnotationItem]:
+        """取出待压平到底图 QPixmap 的持久批注，并归档到 `flattened_annotations`。"""
+        if not self._pending_flatten:
+            return []
+        batch = list(self._pending_flatten)
+        self._pending_flatten.clear()
+        self.flattened_annotations.extend(batch)
+        self.has_flattened_content = bool(self.flattened_annotations)
+        return batch
+
+    def flush_all_persistent_to_flatten(self) -> List[AnnotationItem]:
+        """将当前所有活跃持久批注全部压平到底图（例如用户抬笔结束一轮绘制时调用）。"""
+        moved = [a for a in self.annotations if a.persistent]
+        if moved:
+            self.annotations = [a for a in self.annotations if not a.persistent]
+            self._pending_flatten.extend(moved)
+        return self.pop_flatten_queue()
+
+    def undo_last_annotation(self) -> Optional[AnnotationItem]:
+        """撤销最近一条持久批注（若来自底图则标记 `backing_dirty=True` 触发底图重建）。"""
+        for idx in range(len(self.annotations) - 1, -1, -1):
+            if self.annotations[idx].persistent:
+                return self.annotations.pop(idx)
+        if self._pending_flatten:
+            return self._pending_flatten.pop()
+        if self.flattened_annotations:
+            removed = self.flattened_annotations.pop()
+            self.has_flattened_content = bool(self.flattened_annotations)
+            self.backing_dirty = True
+            return removed
+        return None
 
     def set_subtitle(self, text: str, *, ttl: float = 4.0, now: Optional[float] = None) -> None:
         t = time.monotonic() if now is None else now
         self.subtitle = (text or "").strip()
         self._subtitle_until = t + max(0.5, float(ttl)) if self.subtitle else 0.0
+
+    @staticmethod
+    def _annotation_hit(ann: AnnotationItem, ex: float, ey: float, r: float) -> bool:
+        if ann.kind == "stroke" and ann.points:
+            if len(ann.points) == 1:
+                return math.hypot(ann.points[0][0] - ex, ann.points[0][1] - ey) <= r
+            return any(
+                _point_to_segment_distance(ex, ey, p1[0], p1[1], p2[0], p2[1]) <= r
+                for p1, p2 in zip(ann.points, ann.points[1:])
+            )
+        if ann.kind == "arrow":
+            return _point_to_segment_distance(ex, ey, ann.x, ann.y, ann.end_x, ann.end_y) <= r
+        return math.hypot(ann.x - ex, ann.y - ey) <= (r + max(0.0, ann.radius if ann.kind == "circle" else 0.0))
 
     def erase_at(
         self,
@@ -323,32 +470,40 @@ class VirtualCursorEngine:
         radius: float = 28.0,
         display_id: Optional[int] = None,
     ) -> int:
-        """局部橡皮：擦除覆盖层中落在 `(x, y, radius)` 内的笔画或标记，不影响底层文档。"""
-        ex, ey = float(x), float(y)
-        r = max(4.0, float(radius or 28.0))
-        kept: List[AnnotationItem] = []
+        """局部橡皮：擦除活跃层与底图历史中落在 `(x, y, radius)` 内的笔画或标记，不影响底层文档。"""
+        ex, ey = _finite_float(x, 0.0), _finite_float(y, 0.0)
+        r = max(4.0, _finite_float(radius, 28.0))
         removed = 0
-        for ann in self.annotations:
-            if display_id is not None and ann.display_id is not None and ann.display_id != display_id:
-                kept.append(ann)
-                continue
-            hit = False
-            if ann.kind == "stroke" and ann.points:
-                if len(ann.points) == 1:
-                    hit = math.hypot(ann.points[0][0] - ex, ann.points[0][1] - ey) <= r
+
+        def _filter(items: List[AnnotationItem]) -> tuple[List[AnnotationItem], int]:
+            kept: List[AnnotationItem] = []
+            cnt = 0
+            for ann in items:
+                if display_id is not None and ann.display_id is not None and ann.display_id != display_id:
+                    kept.append(ann)
+                    continue
+                if self._annotation_hit(ann, ex, ey, r):
+                    cnt += 1
                 else:
-                    hit = any(
-                        _point_to_segment_distance(ex, ey, p1[0], p1[1], p2[0], p2[1]) <= r
-                        for p1, p2 in zip(ann.points, ann.points[1:])
-                    )
-            else:
-                hit = math.hypot(ann.x - ex, ann.y - ey) <= (r + max(0.0, ann.radius if ann.kind == "circle" else 0.0))
-            if hit:
-                removed += 1
-            else:
-                kept.append(ann)
-        self.annotations = kept
+                    kept.append(ann)
+            return kept, cnt
+
+        self.annotations, c1 = _filter(self.annotations)
+        self._pending_flatten, c2 = _filter(self._pending_flatten)
+        self.flattened_annotations, c3 = _filter(self.flattened_annotations)
+        removed = c1 + c2 + c3
+        if c3 > 0:
+            self.has_flattened_content = bool(self.flattened_annotations)
+            self.backing_dirty = True
         return removed
+
+    def clear_annotations(self) -> None:
+        """一键清空所有批注与底图，但保留虚拟光标和底部字幕状态。"""
+        self.annotations.clear()
+        self._pending_flatten.clear()
+        self.flattened_annotations.clear()
+        self.has_flattened_content = False
+        self.backing_dirty = True
 
     def clear(self) -> None:
         self.visible = False
@@ -366,7 +521,7 @@ class VirtualCursorEngine:
         self._pending_clicks.clear()
         self.trail.clear()
         self.ripples.clear()
-        self.annotations.clear()
+        self.clear_annotations()
 
     def apply_command(self, cmd: Dict[str, Any], *, now: Optional[float] = None) -> None:
         """消费后端 OverlayCommand dict，更新虚拟指针与标注状态。"""
@@ -374,12 +529,22 @@ class VirtualCursorEngine:
         kind = str(cmd.get("kind") or "").strip().lower()
         payload = cmd.get("payload") or {}
         raw_ttl = cmd.get("ttl_ms")
+        persistent = bool(payload.get("persistent", False))
         ttl = 3.5 if raw_ttl is None else max(0.0, _finite_float(raw_ttl, 3500.0) / 1000.0)
-        if ttl == 0.0 and kind not in ("clear", "hide", "erase", "eraser"):
+        if ttl == 0.0 and not persistent and kind not in ("clear", "hide", "clear_annotations", "erase", "eraser", "undo", "pointer_mode"):
             ttl = 0.3
 
         if kind in ("clear", "hide"):
             self.clear()
+            return
+        if kind == "clear_annotations":
+            self.clear_annotations()
+            return
+        if kind == "undo":
+            self.undo_last_annotation()
+            return
+        if kind == "pointer_mode":
+            self.set_pointer_mode(str(payload.get("mode") or POINTER_MODE_SMOOTH))
             return
         if kind == "cursor_move":
             self.move_to(
@@ -396,6 +561,8 @@ class VirtualCursorEngine:
             raw_clicks = payload.get("clicks", 1)
             clicks = 1 if isinstance(raw_clicks, bool) else int(_finite_float(raw_clicks, 1.0))
             glide_then_click = bool(payload.get("glide_then_click", False))
+            if self.pointer_mode == POINTER_MODE_SPEED:
+                glide_then_click = False
             was_visible = self.visible
             cx = _finite_float(payload.get("x"), self.x) if "x" in payload else self.x
             cy = _finite_float(payload.get("y"), self.y) if "y" in payload else self.y
@@ -408,7 +575,6 @@ class VirtualCursorEngine:
                     ttl=ttl,
                     now=t,
                 )
-            # 启用 glide_then_click 时等滑行到位后再触发按压回弹与双环波纹；否则立即触发波纹（兼容直接点击指令）
             arrive_delay = dur if (glide_then_click and was_visible and dur > 0.02 and self._anim_duration > 0.0) else 0.0
             self.trigger_click(
                 cx,
@@ -439,6 +605,8 @@ class VirtualCursorEngine:
                     color=_safe_hex_color(payload.get("color"), "#22d3ee"),
                     points=pts,
                     stroke_width=_finite_float(payload.get("stroke_width"), 3.0),
+                    stroke_mode=str(payload.get("stroke_mode") or "pen"),
+                    persistent=persistent,
                     display_id=payload.get("display_id"),
                     ttl=ttl,
                     now=t,
@@ -464,6 +632,7 @@ class VirtualCursorEngine:
                 end_y=_finite_float(payload.get("end_y"), 0.0),
                 label=str(payload.get("label") or ""),
                 color=_safe_hex_color(payload.get("color"), self.color),
+                persistent=persistent,
                 display_id=payload.get("display_id"),
                 ttl=ttl,
                 now=t,
@@ -559,6 +728,8 @@ class VirtualCursorEngine:
             or self.trail
             or self.ripples
             or self.annotations
+            or self._pending_flatten
+            or self.has_flattened_content
             or self.subtitle
             or self._pending_clicks
         )

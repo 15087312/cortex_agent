@@ -1,9 +1,15 @@
-"""Skydive PyQt6 覆盖层的纯逻辑测试：SSE 解析、API Key 解析、图像坐标到多屏坐标映射。"""
+"""Skydive PyQt6 覆盖层的纯逻辑测试：SSE 解析、API Key 解析、坐标映射、无限持久批注底图压平与平滑曲线。"""
 from __future__ import annotations
 
 import pytest
 
 from frontend import skydive_overlay as overlay
+from frontend.virtual_cursor import (
+    POINTER_MODE_SPEED,
+    VirtualCursorEngine,
+    _safe_hex_color,
+    smooth_polyline_segments,
+)
 
 
 def test_parse_sse_line_accepts_only_json_objects():
@@ -71,3 +77,72 @@ def test_normalize_image_coords_maps_to_screen_without_mutating_input():
     # 指令对象必须保持原样，避免复用事件时被二次映射
     assert command["payload"]["coord_space"] == "image"
     assert command["payload"]["x"] == 400
+
+
+def test_persistent_strokes_unlimited_and_flatten_to_backing():
+    engine = VirtualCursorEngine(flatten_threshold=8)
+    for i in range(60):
+        engine.apply_command({
+            "kind": "stroke",
+            "payload": {
+                "points": [[i * 2.0, 10.0], [i * 2.0 + 4.0, 20.0], [i * 2.0 + 8.0, 15.0]],
+                "persistent": True,
+                "stroke_mode": "highlighter" if i % 5 == 0 else "pen",
+            },
+        }, now=1.0)
+
+    # 总数不受旧的 32 条上限截断，全部保留
+    assert engine.total_annotation_count() == 60
+    assert len(engine.annotations) == 8
+    flushed = engine.pop_flatten_queue()
+    assert len(flushed) == 52
+    assert engine.has_flattened_content is True
+
+    # 很长时间后 tick，持久批注仍然存活不淡出
+    assert engine.tick(now=999.0) is True
+    assert engine.total_annotation_count() == 60
+
+    # 撤销优先移除活跃层，再移除底图层并置 backing_dirty=True
+    assert engine.undo_last_annotation() is not None
+    for _ in range(8):
+        engine.undo_last_annotation()
+    assert engine.backing_dirty is True
+    assert engine.total_annotation_count() == 51
+
+    # clear_annotations 只清批注，不隐藏虚拟光标和字幕
+    engine.move_to(100, 100, now=1000.0)
+    engine.set_subtitle("仍在观察", now=1000.0)
+    engine.apply_command({"kind": "clear_annotations"}, now=1000.0)
+    assert engine.total_annotation_count() == 0
+    assert engine.visible is True
+    assert engine.subtitle == "仍在观察"
+
+
+def test_erase_at_removes_flattened_stroke_and_marks_dirty():
+    engine = VirtualCursorEngine(flatten_threshold=2)
+    engine.add_annotation("stroke", 10, 10, points=[(10, 10), (50, 10)], persistent=True, now=1.0)
+    engine.flush_all_persistent_to_flatten()
+    assert engine.backing_dirty is False
+
+    removed = engine.erase_at(30, 10, radius=10)
+    assert removed == 1
+    assert engine.backing_dirty is True
+    assert engine.total_annotation_count() == 0
+
+
+def test_smooth_polyline_segments_and_color_and_pointer_mode():
+    segs = smooth_polyline_segments([(0, 0), (10, 10), (20, 0), (30, 10)])
+    assert len(segs) == 3
+    assert segs[-1][1] == (30.0, 10.0)
+    assert smooth_polyline_segments([(0, 0)]) == []
+
+    # 纯黑防 NaN 回退为深炭色，非法色回退默认青色
+    assert _safe_hex_color("#000000") == "#0f172a"
+    assert _safe_hex_color("#000") == "#0f172a"
+    assert _safe_hex_color("not-a-color") == "#38bdf8"
+
+    # 速度优先模式下 move_to 无动画延迟直接落点
+    engine = VirtualCursorEngine(pointer_mode=POINTER_MODE_SPEED)
+    engine.move_to(10, 10, now=1.0)
+    engine.move_to(300, 200, duration=0.4, now=1.1)
+    assert (engine.x, engine.y) == (300.0, 200.0)

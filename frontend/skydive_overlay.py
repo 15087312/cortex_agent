@@ -1,11 +1,12 @@
 """PyQt6 全屏透明桌面标注与虚拟鼠标覆盖层（Skydive 2.0 Overlay）。
 
 复用现有桌宠 PyQt6 进程，不引入 Electron 或额外桌面框架：
-- WindowTransparentForInput + WA_TransparentForMouseEvents：全屏鼠标穿透，零阻挡用户操作；
+- WindowTransparentForInput + WA_TransparentForMouseEvents：默认全屏鼠标穿透，零阻挡用户操作；
 - WindowDoesNotAcceptFocus：绝不抢占用户当前焦点窗口；
-- 60 FPS QTimer 驱动 VirtualCursorEngine 渲染 Skydive 风格虚拟光标（呼吸光晕、柔和阴影、
-  贝塞尔弧形指针、电光青→靛蓝渐变填充、速度倾角、丝带拖尾、点击闪光与双环波纹、毛玻璃标签胶囊）、
-  圆圈、矩形、箭头、文字标签与底部字幕；
+- 双层渲染架构：静态持久批注压平到透明底图 `QPixmap`（千级笔画零卡顿），动态层每帧仅绘制
+  活跃临时标注、正在绘制的笔迹、呼吸光标、丝带拖尾、双环波纹与字幕；
+- 笔迹采用中点二次贝塞尔曲线（`quadTo`）平滑渲染，支持荧光高亮笔（`highlighter`）、撤销、
+  局部橡皮擦、一键清除批注与双向用户标注模式（`set_draw_mode(True)`）；
 - 后台 SSE 线程订阅 `/stream/pet/skydive/overlay/stream` 实时接收后端绘制指令。
 """
 from __future__ import annotations
@@ -16,9 +17,13 @@ import os
 import threading
 import time
 import urllib.request
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from frontend.virtual_cursor import VirtualCursorEngine
+from frontend.virtual_cursor import (
+    AnnotationItem,
+    VirtualCursorEngine,
+    smooth_polyline_segments,
+)
 
 
 def _resolve_local_api_key() -> str:
@@ -54,6 +59,7 @@ try:
         QPainter,
         QPainterPath,
         QPen,
+        QPixmap,
         QPolygonF,
         QRadialGradient,
     )
@@ -71,30 +77,26 @@ if _QT_AVAILABLE:
         """构建类似 Skydive / 现代 macOS 的圆润弧形箭头指针（尖端严格对齐 (0, 0)）。"""
         path = QPainterPath()
         path.moveTo(0.0, 0.0)
-        # 左侧微弧主边至左下角
         path.cubicTo(-0.4, 7.5, -0.2, 16.5, 0.0, 21.6)
         path.quadTo(0.2, 23.1, 1.8, 22.1)
-        # 内凹回折到尾柄左侧
         path.lineTo(5.8, 18.2)
-        # 尾柄向右微斜，带圆润外沿
         path.lineTo(9.4, 24.4)
         path.quadTo(10.2, 25.4, 11.4, 24.7)
         path.lineTo(13.1, 23.7)
         path.quadTo(14.1, 23.1, 13.5, 21.9)
         path.lineTo(10.1, 15.8)
-        # 底部右侧翼边
         path.lineTo(15.6, 15.3)
         path.quadTo(17.2, 15.1, 16.2, 13.6)
-        # 右侧主斜边回到尖端 (0, 0)
         path.cubicTo(11.6, 8.8, 5.4, 3.6, 0.0, 0.0)
         path.closeSubpath()
         return path
 
 
     class SkydiveOverlayWindow(QWidget):
-        """全屏透明置顶、鼠标穿透、不抢焦点的 Skydive 2.0 桌面引导覆盖层。"""
+        """全屏透明置顶、支持鼠标穿透与双向标注底图合成的 Skydive 2.0 桌面引导覆盖层。"""
 
         _command_signal = pyqtSignal(dict)
+        user_annotation_committed = pyqtSignal(dict)
 
         def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None, bridge=None):
             flags = (
@@ -114,6 +116,15 @@ if _QT_AVAILABLE:
             self.engine = VirtualCursorEngine()
             self._running = True
             self._cursor_path = _build_skydive_cursor_path()
+            self._backing_pixmap: Optional[QPixmap] = None
+            self._backing_size: Tuple[int, int] = (0, 0)
+
+            # 双向用户标注模式状态
+            self._draw_mode: bool = False
+            self._draw_tool: str = "pen"  # pen / highlighter / eraser
+            self._draw_color: str = "#22d3ee"
+            self._draw_width: float = 3.5
+            self._active_user_points: List[Tuple[float, float]] = []
 
             self._sync_screen_geometry()
 
@@ -134,6 +145,152 @@ if _QT_AVAILABLE:
                     name="skydive-overlay-sse",
                 )
                 self._sse_thread.start()
+
+        def set_draw_mode(self, enabled: bool) -> None:
+            """切换「穿透观察模式」与「用户画屏标注模式」。"""
+            target = bool(enabled)
+            if target == self._draw_mode:
+                return
+            self._draw_mode = target
+            self._active_user_points.clear()
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not target)
+            self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, not target)
+            if target:
+                self._sync_screen_geometry()
+                self.setCursor(Qt.CursorShape.CrossCursor)
+                self.show()
+                if not self._frame_timer.isActive():
+                    self._frame_timer.start()
+            else:
+                self.unsetCursor()
+                self.show()
+            self.update()
+
+        def set_draw_tool(self, tool: str, *, color: Optional[str] = None, width: Optional[float] = None) -> None:
+            t = str(tool or "pen").strip().lower()
+            if t in ("pen", "highlighter", "eraser"):
+                self._draw_tool = t
+            if color:
+                self._draw_color = color
+            if width is not None:
+                self._draw_width = max(1.0, min(48.0, float(width)))
+
+        def _ensure_backing_pixmap(self) -> Optional[QPixmap]:
+            geo = self.geometry()
+            w, h = max(1, geo.width()), max(1, geo.height())
+            if self._backing_pixmap is None or self._backing_size != (w, h):
+                pm = QPixmap(w, h)
+                pm.fill(Qt.GlobalColor.transparent)
+                self._backing_pixmap = pm
+                self._backing_size = (w, h)
+                if self.engine.flattened_annotations:
+                    self.engine.backing_dirty = True
+            return self._backing_pixmap
+
+        def _bake_to_backing(self) -> None:
+            """将待压平的持久批注一次性绘制到底图，或在撤销/擦除/清空后重建底图。"""
+            needs_rebuild = self.engine.backing_dirty
+            pending = self.engine.pop_flatten_queue()
+            if not needs_rebuild and not pending:
+                return
+            pm = self._ensure_backing_pixmap()
+            if pm is None:
+                return
+            p = QPainter(pm)
+            try:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                if needs_rebuild:
+                    pm.fill(Qt.GlobalColor.transparent)
+                    self.engine.backing_dirty = False
+                    items = self.engine.flattened_annotations
+                else:
+                    items = pending
+                for ann in items:
+                    self._render_annotation(p, ann, 1.0)
+            finally:
+                p.end()
+
+        def export_annotations_png(self) -> bytes:
+            """导出当前透明标注层（底图 + 活跃持久笔迹）为 PNG 字节流，供与主屏截图合成发送给视觉模型。"""
+            from PyQt6.QtCore import QBuffer, QIODevice
+
+            self._bake_to_backing()
+            pm = self._ensure_backing_pixmap()
+            if pm is None:
+                return b""
+            out = QPixmap(pm)
+            p = QPainter(out)
+            try:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                now = time.monotonic()
+                for ann in self.engine.annotations:
+                    op = ann.opacity(now)
+                    if op > 0.0:
+                        self._render_annotation(p, ann, op)
+            finally:
+                p.end()
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            out.save(buf, "PNG")
+            return bytes(buf.data())
+
+        def mousePressEvent(self, event) -> None:
+            if not self._draw_mode or event.button() != Qt.MouseButton.LeftButton:
+                super().mousePressEvent(event)
+                return
+            gp = event.globalPosition()
+            if self._draw_tool == "eraser":
+                self.engine.erase_at(gp.x(), gp.y(), radius=max(16.0, self._draw_width * 4.0))
+                self._bake_to_backing()
+                self.update()
+                return
+            self._active_user_points = [(gp.x(), gp.y())]
+            self.update()
+
+        def mouseMoveEvent(self, event) -> None:
+            if not self._draw_mode or not (event.buttons() & Qt.MouseButton.LeftButton):
+                super().mouseMoveEvent(event)
+                return
+            gp = event.globalPosition()
+            if self._draw_tool == "eraser":
+                self.engine.erase_at(gp.x(), gp.y(), radius=max(16.0, self._draw_width * 4.0))
+                self._bake_to_backing()
+                self.update()
+                return
+            if not self._active_user_points or math.hypot(
+                gp.x() - self._active_user_points[-1][0],
+                gp.y() - self._active_user_points[-1][1],
+            ) >= 2.0:
+                self._active_user_points.append((gp.x(), gp.y()))
+                self.update()
+
+        def mouseReleaseEvent(self, event) -> None:
+            if not self._draw_mode or event.button() != Qt.MouseButton.LeftButton:
+                super().mouseReleaseEvent(event)
+                return
+            pts = list(self._active_user_points)
+            self._active_user_points.clear()
+            if len(pts) >= 2 and self._draw_tool in ("pen", "highlighter"):
+                sw = max(12.0, self._draw_width * 3.5) if self._draw_tool == "highlighter" else self._draw_width
+                self.engine.add_annotation(
+                    "stroke",
+                    pts[0][0],
+                    pts[0][1],
+                    color=self._draw_color,
+                    points=pts,
+                    stroke_width=sw,
+                    stroke_mode=self._draw_tool,
+                    persistent=True,
+                )
+                self._bake_to_backing()
+                self.user_annotation_committed.emit({
+                    "kind": "stroke",
+                    "stroke_mode": self._draw_tool,
+                    "color": self._draw_color,
+                    "stroke_width": sw,
+                    "point_count": len(pts),
+                })
+                self.update()
 
         def _sync_screen_geometry(self) -> None:
             """覆盖所有可用显示器的联合虚拟桌面边界（支持多屏）。"""
@@ -179,10 +336,10 @@ if _QT_AVAILABLE:
         def _on_command(self, cmd: Dict[str, Any]) -> None:
             kind = str((cmd or {}).get("kind") or "").strip().lower()
             if kind.startswith("dialog_"):
-                # 弹窗显隐指令由 SkydiveDialogWindow 专属处理，不唤醒全屏透明画布
                 return
             normalized = self._normalize_command_coords(cmd)
             self.engine.apply_command(normalized)
+            self._bake_to_backing()
             if not self.isVisible() and normalized.get("kind") not in ("clear", "hide"):
                 self._sync_screen_geometry()
                 self.show()
@@ -191,7 +348,9 @@ if _QT_AVAILABLE:
             self.update()
 
         def _on_tick(self) -> None:
-            has_content = self.engine.tick()
+            has_content = self.engine.tick() or self._draw_mode or bool(self._active_user_points)
+            if self.engine.backing_dirty or self.engine._pending_flatten:
+                self._bake_to_backing()
             if has_content:
                 if not self.isVisible():
                     self._sync_screen_geometry()
@@ -199,7 +358,6 @@ if _QT_AVAILABLE:
                 self.update()
             else:
                 if self.isVisible():
-                    # 无绘制元素时隐藏透明窗口，避免空闲期持续 60 FPS 全屏重绘消耗 GPU/CPU
                     self.hide()
                 if self._frame_timer.isActive():
                     self._frame_timer.stop()
@@ -237,6 +395,7 @@ if _QT_AVAILABLE:
 
         def stop(self) -> None:
             self._running = False
+            self._draw_mode = False
             self._frame_timer.stop()
             self.hide()
             if self._sse_thread is not None and self._sse_thread.is_alive():
@@ -251,62 +410,99 @@ if _QT_AVAILABLE:
             geo = self.geometry()
             return x - geo.x(), y - geo.y()
 
+        def _draw_smooth_stroke(
+            self,
+            p: QPainter,
+            points: List[Tuple[float, float]],
+            color: QColor,
+            width: float,
+        ) -> None:
+            if len(points) < 2:
+                return
+            stroke_pen = QPen(color, max(1.0, float(width)))
+            stroke_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            stroke_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(stroke_pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+            spath = QPainterPath()
+            s0x, s0y = self._to_local(points[0][0], points[0][1])
+            spath.moveTo(s0x, s0y)
+            segs = smooth_polyline_segments(points)
+            for (cx, cy), (ex, ey) in segs:
+                lcx, lcy = self._to_local(cx, cy)
+                lex, ley = self._to_local(ex, ey)
+                spath.quadTo(lcx, lcy, lex, ley)
+            p.drawPath(spath)
+
+        def _render_annotation(self, p: QPainter, ann: AnnotationItem, opacity: float) -> None:
+            alpha = int(max(0, min(255, round(255 * opacity))))
+            if alpha <= 0:
+                return
+            c = QColor(ann.color)
+            if not c.isValid():
+                c = QColor("#38bdf8")
+            c.setAlpha(alpha)
+            lx, ly = self._to_local(ann.x, ann.y)
+            pen = QPen(c, 3.0)
+            p.setPen(pen)
+            fill = QColor(c)
+            fill.setAlpha(int(alpha * 0.14))
+            p.setBrush(QBrush(fill))
+
+            if ann.kind == "stroke" and len(ann.points) >= 2:
+                self._draw_smooth_stroke(p, ann.points, c, ann.stroke_width)
+            elif ann.kind == "circle":
+                p.drawEllipse(QPointF(lx, ly), ann.radius, ann.radius)
+            elif ann.kind == "rect":
+                p.drawRoundedRect(QRectF(lx, ly, ann.width, ann.height), 8, 8)
+            elif ann.kind == "arrow":
+                ex, ey = self._to_local(ann.end_x, ann.end_y)
+                p.drawLine(QPointF(lx, ly), QPointF(ex, ey))
+                angle = math.atan2(ey - ly, ex - lx)
+                head_len = 14.0
+                p1 = QPointF(ex - head_len * math.cos(angle - 0.45), ey - head_len * math.sin(angle - 0.45))
+                p2 = QPointF(ex - head_len * math.cos(angle + 0.45), ey - head_len * math.sin(angle + 0.45))
+                p.setBrush(QBrush(c))
+                p.drawPolygon(QPolygonF([QPointF(ex, ey), p1, p2]))
+
+            if ann.label:
+                self._draw_tag(p, lx + 14, ly - 24, ann.label, alpha)
+
         def paintEvent(self, event) -> None:
             now = time.monotonic()
+            self._bake_to_backing()
             p = QPainter(self)
             try:
                 p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-                # 1) 绘制标注（圆圈 / 矩形 / 箭头 / 文字 / 手绘笔画）
+                # 0) 一次性贴上已压平的持久批注底图（千级笔画零重复路径开销）
+                if self._backing_pixmap is not None and self.engine.has_flattened_content:
+                    p.drawPixmap(0, 0, self._backing_pixmap)
+
+                # 1) 绘制活跃标注（临时指示 + 尚未压平的最新持久笔迹）
                 for ann in self.engine.annotations:
-                    alpha = int(255 * ann.opacity(now))
-                    if alpha <= 0:
-                        continue
-                    c = QColor(ann.color)
-                    if not c.isValid():
-                        c = QColor("#38bdf8")
-                    c.setAlpha(alpha)
-                    lx, ly = self._to_local(ann.x, ann.y)
-                    pen = QPen(c, 3.0)
-                    p.setPen(pen)
-                    fill = QColor(c)
-                    fill.setAlpha(int(alpha * 0.14))
-                    p.setBrush(QBrush(fill))
+                    op = ann.opacity(now)
+                    if op > 0.0:
+                        self._render_annotation(p, ann, op)
 
-                    if ann.kind == "stroke" and len(ann.points) >= 2:
-                        stroke_pen = QPen(c, ann.stroke_width)
-                        stroke_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                        stroke_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                        p.setPen(stroke_pen)
-                        p.setBrush(Qt.BrushStyle.NoBrush)
-                        spath = QPainterPath()
-                        s0x, s0y = self._to_local(ann.points[0][0], ann.points[0][1])
-                        spath.moveTo(s0x, s0y)
-                        for px, py in ann.points[1:]:
-                            lpx, lpy = self._to_local(px, py)
-                            spath.lineTo(lpx, lpy)
-                        p.drawPath(spath)
-                    elif ann.kind == "circle":
-                        p.drawEllipse(QPointF(lx, ly), ann.radius, ann.radius)
-                    elif ann.kind == "rect":
-                        p.drawRoundedRect(QRectF(lx, ly, ann.width, ann.height), 8, 8)
-                    elif ann.kind == "arrow":
-                        ex, ey = self._to_local(ann.end_x, ann.end_y)
-                        p.drawLine(QPointF(lx, ly), QPointF(ex, ey))
-                        angle = math.atan2(ey - ly, ex - lx)
-                        head_len = 14.0
-                        p1 = QPointF(ex - head_len * math.cos(angle - 0.45), ey - head_len * math.sin(angle - 0.45))
-                        p2 = QPointF(ex - head_len * math.cos(angle + 0.45), ey - head_len * math.sin(angle + 0.45))
-                        p.setBrush(QBrush(c))
-                        p.drawPolygon(QPolygonF([QPointF(ex, ey), p1, p2]))
+                # 1b) 用户正在落笔绘制中的实时预览笔迹
+                if len(self._active_user_points) >= 2:
+                    uc = QColor(self._draw_color)
+                    if not uc.isValid():
+                        uc = QColor("#22d3ee")
+                    if self._draw_tool == "highlighter":
+                        uc.setAlpha(108)
+                        uw = max(12.0, self._draw_width * 3.5)
+                    else:
+                        uc.setAlpha(255)
+                        uw = self._draw_width
+                    self._draw_smooth_stroke(p, self._active_user_points, uc, uw)
 
-                    if ann.label:
-                        self._draw_tag(p, lx + 14, ly - 24, ann.label, alpha)
-
-                # 2) 绘制 Skydive 渐细发光丝带拖尾（外层柔光 + 内层亮芯）
+                # 2) 绘制 Skydive 渐细发光丝带拖尾
                 self._draw_ribbon_trail(p, now)
 
-                # 3) 绘制双环点击波纹（外环主题色 + 同步内环亮白细圈）
+                # 3) 绘制双环点击波纹
                 for rip in self.engine.ripples:
                     prog = rip.progress(now)
                     fade = (1.0 - prog) ** 1.4
@@ -331,7 +527,7 @@ if _QT_AVAILABLE:
                         p.setPen(QPen(QColor(255, 255, 255, inner_alpha), 1.3))
                         p.drawEllipse(QPointF(rx, ry), inner_r, inner_r)
 
-                # 4) 绘制独立虚拟光标（呼吸光晕 + 柔和阴影 + 弧形渐变指针 + 速度倾角 + 按压回弹）
+                # 4) 绘制独立虚拟光标
                 if self.engine.visible:
                     self._draw_skydive_cursor(p, now)
 
@@ -354,14 +550,12 @@ if _QT_AVAILABLE:
             for i in range(n - 1):
                 x1, y1 = local_pts[i]
                 x2, y2 = local_pts[i + 1]
-                # 越靠近尾端越细越淡，靠近光标尖端最亮最宽
                 tail_ratio = (i + 1) / float(n)
                 pt_op = pts[min(i, len(pts) - 1)].width_factor(now)
                 strength = tail_ratio * pt_op
                 if strength <= 0.02:
                     continue
 
-                # 外层柔光晕
                 glow_c = QColor(base_color)
                 glow_c.setAlpha(int(95 * strength))
                 glow_pen = QPen(glow_c, 2.0 + 11.0 * strength)
@@ -369,7 +563,6 @@ if _QT_AVAILABLE:
                 p.setPen(glow_pen)
                 p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
 
-                # 内层亮白青芯线
                 core_c = QColor(224, 242, 254, int(190 * strength))
                 core_pen = QPen(core_c, 1.0 + 3.2 * strength)
                 core_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -385,7 +578,6 @@ if _QT_AVAILABLE:
 
             accent = QColor(self.engine.color)
 
-            # 4a) 静息呼吸多层柔光晕（明显区别于系统鼠标，凸显 AI 代理状态）
             halo_r = 22.0 + breath * 8.0
             halo = QRadialGradient(QPointF(cx + 6.0, cy + 10.0), halo_r)
             c0 = QColor(accent)
@@ -399,7 +591,6 @@ if _QT_AVAILABLE:
             p.setBrush(QBrush(halo))
             p.drawEllipse(QPointF(cx + 6.0, cy + 10.0), halo_r, halo_r)
 
-            # 4b) 点击瞬间尖端高光脉冲闪光
             if flash > 0.01:
                 flash_r = 14.0 + (1.0 - flash) * 18.0
                 fg = QRadialGradient(QPointF(cx, cy), flash_r)
@@ -414,7 +605,6 @@ if _QT_AVAILABLE:
             p.rotate(tilt)
             p.scale(scale, scale)
 
-            # 4c) 柔和投影，确保浅色/深色界面都清晰立体
             p.save()
             p.translate(1.8, 3.0)
             p.setPen(Qt.PenStyle.NoPen)
@@ -422,7 +612,6 @@ if _QT_AVAILABLE:
             p.drawPath(self._cursor_path)
             p.restore()
 
-            # 4d) 电光青 → 靛蓝渐变填充 + 白色描边
             grad = QLinearGradient(QPointF(0.0, 0.0), QPointF(14.0, 24.0))
             grad.setColorAt(0.0, QColor("#7dd3fc"))
             grad.setColorAt(0.55, accent)
@@ -435,7 +624,6 @@ if _QT_AVAILABLE:
             p.setBrush(QBrush(grad))
             p.drawPath(self._cursor_path)
 
-            # 4e) 尖端内侧高光丝边
             sheen = QPainterPath()
             sheen.moveTo(1.6, 2.8)
             sheen.quadTo(1.6, 9.5, 2.0, 15.2)
@@ -445,7 +633,6 @@ if _QT_AVAILABLE:
 
             p.restore()
 
-            # 4f) 毛玻璃浮动标签胶囊
             if self.engine.label:
                 self._draw_tag(p, cx + 22, cy + 18, self.engine.label, 248)
 
@@ -460,13 +647,11 @@ if _QT_AVAILABLE:
             h = fm.height() + 10
             radius = h / 2.0
 
-            # 柔和阴影
             shadow_rect = QRectF(x, y + 2.5, w, h)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(QColor(2, 6, 23, int(alpha * 0.35))))
             p.drawRoundedRect(shadow_rect, radius, radius)
 
-            # 毛玻璃深色渐变胶囊背景
             rect = QRectF(x, y, w, h)
             bg_grad = QLinearGradient(QPointF(x, y), QPointF(x, y + h))
             bg_grad.setColorAt(0.0, QColor(30, 41, 59, int(alpha * 0.90)))
@@ -512,6 +697,15 @@ else:
         def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None, bridge=None):
             self.backend_url = backend_url.rstrip("/")
             self.engine = VirtualCursorEngine()
+
+        def set_draw_mode(self, enabled: bool) -> None:
+            pass
+
+        def set_draw_tool(self, tool: str, *, color: Optional[str] = None, width: Optional[float] = None) -> None:
+            pass
+
+        def export_annotations_png(self) -> bytes:
+            return b""
 
         def show(self) -> None:
             pass
