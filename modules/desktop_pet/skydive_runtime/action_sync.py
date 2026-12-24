@@ -234,7 +234,19 @@ def wait_for_fresh_frame_after_action(
 ) -> FreshFrameResult:
     """动作确认后等待真正变化的新画面（避免按固定短延时盲点）。"""
     t0 = clock() if started_at is None else started_at
-    deadline = clock() + max(0.0, float(timeout_s))
+    try:
+        eff_timeout = float(timeout_s)
+        if not math.isfinite(eff_timeout):
+            eff_timeout = 0.85
+    except (TypeError, ValueError):
+        eff_timeout = 0.85
+    try:
+        eff_poll = float(poll_interval_s)
+        if not math.isfinite(eff_poll):
+            eff_poll = 0.06
+    except (TypeError, ValueError):
+        eff_poll = 0.06
+    deadline = clock() + max(0.0, eff_timeout)
     last_frame = before_frame
     polls = 0
     while True:
@@ -266,7 +278,7 @@ def wait_for_fresh_frame_after_action(
                 first_change_latency_s=None,
                 polls=polls,
             )
-        sleep_fn(max(0.0, float(poll_interval_s)))
+        sleep_fn(max(0.0, eff_poll))
 
 
 def wait_for_text_settled(
@@ -283,13 +295,25 @@ def wait_for_text_settled(
 ) -> Dict[str, Any]:
     """长文本输入后等待连续多帧稳定（避免未渲染完整就提前提交或读末尾）。"""
     t0 = clock()
-    deadline = t0 + max(0.0, float(timeout_s))
+    try:
+        eff_timeout = float(timeout_s)
+        if not math.isfinite(eff_timeout):
+            eff_timeout = 2.0
+    except (TypeError, ValueError):
+        eff_timeout = 2.0
+    try:
+        eff_poll = float(poll_interval_s)
+        if not math.isfinite(eff_poll):
+            eff_poll = 0.12
+    except (TypeError, ValueError):
+        eff_poll = 0.12
+    deadline = t0 + max(0.0, eff_timeout)
     prev = initial_frame
     stable_count = 0
     polls = 0
     while True:
         polls += 1
-        sleep_fn(max(0.0, float(poll_interval_s)))
+        sleep_fn(max(0.0, eff_poll))
         cur = capture_fn()
         if cur is None:
             if clock() >= deadline:

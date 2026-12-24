@@ -239,6 +239,14 @@ class SkydivePetMemory:
         pid = int(persona_id or 1)
         st = self.history_store(pid)
         now = time.time()
+        import math as _math
+        try:
+            imp_val = float(importance)
+            if not _math.isfinite(imp_val):
+                imp_val = 0.5
+        except (TypeError, ValueError, OverflowError):
+            imp_val = 0.5
+        imp_val = max(0.0, min(1.0, imp_val))
         with self._write_lock:
             fact_id = self._next_fact_id(pid)
             st._append_line(f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))}] [MEMORY:{clean_kind}] {clean_text}")
@@ -249,7 +257,7 @@ class SkydivePetMemory:
                 memory_kind=clean_kind,
                 text=clean_text,
                 keywords=list(keywords or []),
-                importance=float(importance),
+                importance=imp_val,
             )
         return {
             "id": fact_id,
@@ -257,7 +265,7 @@ class SkydivePetMemory:
             "kind": clean_kind,
             "text": clean_text,
             "keywords": list(keywords or []),
-            "importance": float(importance),
+            "importance": imp_val,
             "created_at": now,
         }
 
@@ -402,7 +410,13 @@ class SkydivePetMemory:
                 hay = f"{txt} {kw_blob}".strip()
                 if not hay:
                     continue
-                imp = float(f.get("importance") or 0.5)
+                import math as _math
+                try:
+                    imp = float(f.get("importance") or 0.5)
+                    if not _math.isfinite(imp):
+                        imp = 0.5
+                except (TypeError, ValueError, OverflowError):
+                    imp = 0.5
                 hits = sum(1 for t in terms if t in hay)
                 if hits > 0:
                     scored.append((hits + imp * 0.25, -idx, f))
@@ -464,11 +478,19 @@ class SkydivePetMemory:
         st = self.history_store(pid)
         base = st.stats()
         deleted = self._load_deleted_ids(pid)
+        def _safe_idx(raw: Any, fallback: int) -> int:
+            if raw is None or isinstance(raw, bool):
+                return fallback
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                return fallback
+
         facts_count = sum(
             1
             for i, rec in enumerate(self._read_events_jsonl(pid), start=1)
             if isinstance(rec, dict) and rec.get("kind") == "memory_fact"
-            and (int(rec.get("idx") or i) if str(rec.get("idx") or i).lstrip("-").isdigit() else i) not in deleted
+            and _safe_idx(rec.get("idx"), i) not in deleted
         )
         return {
             "backend": "skydive",

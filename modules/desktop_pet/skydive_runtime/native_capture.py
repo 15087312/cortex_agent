@@ -81,20 +81,50 @@ def parse_framed_packet(stream: io.BufferedIOBase) -> Optional[NativeFramePacket
     jpeg_raw = _read_exact(stream, jpeg_len)
     if jpeg_raw is None:
         return None
-    meta = json.loads(meta_raw.decode("utf-8"))
-    img = Image.open(io.BytesIO(jpeg_raw)).convert("RGB")
-    rect = meta.get("changedRect") or [0, 0, img.width, img.height]
-    rect_tuple = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])) if len(rect) == 4 else (0, 0, img.width, img.height)
+    try:
+        meta = json.loads(meta_raw.decode("utf-8"))
+        if not isinstance(meta, dict):
+            return None
+        with Image.open(io.BytesIO(jpeg_raw)) as raw_img:
+            img = raw_img.convert("RGB").copy()
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError):
+        return None
+    import math as _math
+    rect = meta.get("changedRect")
+    if isinstance(rect, list) and len(rect) == 4:
+        try:
+            rect_tuple = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+        except (TypeError, ValueError, OverflowError):
+            rect_tuple = (0, 0, img.width, img.height)
+    else:
+        rect_tuple = (0, 0, img.width, img.height)
+    try:
+        cr = float(meta.get("changeRatio") or 0.0)
+        change_ratio = cr if _math.isfinite(cr) else 0.0
+    except (TypeError, ValueError, OverflowError):
+        change_ratio = 0.0
+    try:
+        ts_raw = float(meta.get("timestamp") or 0.0)
+        ts_val = ts_raw if (_math.isfinite(ts_raw) and ts_raw > 0) else time.time()
+    except (TypeError, ValueError, OverflowError):
+        ts_val = time.time()
+    try:
+        seq = int(meta.get("sequence") or 0)
+        width = int(meta.get("width") or img.width)
+        height = int(meta.get("height") or img.height)
+        display_id = int(meta.get("displayId") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
     return NativeFramePacket(
         image=img,
         jpeg_bytes=jpeg_raw,
-        sequence=int(meta.get("sequence") or 0),
-        width=int(meta.get("width") or img.width),
-        height=int(meta.get("height") or img.height),
+        sequence=seq,
+        width=width,
+        height=height,
         changed_rect=rect_tuple,
-        change_ratio=float(meta.get("changeRatio") or 0.0),
-        timestamp=float(meta.get("timestamp") or time.time()),
-        display_id=int(meta.get("displayId") or 0),
+        change_ratio=change_ratio,
+        timestamp=ts_val,
+        display_id=display_id,
     )
 
 
