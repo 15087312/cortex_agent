@@ -919,6 +919,8 @@ class HybridPlanner:
         self,
         partial_text: str,
         action_image: Image.Image,
+        *,
+        jpeg_bytes: Optional[bytes] = None,
     ) -> Optional[PlanStep]:
         """语音未结束提前准备：仅允许定位和虚拟指引，绝不返回可执行的点击/输入动作。"""
         fast = parse_fast_command(partial_text)
@@ -934,7 +936,7 @@ class HybridPlanner:
             )
 
         # 未完成指令仅做视觉预定位，强制降级为 guide_point（只移动虚拟鼠标，不动真鼠标）
-        jpeg = _encode_jpeg(action_image)
+        jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
         t0 = time.monotonic()
         try:
             raw = await self._fast_plan_fn(jpeg, action_image.size, f"仅定位目标位置，不要执行：{partial_text}", [])
@@ -1066,13 +1068,18 @@ class HybridPlanner:
         window: Optional[Tuple[Optional[str], Optional[str]]] = None,
         existing_checklist: Optional[TaskChecklist] = None,
         revision_reason: str = "",
+        commit_to_kv: bool = True,
+        jpeg_bytes: Optional[bytes] = None,
     ) -> Dict[str, Any]:
-        """首轮或界面偏离预期时调用低思考 `[MODE: INITIAL_PLAN]` 生成/修订可复用待办清单（共享 KV-Cache 前缀）。"""
+        """首轮或界面偏离预期时调用低思考 `[MODE: INITIAL_PLAN]` 生成/修订可复用待办清单（共享 KV-Cache 前缀）。
+
+        异步后台运行时固定传 `commit_to_kv=False`，仅读取只读 KV 快照，绝不回写 `kv_memory` 避免并发交错。
+        """
         if self._dual_llm is None:
             raise RuntimeError("generate_initial_plan requires DualModeVisionLLM")
         from modules.desktop_pet.skydive_runtime.kv_memory import KVScreenFrame, format_ts
 
-        jpeg = _encode_jpeg(action_image)
+        jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
         w_app = _sanitize_prompt_field(window[0] if (window and len(window) >= 1) else "", 100)
         w_title = _sanitize_prompt_field(window[1] if (window and len(window) >= 2) else "", 180)
         lines = [
@@ -1095,7 +1102,7 @@ class HybridPlanner:
             jpeg_bytes=jpeg,
             width=action_image.size[0],
             height=action_image.size[1],
-            seq=kv_memory.next_seq(),
+            seq=kv_memory.next_seq() if commit_to_kv else 0,
             app=w_app,
             title=w_title,
         )
@@ -1111,14 +1118,93 @@ class HybridPlanner:
         except TypeError:
             res = await self._dual_llm.call_slow_reflect(candidate_msgs)
         parsed = parse_initial_plan_json(res.content)
-        if parsed.get("steps"):
+        if commit_to_kv and parsed.get("steps"):
             kv_memory.append_user(prompt, frame=kv_frame, tag="initial_plan")
             kv_memory.record_usage(res.usage)
             kv_memory.append_assistant(res.content or "{}", tag="initial_plan_reply")
             kv_memory.prune_old_images(keep_recent_frames=2)
         parsed["elapsed_ms"] = round((time.monotonic() - t0) * 1000.0, 1)
         parsed["model"] = res.model
+        parsed["usage"] = dict(getattr(res, "usage", None) or {})
         return parsed
+
+    async def speculate_fast_plan(
+        self,
+        *,
+        goal: str,
+        action_image: Image.Image,
+        kv_memory: Any,
+        window: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        memory_context: Optional[Dict[str, Any]] = None,
+        max_actions: int = 4,
+        jpeg_bytes: Optional[bytes] = None,
+    ) -> Tuple[List[PlanStep], str, Dict[str, Any], str, Any]:
+        """只读推测预规划：基于 KV 快照流式收集 1~4 步候选 PlanStep，绝不写入 kv_memory 或触发物理执行。"""
+        if self._dual_llm is None:
+            raise RuntimeError("speculate_fast_plan requires DualModeVisionLLM")
+        from contextlib import aclosing
+
+        jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
+        t0 = time.monotonic()
+        # 不消耗 kv_memory.next_seq()，命中提交时再分配或保留 seq=0（由提交侧更新）
+        user_prompt, kv_frame, _valid_think_frames, candidate_msgs = self._build_fast_kv_turn(
+            goal=goal,
+            action_image=action_image,
+            jpeg=jpeg,
+            kv_memory=kv_memory,
+            window=window,
+            memory_context=memory_context,
+            allow_multi_action=True,
+        )
+        parser = IncrementalActionStreamParser(max_actions=max_actions)
+        raw_chunks: List[str] = []
+        steps: List[PlanStep] = []
+        cfg = self._dual_llm._resolve_config()
+        model_name = cfg.get("fast_model") or "fast_vision"
+
+        def _make_spec_step(parsed: Dict[str, Any], idx: int) -> PlanStep:
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            action = str(parsed.get("action") or "ask")
+            reason = str(parsed.get("reason") or "")
+            params = {k: v for k, v in parsed.items() if k not in ("action", "reason", "_model_meta", "_todo_meta")}
+            todo_meta = parsed.get("_todo_meta") if isinstance(parsed.get("_todo_meta"), dict) else {}
+            return PlanStep(
+                tier="fast_vision",
+                action=action,
+                params=params,
+                reason=reason,
+                expected_effect=f"执行 {action}: {reason}",
+                model_meta={
+                    "tier": "fast_vision",
+                    "requested_deep": False,
+                    "provider": "dual_llm_fast",
+                    "model": model_name,
+                    "mode": "speculative_preplan",
+                    "speculative": True,
+                    "stream_index": idx,
+                    "ttft_ms": getattr(self._dual_llm, "last_ttft_ms", None),
+                    "elapsed_ms": elapsed_ms,
+                    "image_count": kv_memory.stats().get("active_images", 1) + 1,
+                    "storyboard_attached": False,
+                    "fallback_reason": "",
+                    **({"todo_meta": todo_meta} if todo_meta else {}),
+                },
+            )
+
+        async with aclosing(self._dual_llm.stream_fast_action(candidate_msgs)) as deltas:
+            async for delta in deltas:
+                raw_chunks.append(delta)
+                for obj in parser.feed(delta):
+                    if isinstance(obj, dict) and not str(obj.get("action") or "").strip():
+                        continue
+                    validated = parse_v2_decision(json.dumps(obj, ensure_ascii=False), action_image.size)
+                    steps.append(_make_spec_step(validated, len(steps) + 1))
+        full_text = "".join(raw_chunks).strip()
+        if not steps and full_text:
+            validated = parse_v2_decision(full_text, action_image.size)
+            steps.append(_make_spec_step(validated, 1))
+        usage = dict(getattr(self._dual_llm, "last_usage", None) or {})
+        return steps, full_text, usage, user_prompt, kv_frame
 
     async def stream_fast_plan(
         self,
@@ -1133,11 +1219,12 @@ class HybridPlanner:
         thinking_frames: Optional[List[Any]] = None,
         max_actions: int = 4,
         checklist_block: str = "",
+        jpeg_bytes: Optional[bytes] = None,
     ) -> AsyncIterator[PlanStep]:
         """Fast 模式 SSE 边生成边吐出 PlanStep，供 Orchestrator 并发 executor_worker 立即执行。"""
         if self._dual_llm is None:
             raise RuntimeError("stream_fast_plan requires DualModeVisionLLM")
-        jpeg = _encode_jpeg(action_image)
+        jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
         t0 = time.monotonic()
         user_prompt, kv_frame, valid_think_frames, candidate_msgs = self._build_fast_kv_turn(
             goal=goal,
@@ -1242,6 +1329,7 @@ class HybridPlanner:
         window: Optional[Tuple[Optional[str], Optional[str]]] = None,
         thinking_frames: Optional[List[Any]] = None,
         checklist_block: str = "",
+        jpeg_bytes: Optional[bytes] = None,
     ) -> PlanStep:
         """三级路由规划下一步动作，并真实上报所用层级、输入图数与回退原因。"""
         # Level 0: 本地即时规则直达，跳过一切大模型
@@ -1261,7 +1349,7 @@ class HybridPlanner:
             last_verification=last_verification,
             step_count=len(history),
         )
-        jpeg = _encode_jpeg(action_image)
+        jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
         t0 = time.monotonic()
         fallback_reason = ""
         raw: Dict[str, Any] = {}

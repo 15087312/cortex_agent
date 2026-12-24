@@ -602,10 +602,13 @@ class SkydiveFastExecutorMixin:
             if pt is not None and not pt.done():
                 pt.cancel()
 
+        llm_t0 = time.monotonic()
+
         async def _producer() -> None:
             nonlocal producer_error
             from contextlib import aclosing
             try:
+                jpeg_bytes = af.get_jpeg(75)
                 async with aclosing(
                     self.planner.stream_fast_plan(
                         goal=plan_goal,
@@ -617,6 +620,7 @@ class SkydiveFastExecutorMixin:
                         window=af.window,
                         thinking_frames=thinking_frames,
                         checklist_block=checklist_block,
+                        jpeg_bytes=jpeg_bytes,
                     )
                 ) as stream:
                     async for s in stream:
@@ -782,6 +786,14 @@ class SkydiveFastExecutorMixin:
             )
             return None
 
+        rec = getattr(self, "timing_recorder", None)
+        if rec is not None and (executed_steps or terminal_result is not None):
+            ttft_val = getattr(getattr(self, "dual_llm", None), "last_ttft_ms", None)
+            rec.record_llm_timing(
+                ttft_ms=ttft_val,
+                total_ms=round((time.monotonic() - llm_t0) * 1000.0, 1),
+            )
+
         if executed_steps:
             return await self._stream_finalize_batch(
                 af,
@@ -792,3 +804,123 @@ class SkydiveFastExecutorMixin:
                 stream_timed_out=stream_timed_out,
             )
         return terminal_result
+
+    async def _execute_speculative_steps(
+        self,
+        *,
+        steps: List[PlanStep],
+        af: ActionFrame,
+        gen: int,
+        auto_execute: bool,
+        _defer_done_notify: bool = False,
+    ) -> Dict[str, Any]:
+        """命中推测预规划后，所有候选动作强制通过统一 authorize_and_dispatch 安全网关顺序执行，绝不走旁路。"""
+        executed_steps: List[Tuple[PlanStep, ExecutionResult]] = []
+        terminal_result: Optional[Dict[str, Any]] = None
+        batch_seq_start = getattr(self, "_cmd_batch_seq", 0)
+        cs = getattr(self, "command_stream", None)
+        fence = getattr(self, "frame_fence", None)
+        anc = fence.last_anchor if fence is not None else None
+
+        for step in steps:
+            if not self.session.is_generation_current(gen):
+                terminal_result = {"status": "cancelled", "reason": "interrupted_during_speculative_exec"}
+                break
+            self.rolling_context.record_event("plan", f"[spec] {step.action} ({step.reason})"[:160])
+            handled, ctrl_res = await self._stream_handle_control_step(
+                step,
+                af,
+                gen,
+                executed_steps=executed_steps,
+                auto_execute=auto_execute,
+                defer_done_notify=_defer_done_notify,
+            )
+            if handled:
+                terminal_result = ctrl_res
+                break
+
+            self._cmd_batch_seq = getattr(self, "_cmd_batch_seq", 0) + 1
+            cmd_batch_seq = self._cmd_batch_seq
+            cmd_id = f"spec_{cmd_batch_seq}"
+            cmd_timing = CommandStageTiming(
+                capture_ts_ms=(af.timestamp * 1000.0 if af.timestamp else None),
+                first_token_ts_ms=now_ms(),
+            )
+
+            async def _refresh_spec_proposal() -> Optional[ActionFrame]:
+                if not executed_steps:
+                    return af
+                refreshed_af, _ = await self._capture_post_action_frame(af, gen=gen)
+                return refreshed_af if refreshed_af is not None else af
+
+            async def _pre_spec_dispatch() -> Optional[Dict[str, Any]]:
+                return await self._stream_begin_and_guard(
+                    step,
+                    af,
+                    executed_steps=executed_steps,
+                    cmd_batch_seq=cmd_batch_seq,
+                    cmd_id=cmd_id,
+                    cmd_timing=cmd_timing,
+                    cs=cs,
+                    fence=fence,
+                    anc=anc,
+                )
+
+            dispatch_res = await self.authorize_and_dispatch(
+                step,
+                af,
+                gen,
+                auto_execute=auto_execute,
+                defer_post_verify=True,
+                emit_approval_overlay=True,
+                refresh_proposal_frame=_refresh_spec_proposal,
+                pre_dispatch_check=_pre_spec_dispatch,
+                command_id=cmd_id,
+                batch_seq=cmd_batch_seq,
+                frame_seq=anc.frame_seq if anc else None,
+                display_generation=anc.display_generation if anc else None,
+                source_tag="speculative_fast",
+            )
+            exec_res = dispatch_res.pop("_exec_result", None)
+            if exec_res is None:
+                dispatch_res.pop("_hard_stop", None)
+                terminal_result = dispatch_res
+                break
+            executed_steps.append((step, exec_res))
+            if not exec_res.ok:
+                terminal_result = {
+                    "status": exec_res.status,
+                    "ok": False,
+                    "executor": exec_res.executor,
+                    "reason": exec_res.message,
+                }
+                break
+            self._record_action_signature(step.action, step.params)
+            if self.session.mode in (ControlMode.GUIDE, ControlMode.DRY_RUN):
+                self.voice.speak_feedback(step.reason)
+                terminal_result = {
+                    "status": "executed",
+                    "ok": True,
+                    "tier": step.tier,
+                    "executor": exec_res.executor,
+                    "action": step.action,
+                    "params": step.params,
+                    "reason": step.reason,
+                    "model_meta": step.model_meta,
+                }
+                break
+
+        if executed_steps:
+            res = await self._stream_finalize_batch(
+                af,
+                gen,
+                executed_steps,
+                terminal_result,
+                batch_seq_start=batch_seq_start,
+                stream_timed_out=False,
+            )
+            res["speculative_hit"] = True
+            return res
+        out = dict(terminal_result or {"status": "cancelled", "reason": "empty_speculative_steps"})
+        out["speculative_hit"] = True
+        return out

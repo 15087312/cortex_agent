@@ -546,11 +546,15 @@ class PostActionReflector:
         size: Tuple[int, int],
         prompt: str,
         memory: Optional[SharedKVCacheMemory],
+        messages_override: Optional[List[Dict[str, Any]]] = None,
+        record_usage: bool = True,
     ) -> Tuple[str, str, float]:
         t0 = time.perf_counter()
-        if self._dual_llm is not None and memory is not None:
-            res = await self._dual_llm.call_slow_reflect(memory.to_openai_messages())
-            memory.record_usage(res.usage)
+        if self._dual_llm is not None and (messages_override is not None or memory is not None):
+            msgs = messages_override if messages_override is not None else memory.to_openai_messages()
+            res = await self._dual_llm.call_slow_reflect(msgs)
+            if record_usage and memory is not None:
+                memory.record_usage(res.usage)
             return res.content, res.reasoning_content, res.elapsed_ms
         if self._reflect_fn is not None:
             raw = await self._reflect_fn(jpeg, size, prompt)
@@ -567,11 +571,16 @@ class PostActionReflector:
         memory: Optional[SharedKVCacheMemory] = None,
         loop_note: str = "",
         session_index: str = "",
+        read_only: bool = False,
+        jpeg_bytes: Optional[bytes] = None,
     ) -> ReflectionDecision:
         w, h = post_action_image.size
-        buf = io.BytesIO()
-        post_action_image.convert("RGB").save(buf, format="JPEG", quality=75)
-        jpeg = buf.getvalue()
+        if jpeg_bytes is not None:
+            jpeg = jpeg_bytes
+        else:
+            buf = io.BytesIO()
+            post_action_image.convert("RGB").save(buf, format="JPEG", quality=75)
+            jpeg = buf.getvalue()
         idx_block = (
             f"\n{session_index}\n"
             "(If you need earlier archived screenshots or logs, set next_action_plan to "
@@ -592,6 +601,23 @@ class PostActionReflector:
             "Never rubber-stamp task_completed=true if the requested desktop change has not visually occurred. "
             "Return strict JSON ONLY with exact keys: task_completed, should_continue, next_action_plan."
         )
+        if read_only:
+            ephemeral_msgs = None
+            if memory is not None:
+                fr = KVScreenFrame(jpeg_bytes=jpeg, width=w, height=h, seq=0)
+                ephemeral_msgs = memory.messages_with_ephemeral_user(prompt, frame=fr)
+                if len(ephemeral_msgs) >= 3 and ephemeral_msgs[-2].get("role") == "user":
+                    ephemeral_msgs.insert(-1, {"role": "assistant", "content": "(interrupted before reply)"})
+            raw, _reasoning, _ms = await self._invoke_reflect(
+                jpeg=jpeg,
+                size=(w, h),
+                prompt=prompt,
+                memory=memory,
+                messages_override=ephemeral_msgs,
+                record_usage=False,
+            )
+            return parse_reflection_json(raw)
+
         prev_len = 0
         if memory is not None:
             with memory._lock:

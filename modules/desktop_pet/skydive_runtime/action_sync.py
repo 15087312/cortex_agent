@@ -104,17 +104,86 @@ def _percentile(sorted_vals: List[float], p: float) -> Optional[float]:
 
 
 class ActionTimingRecorder:
-    """按动作类型滚动记录单调时钟延迟并计算中位数、P95 与超时率。"""
+    """按动作类型滚动记录单调时钟延迟，并汇总全链路采屏/推理/推测复用/异步规划指标（中位数 P50 / P95）。"""
 
     def __init__(self, max_per_kind: int = 200):
         self._max_per_kind = max(10, int(max_per_kind))
         self._samples: Dict[str, Deque[ActionTimingSample]] = defaultdict(
             lambda: deque(maxlen=self._max_per_kind)
         )
+        self._capture_encode_ms: Deque[float] = deque(maxlen=self._max_per_kind)
+        self._llm_ttft_ms: Deque[float] = deque(maxlen=self._max_per_kind)
+        self._llm_total_ms: Deque[float] = deque(maxlen=self._max_per_kind)
+        self._speculative_attempts: int = 0
+        self._speculative_hits: int = 0
+        self._speculative_discards: int = 0
+        self._speculative_saved_ms: float = 0.0
+        self._async_plan_overlapped_count: int = 0
+        self._async_plan_cancelled_early_count: int = 0
 
     def record(self, sample: ActionTimingSample) -> None:
         key = (sample.action_kind or "unknown").strip().lower()
         self._samples[key].append(sample)
+
+    def record_capture_encode_ms(self, ms: float) -> None:
+        val = float(ms)
+        if math.isfinite(val) and val >= 0.0:
+            self._capture_encode_ms.append(val)
+
+    def record_llm_timing(
+        self,
+        *,
+        ttft_ms: Optional[float] = None,
+        total_ms: Optional[float] = None,
+    ) -> None:
+        if ttft_ms is not None:
+            v = float(ttft_ms)
+            if math.isfinite(v) and v >= 0.0:
+                self._llm_ttft_ms.append(v)
+        if total_ms is not None:
+            v = float(total_ms)
+            if math.isfinite(v) and v >= 0.0:
+                self._llm_total_ms.append(v)
+
+    def record_speculative_attempt(self) -> None:
+        self._speculative_attempts += 1
+
+    def record_speculative_hit(self, saved_ms: float = 0.0) -> None:
+        self._speculative_hits += 1
+        val = float(saved_ms)
+        if math.isfinite(val) and val > 0.0:
+            self._speculative_saved_ms += val
+
+    def record_speculative_discard(self) -> None:
+        self._speculative_discards += 1
+
+    def record_async_plan_overlapped(self) -> None:
+        self._async_plan_overlapped_count += 1
+
+    def record_async_plan_cancelled_early(self) -> None:
+        self._async_plan_cancelled_early_count += 1
+
+    @staticmethod
+    def _summarize_series(vals: Deque[float]) -> Dict[str, Any]:
+        s = sorted(vals)
+        return {
+            "count": len(s),
+            "p50": round(_percentile(s, 0.5), 2) if s else None,
+            "p95": round(_percentile(s, 0.95), 2) if s else None,
+        }
+
+    def summarize_pipeline(self) -> Dict[str, Any]:
+        return {
+            "capture_encode_ms": self._summarize_series(self._capture_encode_ms),
+            "llm_ttft_ms": self._summarize_series(self._llm_ttft_ms),
+            "llm_total_ms": self._summarize_series(self._llm_total_ms),
+            "speculative_attempts": self._speculative_attempts,
+            "speculative_hits": self._speculative_hits,
+            "speculative_discards": self._speculative_discards,
+            "speculative_saved_ms": round(self._speculative_saved_ms, 1),
+            "async_plan_overlapped_count": self._async_plan_overlapped_count,
+            "async_plan_cancelled_early_count": self._async_plan_cancelled_early_count,
+        }
 
     def summarize(self, action_kind: Optional[str] = None) -> Dict[str, Any]:
         keys = [(action_kind or "").strip().lower()] if action_kind else sorted(self._samples.keys())
@@ -137,6 +206,8 @@ class ActionTimingRecorder:
                 "first_change_p95_s": round(_percentile(changes, 0.95), 4) if changes else None,
                 "settled_median_s": round(_percentile(settled, 0.5), 4) if settled else None,
             }
+        if action_kind is None:
+            out["pipeline"] = self.summarize_pipeline()
         return out
 
 
