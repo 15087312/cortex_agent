@@ -268,6 +268,19 @@ async def run_risk_session(
                 can_delegate_experts=sup.can_delegate_experts,
                 joined_seq=0,
             )
+        approved_experts = [m for m in spec.roster if m.tier == "expert"]
+        for exp in approved_experts:
+            db.register_member(
+                run_id=spec.run_id,
+                member_id=exp.member_id,
+                instance_id=exp.instance_id,
+                owner_id=exp.owner_id,
+                tier="expert",
+                display_name=exp.display_name,
+                role=exp.role,
+                can_delegate_experts=False,
+                joined_seq=0,
+            )
 
         if recall_stats is not None:
             db.update_run_state(spec.run_id, recall_stats=recall_stats, expected_generation=spec.generation)
@@ -306,13 +319,12 @@ async def run_risk_session(
                     logger.debug("[risk_engine] 默认记忆召回器初始化跳过: %s", _rc_init_err)
                     active_recaller = None
 
-            # 参与成员名册（允许任意两名参与 Agent 两两私聊，同时严格保留层级权限）
+            # 参与成员名册：严格限制为本次运行实际获准的成员（总指挥 + 入选主管 + 名册专家），避免未入选主管绕过筛选参与私聊
             all_members_by_id: Dict[str, MemberSpec] = {commander.member_id: commander}
-            for _m in spec.roster:
-                if _m.tier in ("large", "supervisor", "expert"):
-                    all_members_by_id.setdefault(_m.member_id, _m)
             for _s in supervisors:
                 all_members_by_id.setdefault(_s.member_id, _s)
+            for _e in approved_experts:
+                all_members_by_id.setdefault(_e.member_id, _e)
 
             # 区分讨论成员与正式指派负责人（开场后按总指挥指定更新，未指定时仅登记主负责人）
             assignments_by_supervisor: Dict[str, Dict[str, Any]] = {}
@@ -612,9 +624,18 @@ async def run_risk_session(
                         # 本轮主管报告已收齐，至少还需 1 次本轮评审 + 剩余轮次 + 1 次最终收尾
                         rem_after_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else cfg.min_rounds) - completed_rounds - 1)
                         budget.set_remaining_required_calls(1 + rem_after_cur * (len(supervisors) + 1) + 1)
+                        default_target_expert = approved_experts[0] if approved_experts else None
                         for _init, _peer, _body in pending_dms:
                             if active.cancel_event.is_set():
                                 break
+                            target_expert_map: Dict[str, MemberSpec] = {}
+                            if _peer.tier == "expert":
+                                target_expert_map[_init.member_id] = _peer
+                            elif default_target_expert is not None:
+                                if _init.can_delegate_experts:
+                                    target_expert_map[_init.member_id] = default_target_expert
+                                if _peer.can_delegate_experts:
+                                    target_expert_map[_peer.member_id] = default_target_expert
                             _pt_out = await private_coord.run_exchange(
                                 round_no=round_no,
                                 initiator=_init,
@@ -622,6 +643,7 @@ async def run_risk_session(
                                 initial_body=_body,
                                 decision_fn=default_dec_fn,
                                 runner_fn=default_run_fn,
+                                target_expert_for_member=target_expert_map or None,
                             )
                             for _crep in _pt_out.commander_reports:
                                 _ckind = str(_crep.get("kind") or "")

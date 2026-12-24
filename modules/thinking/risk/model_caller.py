@@ -210,7 +210,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
         )
     )
 
-    # 内置 + 自定义主管
+    # 内置 + 自定义主管与专家（专家默认不可再向下委派）
     seen_ids: set[str] = set()
     try:
         from modules.thinking.identity import get_identities
@@ -218,7 +218,8 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
         for key, ident in identities.items():
             if not isinstance(ident, dict):
                 continue
-            if ident.get("tier") != "supervisor":
+            tier = str(ident.get("tier") or "")
+            if tier not in ("supervisor", "expert"):
                 continue
             try:
                 is_active = bool(settings_obj.get_agent_active(key))
@@ -230,24 +231,27 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
             if mid in seen_ids:
                 continue
             seen_ids.add(mid)
-            can_del = _resolve_can_delegate_experts(key, ident)
+            can_del = _resolve_can_delegate_experts(key, ident) if tier == "supervisor" else False
             roster.append(
                 MemberSpec(
                     member_id=mid,
                     instance_id=mid,
-                    owner_id=f"supervisor::{key}",
-                    tier="supervisor",
+                    owner_id=f"{tier}::{key}",
+                    tier=tier,
                     display_name=str(ident.get("name") or key),
                     role=key,
                     can_delegate_experts=can_del,
                 )
             )
     except Exception as exc:
-        logger.debug("[risk_model_caller] 解析内置主管失败: %s", exc)
+        logger.debug("[risk_model_caller] 解析内置主管/专家失败: %s", exc)
 
     try:
         for ca in (settings_obj.get_custom_agents() or []):
-            if not isinstance(ca, dict) or ca.get("tier") != "supervisor":
+            if not isinstance(ca, dict):
+                continue
+            tier = str(ca.get("tier") or "")
+            if tier not in ("supervisor", "expert"):
                 continue
             role = str(ca.get("role") or "").strip()
             if not role:
@@ -260,20 +264,20 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
             if role in seen_ids:
                 continue
             seen_ids.add(role)
-            can_del = _resolve_can_delegate_experts(role, ca)
+            can_del = _resolve_can_delegate_experts(role, ca) if tier == "supervisor" else False
             roster.append(
                 MemberSpec(
                     member_id=role,
                     instance_id=role,
-                    owner_id=f"supervisor::{role}",
-                    tier="supervisor",
+                    owner_id=f"{tier}::{role}",
+                    tier=tier,
                     display_name=str(ca.get("name") or role),
                     role=role,
                     can_delegate_experts=can_del,
                 )
             )
     except Exception as exc:
-        logger.debug("[risk_model_caller] 解析自定义主管失败: %s", exc)
+        logger.debug("[risk_model_caller] 解析自定义主管/专家失败: %s", exc)
 
     return tuple(roster)
 
@@ -359,15 +363,26 @@ class RealRiskModelCaller:
         board_posts: List[Dict[str, Any]],
         interjections: List[Dict[str, Any]],
     ) -> ModelTurnResult:
+        sup_list = [
+            f"{m.member_id}（{m.display_name}）"
+            for m in (spec.roster or ())
+            if m.tier == "supervisor"
+        ]
+        sup_hint = "、".join(sup_list) if sup_list else "无"
         sys_prompt = (
             "你是 Risk 多轮协作模式的总指挥。请根据用户目标开启第 "
             f"{round_no} 轮讨论，输出 JSON："
-            '{"public_post":"本轮讨论 framing","next_question":"给主管的具体核查问题","evidence_refs":[]}。'
+            '{"public_post":"本轮讨论 framing","next_question":"给主管的具体核查问题",'
+            '"assigned_supervisors":["正式负责的主管 member_id"],"evidence_refs":[]}。'
         )
         board_text = _format_board(board_posts)
         ij_text = "\n".join(str(x.get("content", "")) for x in interjections if x.get("content"))
         mem_text = _extract_memory_section(board_posts)
-        user_prompt = f"用户目标：\n{user_input}\n\n公共黑板：\n{board_text}"
+        user_prompt = (
+            f"用户目标：\n{user_input}\n\n"
+            f"可选主管（assigned_supervisors 请填写 member_id）：{sup_hint}\n\n"
+            f"公共黑板：\n{board_text}"
+        )
         if mem_text:
             user_prompt = f"【相关记忆（仅当前角色可见）】\n{mem_text}\n\n{user_prompt}"
         if ij_text:
@@ -384,14 +399,26 @@ class RealRiskModelCaller:
         question: str,
         board_posts: List[Dict[str, Any]],
     ) -> ModelTurnResult:
+        peers = [
+            f"{m.member_id}（{m.display_name}，{m.tier}）"
+            for m in (spec.roster or ())
+            if m.member_id != supervisor.member_id and m.tier in ("large", "supervisor", "expert")
+        ]
+        peer_hint = "、".join(peers) if peers else "无"
         sys_prompt = (
             f"你是主管「{supervisor.display_name}」（角色：{supervisor.role}）。"
             f"请针对第 {round_no} 轮问题提交结构化报告，输出 JSON："
-            '{"public_post":"分析与结论（必填）","evidence_refs":[],"open_items":[],"has_new_evidence":true}。'
+            '{"public_post":"分析与结论（必填）","evidence_refs":[],"open_items":[],'
+            '"has_new_evidence":true,"private_requests":[{"to":"目标 member_id","body":"私聊协作内容"}]}。'
+            "（若无需发起私聊，private_requests 留空数组 []。）"
         )
         board_text = _format_board(board_posts)
         mem_text = _extract_memory_section(board_posts)
-        user_prompt = f"第 {round_no} 轮核查问题：\n{question}\n\n公共黑板：\n{board_text}"
+        user_prompt = (
+            f"第 {round_no} 轮核查问题：\n{question}\n\n"
+            f"本次可私聊成员（private_requests.to 必须填写以下 member_id）：{peer_hint}\n\n"
+            f"公共黑板：\n{board_text}"
+        )
         if mem_text:
             user_prompt = f"【相关记忆（仅当前角色可见）】\n{mem_text}\n\n{user_prompt}"
         raw, usage = await self._invoke("supervisor", sys_prompt, user_prompt)
