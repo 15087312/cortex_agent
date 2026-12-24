@@ -119,7 +119,7 @@ async def _push_mental_activity(session_id: str, inner_thoughts: str) -> None:
             data={"label": "心理活动"},
             persist=True,
         )
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug(f"[编排器] 心理活动推送失败 (非致命): {e}")
 
 
@@ -212,7 +212,7 @@ class MultiModelOrchestrator:
                         # 异步调用 process()，获取结果
                         result = await self.process(user_input, session_id=session_id, **kwargs)
                         await result_queue.put(("success", result))
-                    except Exception as e:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                         logger.error(f"[Orchestrator] 会话处理异常: {e}")
                         await result_queue.put(("error", str(e)))
                     finally:
@@ -335,7 +335,7 @@ class MultiModelOrchestrator:
         # 通知差异检测器有活动
         try:
             self._get_activity_notifier().notify_activity()
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             logger.debug(f"[活动通知] 非致命错误: {e}")
 
         # @link:block Orch_Guard = Guard
@@ -409,7 +409,7 @@ class MultiModelOrchestrator:
             from modules.thinking.context.controller import get_context_controller
             from config.settings import settings as _cfg
             get_context_controller().set_mode(_cfg.effective_execution_mode)
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.warning(f"Orchestrator 设置执行模式失败: {e}")
 
         # @link:block Orch_Retrieve = Retrieve
@@ -547,7 +547,7 @@ class MultiModelOrchestrator:
             if skill:
                 logger.info(f"[编排器] 技能匹配: {skill.id} ({skill.name})")
                 return skill.id
-        except Exception as e:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.debug(f"[编排器] 技能匹配失败 (非致命): {e}")
         return ""
 
@@ -752,7 +752,7 @@ class MultiModelOrchestrator:
                                 pending = getattr(r._thinker, "_pending_delegations", None) or {}
                                 if any(isinstance(v, dict) and v.get("status") == "pending" for v in pending.values()):
                                     return True
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 logger.debug("检查 pending_delegations 失败: %s", e)
             return False
 
@@ -826,7 +826,7 @@ class MultiModelOrchestrator:
         finally:
             try:
                 await bus.unsubscribe(orch_channel, _on_orchestrator_msg)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 logger.warning(f"[编排器] 取消订阅失败，回调可能残留到下一轮 session={session_id}: {e}", exc_info=True)
 
         return final_response, completed, time.time() - t_wait_start
@@ -914,7 +914,7 @@ class MultiModelOrchestrator:
             if blackboard is not None and hasattr(blackboard, "persist"):
                 try:
                     blackboard.persist()
-                except Exception as _persist_err:
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _persist_err:
                     logger.debug(f"[编排器] 本轮黑板收尾持久化失败 (非致命): {_persist_err}")
 
             _advance_turn_state(turn_context, TurnState.INTEGRATING, session_id or "")

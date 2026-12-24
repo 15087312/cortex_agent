@@ -149,7 +149,7 @@ class WorkflowThinker:
         if self.memory is not None:
             try:
                 self.memory.set_session_id(self._session_id)
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 self.logger.debug(f"[WorkflowThinker] memory.set_session_id 跳过: {e}")
         self._topology_projector: Optional[Any] = None
         try:
@@ -263,7 +263,7 @@ class WorkflowThinker:
                     metadata={"response": response_msg},
                     error=response_msg if failed else "",
                 )
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 self.logger.debug(f"[Blackboard] 委托状态更新失败 (非致命): {e}")
         return True
 
@@ -281,7 +281,7 @@ class WorkflowThinker:
                     clear_short()
                 elif hasattr(self.memory, "clear"):
                     self.memory.clear()
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 self.logger.debug(f"[WorkflowThinker] 清除记忆异常: {e}")
         notebook = getattr(self, "notebook", None)
         if notebook is not None:
@@ -475,7 +475,7 @@ class WorkflowThinker:
             if hasattr(self, "_transient_prompts"):
                 self._transient_prompts.clear()
             return result
-        except Exception:
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             persistent = getattr(self, "_persistent_prompts", [])
             transient = getattr(self, "_transient_prompts", [])
             res = "\n".join(persistent + transient).strip()
@@ -600,7 +600,7 @@ class WorkflowThinker:
                     external_section = ext_builder(round_num=round_num)
                 if external_section:
                     pool.add(ContextFragment("blackboard", str(external_section).strip(), ("large",), "协作上下文", 50))
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 self.logger.debug(f"[黑板外部 prompt builder] 调用失败: {e}")
 
         # 委托状态
@@ -622,7 +622,7 @@ class WorkflowThinker:
                     forced = ""
                     try:
                         forced = _sk_cfg.get_forced_skill()
-                    except Exception:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                         forced = ""
                     suggested = None
                     if forced:
@@ -735,7 +735,7 @@ class WorkflowThinker:
                             content=thought_str,
                             round_num=len(self.history_thoughts),
                         )
-                    except Exception as _dlg_err:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _dlg_err:
                         self.logger.debug(f"[SharedDialog] 写入失败 (非致命): {_dlg_err}")
                 return {"thought": thought_str, "duration_ms": duration_ms}
             except asyncio.TimeoutError:
@@ -765,7 +765,7 @@ class WorkflowThinker:
                                 content="[思考超时]",
                                 round_num=len(getattr(self, "history_thoughts", [])),
                             )
-                        except Exception as _dlg_err:
+                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _dlg_err:
                             self.logger.debug(f"[SharedDialog] 超时写入失败 (非致命): {_dlg_err}")
                     # 兜底产出 result_summary：否则 _write_final_result 无 summary 可写，
                     # 编排器拿不到任何结果 → 用户看到「没反应」。这是 0.1.0 有、
@@ -832,7 +832,7 @@ class WorkflowThinker:
                     self.think_fn = client.generate
                 else:
                     return {"thought": "无法获取模型，跳过思考处理", "duration_ms": 0}
-            except Exception as e:
+            except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 self.logger.warning(f"[think] 动态获取模型工厂失败: {e}")
                 return {"thought": "无法获取模型，跳过思考处理", "duration_ms": 0}
 
@@ -1228,7 +1228,7 @@ class WorkflowThinker:
                             content=final_text,
                             round_num=len(self.history_thoughts),
                         )
-                    except Exception as e:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                         self.logger.debug(f"[Blackboard] 最终总结写入失败 (非致命): {e}")
                 self._process_collector.record_step(
                     round_num=len(results) + 1,
@@ -1487,7 +1487,7 @@ class WorkflowThinker:
                 if callback:
                     try:
                         await callback(state.current_result)
-                    except Exception as e:
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                         self.logger.warning(f"[工作流思维内核] 轮次回调异常: {e}")
 
                 # 检查分支终止条件
@@ -1515,7 +1515,7 @@ class WorkflowThinker:
                     if updater:
                         try:
                             updater(think_round=state.round_num, think_max=rounds, think_wait=wait_seconds)
-                        except Exception as _swallowed_err:
+                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
                             self.logger.debug(f"[continuous_think] _update_loop_state ignored: {_swallowed_err}")
 
                 if r < rounds - 1 and self._running and wait_seconds > 0:
@@ -1532,7 +1532,7 @@ class WorkflowThinker:
             self.logger.error(f"[工作流思维内核] 连续思考异常: {e}")
             try:
                 await self._finalize_thinking_results(question, state.results, error=e)
-            except Exception as finalize_err:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as finalize_err:
                 self.logger.error(f"[工作流思维内核] 异常后收尾也失败: {finalize_err}")
         finally:
             if task_context is not None:
@@ -1590,7 +1590,7 @@ class WorkflowThinker:
                 self.logger.info(
                     f"[WorkflowThinker] 超时/异常重试将从断点续思考 ({msg_count} 条上下文消息)"
                 )
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             self.logger.debug(f"[WorkflowThinker] 断点续思考设置失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerDeepThink_fc9d02 = Structure
@@ -1666,7 +1666,7 @@ class WorkflowThinker:
                         or getattr(getattr(self, "identity", None), "role", ""),
                     },
                 )
-            except Exception as e:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 self.logger.debug(f"[Blackboard] 最终回复写入失败 (非致命): {e}")
         notebook = getattr(self, "notebook", None)
         if notebook is not None and content:
