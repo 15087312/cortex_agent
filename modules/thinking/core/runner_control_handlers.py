@@ -902,8 +902,8 @@ class RunnerControlHandlersMixin:
             try:
                 for r in mgr.list_runners():
                     live_by_id[str(r.get("model_id", ""))] = r
-            except Exception:
-                pass
+            except (AttributeError, TypeError, RuntimeError) as _exc:
+                logger.debug("[runner_control_handlers] 列举在线 runner 跳过: %s", _exc)
 
         lines = [f"【你名下的连续实例（共 {len(instances)} 个）】"]
         for inst in instances:

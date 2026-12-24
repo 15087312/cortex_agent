@@ -105,8 +105,8 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         except asyncio.QueueEmpty:
                             pass
                     target_q.put_nowait(item)
-                except Exception:
-                    pass
+                except (asyncio.QueueFull, RuntimeError) as _exc:
+                    logger.debug("[PetEngine] 推送事件队列跳过: %s", _exc)
 
             try:
                 loop.call_soon_threadsafe(_push)
@@ -321,8 +321,8 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         if timer is not None:
             try:
                 timer.cancel()
-            except Exception:
-                pass
+            except (RuntimeError, AttributeError) as _exc:
+                logger.debug("[PetEngine] 取消自主思考定时器跳过: %s", _exc)
             self._auto_think_timer = None
 
     def _schedule_auto_think_timer(self, delay_s: float) -> None:

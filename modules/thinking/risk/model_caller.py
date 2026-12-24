@@ -61,12 +61,22 @@ def _parse_json_dict(raw_text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _extract_memory_section(board_posts: List[Dict[str, Any]]) -> str:
+    parts = [
+        str(p.get("body", "")).strip()
+        for p in (board_posts or [])
+        if p.get("kind") == "memory" and str(p.get("body", "")).strip()
+    ]
+    return "\n".join(parts)
+
+
 def _format_board(board_posts: List[Dict[str, Any]], max_chars: int = 8000) -> str:
-    if not board_posts:
+    public_posts = [p for p in (board_posts or []) if p.get("kind") != "memory"]
+    if not public_posts:
         return "（公共黑板暂无记录）"
     lines: List[str] = []
     used = 0
-    for p in board_posts:
+    for p in public_posts:
         seq = p.get("public_seq", "?")
         rnd = p.get("round_no", 0)
         kind = p.get("kind", "post")
@@ -114,6 +124,10 @@ def _to_turn_result(raw_text: str, usage: Any, *, default_field: str = "public_p
         draft_final=draft,
         suggest_stop=bool(parsed.get("suggest_stop", False)),
         tokens_used=tokens_used,
+        private_requests=[
+            x for x in (parsed.get("private_requests") or [])
+            if isinstance(x, dict) and str(x.get("to") or "").strip() and str(x.get("body") or "").strip()
+        ],
     )
 
 
@@ -130,8 +144,8 @@ def _resolve_can_delegate_experts(role_key: str, raw_meta: Dict[str, Any]) -> bo
     elif perms is not None and hasattr(perms, "can_delegate_to"):
         try:
             return bool(perms.can_delegate_to("expert"))
-        except Exception:
-            pass
+        except (AttributeError, TypeError, ValueError) as _exc:
+            logger.debug("[risk.model_caller] 检查委托权限跳过: %s", _exc)
     if "can_delegate_experts" in raw_meta:
         return bool(raw_meta.get("can_delegate_experts"))
     if "can_delegate" in raw_meta:
@@ -145,8 +159,8 @@ def _resolve_can_delegate_experts(role_key: str, raw_meta: Dict[str, Any]) -> bo
         ident = ModelIdentity.from_template(role_key)
         if getattr(ident, "permissions", None) is not None:
             return bool(ident.permissions.can_delegate_to("expert"))
-    except Exception:
-        pass
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError) as _exc:
+        logger.debug("[risk.model_caller] 模板委托权限回退跳过: %s", _exc)
     return False
 
 
@@ -219,8 +233,8 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
             try:
                 if not settings_obj.get_agent_active(role):
                     continue
-            except Exception:
-                pass
+            except (AttributeError, TypeError, KeyError, RuntimeError) as _exc:
+                logger.debug("[risk.model_caller] 读取 agent 启用状态跳过: %s", _exc)
             if role in seen_ids:
                 continue
             seen_ids.add(role)
@@ -330,7 +344,10 @@ class RealRiskModelCaller:
         )
         board_text = _format_board(board_posts)
         ij_text = "\n".join(str(x.get("content", "")) for x in interjections if x.get("content"))
+        mem_text = _extract_memory_section(board_posts)
         user_prompt = f"用户目标：\n{user_input}\n\n公共黑板：\n{board_text}"
+        if mem_text:
+            user_prompt = f"【相关记忆（仅当前角色可见）】\n{mem_text}\n\n{user_prompt}"
         if ij_text:
             user_prompt += f"\n\n用户补充：\n{ij_text}"
         raw, usage = await self._invoke("large", sys_prompt, user_prompt)
@@ -351,7 +368,10 @@ class RealRiskModelCaller:
             '{"public_post":"分析与结论（必填）","evidence_refs":[],"open_items":[],"has_new_evidence":true}。'
         )
         board_text = _format_board(board_posts)
+        mem_text = _extract_memory_section(board_posts)
         user_prompt = f"第 {round_no} 轮核查问题：\n{question}\n\n公共黑板：\n{board_text}"
+        if mem_text:
+            user_prompt = f"【相关记忆（仅当前角色可见）】\n{mem_text}\n\n{user_prompt}"
         raw, usage = await self._invoke("supervisor", sys_prompt, user_prompt)
         return _to_turn_result(raw, usage)
 

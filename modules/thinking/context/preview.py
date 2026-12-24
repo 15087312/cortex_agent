@@ -44,8 +44,8 @@ def _resolve_control_tool_schema(name: str) -> Optional[Dict[str, Any]]:
         ctl = get_control_tools()
         if isinstance(ctl, dict) and name in ctl and isinstance(ctl[name], dict):
             return ctl[name]
-    except Exception:
-        pass
+    except (ImportError, AttributeError, TypeError, KeyError, RuntimeError) as _exc:
+        logger.debug("[preview] 读取控制工具定义跳过: %s", _exc)
     return None
 
 

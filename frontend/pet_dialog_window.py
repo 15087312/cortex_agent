@@ -81,8 +81,9 @@ def _http_send_json(url: str, payload: dict, method: str = "POST", timeout: floa
         raw = b""
         try:
             raw = exc.read()
-        except Exception:
-            pass
+        except (OSError, AttributeError, ValueError) as _exc:
+            import logging as _logging
+            _logging.getLogger(__name__).debug("[pet_dialog_window] 读取 HTTPError 正文跳过: %s", _exc)
         try:
             parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
         except Exception:

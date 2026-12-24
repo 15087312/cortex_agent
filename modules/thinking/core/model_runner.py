@@ -1913,8 +1913,8 @@ async def remove_runner_manager(session_id: str) -> None:
             try:
                 from modules.thinking.core.delegation_budget import drop_session_budget
                 drop_session_budget(session_id)
-            except Exception:
-                pass
+            except (ImportError, KeyError, RuntimeError) as _exc:
+                logger.debug("[ModelRunner] 清理委托预算跳过: %s", _exc)
             return
         mgr._draining = True
     try:
@@ -1960,8 +1960,8 @@ async def remove_runner_manager(session_id: str) -> None:
             try:
                 from modules.thinking.core.delegation_budget import drop_session_budget
                 drop_session_budget(session_id)
-            except Exception:
-                pass
+            except (ImportError, KeyError, RuntimeError) as _exc:
+                logger.debug("[ModelRunner] 清理委托预算跳过: %s", _exc)
 
 
 # @link:block FnModulesThinkingCoreModelRunnerRejectSessionUserResponses_f7c2b3 = Structure

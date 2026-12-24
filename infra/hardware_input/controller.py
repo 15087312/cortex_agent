@@ -159,8 +159,8 @@ class PyAutoGUIController(HardwareInputController):
             if mv is not None:
                 try:
                     Quartz.CGEventSetIntegerValueField(mv, Quartz.kCGEventSourceUserData, 0x534B5944)
-                except Exception:
-                    pass
+                except (AttributeError, TypeError, RuntimeError) as _exc:
+                    logger.debug("[HardwareInput] 标记移动事件 userData 跳过: %s", _exc)
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, mv)
             time.sleep(0.02)
             ev = Quartz.CGEventCreateScrollWheelEvent2(None, Quartz.kCGScrollEventUnitLine, 1, int(clicks), 0, 0)
@@ -170,8 +170,8 @@ class PyAutoGUIController(HardwareInputController):
             Quartz.CGEventSetLocation(ev, target_pt)
             try:
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventSourceUserData, 0x534B5944)
-            except Exception:
-                pass
+            except (AttributeError, TypeError, RuntimeError) as _exc:
+                logger.debug("[HardwareInput] 标记点击事件 userData 跳过: %s", _exc)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
             time.sleep(0.03)
             return True
@@ -181,8 +181,8 @@ class PyAutoGUIController(HardwareInputController):
             try:
                 Quartz.CGWarpMouseCursorPosition(orig_pt)
                 Quartz.CGAssociateMouseAndMouseCursorPosition(True)
-            except Exception:
-                pass
+            except (AttributeError, TypeError, RuntimeError) as _exc:
+                logger.debug("[HardwareInput] 恢复光标位置跳过: %s", _exc)
     
 # @link:block FnInfraHardwareInputControllerDrag_797790 = Structure
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int,
@@ -203,8 +203,8 @@ class PyAutoGUIController(HardwareInputController):
             except Exception:
                 try:
                     self._controller.mouseUp(button="left")
-                except Exception:
-                    pass
+                except (OSError, RuntimeError, AttributeError) as _exc:
+                    logger.debug("[HardwareInput] 拖拽异常松开左键跳过: %s", _exc)
             return False
     
 # @link:block FnInfraHardwareInputControllerGetCurrentPosition_d8e555 = Structure
@@ -333,8 +333,8 @@ class PyAutoGUIController(HardwareInputController):
             Quartz.CGEventSetFlags(ev, int(flags))
             try:
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGEventSourceUserData, user_data_tag)
-            except Exception:
-                pass
+            except (AttributeError, TypeError, RuntimeError) as _exc:
+                logger.debug("[HardwareInput] 标记键盘事件 userData 跳过: %s", _exc)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
         cur_flags = 0
@@ -352,8 +352,8 @@ class PyAutoGUIController(HardwareInputController):
                 cur_flags &= ~int(mod_flags[m])
                 try:
                     _post(mod_keycodes[m], False, cur_flags)
-                except Exception:
-                    pass
+                except (AttributeError, TypeError, RuntimeError) as _exc:
+                    logger.debug("[HardwareInput] 释放修饰键 %s 跳过: %s", m, _exc)
         return True
     
 # @link:block FnInfraHardwareInputControllerScreenshot_00b643 = Structure

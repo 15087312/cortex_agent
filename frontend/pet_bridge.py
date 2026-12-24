@@ -86,8 +86,8 @@ def http_send_json(url: str, payload: dict, method: str = "POST", timeout: float
         raw = b""
         try:
             raw = exc.read()
-        except Exception:
-            pass
+        except (OSError, AttributeError, ValueError) as _exc:
+            logger.debug("[pet_bridge] 读取 HTTPError 正文跳过: %s", _exc)
         try:
             parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else {}
         except Exception:
@@ -437,8 +437,8 @@ def apply_macos_always_on_top(
         pname = (QGuiApplication.platformName() or "").strip().lower()
         if pname and pname != "cocoa":
             return False
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError) as _exc:
+        logger.debug("[pet_bridge] 检测 Qt 平台名跳过: %s", _exc)
     try:
         import ctypes
         from ctypes import c_void_p, c_char_p, c_long, c_ulong, c_bool
@@ -503,8 +503,8 @@ def activate_macos_window(widget) -> bool:
         pname = (QGuiApplication.platformName() or "").strip().lower()
         if pname and pname != "cocoa":
             return False
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError) as _exc:
+        logger.debug("[pet_bridge] 检测 Qt 平台名跳过: %s", _exc)
     try:
         import ctypes
         from ctypes import c_void_p, c_char_p, c_bool

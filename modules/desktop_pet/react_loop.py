@@ -506,8 +506,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             if on_cycle_done:
                 try:
                     on_cycle_done(1, "")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
             return ""
 
         # 2. 冷却保护：外层定时器已经等待过 next_delay 时 wait<=0 直接执行；
@@ -567,8 +567,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             if on_cycle_done:
                 try:
                     on_cycle_done(1, "")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
             return ""
 
         self._empty_cycle_streak = 0
@@ -590,8 +590,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 if on_cycle_done:
                     try:
                         on_cycle_done(1, "")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
                 return ""
 
         self.compute_next_delay(cfg, consume_extra_sleep=True)
@@ -603,8 +603,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         if on_cycle_done:
             try:
                 on_cycle_done(1, answer)
-            except Exception:
-                pass
+            except Exception as _exc:
+                logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
         logger.info(f"[Pet] Custom 单轮思考完成 (input_len={len(text)}, reply_len={len(answer)})")
         # @link:block PetEmit = Emit
         return answer
@@ -818,8 +818,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 if callable(reset_fn):
                     try:
                         reset_fn()
-                    except Exception:
-                        pass
+                    except (RuntimeError, AttributeError, ValueError) as _exc:
+                        logger.debug("[Pet] reset_fn 调用跳过: %s", _exc)
         elif callable(getattr(engine, "is_vision_same_as_text_api", None)):
             try:
                 if engine.is_vision_same_as_text_api():
