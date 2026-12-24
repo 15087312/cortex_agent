@@ -109,6 +109,136 @@ export const useChatStore = defineStore('chat', () => {
   const streamTail = ref(null)
   const _thinkingSeen = new Set()
 
+  // ── Risk 模式多轮协作进度状态（P4.2） ──
+  const riskRuns = ref([])
+  const riskPrivateIsolationReady = ref(false)
+  const _riskEventIds = new Set()
+
+  function resetRiskRuns() {
+    riskRuns.value = []
+    _riskEventIds.clear()
+  }
+
+  function _ensureRiskRun(runId, sessionId) {
+    let run = riskRuns.value.find(r => r.runId === runId)
+    if (!run) {
+      run = {
+        runId,
+        sessionId: sessionId || session.sessionId || '',
+        state: 'starting',
+        targetRounds: 0,
+        completedRounds: 0,
+        currentRound: 0,
+        roundPolicy: 'fixed',
+        currentQuestion: '',
+        members: [],
+        recallCount: 0,
+        completedTasks: 0,
+        pendingTasks: 0,
+        callsUsed: 0,
+        maxModelCalls: 0,
+        tokensUsed: 0,
+        maxTotalTokens: 0,
+        stopReason: '',
+        finalMessageId: '',
+        privateExchanges: 0,
+      }
+      riskRuns.value.push(run)
+    }
+    return run
+  }
+
+  function _applyRiskUsage(run, usage) {
+    if (!usage || typeof usage !== 'object') return
+    if (usage.calls_used != null) run.callsUsed = Number(usage.calls_used) || 0
+    if (usage.max_model_calls != null) run.maxModelCalls = Number(usage.max_model_calls) || 0
+    if (usage.tokens_used != null) run.tokensUsed = Number(usage.tokens_used) || 0
+    if (usage.max_total_tokens != null) run.maxTotalTokens = Number(usage.max_total_tokens) || 0
+  }
+
+  function applyRiskEvent(ev) {
+    if (!ev || !ev.run_id) return false
+    if (ev.event_id) {
+      if (_riskEventIds.has(ev.event_id)) return false
+      _riskEventIds.add(ev.event_id)
+    }
+    const run = _ensureRiskRun(ev.run_id, ev.session_id)
+    const d = ev.data || {}
+    const event = String(ev.event || '')
+    const roundNo = Number(ev.round_no || 0)
+
+    if (event === 'run.started') {
+      run.state = 'discussing'
+      run.targetRounds = Number(d.target_rounds || run.targetRounds || 0)
+      run.roundPolicy = d.round_policy || run.roundPolicy
+      if (Array.isArray(d.supervisors)) {
+        run.members = d.supervisors.map((name, idx) => ({
+          id: 'sup_' + idx,
+          name: String(name),
+          status: 'idle',
+        }))
+        run.pendingTasks = run.members.length
+      }
+      if (d.recall_count != null) run.recallCount = Number(d.recall_count) || 0
+      if (d.private_isolation_ready != null) {
+        riskPrivateIsolationReady.value = Boolean(d.private_isolation_ready)
+      }
+    } else if (event === 'round.opened') {
+      run.state = 'discussing'
+      if (roundNo > 0) run.currentRound = roundNo
+      if (d.question) run.currentQuestion = String(d.question)
+      run.pendingTasks = run.members.length
+      for (const m of run.members) m.status = 'working'
+    } else if (event === 'board.posted') {
+      if (d.kind === 'report') {
+        const sender = String(d.sender_name || '')
+        const m = run.members.find(x => x.name === sender)
+        if (m) m.status = 'reporting'
+        run.completedTasks += 1
+        if (run.pendingTasks > 0) run.pendingTasks -= 1
+      }
+    } else if (event === 'private.exchanged') {
+      run.privateExchanges += Number(d.exchanges_completed || 1) || 1
+    } else if (event === 'round.reviewed') {
+      run.state = d.continue ? 'discussing' : 'finalizing'
+      if (d.completed_rounds != null) run.completedRounds = Number(d.completed_rounds) || 0
+      if (Array.isArray(d.missing_members)) {
+        for (const mid of d.missing_members) {
+          const m = run.members.find(x => x.id === mid || x.name === mid)
+          if (m) m.status = 'missing'
+        }
+      }
+      for (const m of run.members) {
+        if (m.status === 'reporting' || m.status === 'working') m.status = 'done'
+      }
+    } else if (event === 'budget.updated') {
+      _applyRiskUsage(run, d)
+    } else if (event === 'run.finished') {
+      run.state = String(d.state || 'completed')
+      run.stopReason = String(d.stop_reason || '')
+      if (d.completed_rounds != null) run.completedRounds = Number(d.completed_rounds) || 0
+      if (d.final_message_id) run.finalMessageId = String(d.final_message_id)
+      run.pendingTasks = 0
+      for (const m of run.members) {
+        if (m.status === 'working' || m.status === 'reporting') m.status = 'done'
+      }
+      _applyRiskUsage(run, d.usage)
+    }
+    return true
+  }
+
+  function stopRiskRun(runId) {
+    _stopped.value = true
+    _sendWithRetry({ type: 'stop', run_id: runId || '' })
+    const run = riskRuns.value.find(r => r.runId === runId)
+    if (run && ['starting', 'discussing', 'reviewing', 'finalizing', 'running'].includes(run.state)) {
+      run.state = 'cancelled'
+      run.stopReason = 'user_cancelled'
+    }
+    _processingSids.value.delete(session.sessionId)
+    finalizeStream('')
+  }
+
   // ── 历史分页（上滑加载更早消息） ──
   // 首屏只取最近 HISTORY_PAGE_SIZE 条；用户在顶部继续上滑时，用最旧一行的 id
   // 作为 before_id 向 DB 再取一页（严格更早），而不是把「最多 100 条」写死在前端。
@@ -160,6 +290,7 @@ export const useChatStore = defineStore('chat', () => {
     pendingThinking.value = ''
     resetProjections()
     resetPending()
+    resetRiskRuns()
     _thinkingSeen.clear()
     _historyRows = []
     _historyCursor = ''
@@ -192,6 +323,7 @@ export const useChatStore = defineStore('chat', () => {
       runners.value = []
       resetProjections()
       resetPending()
+      resetRiskRuns()
       // 处理状态按会话隔离（_processingSids 集合），切换会话不重置其他会话的处理状态
       _stopped.value = false
       hint.value = _processingSids.value.has(sid) ? t('chat.thinking') : ''
@@ -702,6 +834,7 @@ export const useChatStore = defineStore('chat', () => {
     // 后端清空对话时同步删除投影与待办（chat_gateway.clear_session_messages）→ 本地也清掉
     resetProjections()
     resetPending()
+    resetRiskRuns()
   }
 
   function setProcessSnapshot(snap) {
@@ -1205,6 +1338,7 @@ export const useChatStore = defineStore('chat', () => {
     setProcessSnapshot,
     deleteMessageAt, editMessageAt,
     addApproval, approve, addIntent, answerIntent,
+    riskRuns, riskPrivateIsolationReady, applyRiskEvent, stopRiskRun, resetRiskRuns,
     markProcessing,
     // 只读查询任意会话的处理态：当前 session 的 computed processing 无法观察其它会话，
     // 导致跨会话 done 清理的测试变成空转断言。

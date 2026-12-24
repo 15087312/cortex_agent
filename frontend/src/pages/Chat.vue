@@ -15,6 +15,7 @@ import SessionList from '@/components/SessionList.vue'
 import ModelSelector from '@/components/ModelSelector.vue'
 import ThinkingIndicator from '@/components/ThinkingIndicator.vue'
 import ThinkingStatusPanel from '@/components/ThinkingStatusPanel.vue'
+import RiskProgressCard from '@/components/RiskProgressCard.vue'
 import ContextPanel from '@/components/ContextPanel.vue'
 import ToolCard from '@/components/tools/ToolCard.vue'
 import SessionSettings from '@/components/SessionSettings.vue'
@@ -230,6 +231,19 @@ const _onMessage = (d) => {
     chat.finalizeStream('')
   }
   scrollBottom()
+}
+
+const _onRisk = (d) => {
+  if (!_isCurrent(d)) return
+  if (!chat.stopped && session.sessionId && d.event !== 'run.finished') {
+    chat.markProcessing(session.sessionId, true)
+  }
+  chat.applyRiskEvent(d)
+  scrollBottom()
+}
+
+function handleOpenRiskBoard() {
+  toast.show(t('riskCard.boardComingSoon'), 'info')
 }
 
 const _onSkill = (d) => {
@@ -503,6 +517,7 @@ onMounted(async () => {
   ws.wsClient.on('tool', _onTool)
   ws.wsClient.on('skill', _onSkill)
   ws.wsClient.on('chunk', _onChunk)
+  ws.wsClient.on('risk', _onRisk)
   // 会话列表：带退避重试（快速启动时后端可能尚未就绪，首屏请求会 502）
   session.loadSessionsWithRetry()
   // 连接看门狗：忽略切换会话/WS 握手与重连窗口，仅在连续真正失连且重连失败时才提示断连
@@ -559,6 +574,7 @@ onUnmounted(() => {
   ws.wsClient.off('tool', _onTool)
   ws.wsClient.off('skill', _onSkill)
   ws.wsClient.off('chunk', _onChunk)
+  ws.wsClient.off('risk', _onRisk)
   if (watchTimer) clearInterval(watchTimer)
 })
 
@@ -828,6 +844,16 @@ function handleAnswerIntent(requestId, answer) {
           :message="{ role: 'assistant', content: chat.streamTail.content, identity_name: chat.streamTail.identityName }"
           :index="msgOffset + visibleMessages.length"
           :is-streaming="true"
+        />
+
+        <!-- Risk 多轮协作进度卡（P4.2） -->
+        <RiskProgressCard
+          v-for="r in chat.riskRuns"
+          :key="r.runId"
+          :run="r"
+          :private-isolation-ready="chat.riskPrivateIsolationReady"
+          @stop="chat.stopRiskRun($event)"
+          @open-board="handleOpenRiskBoard"
         />
 
         <!-- 正在等待 AI 回复：显示在最后一条用户消息下方 -->
