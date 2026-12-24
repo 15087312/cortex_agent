@@ -17,6 +17,16 @@ from utils.logger import setup_logger
 
 logger = setup_logger("browser_control")
 
+try:
+    from playwright.sync_api import Error as _PlaywrightError
+    _BROWSER_EXC: tuple[type[BaseException], ...] = (
+        _PlaywrightError, ImportError, OSError, RuntimeError, TimeoutError, ValueError, TypeError, KeyError, AttributeError,
+    )
+except ImportError:
+    _BROWSER_EXC = (
+        ImportError, OSError, RuntimeError, TimeoutError, ValueError, TypeError, KeyError, AttributeError,
+    )
+
 # ── 会话单例（一个 browser，多 page 按需开）──
 
 _playwright = None
@@ -71,7 +81,7 @@ def _build_snapshot(page, page_id: str, max_nodes: int = 100) -> str:
     }"""
     try:
         nodes = page.evaluate(js)
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return f"(snapshot 失败: {e})"
     _ref_map[page_id] = {}
     lines = []
@@ -114,7 +124,7 @@ def browser_open(url: str, page_id: str = "default") -> Dict[str, Any]:
         page.wait_for_load_state("domcontentloaded", timeout=15000)
         snap = _build_snapshot(page, page_id)
         return {"title": page.title(), "url": page.url, "snapshot": snap}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         logger.error(f"[Browser] open 失败 {url}: {e}")
         return {"error": str(e)}
 
@@ -131,7 +141,7 @@ def browser_snapshot(page_id: str = "default") -> Dict[str, Any]:
     try:
         page = _get_page(page_id)
         return {"url": page.url, "title": page.title(), "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -148,7 +158,7 @@ def browser_click(target: str, page_id: str = "default") -> Dict[str, Any]:
         page = _get_page(page_id)
         page.click(_resolve(page_id, target), timeout=10000)
         return {"ok": True, "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -174,7 +184,7 @@ def browser_type(target: str, text: str, submit: bool = False, page_id: str = "d
             loc.press("Enter")
             page.wait_for_load_state("domcontentloaded", timeout=15000)
         return {"ok": True, "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -191,7 +201,7 @@ def browser_press_key(key: str, page_id: str = "default") -> Dict[str, Any]:
         page = _get_page(page_id)
         page.keyboard.press(key)
         return {"ok": True}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -210,7 +220,7 @@ def browser_select(target: str, values: Any, page_id: str = "default") -> Dict[s
             values = [values]
         page.locator(_resolve(page_id, target)).select_option(values, timeout=10000)
         return {"ok": True, "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -227,7 +237,7 @@ def browser_scroll(pages: float = 1.0, page_id: str = "default") -> Dict[str, An
         page = _get_page(page_id)
         page.evaluate(f"window.scrollBy(0, window.innerHeight * {float(pages)})")
         return {"ok": True, "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -247,7 +257,7 @@ def browser_navigate(direction: str, page_id: str = "default") -> Dict[str, Any]
         else:
             page.go_forward(timeout=15000)
         return {"ok": True, "url": page.url, "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -279,7 +289,7 @@ def browser_wait(text: str = "", selector: str = "", gone: bool = False,
             else:
                 page.wait_for_selector(f"text={text}", timeout=ms)
         return {"ok": True, "snapshot": _build_snapshot(page, page_id)}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": f"等待超时或失败: {e}"}
 
 
@@ -296,7 +306,7 @@ def browser_execute(code: str, page_id: str = "default") -> Dict[str, Any]:
         page = _get_page(page_id)
         result = page.evaluate(code)
         return {"ok": True, "result": str(result)[:2000]}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -314,7 +324,7 @@ def browser_text(max_chars: int = 5000, page_id: str = "default") -> Dict[str, A
         text = page.evaluate("() => document.body ? document.body.innerText : ''")
         text = (text or "")[:int(max_chars)]
         return {"url": page.url, "text": text}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
 
 
@@ -348,5 +358,5 @@ def browser_close(page_id: str = "") -> Dict[str, Any]:
             _playwright.stop()
             _playwright = None
         return {"ok": True, "closed": "all"}
-    except Exception as e:
+    except _BROWSER_EXC as e:
         return {"error": str(e)}
