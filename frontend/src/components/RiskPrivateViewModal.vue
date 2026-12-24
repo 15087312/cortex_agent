@@ -2,6 +2,7 @@
 defineOptions({ name: 'RiskPrivateViewModal' })
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { createRiskViewGrant } from '@/riskViewGrant.js'
 import { endpoints } from '@/api.js'
 import Icon from './Icon.vue'
 
@@ -15,10 +16,7 @@ const emit = defineEmits(['close'])
 const { t } = useI18n()
 
 // 仅内存持有窗口 ID 与短期只读凭证，绝不落 localStorage / sessionStorage
-const _windowId = (typeof crypto !== 'undefined' && crypto.randomUUID)
-  ? crypto.randomUUID()
-  : ('rw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10))
-let _viewToken = ''
+const grant = createRiskViewGrant()
 let _loadSeq = 0
 
 const loading = ref(false)
@@ -58,7 +56,10 @@ const decisionsByMsg = computed(() => {
 })
 
 function resetSecrets() {
-  _viewToken = ''
+  _loadSeq++
+  grant.clear()
+  loading.value = false
+  deletingId.value = ''
   threads.value = []
   selectedThreadId.value = ''
   messages.value = []
@@ -75,14 +76,10 @@ async function ensureGrantAndLoadThreads() {
   loading.value = true
   error.value = ''
   try {
-    if (!_viewToken) {
-      const g = await endpoints.riskViewGrant(props.sessionId, props.runId, _windowId)
-      if (seq !== _loadSeq) return
-      const tok = g?.data?.token || ''
-      if (!tok) throw new Error(g?.error?.message || t('riskPrivate.grantFailed'))
-      _viewToken = tok
-    }
-    const r = await endpoints.riskViewThreads(props.sessionId, props.runId, _viewToken, _windowId)
+    const token = await grant.acquire(props.sessionId, props.runId)
+    if (seq !== _loadSeq) return
+    if (!token) throw new Error(t('riskPrivate.grantFailed'))
+    const r = await endpoints.riskViewThreads(props.sessionId, props.runId, grant.token, grant.windowId)
     if (seq !== _loadSeq) return
     const items = Array.isArray(r?.data?.items) ? r.data.items : []
     threads.value = items
@@ -99,16 +96,16 @@ async function ensureGrantAndLoadThreads() {
     await loadMessages(nextId, seq)
   } catch (e) {
     if (seq !== _loadSeq) return
+    if ([401, 403, 404].includes(e?.status)) resetSecrets()
     const msg = e?.body?.error?.message || e?.message || String(e)
     error.value = msg
-    if (e?.status === 401 || e?.status === 403) _viewToken = ''
   } finally {
     if (seq === _loadSeq) loading.value = false
   }
 }
 
 async function loadMessages(threadId, parentSeq = null) {
-  if (!props.privateIsolationReady || !threadId || !_viewToken) return
+  if (!props.privateIsolationReady || !threadId || !grant.token) return
   const seq = parentSeq ?? ++_loadSeq
   if (parentSeq == null) {
     loading.value = true
@@ -119,8 +116,8 @@ async function loadMessages(threadId, parentSeq = null) {
       props.sessionId,
       props.runId,
       threadId,
-      _viewToken,
-      _windowId,
+      grant.token,
+      grant.windowId,
       { afterSeq: 0, limit: 200 }
     )
     if (seq !== _loadSeq || selectedThreadId.value !== threadId) return
@@ -128,6 +125,7 @@ async function loadMessages(threadId, parentSeq = null) {
     decisions.value = Array.isArray(r?.data?.decisions) ? r.data.decisions : []
   } catch (e) {
     if (seq !== _loadSeq) return
+    if ([401, 403, 404].includes(e?.status)) resetSecrets()
     error.value = e?.body?.error?.message || e?.message || String(e)
   } finally {
     if (parentSeq == null && seq === _loadSeq) loading.value = false
@@ -144,10 +142,13 @@ function selectThread(threadId) {
 
 async function deleteThread(threadId) {
   if (!threadId || deletingId.value) return
+  const seq = ++_loadSeq
+  loading.value = false
   deletingId.value = threadId
   error.value = ''
   try {
     await endpoints.riskViewDeleteThread(props.sessionId, props.runId, threadId)
+    if (seq !== _loadSeq) return
     threads.value = threads.value.filter(th => th.thread_id !== threadId)
     if (selectedThreadId.value === threadId) {
       selectedThreadId.value = threads.value[0]?.thread_id || ''
@@ -156,9 +157,10 @@ async function deleteThread(threadId) {
       if (selectedThreadId.value) await loadMessages(selectedThreadId.value)
     }
   } catch (e) {
+    if (seq !== _loadSeq) return
     error.value = e?.body?.error?.message || e?.message || String(e)
   } finally {
-    deletingId.value = ''
+    if (deletingId.value === threadId) deletingId.value = ''
   }
 }
 
@@ -192,8 +194,14 @@ function openStandaloneWindow() {
   } catch {}
 }
 
-onMounted(ensureGrantAndLoadThreads)
-onUnmounted(resetSecrets)
+onMounted(() => {
+  window.addEventListener('pagehide', resetSecrets)
+  ensureGrantAndLoadThreads()
+})
+onUnmounted(() => {
+  window.removeEventListener('pagehide', resetSecrets)
+  resetSecrets()
+})
 
 watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   resetSecrets()
@@ -216,7 +224,7 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
             type="button"
             class="chat-btn-icon"
             data-testid="rpv-open-window"
-            title="在独立窗口中打开"
+            :title="$t('riskPrivate.openWindow')"
             @click="openStandaloneWindow"
           >
             <Icon name="external-link" :size="14" />

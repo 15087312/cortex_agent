@@ -60,7 +60,7 @@ except (ImportError, OSError) as _exc:
     import logging as _logging; _logging.getLogger(__name__).debug("[<module>] 修复 Qt 插件路径跳过: %s", _exc)
 
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QSystemTrayIcon
-from PyQt6.QtCore import QUrl, QSettings, Qt, QRect, QLockFile
+from PyQt6.QtCore import QTimer, QUrl, QSettings, Qt, QRect, QLockFile
 from PyQt6.QtGui import (
     QAction, QKeySequence, QIcon, QPixmap, QPainter,
     QColor, QFont, QPalette, QBrush, QPen, QLinearGradient,
@@ -85,6 +85,8 @@ class _CortexWebPage(QWebEnginePage):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if hasattr(self, "newWindowRequested"):
+            self.newWindowRequested.connect(self._open_private_view)
         # PyQt6 中 featurePermissionRequested / permissionRequested 是信号而非虚函数，必须 connect！
         if hasattr(self, "permissionRequested"):
             try:
@@ -96,6 +98,26 @@ class _CortexWebPage(QWebEnginePage):
                 self.featurePermissionRequested.connect(self._on_feature_permission)
             except (TypeError, RuntimeError) as _exc:
                 import logging as _logging; _logging.getLogger(__name__).warning("[__init__] 绑定 featurePermissionRequested 信号失败: %s", _exc)
+
+    def _open_private_view(self, request):
+        from urllib.parse import unquote, urlsplit
+
+        trusted = getattr(self, "_trusted_ui", None)
+        if not trusted or not request.isUserInitiated():
+            return
+        base = urlsplit(trusted.toString())
+        source = urlsplit(self.url().toString())
+        target = urlsplit(request.requestedUrl().toString())
+        for url in (source, target):
+            if (url.scheme, url.netloc, url.path or "/") != (base.scheme, base.netloc, base.path or "/"):
+                return
+        parts = target.fragment.split("/")
+        if target.query or len(parts) != 4 or parts[:2] != ["", "risk-private"]:
+            return
+        try:
+            open_risk_private_window(trusted.toString(), unquote(parts[2]), unquote(parts[3]))
+        except ValueError:
+            return
 
     def _on_permission_requested(self, permission):
         try:
@@ -220,7 +242,7 @@ def build_risk_private_url(base_url: str, session_id: str, run_id: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_.:-]+", sid) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", rid):
         raise ValueError("invalid session_id or run_id format")
     parsed = urlsplit(str(base_url or "").strip())
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+    if parsed.username is not None or parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("risk private window only allows local loopback origin")
     origin = f"{parsed.scheme}://{parsed.netloc}"
     return f"{origin}/#/risk-private/{quote(sid, safe='')}/{quote(rid, safe='')}"
@@ -232,7 +254,9 @@ class RiskPrivateWindow(QMainWindow):
     def __init__(self, target_url: str, title: str = "Risk 私聊观察（只读）"):
         super().__init__()
         self._target_url = target_url
-        self._ephemeral_profile = QWebEngineProfile()
+        # Qt 按创建顺序销毁子对象，浏览器及其页面必须先于 profile 析构。
+        self.browser = QWebEngineView(self)
+        self._ephemeral_profile = QWebEngineProfile(self)
         self._ephemeral_profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
         self._ephemeral_profile.setHttpCacheMaximumSize(0)
         self.setWindowTitle(title)
@@ -240,8 +264,13 @@ class RiskPrivateWindow(QMainWindow):
         self.resize(920, 640)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
-        self.browser = QWebEngineView(self)
         self._page = QWebEnginePage(self._ephemeral_profile, self.browser)
+        self._closing = False
+        self._ready_to_close = False
+        self._close_timeout = QTimer(self)
+        self._close_timeout.setSingleShot(True)
+        self._close_timeout.timeout.connect(self._finish_close)
+        self._page.windowCloseRequested.connect(self._finish_close)
         self.browser.setPage(self._page)
         self.browser.setUrl(QUrl(target_url))
         self.setCentralWidget(self.browser)
@@ -260,7 +289,21 @@ class RiskPrivateWindow(QMainWindow):
         except (AttributeError, RuntimeError):
             pass
 
+    def _finish_close(self):
+        self._close_timeout.stop()
+        self._ready_to_close = True
+        self.close()
+
     def closeEvent(self, event):
+        if not self._ready_to_close:
+            # 原生关窗时让页面先撤销凭证。渲染进程卡住或离线也必须销毁无痕 profile。
+            event.ignore()
+            if not self._closing:
+                self._closing = True
+                self.hide()
+                self._close_timeout.start(1000)
+                self._page.runJavaScript("window.dispatchEvent(new Event('risk-native-close'))")
+            return
         self._clear_ephemeral_state()
         try:
             _risk_private_windows.remove(self)

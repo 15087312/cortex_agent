@@ -12,6 +12,7 @@ const deleteMock = vi.fn()
 
 vi.mock('@/api.js', () => ({
   endpoints: {
+    riskViewRevoke: vi.fn().mockResolvedValue({}),
     riskViewGrant: (...args) => grantMock(...args),
     riskViewThreads: (...args) => threadsMock(...args),
     riskViewMessages: (...args) => messagesMock(...args),
@@ -51,7 +52,7 @@ describe('RiskPrivateViewModal', () => {
     messagesMock.mockReset()
     deleteMock.mockReset()
 
-    grantMock.mockResolvedValue({ success: true, data: { token: 'tok_mem_1' } })
+    grantMock.mockResolvedValue({ success: true, data: { view_token: 'tok_mem_1' } })
     threadsMock.mockResolvedValue({
       success: true,
       data: {
@@ -96,6 +97,22 @@ describe('RiskPrivateViewModal', () => {
     expect(wrapper.text()).toContain('请私下核查超时逻辑')
     expect(wrapper.text()).toContain('已确认两处重试边界')
     expect(wrapper.find('[data-testid="rpv-msg-m2"]').classes()).toContain('right')
+  })
+
+  it('opens a standalone route without forwarding credentials', async () => {
+    const popup = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wrapper = mountModal()
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="rpv-open-window"]').trigger('click')
+      const [url, target, options] = popup.mock.calls[0]
+      expect(url).toBe(window.location.origin + window.location.pathname + '#/risk-private/s1/r1')
+      expect(target).toBe('_blank')
+      expect(options).toContain('noopener,noreferrer')
+    } finally {
+      popup.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('deletes a thread via dedicated delete API without read-only token', async () => {

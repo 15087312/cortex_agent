@@ -254,6 +254,15 @@ def test_private_isolation_defaults_off_and_window_id_bound(tmp_path, monkeypatc
         "/risk-view/ses_g/rrun_g/threads",
         headers={"X-Risk-View-Token": token, "X-Risk-Window-Id": "win_A"},
     ).status_code == 200
+    other = client.post("/risk-view/ses_g/rrun_g/grant", headers={"X-Risk-Window-Id": "win_B"})
+    other_headers = {"X-Risk-View-Token": other.json()["data"]["view_token"], "X-Risk-Window-Id": "win_B"}
+    headers = {"X-Risk-View-Token": token, "X-Risk-Window-Id": "win_A"}
+    path = "/risk-view/ses_g/rrun_g"
+    client.post(path + "/revoke", headers={**headers, "X-Risk-Window-Id": "win_B"})
+    assert client.get(path + "/threads", headers=headers).status_code == 200
+    assert client.post(path + "/revoke", headers=headers).status_code == 200
+    assert client.get(path + "/threads", headers=headers).status_code == 404
+    assert client.get(path + "/threads", headers=other_headers).status_code == 200
     # 无独立删除确认头被拒
     assert client.delete(f"/risk-view/ses_g/rrun_g/threads/{th['thread_id']}").status_code == 403
     # 有确认头删除成功

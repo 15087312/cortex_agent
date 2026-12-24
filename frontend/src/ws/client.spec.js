@@ -3,6 +3,7 @@ import { WsClient } from './client.js'
 import { getApiKey, setApiKey } from '@/api.js'
 
 class FakeWebSocket {
+  static CONNECTING = 0
   static OPEN = 1
   static instances = []
   constructor(url) {

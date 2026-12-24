@@ -134,6 +134,13 @@ class PrivateViewGrantStore:
                     return False
             return True
 
+    def revoke_view(self, token: str, session_id: str, run_id: str, window_id: str) -> None:
+        key = self._hash(token)
+        with self._lock:
+            rec = self._grants.get(key)
+            if rec and (rec.session_id, rec.run_id, rec.window_id) == (session_id, run_id, window_id):
+                del self._grants[key]
+
     def revoke_run(self, session_id: str, run_id: str) -> int:
         with self._lock:
             keys = [

@@ -660,9 +660,11 @@ describe('Settings.vue', () => {
     // 识别后端 → 云端（渲染 API 字段）
     await w.findAll('button').find((b) => b.text().trim() === '云端').trigger('click')
     expect(w.vm.voiceBackend).toBe('api')
-    expect(w.text()).toContain('安全配置 API Key')
+    expect(w.text()).toContain('管理语音识别密钥')
     await w.find('input[placeholder="https://api.openai.com/v1/audio/transcriptions"]').setValue('https://v')
-    expect(writes.some((x) => x.url.includes('VOICE_API_URL'))).toBe(false)
+    expect(writes).toContainEqual({
+      method: 'PUT', url: '/api/config/PERCEPTION_VOICE_API_URL', body: { value: 'https://v' },
+    })
     // 一键安装依赖按钮
     await w.findAll('button').find((b) => b.text().includes('一键安装依赖')).trigger('click')
     await new Promise((r) => setTimeout(r, 30))
@@ -681,7 +683,7 @@ describe('Settings.vue', () => {
     expect(writes.some((x) => x.url.includes('CHAT_IMAGE_MODE'))).toBe(true)
     // 云端 API 字段输入框存在，不再显示本地模型选项
     expect(visionGroup.find('input[placeholder="https://api.openai.com/v1/chat/completions"]').exists()).toBe(true)
-    expect(visionGroup.text()).toContain('安全配置 API Key')
+    expect(visionGroup.text()).toContain('管理视觉模型密钥')
     expect(visionGroup.find('input[placeholder="openai"]').exists()).toBe(true)
   })
 

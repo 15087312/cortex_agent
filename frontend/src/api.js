@@ -289,6 +289,11 @@ export const endpoints = {
     if (!r.ok) { const e = { status: r.status, body }; throw e }
     return body
   },
+  riskViewRevoke: (sessionId, runId, token, windowId) =>
+    fetch(BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/revoke', {
+      method: 'POST', cache: 'no-store', keepalive: true,
+      headers: { ..._headers(), 'X-Risk-View-Token': token, 'X-Risk-Window-Id': windowId },
+    }),
   riskViewThreads: async (sessionId, runId, token, windowId, signal) => {
     const r = await fetch(BASE + '/risk-view/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(runId) + '/threads', {
       method: 'GET',

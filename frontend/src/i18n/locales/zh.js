@@ -1554,6 +1554,7 @@ export default {
 
   // ── RiskPrivateViewModal ──
   riskPrivate: {
+    openWindow: '在独立窗口中打开',
     title: '私聊观察窗口',
     readOnlyBadge: '只读隔离',
     refresh: '刷新私聊',

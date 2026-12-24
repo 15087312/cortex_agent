@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import router from './router.js'
+import { RouterView } from 'vue-router'
 import App from './App.vue'
 import { autoDetectApiKey, watchApiKey } from './api.js'
 import { install } from './i18n/init.js'
@@ -15,7 +16,9 @@ import './assets/hljs-dark.css'
 autoDetectApiKey()
 watchApiKey()
 
-const app = createApp(App)
+// 独立窗口不挂载主应用，避免启动聊天、侧栏及全局会话监听。
+const standalone = router.resolve(window.location.hash.slice(1) || '/').meta.standalone
+const app = createApp(standalone ? RouterView : App)
 app.use(createPinia())
 install(app)
 app.use(router)

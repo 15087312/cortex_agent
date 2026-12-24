@@ -1533,6 +1533,7 @@ export default {
   },
 
   riskPrivate: {
+    openWindow: 'Open in separate window',
     title: 'Private DM Viewer',
     readOnlyBadge: 'Read-Only Isolated',
     refresh: 'Refresh DMs',

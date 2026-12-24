@@ -222,6 +222,22 @@ async def issue_private_view_grant(
     )
 
 
+@risk_view_router.post("/{session_id}/{run_id}/revoke")
+async def revoke_private_view_grant(
+    session_id: str,
+    run_id: str,
+    request: Request,
+    x_risk_view_token: str = Header(default=""),
+    x_risk_window_id: str = Header(default="default"),
+):
+    denied = _check_local_user_request(request)
+    if denied is not None:
+        return denied
+    # 关窗只撤销本窗口的凭证，门禁关闭后也允许清理。重复请求返回相同结果。
+    get_private_view_grant_store().revoke_view(x_risk_view_token, session_id, run_id, x_risk_window_id)
+    return JSONResponse(content={"success": True}, headers={"Cache-Control": "no-store"})
+
+
 def _require_view_token(
     token: str,
     session_id: str,
