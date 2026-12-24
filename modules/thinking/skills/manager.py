@@ -211,7 +211,7 @@ class SkillManager:
         try:
             from config.settings import settings
             visible = settings.get_role_skills(role)
-        except Exception:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
             return skills
         if not visible or "*" in visible:
             return skills

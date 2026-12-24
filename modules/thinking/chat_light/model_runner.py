@@ -96,7 +96,7 @@ class ModelRunner:
                     mode="chatonly",
                     turn=0,
                 )
-            except Exception as _snap_err:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _snap_err:
                 logger.debug(f"[ChatLight] 捕获上下文快照跳过: {_snap_err}")
 
         # DEBUG: log what we're sending to the model

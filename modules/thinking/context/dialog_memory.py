@@ -104,7 +104,7 @@ def _context_window_size() -> int:
         window = int(getattr(settings, "CONTEXT_WINDOW_SIZE", 0) or 0)
         if window > 0:
             return window
-    except Exception as _swallowed_err:
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
         logger.debug(f"[_context_window_size] ignored Exception: {_swallowed_err}")
     return 0
 

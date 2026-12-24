@@ -88,7 +88,7 @@ class PromptComposer:
                             if p:
                                 custom_persona = p
                         break
-        except Exception as _swallowed_err:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
             logger.debug(f"[build_system] ignored Exception: {_swallowed_err}")
         # 人设优先：用户显式设置的人设（personas[role]）应覆盖可能陈旧的
         # system_override（savePersona/apply_persona_preset 只写 personas、不清 override）。
@@ -105,7 +105,7 @@ class PromptComposer:
                 assistant_name=settings.ASSISTANT_NAME,
                 user_name=settings.USER_NAME,
             )
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             # 自定义人设可能含 { 花括号（JSON/代码/角色扮演设定等），不能 format，原样使用
             identity = identity_src
         if identity.strip():

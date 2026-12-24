@@ -216,7 +216,7 @@ def _clear_session_projections(session_id: str) -> None:
     try:
         from modules.thinking.context.preview import clear_context_snapshot
         clear_context_snapshot(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.debug(f"[ContextPreview] 清理会话上下文快照失败 (非致命): {e}")
     try:
         from modules.thinking import pending_requests
@@ -942,7 +942,7 @@ async def get_context(session_id: str):
                 # 不再硬编码 20 条：显示/恢复条数随「上下文管理」配置（此前长会话只能看到近 20 条）
                 from modules.thinking.context.dialog_memory import load_dialog_from_db
                 ctx_messages = load_dialog_from_db(session_id, repo=repo)
-            except Exception:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
                 ctx_messages = []
         # 同步到 api_stream 会话缓存。模块本身没有 sessions 属性：
         # get_context() 已经调用过 get_thinking_system()，这里复用同一单例。
@@ -976,7 +976,7 @@ async def close_session(session_id: str):
         )
         _session_memory_context.pop(session_id, None)
         _session_extra_context.pop(session_id, None)
-    except Exception as e:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
         logger.warning(f"[close_session] 模型上下文清理失败: {e}", exc_info=True)
     if _resolve_mode() == "chatonly":
         return {"success": True, "data": {"message": "会话已关闭"}}
@@ -1226,7 +1226,7 @@ async def get_context_preview(session_id: str):
     try:
         from modules.thinking.context.preview import build_context_preview
         return {"success": True, "data": build_context_preview(session_id)}
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.warning(f"[ContextPreview] 构建上下文预览失败: {e}", exc_info=True)
         return {"success": False, "error": {"message": str(e)}}
 

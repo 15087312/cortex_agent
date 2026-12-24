@@ -106,7 +106,7 @@ class StreamThinkingSystem:
                                 for m in recent
                             ]
                             logger.info(f"[SessionRepo] 恢复 {len(recent)} 条历史消息: session={session_id[:8]}")
-                    except Exception as e:
+                    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                         logger.debug(f"[SessionRepo] 恢复消息失败: {e}")
             else:
                 self.sessions[session_id]["running"] = True
@@ -155,7 +155,7 @@ class StreamThinkingSystem:
                     try:
                         from modules.thinking.probes.probe_tools import clear_session_guidance
                         clear_session_guidance(session_id=session_id)
-                    except Exception as e:
+                    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                         logger.warning(f"[stop] 引导文本清理失败: {e}")
             else:
                 self._running = False
@@ -437,7 +437,7 @@ class StreamThinkingSystem:
                 _ec = event.get("payload", {}).get("content") or {}
                 if isinstance(_ec, dict):
                     _entry_type = _ec.get("entry_type", "")
-            except Exception as _swallowed_err:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
                 logger.warning(f"[_format_scheduler_event] ignored Exception: {_swallowed_err}", exc_info=True)
             result_data["entry_type"] = _entry_type
         # 身份信息：供前端渲染不同的头像/名字（如 代码主管 / 总指挥）
@@ -677,7 +677,7 @@ class StreamThinkingSystem:
             _payload_content = fmt_data.get("payload", {}).get("content") or {}
             if isinstance(_payload_content, dict):
                 _inject_entry_type = _payload_content.get("entry_type", "")
-        except Exception as _swallowed_err:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
             logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
 
         if _fcontent and _inject_entry_type != "response":
@@ -722,7 +722,7 @@ class StreamThinkingSystem:
                 rm = _runner_managers.get(session_id)
             if rm and rm.blackboard:
                 partial_response = rm.blackboard.final_response or ""
-        except Exception as e:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.debug("获取取消后的部分响应失败: %s", e)
 
         if not partial_response:
@@ -834,12 +834,12 @@ class StreamThinkingSystem:
             from modules.thinking.probes.probe_tools import get_session_guidance
             g = get_session_guidance(model_id, session_id)
             meta["inner_monologue"] = g.get("inner_thoughts", "") or ""
-        except Exception as _swallowed_err:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.core.model_runner import _session_memory_context
             meta["event_memory"] = _session_memory_context.get(session_id, "") or ""
-        except Exception as _swallowed_err:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         try:
             from modules.thinking.multi_model_orchestrator import (
@@ -847,7 +847,7 @@ class StreamThinkingSystem:
             )
             with _session_dialog_history_lock:
                 meta["conversation_history"] = _session_dialog_history.get(session_id, "") or ""
-        except Exception as _swallowed_err:
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
             logger.warning(f"[_build_response_meta] ignored Exception: {_swallowed_err}", exc_info=True)
         return meta
 
@@ -869,7 +869,7 @@ class StreamThinkingSystem:
         try:
             from infra.security_gate import unset_security_event_callback
             unset_security_event_callback(session_id)
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"[安全门控] 清理事件回调失败，会话可能继续收到交互事件 session={session_id}: {e}", exc_info=True)
         try:
             from modules.thinking.session_graph import get_session_graph_store
@@ -973,7 +973,7 @@ class StreamThinkingSystem:
             try:
                 from infra.security_gate import set_security_event_callback
                 set_security_event_callback(scheduler_event_callback, session_id=session_id)
-            except Exception as e:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                 logger.warning(f"[安全门控] 设置事件回调失败 (非致命): {e}")
 
             async with self._lock:

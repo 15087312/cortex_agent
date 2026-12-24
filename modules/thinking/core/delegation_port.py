@@ -121,7 +121,7 @@ class ProbeDelegationAdapter:
                         success=False,
                         error=f"委托角色已禁用: {identity_key}（编排页激活开关）",
                     )
-            except Exception as e:
+            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
                 logger.debug(f"[delegation_port] 编排页启停检查失败，按启用继续: {e}")
 
             ppm = get_probe_permission_manager()
@@ -268,7 +268,7 @@ def _rebuild_legacy_map() -> None:
                 rebuilt.setdefault(alias, (tier, target))
         ROLE_TO_IDENTITY.clear()
         ROLE_TO_IDENTITY.update(rebuilt)
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.warning(f"[delegation_port] 重建角色兼容映射失败: {e}")
 
 
@@ -328,6 +328,6 @@ def _resolve_role(role_name: str) -> Optional[tuple[str, str]]:
                 return tier, target
         # 无模糊兜底：子串匹配（如 code 同时命中主管/审查/实现）顺序依赖、
         #  typo 会被静默派错地方，宁可直接失败让上层报可用列表。
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.warning(f"[delegation_port] 角色解析失败 role={raw!r}: {e}")
     return None

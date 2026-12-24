@@ -104,7 +104,7 @@ def _load_from_yaml() -> Dict[str, dict]:
                 "weaknesses": [],
                 "tool_whitelist": [],
             }
-    except Exception as e:
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
         logger.debug(f"[Identity] 合并自定义 agent 失败（非致命）: {e}")
     return roles
 
@@ -390,7 +390,7 @@ class ModelIdentity:
             mp = _cfg.get_model_params(template_key)
             if mp:
                 data.update({k: v for k, v in mp.items() if v is not None})
-        except Exception as _swallowed_err:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
             logger.debug(f"[from_template] ignored Exception: {_swallowed_err}")
         return cls(**data)
 

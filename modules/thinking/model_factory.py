@@ -58,7 +58,7 @@ class ModelInstance:
             if "*" in visible:
                 return True
             return tool_name in visible
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
             whitelist = self.tool_whitelist
             if "*" in whitelist:
                 return True

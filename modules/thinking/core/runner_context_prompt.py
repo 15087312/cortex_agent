@@ -267,7 +267,7 @@ class RunnerContextPromptMixin:
                 trimmed_body.pop(0)
             messages[:] = ([base] if base is not None else []) + trimmed_body
             logger.info(f"[ModelRunner] 摘要失败，已按预算兜底裁剪: {len(rows)} → {len(trimmed_body)} 条")
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.debug(f"[ModelRunner] 兜底裁剪失败 (非致命): {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerSummarize_68ad10 = Structure
@@ -399,7 +399,7 @@ class RunnerContextPromptMixin:
                 getattr(self, "session_id", ""),
                 getattr(self, "_task_id", ""),
             )
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"[ModelRunner] 自限范围读取失败: {e}")
             narrowed = None
         if narrowed is None:
@@ -425,7 +425,7 @@ class RunnerContextPromptMixin:
             self._narrowed_tools = None
             from infra.security_gate import clear_ai_narrowed_tools as _clear
             _clear(*self._narrow_scope())
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"[ModelRunner] 自限清除失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerBuildSystemPromptForMode_469aa0 = Structure
@@ -487,7 +487,7 @@ class RunnerContextPromptMixin:
                 inner = guidance.get("inner_thoughts", "")
                 if inner:
                     conscience_guidance = inner
-            except Exception as _swallowed_err:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
                 logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
             result = composer.build_system(PromptRequest(
                 tier=self.tier,
@@ -621,7 +621,7 @@ class RunnerContextPromptMixin:
             _lang = str(getattr(_cfg, "USER_LANGUAGE", "zh") or "zh").strip().lower()
             _lang_label = "中文" if _lang.startswith("zh") else "英文"
             parts.append(f"【用户语言】请始终使用{_lang_label}回复用户（除非用户明确要求换语言）。")
-        except Exception as e:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.debug(f"[ModelRunner] 用户语言上下文构建失败 (非致命): {e}")
 
         # 距上次用户对话时长
@@ -792,7 +792,7 @@ class RunnerContextPromptMixin:
                     or getattr(d, "target_tier", "") in ("supervisor", "expert")
                     for d in _delegs.values()
                 )
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                 _has_delegations = True
         try:
             from infra.security_gate import get_ai_narrowed_tools as _get_narrowed
@@ -804,7 +804,7 @@ class RunnerContextPromptMixin:
                 ) is not None
                 or getattr(self, "_narrowed_tools", None) is not None
             )
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
             _is_narrowed = True
         control_tool_names = perm_ctrl.get_control_tools(
             tier=self.tier,
@@ -941,7 +941,7 @@ class RunnerContextPromptMixin:
                     mode="agent",
                     turn=0,
                 )
-            except Exception as e:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                 logger.debug(f"[ModelRunner] 上下文快照记录失败 (非致命): {e}")
 
         # 追踪完整上下文大小：与 context_preview 共用同一套工具 schema 序列化与 token 计数口径，

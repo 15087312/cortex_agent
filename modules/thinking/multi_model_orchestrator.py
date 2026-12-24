@@ -96,7 +96,7 @@ def resolve_active_large_role() -> str:
         for ca in _cfg.get_custom_agents():
             if ca.get("tier") == "large" and ca.get("role") and _cfg.get_agent_active(ca["role"]):
                 return ca["role"]
-    except Exception as _swallowed_err:
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
         logger.debug(f"[resolve_active_large_role] ignored Exception: {_swallowed_err}")
     return "orchestrator"
 
@@ -539,7 +539,7 @@ class MultiModelOrchestrator:
             if forced:
                 logger.info(f"[编排器] 强制技能生效: {forced}")
                 return forced
-        except Exception as e:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
             logger.debug(f"[编排器] 读取强制技能失败 (非致命): {e}")
         try:
             from modules.thinking.skills import get_skill_manager
@@ -625,7 +625,7 @@ class MultiModelOrchestrator:
             try:
                 from infra.security_gate import get_tool_security_gate
                 get_tool_security_gate().set_active_blackboard(blackboard)
-            except Exception as e:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                 logger.warning("注入 Blackboard 到 SecurityGate 失败，安全判定可能缺少上下文: %s", e, exc_info=True)
         return turn_context, blackboard
 
@@ -705,7 +705,7 @@ class MultiModelOrchestrator:
             try:
                 from modules.thinking.probes.probe_tools import set_session_guidance
                 set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
-            except Exception as e:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                 logger.debug(f"[编排器] 会话引导注入失败 (非致命): {e}")
             await _push_mental_activity(session_id or "", inner_thoughts)
 

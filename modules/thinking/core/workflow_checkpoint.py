@@ -234,7 +234,7 @@ class WorkflowCheckpointManager:
                                 if exists is None:
                                     self._persist_row(cp)
                                     self._put_cache_locked(cp)
-                            except Exception as e:
+                            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as e:
                                 logger.warning(f"[Checkpoint] 迁移旧文件 {p} 失败: {e}")
                     finally:
                         conn.close()
@@ -452,7 +452,7 @@ class WorkflowCheckpointManager:
                     )
                     conn.execute("COMMIT")
                     deleted = max(0, int(cur.rowcount or 0))
-                except Exception:
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
                     try:
                         conn.execute("ROLLBACK")
                     except sqlite3.Error:

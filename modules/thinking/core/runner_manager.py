@@ -125,7 +125,7 @@ class ModelRunnerManager:
                         f"[ModelRunnerManager] {identity_key} 已被禁用（编排页激活开关），拒绝启动"
                     )
                     return None
-            except Exception as _swallowed_err:
+            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as _swallowed_err:
                 logger.debug(f"[start_runner] ignored Exception: {_swallowed_err}")
 
             # ── 多实例支持与原子占座：容量检查、序号分配与占位在同一把锁临界区内完成 ──
@@ -342,7 +342,7 @@ class ModelRunnerManager:
                 from config.settings import settings as _settings
 
                 forced_skill_id = _settings.get_forced_skill()
-            except Exception:
+            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
                 forced_skill_id = ""
             if forced_skill_id:
                 effective_skill_id = forced_skill_id
@@ -519,7 +519,7 @@ class ModelRunnerManager:
             from modules.thinking.identity import load_external_identities
 
             load_external_identities()
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.debug(f"[ModelRunnerManager] 外部身份加载跳过: {e}")
 
         self._running = True

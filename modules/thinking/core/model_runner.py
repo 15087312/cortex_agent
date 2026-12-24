@@ -235,7 +235,7 @@ class ModelRunner(
                 return identity.context_length
             from config.settings import settings as _cfg
             return _cfg.get_context_length(self.tier)
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
             return 128000
 
 # @link:block FnModulesThinkingCoreModelRunnerSupervisor_0347b7 = Structure
@@ -377,7 +377,7 @@ class ModelRunner(
                             logger.info(
                                 f"[ModelRunner] {self.model_id} 结束清理完成"
                             )
-                except Exception as e:
+                except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
                     logger.debug(f"[ModelRunner] {self.model_id} 清理失败 (非致命): {e}")
 
     # 注意：此方法被 _think_loop 以 await 调用（line 563），
@@ -1066,7 +1066,7 @@ class ModelRunner(
             try:
                 from config.settings import settings as _cfg
                 object.__setattr__(_cfg, "EXECUTION_MODE", target_mode)
-            except Exception as e:
+            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
                 # 写模式失败却返回"已切换"= 假成功，模型会按新模式继续执行
                 logger.warning(f"[_handle_mode_change_request] 写入执行模式失败: {e}", exc_info=True)
                 return f"【模式切换失败】用户已同意切换到 {target_mode}，但写入失败，请维持当前模式。错误: {e}"

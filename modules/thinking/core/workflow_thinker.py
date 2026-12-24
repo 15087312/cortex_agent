@@ -575,7 +575,7 @@ class WorkflowThinker:
                 try:
                     from modules.thinking.core.model_runner import _session_memory_context
                     _session_memory_context[self._session_id] = "\n".join(parts)
-                except Exception as e:
+                except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
                     self.logger.debug(f"[记忆上下文缓存] 失败 (非致命): {e}")
         except Exception as e:
             self.logger.debug(f"[事件检索] 失败: {e}")
@@ -660,7 +660,7 @@ class WorkflowThinker:
                 self._context_window_size = identity.context_length
             else:
                 self._context_window_size = _cfg.get_context_length(self._tier)
-        except Exception:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
             self._context_window_size = 128000
 
         composer = PromptComposer()
@@ -1076,7 +1076,7 @@ class WorkflowThinker:
                 for key, idata in get_identities().items():
                     if idata.get("model_id") == mid:
                         return f"{idata.get('name', key)}({key})"
-            except Exception as _swallowed_err:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
                 logger.debug(f"[_readable] ignored Exception: {_swallowed_err}")
             return mid
 

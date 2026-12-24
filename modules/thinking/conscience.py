@@ -123,7 +123,7 @@ class Conscience:
         try:
             from config.settings import settings as _s
             persona = _s.get_role_persona(role.get("role") or "")
-        except Exception as e:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
             logger.warning(f"[Conscience] 人设读取失败，回退内置字段: {e}")
             persona = ""
         if not persona:

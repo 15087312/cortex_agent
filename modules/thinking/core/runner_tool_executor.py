@@ -269,7 +269,7 @@ class RunnerToolExecutorMixin:
                             try:
                                 from config.settings import settings as _settings
                                 _forced = _settings.get_forced_skill()
-                            except Exception:
+                            except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
                                 _forced = ""
                             if _forced and _forced != skill_id:
                                 result = f"【技能切换被拒绝】系统已强制使用技能 '{_forced}'，不可切换到其他技能。使用 list_skills 查看当前可用技能。"
@@ -292,7 +292,7 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings as _settings
                         _forced = _settings.get_forced_skill()
-                    except Exception:
+                    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
                         _forced = ""
                     if _forced:
                         result = f"【技能停用被拒绝】系统已强制使用技能 '{_forced}'，不可停用。"
@@ -611,7 +611,7 @@ class RunnerToolExecutorMixin:
                                 if t.get("role")
                             ))
                             role_hint = "、".join(available_roles) if available_roles else "（无可用角色）"
-                        except Exception:
+                        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
                             role_hint = "（无法获取角色列表）"
                         return (
                             f"【委托失败】角色「{role}」不存在或不可用。错误：{error_msg}\n"
@@ -1012,7 +1012,7 @@ class RunnerToolExecutorMixin:
                                 import json as _json
                                 r = _json.loads(result) if result.startswith("{") else {}
                                 exit_code = r.get("exit_code", "?")
-                            except Exception as _swallowed_err:
+                            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as _swallowed_err:
                                 logger.debug(f"[_on_token] ignored Exception: {_swallowed_err}")
                             summary = f"{tc.name}: {cmd} → exit={exit_code}"
                         elif tc.name == "git_status":

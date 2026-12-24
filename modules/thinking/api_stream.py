@@ -176,7 +176,7 @@ def _resolve_identity_name(model_id: str) -> str:
                 name = ident.get("name", "")
                 _identity_name_cache[model_id] = name
                 return name
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.debug("获取模型身份名称失败: %s", e)
     _identity_name_cache[model_id] = ""
     return ""
@@ -248,7 +248,7 @@ def _resolve_context_window(tier: str = "large") -> int:
     try:
         from config.settings import settings as _cfg
         return int(_cfg.get_context_length(tier) or 0)
-    except Exception:
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError):
         return 0
 
 
@@ -410,7 +410,7 @@ def _cleanup_session_on_disconnect(session_id: str, tag: str = "WS") -> None:
         from infra.security_gate import get_tool_security_gate_cls as _get_gate_cls
         ToolSecurityGate = _get_gate_cls()
         ToolSecurityGate.reject_session_reviews(session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.warning(f"[{tag}] 清理待审批失败，审批 Future 可能永久挂起 session={session_id}: {e}", exc_info=True)
     try:
         from modules.thinking.core.model_runner import reject_session_user_responses
@@ -724,7 +724,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                         from infra.security_gate import get_tool_security_gate_cls as _get_gate_cls
                         ToolSecurityGate = _get_gate_cls()
                         ToolSecurityGate.resolve_review(request_id, approved, reason, session_id=session_id)
-                    except Exception as e:
+                    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                         logger.warning(f"[安全审查] 响应处理失败: {e}")
                     try:
                         from modules.thinking import pending_requests as _pending
@@ -1012,7 +1012,7 @@ async def close_session(session_id: str):
     try:
         from modules.thinking.probes.probe_tools import clear_session_guidance
         clear_session_guidance(session_id=session_id)
-    except Exception as e:
+    except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
         logger.warning(f"[close_session] 引导文本清理失败: {e}")
     try:
         # 修正：此前误 import 了不存在的 modules.thinking.model_runner，
@@ -1022,7 +1022,7 @@ async def close_session(session_id: str):
         )
         _session_memory_context.pop(session_id, None)
         _session_extra_context.pop(session_id, None)
-    except Exception as e:
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
         logger.warning(f"[close_session] 模型上下文清理失败: {e}")
     if not persisted:
         return {

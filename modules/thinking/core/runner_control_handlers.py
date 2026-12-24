@@ -42,7 +42,7 @@ class RunnerControlHandlersMixin:
             tier = str(info.get("tier") or "").lower()
             if tier:
                 return tier
-        except Exception as _swallowed_err:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as _swallowed_err:
             logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
         try:
             from config.prompts.loader import get_loader
@@ -155,7 +155,7 @@ class RunnerControlHandlersMixin:
             # 总指挥层只能有一个激活：新角色激活时停用同层其他 agent
             if tier == "large":
                 settings.deactivate_and_set_active(role, "large", builtin_roles, True)
-        except Exception as e:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
             return f"【创建角色失败】持久化失败: {e}"
 
         # 运行期身份表立即生效（set_custom_agent 已让缓存失效，这里注册动态身份）
@@ -217,7 +217,7 @@ class RunnerControlHandlersMixin:
         try:
             from config.settings import settings
             settings.set_persona_and_override(role, persona, system_override)
-        except Exception as e:
+        except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
             return f"【修改人设失败】持久化失败: {e}"
 
         # 自定义角色的运行期身份同步更新，下一轮 prompt 无需重启
@@ -265,7 +265,7 @@ class RunnerControlHandlersMixin:
                 try:
                     with bb._lock:
                         existing = list(bb.delegations.keys())
-                except Exception as _swallowed_err:
+                except (TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
                     logger.debug(f"[_handle_query_delegation] ignored Exception: {_swallowed_err}")
                 hint = "、".join(existing[:10]) if existing else "（无）"
                 return f"【未找到委托】delegation_id={did} 不存在。当前黑板委托：{hint}"
@@ -442,12 +442,12 @@ class RunnerControlHandlersMixin:
             try:
                 limit = int(args.get("limit", 20) or 20)
                 limit = max(1, min(50, limit))
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                 limit = 20
             try:
                 max_len = int(args.get("max_len", 500) or 500)
                 max_len = max(100, min(2000, max_len))
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                 max_len = 500
             if not did:
                 return "【查询失败】缺少 delegation_id 参数。"
@@ -555,16 +555,16 @@ class RunnerControlHandlersMixin:
         try:
             try:
                 round_start = int(args.get("round_start", 0) or 0)
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                 round_start = 0
             try:
                 round_end = int(args.get("round_end", 0) or 0)
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                 round_end = 0
             try:
                 limit = int(args.get("context_limit", 3000) or 3000)
                 limit = max(500, min(10000, limit))
-            except Exception:
+            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
                 limit = 3000
             bb = getattr(self, "blackboard", None)
             if bb is None or not hasattr(bb, "read_dialog"):
@@ -668,7 +668,7 @@ class RunnerControlHandlersMixin:
             try:
                 from infra.security_gate import set_ai_narrowed_tools as _set_narrowed
                 _set_narrowed(self.model_id, set(effective), self.session_id, self._task_id)
-            except Exception as e:
+            except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
                 logger.warning(f"[ModelRunner] 自限登记失败: {e}")
                 return f"【收窄异常】登记失败: {e}"
             msg = f"【已收窄】本轮可见工具 → {', '.join(effective)}。"
@@ -686,7 +686,7 @@ class RunnerControlHandlersMixin:
         try:
             from infra.security_gate import set_ai_narrowed_tools as _set_narrowed
             _set_narrowed(self.model_id, None, self.session_id, self._task_id)
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"[ModelRunner] 自限恢复失败: {e}")
         try:
             base = self._visible_tool_whitelist()
@@ -813,14 +813,14 @@ class RunnerControlHandlersMixin:
             return "【创建实例失败】缺少 template_key 参数。"
         try:
             count = max(1, min(5, int(args.get("count") or 1)))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             count = 1
         custom_name = str(args.get("display_name", "") or "").strip()
         initial_task = str(args.get("task", "") or "").strip()
         workdir = str(args.get("workdir", "") or "").strip()
         try:
             wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             wait_seconds = 300
 
         import re as _re
@@ -929,7 +929,7 @@ class RunnerControlHandlersMixin:
         workdir = str(args.get("workdir", "") or "").strip()
         try:
             wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             wait_seconds = 300
 
         if not inst_id or not message:
@@ -999,11 +999,11 @@ class RunnerControlHandlersMixin:
             return "【查询失败】缺少 instance_id 参数。"
         try:
             limit = max(1, min(50, int(args.get("limit") or 20)))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             limit = 20
         try:
             max_len = max(100, min(2000, int(args.get("max_len") or 600)))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             max_len = 600
 
         allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
@@ -1041,7 +1041,7 @@ class RunnerControlHandlersMixin:
         instruction = str(args.get("instruction", "") or "").strip()
         try:
             wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
-        except Exception:
+        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
             wait_seconds = 300
 
         if not inst_id:

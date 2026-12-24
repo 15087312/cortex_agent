@@ -21,7 +21,7 @@ class DifferenceDetectorActivityNotifier:
             detector = resolve("perception.activity_notifier")
             if detector is not None:
                 detector.notify_activity()
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
             logger.debug(f"[活动通知] 差异检测器通知失败 (非致命): {e}")
 
 
@@ -35,7 +35,7 @@ class SecurityApiAdapter:
 
             api = get_security_api()
             return api.validate_input(user_input)
-        except Exception as e:
+        except (ImportError, RuntimeError, AttributeError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"[安全] 验证异常，拒绝输入: {e}")
             return False, f"[安全系统异常] 输入验证失败: {e}"
 
