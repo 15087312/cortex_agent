@@ -258,10 +258,40 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
     def __init__(self):
         self._last_think_end = 0.0  # 上次思考结束时刻（跨 chat 生效）
         # 用户连续无回复计数：用户说了话、本轮却没产出任何回复 → +1；
-        # 一旦回复用户 → 复位 0。退避倍率按这个计数增长（空拍不再计入）。
+        # 一旦回复用户 → 复位 0。退避倍率按这个计数增长。
         self._no_reply_streak = 0
+        # 连续空拍计数（跨单次定时循环保持退避节律；任意产出后清零）
+        self._empty_cycle_streak = 0
         # 桌宠自主决定的额外休眠秒数（叠加在用户设置的 min_think_interval 之上，每轮消费一次）
         self._extra_sleep = 0.0
+        # 最近一次单轮结束后计算出的下一次定时启动延迟（秒）
+        self._last_next_delay = 0.0
+
+    def compute_next_delay(
+        self,
+        cfg: Optional[Dict] = None,
+        *,
+        consume_extra_sleep: bool = True,
+    ) -> float:
+        """计算下一次定时启动前需要等待的秒数（基础间隔 × 退避倍率 + 桌宠自主额外休眠）。"""
+        c = cfg or {}
+        interval = max(0.0, float(c.get("min_think_interval") or 0))
+        try:
+            backoff_cap = max(1.0, float(c.get("idle_backoff_max") or 1))
+        except (TypeError, ValueError):
+            backoff_cap = float(self.IDLE_BACKOFF_MAX_DEFAULT)
+        extra_sleep = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
+        if consume_extra_sleep:
+            self._extra_sleep = 0.0
+        eff_streak = max(
+            int(getattr(self, "_no_reply_streak", 0) or 0),
+            int(getattr(self, "_empty_cycle_streak", 0) or 0),
+        )
+        backoff = self._idle_backoff_mult(eff_streak, backoff_cap)
+        base = interval if interval > 0 else (1.0 if (backoff > 1 or eff_streak > 0) else 0.0)
+        delay = max(0.0, base * backoff + extra_sleep)
+        self._last_next_delay = delay
+        return delay
 
     # ── 主入口 ──
 
@@ -408,31 +438,27 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         skip_initial_wait: bool = False,
         on_cycle_done: Optional[Callable[[int, str], None]] = None,
     ) -> str:
+        """执行单次 ReAct 循环并返回本轮产出（不再使用 while 无限循环）。
+
+        每次调用均重新读取 engine.config、上下文与工具白名单，确保「自主探索」等配置开关
+        即时生效；结束后通过 compute_next_delay() 计算下一次定时启动的延迟（含基础间隔、
+        空拍/无回复退避与桌宠自主 sleep），由外层定时器（PetEngine / Pet.vue）按时再次触发。
+        """
         cfg = engine.config
 
         # @link:block PetThrottle = Throttle
-        interval = float(cfg.get("min_think_interval") or 0)
-        # 空拍退避上限（倍率）：配置项 idle_backoff_max，≥1；1 = 关闭退避
+        interval = max(0.0, float(cfg.get("min_think_interval") or 0))
         try:
             backoff_cap = max(1.0, float(cfg.get("idle_backoff_max") or 1))
         except (TypeError, ValueError):
             backoff_cap = float(self.IDLE_BACKOFF_MAX_DEFAULT)
         tools_enabled = bool(cfg.get("tools_enabled", True))
-        # max_loop_rounds=0（默认）= 持续思考循环：每次思考之后再次思考，
-        # 直到被外部停止（用户新输入抢占 / SSE 断开 / 取消）或上下文接近上限。
-        if max_rounds is not None:
-            rounds = max(1, int(max_rounds))
-        else:
-            rounds = int(cfg.get("max_loop_rounds") or 0)
         max_tokens = max(1, int(cfg.get("max_output_tokens") or 512))
 
-        # 2. 上下文：人设 + 历史(8) + 独立记忆/感知 + 用户输入
+        # 1. 上下文：人设 + 历史 + 独立记忆/感知 + 用户输入（每轮新鲜构建）
         context = await engine.build_context(text)
         combined = "\n\n".join(x for x in [context, extra_system] if x)
         messages = engine.build_messages(text, extra_system=combined)
-        # 工具描述：优先完整 OpenAI tools 数组（原生协议）；
-        # 文本清单始终注入（兜底格式说明）：spark 等本地模型不支持原生 tool_calls，
-        # 必须靠文本格式 {"tool":"名","params":{}} 触发；支持原生的模型两边都能用。
         allowed = self._allowed_tools(cfg)
         self.__class__._run_allowed_tools = allowed
         native_tools = self._native_tools() if tools_enabled else []
@@ -441,134 +467,124 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             if listing:
                 messages.append(_tool_message(listing))
 
-        # 3. 整轮循环：一轮完整 ReAct → 轮间计时 → 下一轮 ReAct……
-        # max_loop_rounds=0（默认）= 无限轮，直到外部停止/上下文满/内容重复。
-        # 空轮（无产出）不终止，触发空拍退避后继续。
-        parts: list = []
         is_user_turn = bool((text or "").strip())
         # 用户主动发消息时清除上轮残留的自主额外休眠，保证及时响应
         if is_user_turn:
             self._extra_sleep = 0.0
         budget_chars = self._resolve_context_budget(cfg)
         tools_chars = len(json.dumps(native_tools, ensure_ascii=False)) if native_tools else 0
-        cycle = 0
-        empty_cycle_streak = 0
-        backoff = self._idle_backoff_mult(self._no_reply_streak, backoff_cap)
-        while True:
-            cycle += 1
-            if rounds and cycle > rounds:
-                logger.info(f"[Pet] 达到 max_loop_rounds={rounds}，停止思考循环")
-                break
-            if self._context_overflow(messages, budget_chars=budget_chars, extra_chars=tools_chars):
-                # 先尝试裁剪最老的非系统历史，避免长对话反复卡死在首轮退出
-                self._trim_messages_to_budget(messages, budget_chars=budget_chars, extra_chars=tools_chars)
-            if self._context_overflow(messages, budget_chars=budget_chars, extra_chars=tools_chars):
-                total_chars = tools_chars + sum(len(getattr(m, "content", "") or "") for m in messages)
-                logger.info(f"[Pet] 上下文超预算 ({total_chars} > {budget_chars} chars)，停止思考循环")
-                break
-            # 轮间计时：保留永久持续思考节律，从上轮「结束」起算等待时长；
-            # 连续空拍同样参与退避，即使 interval=0 也有 1s 地板，避免无休眠热循环烧 API。
-            # 用户主动发新消息（skip_initial_wait=True 或 max_rounds is not None）首轮直接响应，不被上一轮冷却阻塞。
-            extra_sleep = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
-            self._extra_sleep = 0.0
-            eff_streak = max(self._no_reply_streak, empty_cycle_streak)
-            backoff = self._idle_backoff_mult(eff_streak, backoff_cap)
-            skip_first_wait = ((skip_initial_wait or max_rounds is not None) and cycle == 1)
-            if not skip_first_wait and (interval > 0 or backoff > 1 or extra_sleep > 0 or empty_cycle_streak > 0):
-                base = interval if interval > 0 else (1.0 if (backoff > 1 or empty_cycle_streak > 0) else 0.0)
-                if self._last_think_end > 0:
-                    wait = self._last_think_end + base * backoff + extra_sleep - time.time()
-                else:
-                    wait = extra_sleep
-                if wait > 0:
-                    label = f"退避×{backoff:g}" if backoff > 1 else "正常"
-                    if extra_sleep > 0:
-                        label = f"{label} + 桌宠自主休眠 {extra_sleep:g}s"
-                    logger.info(f"[Pet] 轮间等待（{label}），{wait:.1f}s 后开始第{cycle}轮")
-                    if on_token:
-                        on_token("\x00SLEEP\x00" + json.dumps(
-                            {"sleeping": True, "seconds": round(wait, 1), "reason": label},
-                            ensure_ascii=False,
-                        ))
-                    try:
-                        change_note = await self._wait_with_screen_watch(
-                            wait,
-                            cfg=cfg,
-                            extra_sleep=extra_sleep,
-                        )
-                        if change_note:
-                            from infra.model.base_model import ChatMessage
-                            messages.append(ChatMessage(role="user", content=change_note))
-                    finally:
-                        if on_token:
-                            on_token("\x00SLEEP\x00" + json.dumps({"sleeping": False, "seconds": 0}, ensure_ascii=False))
-            # 一轮完整 ReAct（内含 think→tool→observe 微循环，无等待）
-            answer = await self._react_cycle(
-                engine, messages, max_tokens, native_tools, tools_enabled,
-                on_token, on_reasoning, on_message, allowed_tools=allowed, on_tool=on_tool,
-                budget_chars=budget_chars,
-            )
-            self._last_think_end = time.time()
-            if not answer:
-                empty_cycle_streak += 1
-                logger.info(
-                    f"[Pet] 第{cycle}轮无产出（本轮先不说，连续空拍 {empty_cycle_streak} 次），"
-                    f"当前用户连续无回复 {self._no_reply_streak} 次"
-                )
-                if on_cycle_done:
-                    try:
-                        on_cycle_done(cycle, "")
-                    except Exception:
-                        pass
-                continue
-            empty_cycle_streak = 0
-            # 重复护栏：与上一轮答案或库内最近一条助手回复完全相同（忽略 <say> 与空白差异）→ 停止循环
-            from modules.desktop_pet.pet_context_mixin import PetContextMixin
-            norm_answer = PetContextMixin._normalize_reply_text(answer)
-            same_as_prev_part = bool(parts and norm_answer and norm_answer == PetContextMixin._normalize_reply_text(parts[-1]))
-            same_as_db_last = False
-            if not same_as_prev_part and (not is_user_turn or cycle > 1):
-                try:
-                    from modules.desktop_pet.store import PetStore
-                    same_as_db_last = PetContextMixin._last_assistant_same_as(None, answer, PetStore.get_instance())
-                except Exception:
-                    same_as_db_last = False
-            if same_as_prev_part or same_as_db_last:
-                logger.info("[Pet] 本轮答案与上一条重复，停止思考循环")
-                if on_cycle_done:
-                    try:
-                        on_cycle_done(cycle, "")
-                    except Exception:
-                        pass
-                break
-            parts.append(answer)
-            if on_message:
-                on_message(answer)
-            elif on_token:
-                # 仅当外部未挂 on_message（独立调用 CustomLoop）时补发，避免与 pet_engine.on_message 双重发射
-                on_token("\x00ROUND_DONE\x00")
+
+        if self._context_overflow(messages, budget_chars=budget_chars, extra_chars=tools_chars):
+            self._trim_messages_to_budget(messages, budget_chars=budget_chars, extra_chars=tools_chars)
+        if self._context_overflow(messages, budget_chars=budget_chars, extra_chars=tools_chars):
+            total_chars = tools_chars + sum(len(getattr(m, "content", "") or "") for m in messages)
+            logger.info(f"[Pet] 上下文超预算 ({total_chars} > {budget_chars} chars)，跳过本轮思考")
+            self.compute_next_delay(cfg, consume_extra_sleep=False)
             if on_cycle_done:
                 try:
-                    on_cycle_done(cycle, answer)
+                    on_cycle_done(1, "")
                 except Exception:
                     pass
-        # 用户回合结算：这轮用户说话，究竟有没有被回应 → 决定下一轮的退避倍率。
-        # 注意「有没有回复」以整轮是否有产出判定，而不是单次空拍。
-        if is_user_turn:
-            if parts:
-                self._no_reply_streak = 0
-            else:
+            return ""
+
+        # 2. 冷却保护：外层定时器已经等待过 next_delay 时 wait<=0 直接执行；
+        # 若调用方未等冷却就连续直接调用 run()，仍按距上次思考结束的剩余时间静默等待。
+        # 用户主动发新消息（skip_initial_wait=True 或 max_rounds is not None）直接响应不等待。
+        if not skip_initial_wait and max_rounds is None and self._last_think_end > 0:
+            eff_streak = max(
+                int(getattr(self, "_no_reply_streak", 0) or 0),
+                int(getattr(self, "_empty_cycle_streak", 0) or 0),
+            )
+            backoff = self._idle_backoff_mult(eff_streak, backoff_cap)
+            base = interval if interval > 0 else (1.0 if (backoff > 1 or eff_streak > 0) else 0.0)
+            extra_sleep = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
+            self._extra_sleep = 0.0
+            required_gap = max(base * backoff + extra_sleep, float(getattr(self, "_last_next_delay", 0.0) or 0.0))
+            wait = self._last_think_end + required_gap - time.time()
+            if wait > 0:
+                label = f"退避×{backoff:g}" if backoff > 1 else "正常"
+                if extra_sleep > 0:
+                    label = f"{label} + 桌宠自主休眠 {extra_sleep:g}s"
+                logger.info(f"[Pet] 轮前冷却等待（{label}），{wait:.1f}s 后开始本轮思考")
+                if on_token:
+                    on_token("\x00SLEEP\x00" + json.dumps(
+                        {"sleeping": True, "seconds": round(wait, 1), "reason": label},
+                        ensure_ascii=False,
+                    ))
+                try:
+                    change_note = await self._wait_with_screen_watch(
+                        wait,
+                        cfg=cfg,
+                        extra_sleep=extra_sleep,
+                    )
+                    if change_note:
+                        from infra.model.base_model import ChatMessage
+                        messages.append(ChatMessage(role="user", content=change_note))
+                finally:
+                    if on_token:
+                        on_token("\x00SLEEP\x00" + json.dumps({"sleeping": False, "seconds": 0}, ensure_ascii=False))
+
+        # 3. 执行单轮完整 ReAct（内含 think→tool→observe 微循环，无外层 while）
+        answer = await self._react_cycle(
+            engine, messages, max_tokens, native_tools, tools_enabled,
+            on_token, on_reasoning, on_message, allowed_tools=allowed, on_tool=on_tool,
+            budget_chars=budget_chars,
+        )
+        self._last_think_end = time.time()
+
+        if not answer:
+            self._empty_cycle_streak += 1
+            if is_user_turn:
                 self._no_reply_streak += 1
-                logger.info(
-                    f"[Pet] 用户本轮未得到回复（连续 {self._no_reply_streak} 次），"
-                    f"下次轮间等待 ×{self._idle_backoff_mult(self._no_reply_streak, backoff_cap):g}"
-                )
-        # 汇总全部轮次产出（落库由 engine 层 on_message 通道完成，见 PetPersist）
-        reply = "\n".join(parts)
-        if reply:
-            logger.info(f"[Pet] Custom 循环完成 (input_len={len(text)}, reply_len={len(reply)})")
+            next_delay = self.compute_next_delay(cfg, consume_extra_sleep=True)
+            logger.info(
+                f"[Pet] 本轮无产出（连续空拍 {self._empty_cycle_streak} 次，"
+                f"用户连续无回复 {self._no_reply_streak} 次），下次定时延迟 {next_delay:.1f}s"
+            )
+            if on_cycle_done:
+                try:
+                    on_cycle_done(1, "")
+                except Exception:
+                    pass
+            return ""
+
+        self._empty_cycle_streak = 0
+        if is_user_turn:
+            self._no_reply_streak = 0
+
+        # 重复护栏（主动思考）：与库内最近一条助手回复完全相同（忽略 <say> 与空白差异）→ 跳过上报
+        if not is_user_turn:
+            from modules.desktop_pet.pet_context_mixin import PetContextMixin
+            same_as_db_last = False
+            try:
+                from modules.desktop_pet.store import PetStore
+                same_as_db_last = PetContextMixin._last_assistant_same_as(None, answer, PetStore.get_instance())
+            except Exception:
+                same_as_db_last = False
+            if same_as_db_last:
+                logger.info("[Pet] 本轮主动思考答案与上一条重复，跳过上报")
+                self.compute_next_delay(cfg, consume_extra_sleep=True)
+                if on_cycle_done:
+                    try:
+                        on_cycle_done(1, "")
+                    except Exception:
+                        pass
+                return ""
+
+        self.compute_next_delay(cfg, consume_extra_sleep=True)
+        if on_message:
+            on_message(answer)
+        elif on_token:
+            # 仅当外部未挂 on_message（独立调用 CustomLoop）时补发，避免与 pet_engine.on_message 双重发射
+            on_token("\x00ROUND_DONE\x00")
+        if on_cycle_done:
+            try:
+                on_cycle_done(1, answer)
+            except Exception:
+                pass
+        logger.info(f"[Pet] Custom 单轮思考完成 (input_len={len(text)}, reply_len={len(answer)})")
         # @link:block PetEmit = Emit
-        return reply
+        return answer
 
     @staticmethod
     def _capture_watch_frame():

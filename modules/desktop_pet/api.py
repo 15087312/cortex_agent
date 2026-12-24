@@ -447,7 +447,18 @@ async def pet_chat_stream(body: PetChatRequest):
                         audio_url = "/audio/" + os.path.basename(path)
                 except Exception as e:
                     logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
-            yield {"event": "done", "data": json.dumps({"audio_url": audio_url, "fallback": bool(getattr(engine, "last_fallback_reason", ""))}, ensure_ascii=False)}
+            next_delay = float(getattr(getattr(engine, "loop", None), "_last_next_delay", 0.0) or 0.0)
+            yield {
+                "event": "done",
+                "data": json.dumps(
+                    {
+                        "audio_url": audio_url,
+                        "fallback": bool(getattr(engine, "last_fallback_reason", "")),
+                        "next_delay": round(max(0.0, next_delay), 3),
+                    },
+                    ensure_ascii=False,
+                ),
+            }
         except Exception as e:
             yield {"event": "error", "data": json.dumps({"error": str(e)}, ensure_ascii=False)}
 

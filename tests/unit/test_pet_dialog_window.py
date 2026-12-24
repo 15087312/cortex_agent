@@ -220,9 +220,9 @@ def test_pet_engine_chat_single_round_with_custom_loop_infinite_config():
 
 
 def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypatch):
-    """核心回归：悬浮窗发送文本时保留无限循环（max_loop_rounds=0），但：
-    1) 第 1 轮回复后立即返回释放输入，后台继续跑第 2 轮并更新 last_reply；
-    2) 在后台无限循环休眠/运行中途再发新文本，立即抢占中断旧循环并秒回，不被持续占用。
+    """核心回归：悬浮窗发送文本时改为单轮执行 + 单次定时器再启动（不再使用 while 无限循环）：
+    1) 第 1 轮回复后立即返回释放输入，并按 min_think_interval 定时启动下一轮主动思考更新 last_reply；
+    2) 在定时器等待 30s 期间发新文本，立即取消旧定时器并秒回，不被持续占用。
     """
     import asyncio
     import time
@@ -235,6 +235,7 @@ def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypat
     class _FakeStore:
         def add_history(self, role, content):
             history_rows.append((role, content))
+            return len(history_rows)
 
         def get_active_persona_id(self):
             return 1
@@ -254,10 +255,10 @@ def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypat
             tag = getattr(messages[0], "content", "") if messages else ""
             calls.append((tag, idx))
             if tag == "第一句":
-                if len([c for c in calls if c[0] == "第一句"]) == 1:
-                    return "第一句第1轮"
+                return "第一句第1轮"
+            if tag == "":
                 cycle2_done.set()
-                return f"第一句第{idx}轮继续思考"
+                return f"定时第{idx}轮继续思考"
             return "第二句打断后第1轮"
 
         loop._react_cycle = _fake_react_cycle  # type: ignore[method-assign]
@@ -278,6 +279,8 @@ def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypat
         eng._client_override = None
         eng.last_reply = None
         eng.last_chat_error = ""
+        eng._auto_think_timer = None
+        eng._auto_think_epoch = 0
 
         async def _fake_build_context(text):
             return ""
@@ -302,23 +305,25 @@ def test_send_and_continue_keeps_infinite_loop_and_yields_to_new_input(monkeypat
 
         eng.__class__ = _TestEngine
 
-        # 1) 第一次发送：第 1 轮完成即返回，不阻塞
+        # 1) 第一次发送：单轮完成即返回，不阻塞，并预约下一次单次定时器
         r1 = await asyncio.wait_for(eng.send_and_continue("第一句"), timeout=2.0)
         assert r1 == "第一句第1轮"
+        assert eng._auto_think_timer is not None
 
-        # 2) 后台无限循环仍在继续：第 2 轮自动产出并更新 last_reply
+        # 2) 单次定时器到点后自动拉起下一轮主动思考并更新 last_reply
         await asyncio.wait_for(cycle2_done.wait(), timeout=2.0)
         await asyncio.sleep(0.02)
         assert eng.last_reply is not None and "继续思考" in eng.last_reply["text"]
 
-        # 把轮间休眠调大到 30s，模拟旧循环正在长休眠占用队列
+        # 把轮间定时调大到 30s，模拟已预约长定时
         cfg["min_think_interval"] = 30.0
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.08)
 
-        # 3) 中途发新文本：必须立即抢占中断旧无限循环并秒回，不能等 30s
+        # 3) 中途发新文本：必须立即取消旧定时器并秒回，不能等 30s
         t0 = time.monotonic()
         r2 = await asyncio.wait_for(eng.send_and_continue("第二句"), timeout=2.0)
         elapsed = time.monotonic() - t0
+        eng.cancel_auto_think_timer()
         q.shutdown()
 
         assert r2 == "第二句打断后第1轮"

@@ -54,6 +54,9 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         self._event_listeners: set = set()
         self._event_listeners_lock = threading.Lock()
         self.last_submitted_history_id: int = 0
+        # 定时自驱单次循环（替代 while True 无限循环）：每轮结束后用 call_later 定时拉起下一轮
+        self._auto_think_timer: Optional[asyncio.TimerHandle] = None
+        self._auto_think_epoch: int = 0
 
     def subscribe_events(self, maxsize: int = 64):
         """订阅桌宠实时消息/回复事件（返回 (loop, queue) 句柄，供 SSE /stream/pet/events 使用）。"""
@@ -187,6 +190,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         if not self._running:
             return
         self._running = False
+        self.cancel_auto_think_timer()
         # 实时语音收尾：取消待唤醒任务、关麦、停掉正在播的 TTS
         wake = getattr(self, "_wake_task", None)
         if wake is not None:
@@ -313,14 +317,146 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         return PetTaskQueue.get_instance()
 
     # @link:block PetChat
+    def cancel_auto_think_timer(self) -> None:
+        """取消待触发的下一次定时主动思考，并递增 epoch 使已排队回调失效。"""
+        self._auto_think_epoch = int(getattr(self, "_auto_think_epoch", 0) or 0) + 1
+        timer = getattr(self, "_auto_think_timer", None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+            self._auto_think_timer = None
+
+    def _schedule_auto_think_timer(self, delay_s: float) -> None:
+        """在单次循环结束后，用单次定时器（call_later）延迟启动下一轮主动思考。"""
+        if not self.enabled:
+            return
+        try:
+            cfg = self.config
+        except Exception:
+            cfg = {}
+        if int(cfg.get("max_loop_rounds") or 0) != 0:
+            return
+        self.cancel_auto_think_timer()
+        epoch = int(getattr(self, "_auto_think_epoch", 0) or 0)
+        try:
+            ev_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            ev_loop = getattr(self, "_loop_async", None)
+        if ev_loop is None or ev_loop.is_closed():
+            return
+        delay = max(0.0, float(delay_s or 0.0))
+
+        def _fire() -> None:
+            if getattr(self, "_auto_think_epoch", 0) != epoch:
+                return
+            self._auto_think_timer = None
+            if not self.enabled:
+                return
+            asyncio.create_task(self._run_scheduled_auto_think(epoch))
+
+        self._auto_think_timer = ev_loop.call_later(delay, _fire)
+        logger.info(f"[Pet] 已预约下一轮定时思考：{delay:.1f}s 后启动")
+
+    async def _run_scheduled_auto_think(self, epoch: int) -> None:
+        """由单次定时器触发的一轮主动思考；完成后再按最新配置预约下一轮。"""
+        if getattr(self, "_auto_think_epoch", 0) != epoch or not self.enabled:
+            return
+        cfg = self.config
+        if int(cfg.get("max_loop_rounds") or 0) != 0:
+            return
+        exploration_on = bool(cfg.get("self_exploration_enabled", False))
+        extra_system = (
+            "【主动思考——延续 / 反思 / 暂停】\n"
+            "目前没有用户的新输入。这是你自己的主动思考时间；思考过程由系统单独展示，"
+            "正文只写说出口的话：\n"
+            "- 回想当前对话和主人的状态，判断此刻是否适合开口\n"
+            "- 如果有想说的，用 <say>…</say> 轻声搭话、自然追问或分享刚发现的事\n"
+            "- 对之前的对话或行为可以在心里反思，但不要写成正文独白\n"
+            + (
+                "- 可以主动看看屏幕、本地文件或搜索你感兴趣的东西，用工具探索这个世界\n"
+                if exploration_on else
+                "- 不要主动查看屏幕、本地文件或搜索网络；只基于当前对话和记忆思考\n"
+            )
+            + "- 暂停对话：如果你暂时没什么想说的，直接输出空文本，"
+            "系统会给你一段安静的休息时间，等你有新想法或新话题时再继续\n"
+        )
+
+        def _on_proactive_message(m: str, is_tool: bool = False) -> None:
+            if is_tool:
+                return
+            try:
+                from modules.desktop_pet.store import PetStore
+                from modules.desktop_pet.speech import split_speech
+
+                store = PetStore.get_instance()
+                visible, _ = split_speech(m)
+                clean = (visible or m).strip()
+                if not clean:
+                    return
+                if PetEngine._last_assistant_same_as(None, clean, store):
+                    logger.info("[Pet] 定时思考产出与上一条重复，跳过落库与广播")
+                    return
+                now_ts = time.time()
+                aid = store.add_history("assistant", clean)
+                self.last_reply = {"time": now_ts, "text": clean}
+                self._emit_pet_event(
+                    "message",
+                    {
+                        "id": int(aid or 0),
+                        "role": "assistant",
+                        "content": clean,
+                        "source": "chat",
+                        "created_at": now_ts,
+                    },
+                )
+                self._emit_pet_event("reply", {"time": now_ts, "text": clean})
+            except Exception as ex:
+                logger.error(f"[Pet] 定时思考持久化失败: {ex}")
+
+        async def _one_proactive_cycle() -> str:
+            import inspect
+
+            loop = self.loop
+            try:
+                sig = inspect.signature(loop.run).parameters
+            except Exception:
+                sig = {}
+            run_kwargs: Dict[str, Any] = {}
+            if "on_message" in sig:
+                run_kwargs["on_message"] = _on_proactive_message
+            if "extra_system" in sig:
+                run_kwargs["extra_system"] = extra_system
+            if "skip_initial_wait" in sig:
+                run_kwargs["skip_initial_wait"] = True
+            return await loop.run(self, "", **run_kwargs)
+
+        try:
+            fut = await self.task_queue.submit("auto_think", _one_proactive_cycle)
+            if fut is None:
+                return
+            await fut
+        except asyncio.CancelledError:
+            return
+        except Exception as e:
+            logger.error(f"[Pet] 定时思考执行失败: {e}")
+            return
+
+        if getattr(self, "_auto_think_epoch", 0) == epoch and self.enabled:
+            delay = float(getattr(self.loop, "_last_next_delay", 0.0) or 0.0)
+            if delay <= 0:
+                delay = max(0.0, float(self.config.get("min_think_interval") or 0))
+            self._schedule_auto_think_timer(delay)
+
     async def chat(self, text: str) -> str:
         """非流式对话：入队 → worker 串行执行单轮 ReAct → 回复文本
 
         语音/悬浮窗/按键等触发与页面聊天共用同一队列，保证同一时间桌宠只跑一个模型任务。
-        非流式接口必须单轮结束（max_rounds=1），避免在 CustomLoop(max_loop_rounds=0) 下无限循环卡死。
         """
         if not self.enabled:
             return ""
+        self.cancel_auto_think_timer()
         self.last_chat_error = ""
         fut = None
 
@@ -388,15 +524,17 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                     pt.cancel()
 
     async def send_and_continue(self, text: str, *, wait_for_reply: bool = True) -> str:
-        """悬浮窗统一发送入口：保留无限循环（CustomLoop），并做到用户输入毫秒级落库与实时推送。
+        """悬浮窗统一发送入口：单轮执行 + 定时再启动，用户输入毫秒级落库与实时推送。
 
-        - 入口即刻写入 pet_history(role='user') 并通过 SSE 广播给桌宠页，不再等待模型跑完第 1 轮；
-        - 新消息到达时通过 PetTaskQueue(kind='chat_loop') 立即中断/抢占正在运行的旧无限循环；
-        - wait_for_reply=False 时立即返回，由后台任务完成回复并推送 SSE；
-        - 后台任务保持完整无限循环继续运行，直到下一次用户输入新文本将其平滑打断。
+        - 入口即刻取消待触发的定时思考，写入 pet_history(role='user') 并通过 SSE 广播；
+        - 新消息到达时通过 PetTaskQueue(kind='chat_loop') 立即抢占在途任务；
+        - wait_for_reply=False 时立即返回，由后台任务完成本轮回复并推送 SSE；
+        - 本轮完成后按 next_delay 预约下一次单次定时器，不再用 while 无限循环占住队列。
         """
         if not self.enabled:
             return ""
+        self.cancel_auto_think_timer()
+        schedule_epoch = int(getattr(self, "_auto_think_epoch", 0) or 0)
         self.last_chat_error = ""
         first_done = asyncio.Event()
         first_reply_holder: Dict[str, str] = {"reply": "", "error": ""}
@@ -533,6 +671,12 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         _on_message(res)
                     else:
                         first_reply_holder["reply"] = res
+                # 本轮完成后若未被新输入取消，按最新间隔预约下一轮定时主动思考
+                if getattr(self, "_auto_think_epoch", 0) == schedule_epoch and self.enabled:
+                    delay = float(getattr(loop, "_last_next_delay", 0.0) or 0.0)
+                    if delay <= 0:
+                        delay = max(0.0, float(self.config.get("min_think_interval") or 0))
+                    self._schedule_auto_think_timer(delay)
                 return res or ""
             except asyncio.CancelledError:
                 raise
@@ -572,9 +716,11 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
 
 # @link:block FnModulesDesktopPetPetEngineStreamChat_3b7d61 = Structure
     async def stream_chat(self, text: str, extra_system: str = "", on_reasoning: Optional[Callable[[str], None]] = None):
-        """流式对话：独立 ReAct 循环，逐 token 产出，思考过程逐段回调，结束后保存历史"""
+        """流式对话：独立 ReAct 单轮循环，逐 token 产出，思考过程逐段回调，结束后保存历史"""
         if not self.enabled:
             return
+        # 前端流式通道由页面侧 autoTimer 控制下一轮定时，取消后端定时器避免双跑
+        self.cancel_auto_think_timer()
         # 每轮完整文本产出后注入的轮次完成标记（前端收到后结束"接收中"，准备下一轮）
         ROUND_DONE = "\x00ROUND_DONE\x00"
         TOOL_PREFIX = "\x00TOOL\x00"  # 工具事件哨兵：后续跟 JSON（tool_call/tool_result）
@@ -842,14 +988,16 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 on_token=_on_token, on_reasoning=_wrapped_on_reasoning,
                 on_message=on_message, extra_system=extra_system,
             )
-            # 仅在循环支持 on_tool 时传入（兼容测试桩/旧循环实现）
+            # 仅在循环支持对应参数时传入（兼容测试桩/旧循环实现）
             try:
                 import inspect
-                accepts_on_tool = "on_tool" in inspect.signature(loop.run).parameters
+                sig_params = inspect.signature(loop.run).parameters
             except Exception:
-                accepts_on_tool = False
-            if accepts_on_tool:
+                sig_params = {}
+            if "on_tool" in sig_params:
                 run_kwargs["on_tool"] = _wrapped_on_tool
+            if "skip_initial_wait" in sig_params:
+                run_kwargs["skip_initial_wait"] = True
             return await loop.run(self, text, **run_kwargs)
 
         try:

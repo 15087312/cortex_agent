@@ -352,7 +352,7 @@ const showPostToolWaiting = computed(() => {
 
 // SSE 帧泵：与文本聊天/互动共用（token / chunk / round_complete / error / done）。
 // 返回流结束时的最后一条消息引用（供 noReply / 失败提示写入）
-async function pumpSse(res, { last, onRoundStart, onError, onFallback } = {}) {
+async function pumpSse(res, { last, onRoundStart, onError, onFallback, onDone } = {}) {
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
@@ -390,6 +390,7 @@ async function pumpSse(res, { last, onRoundStart, onError, onFallback } = {}) {
         if (tail && tail.role === 'assistant') last = tail
         if (evt.audio_url) playPetAudio(evt.audio_url)
         if (evt.fallback && onFallback) onFallback()
+        if (onDone) onDone(evt)
       } else if (evName === 'sleep' || evt.sleeping != null) {
         sleeping.value = !!evt.sleeping
         if (sleeping.value) popTrailingEmptyAssistants()
@@ -500,11 +501,12 @@ async function send(autoText, queuedText = '') {
   let last = messages.value[messages.value.length - 1]
   let roundCount = 0
   let chatEpochLocal = ++chatEpoch
+  let nextDelayFromServer = null
   const intervalSec = () => {
     const n = Number(cfg.value.min_think_interval)
     return Number.isFinite(n) ? Math.max(0, n) : 5
   }
-  // 连续思考模式（永久思考常驻存在）：切走其他页面仍保持单实例续聊，仅显式停止/关总开关/设轮次上限才停
+  // 连续思考模式（单次循环 + 定时再启动）：切走其他页面仍保持单实例续聊，仅显式停止/关总开关/设轮次上限才停
   const shouldContinue = () => !stopAuto && masterEnabled.value && cfg.value.max_loop_rounds === 0
   try {
     const apiKey = getApiKey()
@@ -526,7 +528,7 @@ async function send(autoText, queuedText = '') {
       onRoundStart: () => {
         roundCount++
         currentRoundCount = roundCount
-        // 有排队的用户消息且当前轮已产出完：立即结束永久思考流，让 finally 立刻发出排队消息
+        // 有排队的用户消息且当前轮已产出完：立即结束本次流，让 finally 立刻发出排队消息
         if (sendQueue.length > 0 && abortCtl.value === ctl) {
           ctl.abort()
         }
@@ -536,6 +538,11 @@ async function send(autoText, queuedText = '') {
         if (fallbackNotified) return
         fallbackNotified = true
         toast.show(t('pet.apiFallback'), 'info')
+      },
+      onDone: (evt) => {
+        if (evt && evt.next_delay != null && Number.isFinite(Number(evt.next_delay))) {
+          nextDelayFromServer = Math.max(0, Number(evt.next_delay))
+        }
       },
     })
     if (chatEpochLocal !== chatEpoch) return
@@ -557,7 +564,7 @@ async function send(autoText, queuedText = '') {
       // 正常结束后重拉历史：为已持久化的消息补上 id（支持逐条删除）
       await loadHistory()
       if (chatEpochLocal !== chatEpoch) return
-      // 连续思考模式：本次思考完成后继续下一轮（间隔由后端 min_think_interval 控制）。
+      // 定时再启动：本次单轮思考完成后按后端返回的 next_delay（含退避与自主 sleep）预约下一轮。
       // 防重护栏：本轮产出与上一条助手消息完全相同 → 模型在复述，停止自动续聊
       const historyAfter = messages.value
       let lastTwo = null
@@ -575,7 +582,8 @@ async function send(autoText, queuedText = '') {
       }
       if (shouldContinue()) {
         if (autoTimer) clearTimeout(autoTimer)
-        autoTimer = setTimeout(() => { autoTimer = null; if (!stopAuto && !sending.value) send('') }, intervalSec() * 1000)
+        const delaySec = nextDelayFromServer !== null ? nextDelayFromServer : intervalSec()
+        autoTimer = setTimeout(() => { autoTimer = null; if (!stopAuto && !sending.value) send('') }, delaySec * 1000)
       }
     }
   } catch (e) {
@@ -840,6 +848,17 @@ async function saveConfig() {
     if (r?.success) {
       toast.show(t('pet.saved'), 'success')
       await loadConfig()
+      // 配置更新后若正在运行旧的主动思考流，立即中止并用新配置重新定时（如切换自主探索开关）
+      if (sending.value && currentStreamIsAuto && abortCtl.value) {
+        abortCtl.value.abort()
+      }
+      if (autoTimer) {
+        clearTimeout(autoTimer)
+        autoTimer = null
+      }
+      if (masterEnabled.value && !stopAuto && cfg.value.max_loop_rounds === 0 && !sending.value) {
+        startAutoLoop()
+      }
     } else {
       toast.show(t('pet.saveFailed'), 'error')
     }

@@ -186,20 +186,20 @@ async def test_plain_text_reply(monkeypatch, _pet_db):
 
 @pytest.mark.asyncio
 async def test_repeated_output_stops_loop(monkeypatch, _pet_db):
-    """重复护栏：模型陷入复述（本轮与上一轮产出完全相同）→ 不再上报，提前终止
-
-    旧行为会无限重复落库同一句话，页面历史被同一回复刷屏。
-    """
+    """重复护栏：单轮定时主动思考与库内最近一条助手回复完全相同 → 跳过上报，返回空串。"""
     e = _engine(monkeypatch)
-    e._client = _FakeClient(["固定的话", "固定的话", "固定的话", "新的话"])
+    _pet_db.add_history("assistant", "固定的话")
+    e._client = _FakeClient(["固定的话", "新的话"])
     got_msgs = []
     loop = CustomLoop()
-    reply = await loop.run(e, "hi", on_message=lambda m: got_msgs.append(m))
-    # 第一个「固定的话」正常上报；第二个重复 → 终止且不上报，「新的话」永远不被消费
-    assert got_msgs == ["固定的话"]
-    assert reply == "固定的话"
-    # 模型只被调用了两次（第二次复述后即终止）
-    assert len(e.client.calls) == 2
+    reply = await loop.run(e, "", on_message=lambda m: got_msgs.append(m))
+    assert got_msgs == []
+    assert reply == ""
+    assert len(e.client.calls) == 1
+    # 下一轮产出新内容时恢复正常上报
+    reply2 = await loop.run(e, "", on_message=lambda m: got_msgs.append(m), skip_initial_wait=True)
+    assert got_msgs == ["新的话"]
+    assert reply2 == "新的话"
 
 
 # ── 思考间隔（从上次思考结束时刻起算） ────────────────────────────────────
@@ -520,37 +520,36 @@ def test_idle_backoff_mult_cap_configurable():
 
 @pytest.mark.asyncio
 async def test_consecutive_empty_output_keeps_loop_alive(monkeypatch, _pet_db):
-    """连续空输出不终止循环（永久持续思考语义）：单拍空输出立即交由轮间退避休眠（不狂刷 10 次 API），下轮继续产出文本。"""
-    e = _engine(monkeypatch, {"min_think_interval": 0, "max_loop_rounds": 3})
+    """连续单轮定时调用遇到空输出时累积空拍退避，有产出后立即复位。"""
+    e = _engine(monkeypatch, {"min_think_interval": 0, "idle_backoff_max": 8})
     e._client = _FakeClient(["", "", "你好呀"])
-    monkeypatch.setattr("modules.desktop_pet.react_loop.asyncio.sleep", AsyncMock())
     loop = CustomLoop()
-    reply = await loop.run(e, "hi")
-    assert reply == "你好呀"
+    assert await loop.run(e, "", skip_initial_wait=True) == ""
+    assert loop._empty_cycle_streak == 1
+    assert loop._last_next_delay == 2.0
+    assert await loop.run(e, "", skip_initial_wait=True) == ""
+    assert loop._empty_cycle_streak == 2
+    assert loop._last_next_delay == 4.0
+    assert await loop.run(e, "", skip_initial_wait=True) == "你好呀"
+    assert loop._empty_cycle_streak == 0
+    assert loop._last_next_delay == 0.0
     assert len(e._client.calls) == 3
 
 
 @pytest.mark.asyncio
 async def test_empty_output_backs_off_exponentially(monkeypatch, _pet_db):
-    """空 cycle → 轮间等待按 ×2/×4 指数增长；有产出 cycle 复位回 ×1。
-    新语义：退避在 cycle 间（ReAct 内工具轮不等）。"""
-    e = _engine(monkeypatch, {"min_think_interval": 10, "max_loop_rounds": 3})
-    # 每个 cycle 消耗 10 步：cycle1 出文本A（含2空+1文本+7空耗尽？不——文本即返）
-    # 简化：每 cycle 首步即产出，验证轮间计时存在且复位
-    e._client = _FakeClient(["文本A", "文本B", ""])
-    sleeps: list = []
-
-    async def _fake_sleep(seconds):
-        sleeps.append(seconds)
-
-    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    """空轮次 → 下次定时延迟按 ×2/×4 指数增长；有产出轮次复位回基础间隔。"""
+    e = _engine(monkeypatch, {"min_think_interval": 10, "idle_backoff_max": 8})
+    e._client = _FakeClient(["", "", "文本A"])
+    loop = CustomLoop()
+    assert await loop.run(e, "", skip_initial_wait=True) == ""
+    assert loop._last_next_delay == 20.0
+    assert await loop.run(e, "", skip_initial_wait=True) == ""
+    assert loop._last_next_delay == 40.0
     got = []
-    reply = await loop_run_reply(e, got)
-    # cycle1 有产出 → cycle2 前正常等待 ~10s；cycle2 有产出 → cycle3 前 ~10s
-    assert got == ["文本A", "文本B"]
-    assert reply == "文本A\n文本B"
-    assert len(sleeps) >= 1
-    assert all(abs(s - 10) < 3 for s in sleeps)
+    assert await loop.run(e, "", on_message=got.append, skip_initial_wait=True) == "文本A"
+    assert got == ["文本A"]
+    assert loop._last_next_delay == 10.0
 
 
 async def loop_run_reply(e, got):
@@ -651,36 +650,40 @@ async def test_on_reasoning_forwarded(monkeypatch, _pet_db):
 
 @pytest.mark.asyncio
 async def test_continuous_loop_keeps_thinking_after_text(monkeypatch, _pet_db):
-    """文本输出后不停止，继续下一轮思考；所有轮次产出都经 on_message 上报"""
+    """单轮执行设计：每次 run() 只跑一轮并立即返回，由外层定时依次触发后续轮次。"""
     e = _engine(monkeypatch)
     e._client = _FakeClient(["第一轮", "第二轮", "第三轮"])
     got_msgs = []
     loop = CustomLoop()
-    reply = await loop.run(e, "hi", on_message=got_msgs.append)
+    r1 = await loop.run(e, "hi", on_message=got_msgs.append, skip_initial_wait=True)
+    r2 = await loop.run(e, "", on_message=got_msgs.append, skip_initial_wait=True)
+    r3 = await loop.run(e, "", on_message=got_msgs.append, skip_initial_wait=True)
+    assert [r1, r2, r3] == ["第一轮", "第二轮", "第三轮"]
     assert got_msgs == ["第一轮", "第二轮", "第三轮"]
-    assert reply == "第一轮\n第二轮\n第三轮"
 
 
 @pytest.mark.asyncio
 async def test_continuous_loop_rounds_cap(monkeypatch, _pet_db):
-    """max_loop_rounds>0 时达到轮数即停（配置化上限）"""
-    e = _engine(monkeypatch, {"max_loop_rounds": 2})
+    """单次 run() 始终只执行一轮（不再用 while 循环多轮连续消费）。"""
+    e = _engine(monkeypatch, {"max_loop_rounds": 0})
     e._client = _FakeClient(["a", "b", "c", "d"])
     got = []
     loop = CustomLoop()
     reply = await loop.run(e, "hi", on_message=got.append)
-    assert got == ["a", "b"]
-    assert reply == "a\nb"
+    assert got == ["a"]
+    assert reply == "a"
+    assert len(e._client.calls) == 1
 
 
 @pytest.mark.asyncio
 async def test_interval_applies_between_rounds(monkeypatch, _pet_db):
-    """间隔从前一次思考结束时刻起算：循环内每两轮之间至少间隔 min_think_interval"""
+    """间隔从前一次思考结束时刻起算：连续两次 run() 之间至少间隔 min_think_interval"""
     e = _engine(monkeypatch, {"min_think_interval": 0.3})
     e._client = _FakeClient(["r1", "r2"])
     loop = CustomLoop()
     t0 = time.time()
     await loop.run(e, "hi")
+    await loop.run(e, "")
     assert time.time() - t0 >= 0.25
 
 
@@ -691,11 +694,12 @@ async def test_interval_measured_from_round_end(monkeypatch, _pet_db):
     回归：旧实现从「上轮开始」起算，单轮耗时 > 间隔时等待恒为 0，
     桌宠表现为不停思考，min_think_interval 形同失效。
     """
-    e = _engine(monkeypatch, {"min_think_interval": 0.3, "max_loop_rounds": 2})
+    e = _engine(monkeypatch, {"min_think_interval": 0.3})
     slow = _SlowClient(["r1", "r2"], latency=0.4)
     e._client = slow
     loop = CustomLoop()
     await loop.run(e, "hi")
+    await loop.run(e, "")
     assert len(slow.spans) == 2
     quiet_gap = slow.spans[1][0] - slow.spans[0][1]
     assert quiet_gap >= 0.25, f"两轮之间只静默了 {quiet_gap:.2f}s，未按间隔等待"
@@ -703,7 +707,7 @@ async def test_interval_measured_from_round_end(monkeypatch, _pet_db):
 
 @pytest.mark.asyncio
 async def test_continuous_loop_tool_then_text_keeps_going(monkeypatch, _pet_db):
-    """工具轮后文本轮，文本轮后仍继续（工具→文本→文本）"""
+    """单轮内完成 tool→observe→text 后结束本次 run()，由下一次定时调用继续下一轮。"""
     e = _engine(monkeypatch)
     _patch_tool_manager(monkeypatch, results={"calc": "42"})
     e._client = _FakeClient(['{"tool": "calc", "params": {"expr": "1+1"}}', "结果是 42", "还需要别的吗"])
@@ -716,12 +720,13 @@ async def test_continuous_loop_tool_then_text_keeps_going(monkeypatch, _pet_db):
 
     loop = CustomLoop()
     reply = await loop.run(e, "算一下", on_message=on_message)
-    # 工具轮：工具结果以「[calc 结果] 42」作为独立消息上报，
-    # 随后文本轮各自上报一句；on_message 共 3 次，且仅工具观察带 is_tool=True
-    # （engine 层据此跳过记忆提炼）。
+    assert got == ["[calc 结果] 42", "结果是 42"]
+    assert flags == [True, False]
+    assert reply == "结果是 42"
+    # 下一次定时启动再产出下一轮
+    reply2 = await loop.run(e, "", on_message=on_message, skip_initial_wait=True)
+    assert reply2 == "还需要别的吗"
     assert got == ["[calc 结果] 42", "结果是 42", "还需要别的吗"]
-    assert flags == [True, False, False]
-    assert reply == "结果是 42\n还需要别的吗"
 
 
 # ── DirectLoop（默认直答循环：流式 kwargs / 思考过程 / 持久化） ──────────
@@ -1073,7 +1078,8 @@ async def test_pet_sleep_tool_adds_extra_sleep_on_top_of_base_interval(monkeypat
     engine.build_context = AsyncMock(return_value="")
     engine.build_messages = MagicMock(return_value=[])
 
-    # 第1轮调用 sleep(15) 并回复；第2轮应等待 10 + 15 ≈ 25s；第3轮应仅等待 10s
+    # 第1轮调用 sleep(15) 并回复；_last_next_delay 应为 10 + 15 = 25s，且消费后清零；
+    # 第2轮立即调用时冷却等待 ~25s，结束后 _last_next_delay 恢复为 10s；第3轮冷却等待 ~10s
     calls = {"n": 0}
     async def fake_react_cycle(*a, **kw):
         calls["n"] += 1
@@ -1085,6 +1091,11 @@ async def test_pet_sleep_tool_adds_extra_sleep_on_top_of_base_interval(monkeypat
         return "继续陪着你"
 
     monkeypatch.setattr(loop2, "_react_cycle", fake_react_cycle)
+    await loop2.run(engine, "")
+    assert loop2._last_next_delay == 25.0
+    assert loop2._extra_sleep == 0.0
+    await loop2.run(engine, "")
+    assert loop2._last_next_delay == 10.0
     await loop2.run(engine, "")
     assert len(slept) == 2
     assert 24.0 <= slept[0] <= 25.5   # 基础 10s + 自主额外 15s
@@ -1214,18 +1225,32 @@ async def test_sleep_emits_sleep_sentinel_before_and_after_wait(monkeypatch, _pe
         for t in tokens
         if isinstance(t, str) and t.startswith("\x00SLEEP\x00")
     ]
-    assert len(sleep_frames) == 4
-    assert [f["sleeping"] for f in sleep_frames] == [True, False, True, False]
-    assert sleep_frames[2]["seconds"] == 10.0
-    assert sleep_frames[3] == {"sleeping": False, "seconds": 0}
+    assert len(sleep_frames) == 2
+    assert [f["sleeping"] for f in sleep_frames] == [True, False]
+    assert sleep_frames[1] == {"sleeping": False, "seconds": 0}
 
 
 @pytest.mark.asyncio
 async def test_exploration_tool_runtime_blocked_when_switch_off(monkeypatch, _pet_db):
-    """持续思考途中关闭自主探索：即使本轮 allowed 集合已生成，探索工具也必须被运行期拦截。"""
+    """自主探索关闭时，探索工具在运行期被拦截。"""
     e = _engine(monkeypatch, {"self_exploration_enabled": False})
     out = await CustomLoop()._run_tool(e, "web_search", {"query": "隐私"})
     assert "自主探索已关闭" in out
+
+
+@pytest.mark.asyncio
+async def test_self_exploration_toggle_takes_effect_on_next_timed_cycle(monkeypatch, _pet_db):
+    """单轮 + 定时再启动后，切换 self_exploration_enabled 在下一轮立即生效，不再残留旧配置。"""
+    e = _engine(monkeypatch, {"self_exploration_enabled": False})
+    e._client = _FakeClient(["第一轮", "第二轮"])
+    loop = CustomLoop()
+
+    await loop.run(e, "", skip_initial_wait=True)
+    assert "web_search" not in CustomLoop._run_allowed_tools
+
+    _pet_db.update_config({"self_exploration_enabled": True})
+    await loop.run(e, "", skip_initial_wait=True)
+    assert "web_search" in CustomLoop._run_allowed_tools
 
 
 async def _noop_coro():
