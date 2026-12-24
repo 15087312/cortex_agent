@@ -18,8 +18,8 @@ class TestRiskSettingsValidation:
         # 4 轮、2 名主管：1 + 4*(2+1) = 13 次基础讨论 + 1 收尾 + 24 私聊 = 38
         assert est["base_discussion_calls"] == 13
         assert est["reserve_final_calls"] == 1
-        assert est["max_private_calls"] == 24
-        assert est["estimated_total_upper"] == 38
+        assert est["max_private_calls"] == 48
+        assert est["estimated_total_upper"] == 62
         assert est["headroom_after_base"] == 34
 
     def test_rejects_bool_as_number(self):

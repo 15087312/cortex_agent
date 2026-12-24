@@ -99,12 +99,13 @@ class RiskSettingsModel(BaseModel):
     private_enabled: bool = True
     wake_supervisor_on_dm: bool = True
     max_pairs: int = Field(default=6, ge=1, le=20)
-    private_exchanges_per_pair: int = Field(default=2, ge=1, le=8)
+    private_exchanges_per_pair: int = Field(default=4, ge=1, le=8)
     private_retention_days: Literal[0, 1, 7, 30] = 7
 
     # 主管自主决策
     supervisor_autonomy: bool = True
     allow_autonomous_expert_delegation: bool = True
+    allow_unassigned_readonly_self_check: bool = False
     max_autonomous_tasks_per_supervisor: int = Field(default=3, ge=1, le=10)
     max_autonomy_depth: int = Field(default=2, ge=1, le=3)
 
