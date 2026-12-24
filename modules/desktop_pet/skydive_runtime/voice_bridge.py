@@ -63,6 +63,7 @@ class SkydiveVoiceBridge:
         stop_tts_fn: Optional[Callable[[], None]] = None,
         speak_fn: Optional[Callable[[str], None]] = None,
         enable_real_tts: bool = True,
+        turn_detector: Optional[Any] = None,
     ):
         self._on_partial = on_partial
         self._on_final = on_final
@@ -71,12 +72,23 @@ class SkydiveVoiceBridge:
         self._stop_tts_fn = stop_tts_fn
         self._speak_fn = speak_fn
         self._enable_real_tts = bool(enable_real_tts)
+        if turn_detector is None:
+            from modules.desktop_pet.skydive_runtime.turn_detector import HeuristicSemanticTurnDetector
+
+            turn_detector = HeuristicSemanticTurnDetector(
+                base_silence_s=float(DEFAULT_VOICE_PROFILE["silence_duration_s"])
+            )
+        self._turn_detector = turn_detector
         self._last_partial_text: str = ""
         self._last_partial_ts: float = 0.0
         self._tts_epoch: int = 0
         self._tts_epoch_lock = __import__("threading").Lock()
         self._local_play_proc: Any = None
         self.profile = dict(DEFAULT_VOICE_PROFILE)
+
+    def evaluate_turn_end(self, text: str, *, silence_s: float = 0.0) -> Any:
+        """评估当前口述文本是否已语义完结（思考停顿自动延长等待窗口，急停词立即放行）。"""
+        return self._turn_detector.evaluate(text, silence_s=silence_s)
 
     def _stop_local_player(self) -> None:
         with self._tts_epoch_lock:
