@@ -280,8 +280,13 @@ class PrivacyAndRiskGuard:
                 if (vx is None) != (vy is None):
                     raise ValueError("incomplete coordinate pair")
                 if vx is not None and vy is not None:
-                    if isinstance(vx, bool) or isinstance(vy, bool):
-                        raise TypeError("boolean coordinate not allowed")
+                    if (
+                        isinstance(vx, bool)
+                        or isinstance(vy, bool)
+                        or not isinstance(vx, (int, float))
+                        or not isinstance(vy, (int, float))
+                    ):
+                        raise TypeError("coordinate must be a real int or float")
                     fvx, fvy = float(vx), float(vy)
                     if not (_math.isfinite(fvx) and _math.isfinite(fvy)):
                         raise ValueError("non-finite coordinate")
