@@ -344,7 +344,7 @@ class ScreenCaptureDaemon:
                     try:
                         req = json.loads(line)
                         resp = self.handle_request(req)
-                    except Exception as e:
+                    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as e:
                         resp = {"id": None, "error": {"code": -32700, "message": f"请求解析失败: {e}"}}
                     f.write((json.dumps(resp) + "\n").encode())
                     f.flush()
@@ -388,7 +388,7 @@ class ScreenCaptureDaemon:
                     probe.connect(self._socket_path)
                     _log("检测到已有 daemon 在服务，本进程退出")
                     return None
-                except Exception:
+                except (OSError, TimeoutError, ValueError):
                     time.sleep(0.3)
                 finally:
                     try:
@@ -408,7 +408,7 @@ class ScreenCaptureDaemon:
                 except OSError:
                     self._bound_inode = None
                 return server2
-            except Exception as e:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 try:
                     server2.close()
                 except OSError as _exc:
@@ -434,12 +434,12 @@ class ScreenCaptureDaemon:
                 if not sys.stdin.isatty():
                     try:
                         mode = os.fstat(sys.stdin.fileno())
-                    except Exception:
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError):
                         return  # 无法判断 stdin 类型（如 StringIO）→ 不监听
                     if stat.S_ISCHR(mode.st_mode):
                         return  # /dev/null：不监听
                 sys.stdin.read()
-            except Exception as _swallowed_err:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as _swallowed_err:
                 logger.debug(f"[_watch_stdin] ignored Exception: {_swallowed_err}")
             self._shutdown.set()
 
@@ -454,7 +454,7 @@ class ScreenCaptureDaemon:
                 except OSError:
                     break
                 threading.Thread(target=self._serve_connection, args=(conn,), daemon=True).start()
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
             _log(f"主循环异常（不退出，继续服务）: {e}")
         finally:
             server.close()

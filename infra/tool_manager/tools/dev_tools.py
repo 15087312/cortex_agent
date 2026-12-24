@@ -181,7 +181,7 @@ def find_definition(name: str, path: Optional[str] = None,
         if code_file.suffix.lower() in PY_SUFFIXES:
             try:
                 tree = ast.parse(source)
-            except Exception:
+            except (SyntaxError, ValueError, TypeError):
                 continue
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)) and node.name == name:
@@ -332,7 +332,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
                     m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)", line)
                     if m:
                         _add(m.group(1), line, "requirements.txt")
-            except Exception as e:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                 return {"error": f"读取 requirements.txt 失败: {e}"}
 
         if pyproject and pyproject.exists():
@@ -363,7 +363,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
                         m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*[<>=!~]", line)
                         if m:
                             _add(m.group(1), line, "pyproject.toml")
-                except Exception as e:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
                     return {"error": f"读取 pyproject.toml 失败: {e}"}
 
         if not deps:
@@ -376,7 +376,7 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
         dists = md.distributions()
         deps = sorted([{"name": d.metadata["Name"], "version": d.version} for d in dists if "Name" in d.metadata], key=lambda x: x["name"].lower())
         return {"success": True, "count": len(deps), "dependencies": deps}
-    except Exception as e: return {"error": str(e)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e: return {"error": str(e)}
 
 
 # ── 测试与调试 ──
@@ -675,7 +675,7 @@ def list_directory(path: str, **kwargs) -> Dict[str, Any]:
                 "size": stat.st_size,
                 "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
             })
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             entry_meta.append({"name": e.name, "type": "directory" if e.is_dir() else "file"})
     return {
         "success": True, "path": str(target),
@@ -804,7 +804,7 @@ async def _read_image_file(path: str, prompt: str = "",
         with Image.open(io.BytesIO(data)) as im:
             width, height = im.size
             image_format = (im.format or suffix.lstrip(".")).lower()
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         return {"error": f"不是有效图片: {e}", "path": str(target)}
 
     max_length = read_budget(max_length)
@@ -818,7 +818,7 @@ async def _read_image_file(path: str, prompt: str = "",
         from infra.data_process.core.image_analyzer import get_default_analyzer
         analyzer = await get_default_analyzer()
         result = await analyzer.analyze(data, prompt=analysis_prompt)
-    except Exception as e:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         return {"error": f"图片理解失败: {e}", "path": str(target)}
 
     if isinstance(result, dict) and result.get("error"):
@@ -1045,7 +1045,7 @@ def _file_diff(path: Path, before: str, after: str) -> List[str]:
             before.splitlines(), after.splitlines(),
             fromfile=f"a/{name}", tofile=f"b/{name}", lineterm="", n=2,
         ))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
         return []
     out: List[str] = []
     total = 0

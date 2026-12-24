@@ -52,7 +52,7 @@ def init_screen_permission():
     try:
         # macOS 10.15+：只检查是否已授权，不触发权限请求
         SCREENSHOT_ENABLED = _preflight_screen_capture()
-    except Exception:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
         # 两种权限查询方式都不可用时退回一次性 screencapture 检测
         try:
             import subprocess
@@ -115,7 +115,7 @@ def _retire_outdated_daemon() -> None:
                 )
                 if "screen_capture_daemon.py" in (ps.stdout or ""):
                     os.kill(old_pid, signal.SIGTERM)
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
                 logger.debug(f"[_retire_outdated_daemon] 终止旧 daemon 失败: {e}")
         # 等待旧 socket 释放（最多 1.5s）
         import time
@@ -230,17 +230,17 @@ def _grab_image(max_width: int, region: tuple = None):
     if sys.platform == "darwin":
         try:
             img = _try_screencapture()
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
             img = None
     else:
         try:
             img = _try_imagegrab()
-        except Exception:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
             img = None
         if img is None:
             try:
                 img = _try_screencapture()
-            except Exception:
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError):
                 img = None
     if img is None:
         return None
@@ -264,7 +264,7 @@ def _try_imagegrab():
     try:
         from PIL import ImageGrab
         return ImageGrab.grab()
-    except Exception:
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 

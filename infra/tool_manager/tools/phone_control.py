@@ -122,7 +122,7 @@ def _ensure_device(serial: Optional[str] = None):
         _device_serial = target
         logger.info("[Phone] 已连接设备 %s", target)
         return _device
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         raise PhoneUnavailable("连接设备 {} 失败：{}".format(target, str(e)[:200]))
 
 
@@ -138,7 +138,7 @@ def _build_snapshot(device, serial: str, max_nodes: int = 120) -> str:
 
         xml = device.dump_hierarchy()
         root = ET.fromstring(xml)
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return "(snapshot 失败: {})".format(str(e)[:150])
 
     _ref_map[serial] = {}
@@ -305,7 +305,7 @@ def phone_snapshot(serial: Optional[str] = None, max_nodes: int = 120) -> Dict[s
             "current_app": current.get("package", ""),
             "snapshot": snap,
         }
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "snapshot 失败：{}".format(str(e)[:200])}
 
 
@@ -409,7 +409,7 @@ def phone_press(key: str = "back", serial: Optional[str] = None) -> Dict[str, An
         device.press(k)
         time.sleep(0.6)
         return {"ok": True, "snapshot": _build_snapshot(device, _device_serial or "")}
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "按键失败：{}".format(str(e)[:200])}
 
 
@@ -553,7 +553,7 @@ def phone_app_start(package: str, serial: Optional[str] = None) -> Dict[str, Any
         device.app_start(package)
         time.sleep(2.5)  # 等冷启动
         return {"ok": True, "snapshot": _build_snapshot(device, _device_serial or "")}
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "启动 {} 失败：{}".format(package, str(e)[:200])}
 
 
@@ -572,7 +572,7 @@ def phone_app_stop(package: str, serial: Optional[str] = None) -> Dict[str, Any]
     try:
         device.app_stop(package)
         return {"ok": True, "stopped": package}
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "停止 {} 失败：{}".format(package, str(e)[:200])}
 
 
@@ -594,7 +594,7 @@ def phone_app_list(keyword: str = "", serial: Optional[str] = None) -> Dict[str,
             kw = keyword.lower()
             pkgs = [p for p in pkgs if kw in p.lower()]
         return {"packages": pkgs[:200], "count": len(pkgs)}
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "列出应用失败：{}".format(str(e)[:200])}
 
 
@@ -616,7 +616,7 @@ def phone_screenshot(path: str = "", serial: Optional[str] = None) -> Dict[str, 
         os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
         device.screenshot(path)
         return {"ok": True, "path": os.path.abspath(path)}
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "截屏失败：{}".format(str(e)[:200])}
 
 
@@ -676,5 +676,5 @@ def phone_close(serial: Optional[str] = None) -> Dict[str, Any]:
             _device_serial = None
         _ref_map.clear()
         return {"ok": True, "message": "已断开"}
-    except Exception as e:
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
         return {"error": "断开失败：{}".format(str(e)[:200])}
