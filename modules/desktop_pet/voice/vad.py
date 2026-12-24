@@ -52,7 +52,7 @@ class SileroVAD:
                 self._loaded = True
                 logger.info("Silero VAD 模型加载完成")
                 return True
-            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            except Exception as e:
                 self._load_error = str(e)
                 logger.warning(f"Silero VAD 加载失败: {e}")
                 return False
@@ -66,8 +66,11 @@ class SileroVAD:
         """
         if not audio_chunk:
             return False
+        aligned_len = len(audio_chunk) & ~1
+        if aligned_len <= 0:
+            return False
         try:
-            audio_np = np.frombuffer(audio_chunk, dtype=np.int16).astype(np.float32) / 32768.0
+            audio_np = np.frombuffer(audio_chunk[:aligned_len], dtype=np.int16).astype(np.float32) / 32768.0
             if audio_np.size == 0:
                 return False
             rms = float(np.sqrt(np.mean(audio_np ** 2)))
@@ -90,14 +93,17 @@ class SileroVAD:
         model = self._model
         if model is None:
             return False
+        aligned_len = len(audio_chunk) & ~1 if audio_chunk else 0
+        if aligned_len <= 0:
+            return False
         try:
             import torch
-            audio_np = np.frombuffer(audio_chunk, dtype=np.int16).astype(np.float32) / 32768.0
+            audio_np = np.frombuffer(audio_chunk[:aligned_len], dtype=np.int16).astype(np.float32) / 32768.0
             tensor = torch.from_numpy(audio_np)
             with self._lock:
                 confidence = model(tensor, self._sample_rate).item()
             return confidence >= self._threshold
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"VAD 推理失败，本帧改用能量门控: {e}")
             return self._energy_is_speech(audio_chunk)
 
@@ -109,4 +115,13 @@ class SileroVAD:
 # @link:block FnModulesDesktopPetVoiceVadThreshold_098094 = Structure
     @threshold.setter
     def threshold(self, value: float):
-        self._threshold = max(0.0, min(1.0, value))
+        import math
+        if isinstance(value, bool):
+            return
+        try:
+            num = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if not math.isfinite(num):
+            return
+        self._threshold = max(0.0, min(1.0, num))

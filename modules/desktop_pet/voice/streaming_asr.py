@@ -36,7 +36,7 @@ class StreamingASR:
         on_partial: Optional[Callable[[str], None]] = None,
         on_final: Optional[Callable[[str], None]] = None,
     ):
-        self._sample_rate = sample_rate
+        self._sample_rate = max(1, int(sample_rate))
         self._language = language
         self._on_partial = on_partial
         self._on_final = on_final
@@ -52,7 +52,7 @@ class StreamingASR:
 
         self._buffer: list[bytes] = []
         self._buffer_bytes: int = 0
-        self._max_buffer_bytes: int = int(sample_rate * 2 * 60)  # 60s 缓冲上限，防 OOM
+        self._max_buffer_bytes: int = int(self._sample_rate * 2 * 60)  # 60s 缓冲上限，防 OOM
         self._last_final_pcm: bytes = b""
         self._lock = threading.Lock()
         self._last_partial_time = 0.0
@@ -71,7 +71,7 @@ class StreamingASR:
             self._epoch += 1
             self._buffer.clear()
             self._buffer_bytes = 0
-            self._last_partial_time = time.time()
+            self._last_partial_time = time.monotonic()
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrStop_add853 = Structure
     def stop(self):
@@ -87,20 +87,28 @@ class StreamingASR:
             self._epoch += 1
             self._buffer.clear()
             self._buffer_bytes = 0
-            self._last_partial_time = time.time()
+            self._last_partial_time = time.monotonic()
 
 # @link:block FnModulesDesktopPetVoiceStreamingAsrFeed_e9c04c = Structure
     def feed(self, audio_chunk: bytes):
         """接收一段 PCM 音频（16kHz 16bit mono）"""
-        if not self._running:
+        if not self._running or not audio_chunk:
             return
         with self._lock:
+            if len(audio_chunk) > self._max_buffer_bytes:
+                # 单包超过 60s 上限时仅保留尾部上限字节（按 2 字节采样对齐）
+                keep = self._max_buffer_bytes & ~1
+                audio_chunk = audio_chunk[-keep:] if keep > 0 else b""
+                if not audio_chunk:
+                    return
+                self._buffer.clear()
+                self._buffer_bytes = 0
             self._buffer.append(audio_chunk)
             self._buffer_bytes += len(audio_chunk)
             while self._buffer_bytes > self._max_buffer_bytes and len(self._buffer) > 1:
                 dropped = self._buffer.pop(0)
                 self._buffer_bytes -= len(dropped)
-            elapsed = time.time() - self._last_partial_time
+            elapsed = time.monotonic() - self._last_partial_time
 
         if elapsed >= self.SEGMENT_INTERVAL:
             self._do_partial()
@@ -112,7 +120,8 @@ class StreamingASR:
             audio_data = self._get_buffered_locked()
             self._buffer.clear()
             self._buffer_bytes = 0
-            self._last_final_pcm = audio_data
+            if audio_data:
+                self._last_final_pcm = audio_data
             epoch = self._epoch
         text = self._transcribe_chunk(audio_data)
         if text:
@@ -128,7 +137,7 @@ class StreamingASR:
 # @link:block FnModulesDesktopPetVoiceStreamingAsrDoPartial_bad076 = Structure
     def _do_partial(self):
         with self._lock:
-            self._last_partial_time = time.time()
+            self._last_partial_time = time.monotonic()
             audio_data = self._get_buffered_locked()
             epoch = self._epoch
         text = self._transcribe_chunk(audio_data)
@@ -168,7 +177,7 @@ class StreamingASR:
                 pcm = wf.readframes(wf.getnframes())
             from modules.desktop_pet.voice.asr import transcribe_pcm
             return transcribe_pcm(pcm, sample_rate=self._sample_rate, language=self._language)
-        except (ImportError, RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except Exception as e:
             logger.warning(f"WAV 转写失败: {e}")
             return None
 

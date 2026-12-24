@@ -38,7 +38,12 @@ class TurnManager:
         on_state_change: Optional[Callable[[VoiceState], None]] = None,
         on_interrupt: Optional[Callable[[], None]] = None,
     ):
-        self._silence_duration = silence_duration
+        import math
+        try:
+            dur = float(silence_duration) if not isinstance(silence_duration, bool) else 0.8
+        except (TypeError, ValueError, OverflowError):
+            dur = 0.8
+        self._silence_duration = dur if (math.isfinite(dur) and dur >= 0.0) else 0.8
         self._on_state_change = on_state_change
         self._on_interrupt = on_interrupt
 
@@ -78,8 +83,8 @@ class TurnManager:
         with self._lock:
             current = self._state
             elapsed_in_state = now_m - self._state_entered_at
-            self._speech_start_time = time.time()
-            self._last_speech_time = time.time()
+            self._speech_start_time = now_m
+            self._last_speech_time = now_m
 
         if current == VoiceState.THINKING and elapsed_in_state >= self._thinking_timeout_s:
             logger.warning("TurnManager THINKING 超时 (%.1fs)，自动复位", elapsed_in_state)
@@ -89,7 +94,10 @@ class TurnManager:
             self._set_state(VoiceState.IDLE)
         elif current == VoiceState.SPEAKING:
             if self._on_interrupt:
-                self._on_interrupt()
+                try:
+                    self._on_interrupt()
+                except Exception as e:
+                    logger.warning(f"用户打断回调失败: {e}")
             logger.info("用户打断 TTS")
 
         self._set_state(VoiceState.LISTENING)
@@ -98,7 +106,7 @@ class TurnManager:
     def on_speech_chunk(self):
         """持续收到语音 chunk（更新最后语音时间）"""
         with self._lock:
-            self._last_speech_time = time.time()
+            self._last_speech_time = time.monotonic()
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerCheckSilence_2a9426 = Structure
     def check_silence(self) -> bool:
@@ -109,7 +117,7 @@ class TurnManager:
         with self._lock:
             if self._state != VoiceState.LISTENING:
                 return False
-            elapsed = time.time() - self._last_speech_time
+            elapsed = time.monotonic() - self._last_speech_time
         return elapsed >= self._silence_duration
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerOnThinkingStart_9edb20 = Structure
