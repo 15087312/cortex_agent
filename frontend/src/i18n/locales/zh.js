@@ -1536,4 +1536,29 @@ export default {
       interjection: '用户补充',
     },
   },
+
+  // ── RiskPrivateViewModal ──
+  riskPrivate: {
+    title: '私聊观察窗口',
+    readOnlyBadge: '只读隔离',
+    refresh: '刷新私聊',
+    grantFailed: '获取私聊只读凭证失败',
+    isolationLocked: '私聊观察窗口暂未开放',
+    isolationLockedDesc: '系统级私聊隔离验收尚未通过，当前默认关闭。不会请求或读取任何私聊内容。',
+    threadList: '私聊会话',
+    noThreads: '当前运行暂无私聊记录',
+    selectThread: '请选择左侧私聊会话',
+    noMessages: '暂无私聊消息',
+    loading: '正在读取私聊记录…',
+    msgCount: '{count} 条消息',
+    deleteThread: '删除此私聊线程',
+    footerNotice: '私聊记录物理隔离存储（仅内存短期凭证 + no-store），不会进入公共黑板或公共记忆库。',
+    decision: {
+      reply: '仅回复',
+      investigate: '自主调查',
+      delegate_expert: '委派专家',
+      request_auth: '申请授权',
+      ignore: '暂不处理',
+    },
+  },
 }

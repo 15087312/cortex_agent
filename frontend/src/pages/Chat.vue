@@ -17,6 +17,7 @@ import ThinkingIndicator from '@/components/ThinkingIndicator.vue'
 import ThinkingStatusPanel from '@/components/ThinkingStatusPanel.vue'
 import RiskProgressCard from '@/components/RiskProgressCard.vue'
 import RiskBlackboardPanel from '@/components/RiskBlackboardPanel.vue'
+import RiskPrivateViewModal from '@/components/RiskPrivateViewModal.vue'
 import ContextPanel from '@/components/ContextPanel.vue'
 import ToolCard from '@/components/tools/ToolCard.vue'
 import SessionSettings from '@/components/SessionSettings.vue'
@@ -235,8 +236,14 @@ const _onMessage = (d) => {
 }
 
 const showRiskBoard = ref(false)
+const showRiskPrivate = ref(false)
 const activeRiskRunId = ref('')
+const activePrivateRunId = ref('')
 const riskBoardTick = ref(0)
+const activePrivateMembers = computed(() => {
+  const r = chat.riskRuns.find(x => x.runId === activePrivateRunId.value)
+  return Array.isArray(r?.members) ? r.members : []
+})
 
 const _onRisk = (d) => {
   if (!_isCurrent(d)) return
@@ -259,6 +266,15 @@ function handleOpenRiskBoard(runId) {
     activeRiskRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
   }
   showRiskBoard.value = true
+}
+
+function handleOpenRiskPrivate(runId) {
+  if (!chat.riskPrivateIsolationReady) return
+  if (runId) activePrivateRunId.value = runId
+  else if (chat.riskRuns.length) {
+    activePrivateRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
+  }
+  showRiskPrivate.value = true
 }
 
 const _onSkill = (d) => {
@@ -607,14 +623,18 @@ function handleSend({ text, attachments, webSearch, skillId }) {
 
 async function handleNewSession() {
   showRiskBoard.value = false
+  showRiskPrivate.value = false
   activeRiskRunId.value = ''
+  activePrivateRunId.value = ''
   // 仅重置当前视图，不中断后台运行中会话的 WS 连接与处理状态（支持多会话并行）
   await chat.startNewSession()
 }
 
 async function handleSessionSelect(sid) {
   showRiskBoard.value = false
+  showRiskPrivate.value = false
   activeRiskRunId.value = ''
+  activePrivateRunId.value = ''
   // switchToSession 内部先 resetProjections() 再按 seq 读回该会话的投影
   await chat.switchToSession(sid)
   // 进入会话默认定位到最新消息（强制，不受"接近底部才滚"守卫限制）
@@ -874,6 +894,7 @@ function handleAnswerIntent(requestId, answer) {
           :private-isolation-ready="chat.riskPrivateIsolationReady"
           @stop="chat.stopRiskRun($event)"
           @open-board="handleOpenRiskBoard"
+          @open-private="handleOpenRiskPrivate"
         />
 
         <!-- 正在等待 AI 回复：显示在最后一条用户消息下方 -->
@@ -944,6 +965,16 @@ function handleAnswerIntent(requestId, answer) {
         <div v-if="!todos.length" class="todo-empty">{{ $t('chat.todoEmpty') }}<br/><span class="todo-empty-hint">{{ $t('chat.todoEmptyHint') }}</span></div>
       </div>
     </div>
+
+    <!-- Risk 双人私聊只读观察窗口（P4.4，默认受隔离门禁保护关闭） -->
+    <RiskPrivateViewModal
+      v-if="showRiskPrivate && session.sessionId"
+      :session-id="session.sessionId"
+      :run-id="activePrivateRunId"
+      :members="activePrivateMembers"
+      :private-isolation-ready="chat.riskPrivateIsolationReady"
+      @close="showRiskPrivate = false"
+    />
 
     <!-- 会话设置弹窗 -->
     <SessionSettings

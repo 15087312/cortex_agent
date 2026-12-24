@@ -1516,4 +1516,28 @@ export default {
       interjection: 'Interjection',
     },
   },
+
+  riskPrivate: {
+    title: 'Private DM Viewer',
+    readOnlyBadge: 'Read-Only Isolated',
+    refresh: 'Refresh DMs',
+    grantFailed: 'Failed to obtain private view token',
+    isolationLocked: 'Private DM viewer is locked',
+    isolationLockedDesc: 'System-level DM isolation verification has not passed yet. No private messages will be requested or loaded.',
+    threadList: 'DM Threads',
+    noThreads: 'No private DM threads for this run',
+    selectThread: 'Select a thread on the left',
+    noMessages: 'No messages in this thread',
+    loading: 'Loading private messages…',
+    msgCount: '{count} messages',
+    deleteThread: 'Delete this DM thread',
+    footerNotice: 'Private DMs are physically isolated (in-memory short-lived token + no-store) and never enter public boards or shared memory.',
+    decision: {
+      reply: 'Reply only',
+      investigate: 'Investigate',
+      delegate_expert: 'Delegate expert',
+      request_auth: 'Request auth',
+      ignore: 'Ignore',
+    },
+  },
 }
