@@ -156,7 +156,12 @@ def validate_pipeline_steps(
     _active_cfg: Any
     try:
         from config.settings import settings as _active_cfg
-    except ImportError:
+    except ImportError as _exc:
+        logger.warning(
+            "[validate_pipeline_steps] 导入配置模块失败，将跳过角色激活开关检查: %s: %s",
+            type(_exc).__name__,
+            _exc,
+        )
         _active_cfg = None
 
     write_keywords: List[str] = []
@@ -164,8 +169,17 @@ def validate_pipeline_steps(
         try:
             from infra.security_gate import DELEGATE_WRITE_KEYWORDS
             write_keywords = list(DELEGATE_WRITE_KEYWORDS)
-        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
-            write_keywords = []
+        except (ImportError, TypeError, AttributeError) as _exc:
+            logger.warning(
+                "[validate_pipeline_steps] 加载 plan 模式写拦截词表失败，按 fail-closed 拒绝委派: %s: %s",
+                type(_exc).__name__,
+                _exc,
+            )
+            return (
+                False,
+                [],
+                f"[安全门控拦截] plan 模式写操作词表加载失败 ({type(_exc).__name__})，为安全起见拒绝委派任务。",
+            )
 
     from modules.thinking.core.delegation_budget import max_pipeline_role_repeats
 
@@ -458,7 +472,12 @@ class DelegationPipelineRunner:
             self._projector = WorkflowTopologyProjector(session_id=self.session_id)
             self._projector.set_topology([n["id"] for n in nodes], edges)
         except Exception as e:
-            logger.debug(f"[Pipeline:{self.pipeline_id}] 拓扑投影初始化跳过: {e}")
+            logger.warning(
+                "[Pipeline:%s] 拓扑投影初始化失败 (非致命): %s: %s",
+                self.pipeline_id,
+                type(e).__name__,
+                e,
+            )
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationProjectStep_3236d3 = Structure
     def _project_step(self, step_index: int, status: str, meta: Optional[Dict[str, Any]] = None) -> None:
@@ -468,7 +487,14 @@ class DelegationPipelineRunner:
             self._projector.update_node(f"step_{step_index}", status, metadata=meta or {})
             self._projector.emit_snapshot()
         except Exception as e:
-            logger.debug(f"[Pipeline:{self.pipeline_id}] 拓扑投影更新跳过: {e}")
+            logger.warning(
+                "[Pipeline:%s] 拓扑投影更新失败 (step=%s, status=%s): %s: %s",
+                self.pipeline_id,
+                step_index,
+                status,
+                type(e).__name__,
+                e,
+            )
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationRecordHandoffEdge_691f72 = Structure
     def _record_handoff_edge(self, from_id: str, to_role: str, summary: str) -> None:
@@ -485,7 +511,13 @@ class DelegationPipelineRunner:
                 ts=time.time(),
             )
         except Exception as e:
-            logger.debug(f"[Pipeline:{self.pipeline_id}] 会话图谱记录跳过: {e}")
+            logger.warning(
+                "[Pipeline:%s] 会话图谱记录失败 (to_role=%s): %s: %s",
+                self.pipeline_id,
+                to_role,
+                type(e).__name__,
+                e,
+            )
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationOnBusMessage_eb883b = Structure
     def _on_bus_message(self, _msg: Any = None) -> None:
@@ -536,8 +568,20 @@ class DelegationPipelineRunner:
                 )
             )
             logger.info(f"[Pipeline:{self.pipeline_id}] 已发送 probe_stopped 终止子探针 {pid} ({reason})")
-        except (Exception, asyncio.CancelledError) as _stop_err:
-            logger.debug(f"[Pipeline:{self.pipeline_id}] 发送 probe_stopped 跳过 ({pid}): {_stop_err}")
+        except asyncio.CancelledError:
+            logger.warning(
+                "[Pipeline:%s] 发送 probe_stopped 被取消 (probe_id=%s)",
+                self.pipeline_id,
+                pid,
+            )
+        except Exception as _stop_err:
+            logger.warning(
+                "[Pipeline:%s] 发送 probe_stopped 失败 (probe_id=%s): %s: %s",
+                self.pipeline_id,
+                pid,
+                type(_stop_err).__name__,
+                _stop_err,
+            )
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationExecuteSingleStep_b24a58 = Structure
     async def _execute_single_step(
@@ -597,6 +641,15 @@ class DelegationPipelineRunner:
         try:
             dlg_result = await adapter.delegate(request)
         except Exception as _dlg_exc:
+            logger.warning(
+                "[Pipeline:%s] 启动 Step %d (%s) 委托异常，已退还预算: %s: %s",
+                self.pipeline_id,
+                step_index + 1,
+                step.role,
+                type(_dlg_exc).__name__,
+                _dlg_exc,
+                exc_info=True,
+            )
             _budget.refund(self.origin_task_id, counted_as_rework=_counted_rw, count=1)
             err = f"启动角色「{step.role}」异常: {_dlg_exc}"
             self._project_step(step_index, "failed", {"error": err})
@@ -793,7 +846,12 @@ class DelegationPipelineRunner:
             )
             scoped_cp_id = getattr(cp, "checkpoint_id", "")
         except Exception as e:
-            logger.debug(f"[Pipeline:{self.pipeline_id}] 检查点挂起跳过: {e}")
+            logger.warning(
+                "[Pipeline:%s] 检查点挂起失败 (非致命): %s: %s",
+                self.pipeline_id,
+                type(e).__name__,
+                e,
+            )
 
         try:
             try:
@@ -845,7 +903,12 @@ class DelegationPipelineRunner:
                     source_model_id=last_model,
                 )
             except Exception as e:
-                logger.debug(f"[Pipeline:{self.pipeline_id}] 检查点唤醒跳过: {e}")
+                logger.warning(
+                    "[Pipeline:%s] 检查点唤醒失败 (非致命): %s: %s",
+                    self.pipeline_id,
+                    type(e).__name__,
+                    e,
+                )
 
             # 一次性唤醒最初发起接力的上级模型（总指挥或主管）
             try:
@@ -893,7 +956,13 @@ class DelegationPipelineRunner:
                 try:
                     self._checkpoint_mgr.delete_checkpoint(scoped_cp_id)
                 except Exception as _cp_del_err:
-                    logger.debug(f"[Pipeline:{self.pipeline_id}] 清理检查点失败 (非致命): {_cp_del_err}")
+                    logger.warning(
+                        "[Pipeline:%s] 清理检查点失败 (cp=%s): %s: %s",
+                        self.pipeline_id,
+                        scoped_cp_id,
+                        type(_cp_del_err).__name__,
+                        _cp_del_err,
+                    )
 
 
 # ── 全局活跃接力流水线登记表（供 stop_task / 会话结束清理）──
