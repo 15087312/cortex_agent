@@ -76,6 +76,29 @@ router = APIRouter(prefix="/skydive")
 _LOCAL_HTTP_DEPS = [Depends(_local_page)]
 
 
+_MAX_REGION_ABS_COORD = 100000
+_MAX_ALLOWED_APPS = 64
+_MAX_APP_NAME_LEN = 256
+_MAX_WS_MSG_CHARS = 65536
+_MAX_WS_CONCURRENT_TASKS = 8
+
+
+def _validate_allowed_apps(apps: Any) -> List[str]:
+    if not isinstance(apps, list):
+        raise ValueError("allowed_apps 必须为字符串列表")
+    if len(apps) > _MAX_ALLOWED_APPS:
+        raise ValueError(f"allowed_apps 数量不能超过 {_MAX_ALLOWED_APPS}")
+    out: List[str] = []
+    for item in apps:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        if len(s) > _MAX_APP_NAME_LEN:
+            raise ValueError(f"应用名称长度不能超过 {_MAX_APP_NAME_LEN} 字符")
+        out.append(s)
+    return out
+
+
 def _validate_region_box(value: Any, *, allow_negative: bool = False) -> Optional[Tuple[int, int, int, int]]:
     if value is None:
         return None
@@ -85,6 +108,8 @@ def _validate_region_box(value: Any, *, allow_negative: bool = False) -> Optiona
     for item in value:
         if isinstance(item, bool) or not isinstance(item, int):
             raise ValueError("region 坐标必须为整数")
+        if abs(item) > _MAX_REGION_ABS_COORD:
+            raise ValueError(f"region 坐标超出合理范围 (±{_MAX_REGION_ABS_COORD})")
         coords.append(item)
     x1, y1, x2, y2 = coords
     if (not allow_negative and (x1 < 0 or y1 < 0)) or x2 <= x1 or y2 <= y1:
@@ -142,6 +167,11 @@ class V2StartRequest(BaseModel):
     auto_execute: bool = Field(default=True)
     auto_run_goal: bool = Field(default=True)
 
+    @field_validator("allowed_apps")
+    @classmethod
+    def _check_apps(cls, v: List[str]) -> List[str]:
+        return _validate_allowed_apps(v)
+
     @field_validator("allowed_region")
     @classmethod
     def _check_region(cls, v: Optional[List[int]]) -> Optional[List[int]]:
@@ -164,6 +194,11 @@ class V2ScopeRequest(BaseModel):
     allowed_apps: List[str] = Field(default_factory=list)
     allowed_region: Optional[List[int]] = None
     allowed_region_ratio: Optional[List[float | int]] = None
+
+    @field_validator("allowed_apps")
+    @classmethod
+    def _check_apps(cls, v: List[str]) -> List[str]:
+        return _validate_allowed_apps(v)
 
     @field_validator("allowed_region")
     @classmethod
@@ -231,7 +266,10 @@ class V2OverlayRequest(BaseModel):
     @field_validator("payload")
     @classmethod
     def _check_payload_size(cls, v: dict) -> dict:
-        encoded = json.dumps(v, ensure_ascii=False).encode("utf-8")
+        try:
+            encoded = json.dumps(v, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"覆盖层载荷包含非法 JSON 值: {exc}") from None
         if len(encoded) > _MAX_OVERLAY_PAYLOAD_BYTES:
             raise ValueError(f"覆盖层载荷超过上限 ({_MAX_OVERLAY_PAYLOAD_BYTES} bytes)")
         return v
@@ -290,7 +328,13 @@ async def v2_memory_recall(
     max_lines: int = 60,
 ):
     """查询 Skydive 持久化桌面记忆库（history.txt + frames/），支持关键词、时间段或 recall_history 语法。"""
+    import math
     from modules.desktop_pet.skydive_runtime.history_store import SkydiveHistoryStore, parse_recall_directive
+
+    if len(q) > 2000:
+        raise HTTPException(422, "查询语句长度不能超过 2000 字符")
+    if last_seconds is not None and (not math.isfinite(last_seconds) or last_seconds < 0):
+        raise HTTPException(422, "last_seconds 必须为非负有限数值")
 
     orch = _get_orchestrator(request)
     _check_v2_access(require_vision_key=False)
@@ -531,7 +575,7 @@ async def v2_reset_context(request: Request):
     root = default_skydive_memory_dir()
     if root.is_dir():
         for child in sorted(root.iterdir()):
-            if not child.is_dir() or child.name.startswith("persona_"):
+            if child.is_symlink() or not child.is_dir() or child.name.startswith("persona_"):
                 continue
             try:
                 shutil.rmtree(child)
@@ -650,15 +694,23 @@ async def skydive_events_ws(websocket: WebSocket):
     sender_task = asyncio.create_task(_sender())
     ws_tasks: set[asyncio.Task] = set()
 
-    def _spawn_ws_task(coro) -> None:
+    def _spawn_ws_task(coro) -> bool:
+        if len(ws_tasks) >= _MAX_WS_CONCURRENT_TASKS:
+            coro.close()
+            return False
         t = asyncio.create_task(coro)
         ws_tasks.add(t)
         t.add_done_callback(ws_tasks.discard)
+        return True
 
     try:
         while True:
+            raw_text = await websocket.receive_text()
+            if len(raw_text) > _MAX_WS_MSG_CHARS:
+                await _safe_send({"event": "error", "code": 413, "detail": "WS 消息超过大小上限"})
+                continue
             try:
-                msg = await websocket.receive_json()
+                msg = json.loads(raw_text)
             except ValueError:
                 await _safe_send({"event": "error", "code": 400, "detail": "无效的 JSON 消息"})
                 continue
@@ -705,6 +757,9 @@ async def skydive_events_ws(websocket: WebSocket):
                     await _safe_send({"event": "error", "code": exc.status_code, "detail": exc.detail})
                     continue
                 text = str(msg.get("text") or "").strip()
+                if len(text) > 2000:
+                    await _safe_send({"event": "error", "code": 422, "detail": "指令文本长度不能超过 2000 字符"})
+                    continue
                 auto_exec = bool(msg.get("auto_execute", True))
                 if text:
                     async def _run_instr(target_orch=orch, txt=text, auto=auto_exec):
@@ -715,7 +770,8 @@ async def skydive_events_ws(websocket: WebSocket):
                             import logging as _logging; _logging.getLogger(__name__).warning("[_run_instr] 执行 Skydive 指令失败: %s", _exc, exc_info=True)
                             await _safe_send({"event": "error", "code": 500, "detail": "执行指令失败"})
 
-                    _spawn_ws_task(_run_instr())
+                    if not _spawn_ws_task(_run_instr()):
+                        await _safe_send({"event": "error", "code": 429, "detail": "并发指令过多，请稍后再试"})
             elif cmd == "approve" and orch is not None:
                 try:
                     _check_v2_access(require_vision_key=False)
@@ -723,6 +779,9 @@ async def skydive_events_ws(websocket: WebSocket):
                     await _safe_send({"event": "error", "code": exc.status_code, "detail": exc.detail})
                     continue
                 token = str(msg.get("token") or "").strip()
+                if token and not (8 <= len(token) <= 64):
+                    await _safe_send({"event": "error", "code": 422, "detail": "审批 token 长度无效"})
+                    continue
                 cont = bool(msg.get("continue_loop", False))
                 if token:
                     async def _run_approve(target_orch=orch, tok=token, c=cont):
@@ -733,12 +792,13 @@ async def skydive_events_ws(websocket: WebSocket):
                             import logging as _logging; _logging.getLogger(__name__).warning("[_run_approve] 执行 Skydive 审批失败: %s", _exc, exc_info=True)
                             await _safe_send({"event": "error", "code": 500, "detail": "执行审批失败"})
 
-                    _spawn_ws_task(_run_approve())
+                    if not _spawn_ws_task(_run_approve()):
+                        await _safe_send({"event": "error", "code": 429, "detail": "并发指令过多，请稍后再试"})
             elif cmd == "scope" and orch is not None:
                 try:
                     _check_v2_access(require_vision_key=False)
                     raw_apps = msg.get("allowed_apps")
-                    apps = [str(a).strip() for a in raw_apps if str(a).strip()] if isinstance(raw_apps, list) else []
+                    apps = _validate_allowed_apps(raw_apps) if raw_apps is not None else []
                     ratio_tuple = _validate_region_ratio(msg.get("allowed_region_ratio"))
                     region_tuple = None if ratio_tuple is not None else _validate_region_box(msg.get("allowed_region"))
                 except (HTTPException, ValueError) as exc:

@@ -172,11 +172,17 @@ class WindowDetector:
                         window_title = w.get("kCGWindowName", "") or ""
                         pid = w.get("kCGWindowOwnerPID")
                         identity = None
-                        if pid:
+                        pid_int = 0
+                        if pid is not None and not isinstance(pid, bool):
+                            try:
+                                pid_int = int(pid)
+                            except (TypeError, ValueError):
+                                pid_int = 0
+                        if pid_int > 0:
                             try:
                                 from AppKit import NSRunningApplication
 
-                                running = NSRunningApplication.runningApplicationWithProcessIdentifier_(int(pid))
+                                running = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid_int)
                                 if running is not None:
                                     bid = running.bundleIdentifier()
                                     if bid:
@@ -187,9 +193,14 @@ class WindowDetector:
                                 try:
                                     import psutil
 
-                                    identity = psutil.Process(int(pid)).name()
+                                    identity = psutil.Process(pid_int).name()
                                 except (ImportError, OSError, ValueError, RuntimeError) as _exc:
                                     logger.debug("[get_active_window_with_identity] psutil 回退查询进程名失败: %s", _exc)
+                                except Exception as _exc:
+                                    if type(_exc).__module__.startswith("psutil"):
+                                        logger.debug("[get_active_window_with_identity] psutil 回退查询进程名失败: %s", _exc)
+                                    else:
+                                        raise
                         return window_title or app_name, app_name, identity
         except Exception as e:
             logger.debug(f"获取窗口身份信息失败: {type(e).__name__}: {e}")

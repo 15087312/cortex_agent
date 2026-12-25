@@ -246,7 +246,7 @@ class SkydivePetMemory:
                 imp_val = 0.5
         except (TypeError, ValueError, OverflowError):
             imp_val = 0.5
-        imp_val = max(0.0, min(1.0, imp_val))
+        imp_val = max(0.0, min(10.0, imp_val))
         with self._write_lock:
             fact_id = self._next_fact_id(pid)
             st._append_line(f"[{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))}] [MEMORY:{clean_kind}] {clean_text}")

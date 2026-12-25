@@ -139,6 +139,7 @@ class PetTaskQueue:
                     preempted = True
                     q.task_done()
                 else:
+                    q.task_done()
                     kept.append(t)
             for t in kept:
                 q.put_nowait(t)
@@ -191,8 +192,14 @@ class PetTaskQueue:
         """
         worker, self._worker = self._worker, None
         q, self._queue = self._queue, None
+        cur, self._current_task = self._current_task, None
         self._loop = None
         self._running_kind = ""
+        if cur is not None:
+            try:
+                cur.cancel()
+            except RuntimeError:
+                logger.debug("[Pet] 当前任务所在事件循环已关闭，取消未送达")
         if q is not None:
             abandoned: List[PetTask] = []
             while True:
