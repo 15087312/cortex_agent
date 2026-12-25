@@ -6,9 +6,9 @@
 本项目不做插件安全，所以「插件能碰到什么」没有声明可查——这份表是从源码的
 import/调用关系算出来的，不是人写的。它按「今天能不能真的接管」分三档：
 
-- 端口 67 个（业务 51 / 门面 16）：有人经端口取用 67 个，**死端口 0 个**
-- 候选缝隙 172 处：单例访问器 66 处，端口优先访问器 72 处，端口包装的对象 32 处，import 期快照 3 处
-- ✅ 已可接管（端口在用、无人硬 import）：**117 处**
+- 端口 69 个（业务 53 / 门面 16）：有人经端口取用 69 个，**死端口 0 个**
+- 候选缝隙 175 处：单例访问器 66 处，端口优先访问器 73 处，端口包装的对象 34 处，import 期快照 3 处
+- ✅ 已可接管（端口在用、无人硬 import）：**119 处**
 - ❌ 还没有端口、又被别的文件硬 import：**13 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**3 处**
 - 只在类型标注里点名、行为不绕过的：2 处（见文末附表）
@@ -59,6 +59,8 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `session_graph_store` | 业务 | `_session_graph_store` | `modules.thinking.session_graph:_default_session_graph_store` | `modules/thinking/session_graph.py` | 在用 |
 | `session_repo` | 业务 | `_session_repo` | `modules.database.session_repo:_default_session_repo` | `modules/database/session_repo.py` | 在用 |
 | `skill_manager` | 业务 | `_skill_manager` | （对象）`modules.thinking.skills:_default_skill_manager` | `infra/tool_manager/tools/create_skill.py`, `infra/tool_manager/tools/skill_tools.py`, `modules/thinking/chat_light/continuous_thinker.py`, `modules/thinking/skills/__init__.py` | 在用 |
+| `skydive_screen_capture` | 业务 | `_skydive_screen_capture` | （对象）`modules.desktop_pet.skydive_runtime.screen_understand:skydive_capture_screen` | `infra/tool_manager/tools/perception_tools.py` | 在用 |
+| `skydive_screen_understand` | 业务 | `_skydive_screen_understand` | （对象）`modules.desktop_pet.skydive_runtime.screen_understand:skydive_vision_understand` | `infra/tool_manager/tools/perception_tools.py` | 在用 |
 | `task_manager` | 业务 | `_task_manager` | `modules.thinking.scheduled_tasks:_default_task_manager` | `modules/thinking/scheduled_tasks.py` | 在用 |
 | `thinking_system` | 业务 | `_thinking_system` | `modules.thinking.api_stream:_default_thinking_system` | `modules/thinking/api_stream.py` | 在用 |
 | `tool_permission_controller` | 业务 | `_tool_permission_controller` | `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | `modules/security_system/tool_permission_controller.py` | 在用 |
@@ -159,6 +161,8 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory` | 端口包装 | `pet_memory` | — | — |
 | `modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory._builtin_instance` | 端口包装 | `pet_memory` | — | — |
 | `modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory.get_instance` | 端口访问器 | `pet_memory` | 4 | — |
+| `modules.desktop_pet.skydive_runtime.screen_understand:skydive_capture_screen` | 端口包装 | `skydive_screen_capture` | — | — |
+| `modules.desktop_pet.skydive_runtime.screen_understand:skydive_vision_understand` | 端口包装 | `skydive_screen_understand` | — | — |
 | `modules.desktop_pet.store:PetStore` | 端口包装 | `pet_store` | — | — |
 | `modules.desktop_pet.store:PetStore._builtin_instance` | 端口包装 | `pet_store` | — | — |
 | `modules.desktop_pet.store:PetStore.get_instance` | 端口访问器 | `pet_store` | 8 | — |
@@ -194,10 +198,8 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.security_system.api:get_security_api` | 端口访问器 | `security_api` | 2 | — |
 | `modules.security_system.interface:_default_security_port` | 访问器 | `security_port` | — | — |
 | `modules.security_system.interface:get_security_port` | 端口访问器 | `security_port` | 1 | — |
-| `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | 访问器 | `tool_permission_controller` | — | — |
-| `modules.security_system.tool_permission_controller:get_tool_permission_controller` | 端口访问器 | `tool_permission_controller` | 1 | — |
 
-（本表列前 80 行，共 117 处。）
+（本表列前 80 行，共 119 处。）
 
 ## ❌ 二、还没有端口的特权核心
 
@@ -262,7 +264,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 （本表列前 60 行，共 2 处。）
 
-其余 39 处不进表：没有硬 import 的读者，
+其余 40 处不进表：没有硬 import 的读者，
 也没有「在用的端口」——要么是模块内部自己的封装，要么端口注册了却没人经端口取。
 口径限制见生成器 docstring：端口名要写成字面量；第三方、局部同名遮蔽等
 解析不出来源的引用不算读者。

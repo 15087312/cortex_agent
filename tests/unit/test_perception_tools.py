@@ -150,13 +150,24 @@ async def test_understand_screen_exception(monkeypatch):
 # ── _capture_screen ──────────────────────────────────────────────────────────
 
 def test_capture_screen_ok(monkeypatch):
+    monkeypatch.setattr(perception_tools, "get_capability", lambda name: None)
     monkeypatch.setattr(utils.screen_capture, "capture_screen", lambda: "b64data")
     assert perception_tools._capture_screen() == "b64data"
 
 
 def test_capture_screen_empty(monkeypatch):
+    monkeypatch.setattr(perception_tools, "get_capability", lambda name: None)
     monkeypatch.setattr(utils.screen_capture, "capture_screen", lambda: None)
     assert perception_tools._capture_screen() == ""
+
+
+def test_capture_screen_uses_skydive_capability(monkeypatch):
+    monkeypatch.setattr(
+        perception_tools,
+        "get_capability",
+        lambda name: (lambda: (lambda: "skydive_jpeg_b64")) if name == "skydive_screen_capture" else None,
+    )
+    assert perception_tools._capture_screen() == "skydive_jpeg_b64"
 
 
 # ── _get_active_window（平台分支用 monkeypatch sys.platform 模拟）────────────
@@ -261,6 +272,7 @@ def test_active_window_unknown_platform(monkeypatch):
 # ── _vision_understand ───────────────────────────────────────────────────────
 
 def _patch_analyzer(monkeypatch, result=None, exc=None):
+    monkeypatch.setattr(perception_tools, "get_capability", lambda name: None)
     analyzer = MagicMock()
     analyzer.model_type = "mlx_vlm"
     if result is not None:
@@ -297,6 +309,127 @@ async def test_vision_understand_exception(monkeypatch):
     _patch_analyzer(monkeypatch, exc=RuntimeError("model load fail"))
     r = await perception_tools._vision_understand("aGVsbG8=", "", "")
     assert r == {"error": "视觉理解失败: model load fail"}
+
+
+async def test_vision_understand_prefers_skydive_capability(monkeypatch):
+    captured = {}
+
+    async def fake_skydive(screenshot_b64, window_info, focus):
+        captured["args"] = (screenshot_b64, window_info, focus)
+        return {
+            "understanding": "IDE 正在运行单元测试",
+            "method": "skydive_fast:deepseek/deepseek-v4.1-flash",
+            "elapsed_ms": 412.5,
+            "ttft_ms": 180.0,
+        }
+
+    monkeypatch.setattr(
+        perception_tools,
+        "get_capability",
+        lambda name: (lambda: fake_skydive) if name == "skydive_screen_understand" else None,
+    )
+    monkeypatch.setattr(perception_tools, "_capture_screen", lambda: "b64_img")
+    monkeypatch.setattr(perception_tools, "_get_active_window", lambda: "PyCharm")
+
+    r = await perception_tools.understand_screen("看报错")
+    assert captured["args"] == ("b64_img", "PyCharm", "看报错")
+    assert r["success"] is True
+    assert r["window"] == "PyCharm"
+    assert r["understanding"] == "IDE 正在运行单元测试"
+    assert r["method"] == "skydive_fast:deepseek/deepseek-v4.1-flash"
+    assert r["elapsed_ms"] == 412.5
+    assert r["ttft_ms"] == 180.0
+
+
+async def test_skydive_screen_understand_resizes_and_calls_fast_llm():
+    import io
+    from PIL import Image
+    from modules.desktop_pet.skydive_runtime.dual_llm import DualLLMResult
+    from modules.desktop_pet.skydive_runtime.screen_understand import (
+        skydive_vision_understand,
+    )
+    from modules.desktop_pet.skydive_runtime.vision_stream import STANDARD_FRAME_SIZE
+
+    raw_img = Image.new("RGB", (1920, 1080), color=(30, 60, 90))
+    buf = io.BytesIO()
+    raw_img.save(buf, format="PNG")
+    png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    sent_messages = []
+
+    class FakeDualLLM:
+        def _resolve_config(self):
+            return {
+                "base_url": "https://openrouter.ai/api/v1",
+                "api_key": "sk-test-key",
+                "fast_model": "deepseek/deepseek-v4.1-flash",
+                "slow_model": "deepseek/deepseek-v4.1-flash",
+                "dialect": "openrouter",
+            }
+
+        async def call_fast_action(self, messages):
+            sent_messages.extend(messages)
+            return DualLLMResult(
+                content="当前为蓝色测试窗口，无报错。",
+                elapsed_ms=256.4,
+                ttft_ms=110.2,
+                usage={"prompt_tokens": 300, "completion_tokens": 20},
+                model="deepseek/deepseek-v4.1-flash",
+                mode="fast",
+            )
+
+        async def aclose(self):
+            pass
+
+    res = await skydive_vision_understand(
+        png_b64,
+        "PyCharm",
+        "看报错",
+        llm=FakeDualLLM(),
+    )
+    assert res["understanding"] == "当前为蓝色测试窗口，无报错。"
+    assert res["method"] == "skydive_fast:deepseek/deepseek-v4.1-flash"
+    assert res["elapsed_ms"] == 256.4
+    assert res["ttft_ms"] == 110.2
+
+    assert len(sent_messages) == 2
+    user_parts = sent_messages[1]["content"]
+    assert "PyCharm" in user_parts[0]["text"]
+    assert "看报错" in user_parts[0]["text"]
+    data_url = user_parts[1]["image_url"]["url"]
+    assert data_url.startswith("data:image/jpeg;base64,")
+    decoded = base64.b64decode(data_url.split(",", 1)[1])
+    with Image.open(io.BytesIO(decoded)) as out_im:
+        assert out_im.format == "JPEG"
+        assert out_im.size == STANDARD_FRAME_SIZE
+
+
+async def test_skydive_screen_understand_missing_config_returns_error():
+    from modules.desktop_pet.skydive_runtime.screen_understand import skydive_vision_understand
+
+    class UnconfiguredLLM:
+        def _resolve_config(self):
+            return {"base_url": "", "api_key": "", "fast_model": "", "slow_model": "", "dialect": "openai"}
+
+        async def aclose(self):
+            pass
+
+    res = await skydive_vision_understand("aGVsbG8=", "Safari", "", llm=UnconfiguredLLM())
+    assert "error" in res
+    assert "未配置" in res["error"]
+
+
+def test_skydive_capture_screen_resizes_to_standard_jpeg(monkeypatch):
+    import io
+    from PIL import Image
+    from modules.desktop_pet.skydive_runtime import screen_understand as su
+    from modules.desktop_pet.skydive_runtime.vision_stream import STANDARD_FRAME_SIZE
+
+    monkeypatch.setattr(su, "_grab_screen_image", lambda: Image.new("RGB", (2560, 1440), color=(10, 20, 30)))
+    b64 = su.skydive_capture_screen()
+    with Image.open(io.BytesIO(base64.b64decode(b64))) as im:
+        assert im.format == "JPEG"
+        assert im.size == STANDARD_FRAME_SIZE
 
 
 # ── detect_ui_elements ───────────────────────────────────────────────────────

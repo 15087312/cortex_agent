@@ -341,6 +341,14 @@ def register_business_capabilities() -> None:
         from modules.thinking.context.dialog_memory import _default_history_read_limit
         return _default_history_read_limit
 
+    def _skydive_screen_capture():
+        from modules.desktop_pet.skydive_runtime.screen_understand import skydive_capture_screen
+        return lambda: skydive_capture_screen
+
+    def _skydive_screen_understand():
+        from modules.desktop_pet.skydive_runtime.screen_understand import skydive_vision_understand
+        return lambda: skydive_vision_understand
+
     _safe_register("session_repo", _session_repo)
     _safe_register("message_bus", _message_bus)
     _safe_register("event_bus", _event_bus)
@@ -372,6 +380,8 @@ def register_business_capabilities() -> None:
     _safe_register("pet_task_queue", _pet_task_queue)
     _safe_register("pet_engine", _pet_engine)
     _safe_register("pet_window_supervisor", _pet_window_supervisor)
+    _safe_register("skydive_screen_capture", _skydive_screen_capture)
+    _safe_register("skydive_screen_understand", _skydive_screen_understand)
     _safe_register("api_log_store", _api_log_store)
     _safe_register("knowledge_store", _knowledge_store)
 
@@ -389,7 +399,7 @@ def register_business_capabilities() -> None:
         "context_controller", "event_store", "causal_graph", "knowledge_base",
         "embedding_engine",
         "session_repo", "message_bus", "event_bus", "prompt_loader", "compression_engine", "identities", "model_factory", "mcp_tool_service", "mcp_server_manager", "video_analyzer", "cdp_scanner", "db_manager", "session_event_repo", "projection_repo", "event_reducer", "security_api", "security_port", "tool_permission_controller", "authored_plugin_store", "thinking_system", "conscience", "session_graph_store", "probe_permission_manager", "task_manager",
-        "pet_store", "pet_memory", "pet_memory_bank", "pet_task_queue", "pet_engine", "pet_window_supervisor", "api_log_store", "knowledge_store", "error_bus", "disk_cache", "tts_output_dir", "context_history_read_limit", "prevent_sleep", "external_identities",
+        "pet_store", "pet_memory", "pet_memory_bank", "pet_task_queue", "pet_engine", "pet_window_supervisor", "skydive_screen_capture", "skydive_screen_understand", "api_log_store", "knowledge_store", "error_bus", "disk_cache", "tts_output_dir", "context_history_read_limit", "prevent_sleep", "external_identities",
     ])
 
     # 触发探针工具注册（原在 infra/tool_manager/tools/__init__.py 随工具集加载；

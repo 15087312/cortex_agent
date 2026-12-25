@@ -77,8 +77,8 @@ async def transcribe_audio(
 @ToolRegistry.register(
     "understand_screen",
     description=(
-        "按需截取当前屏幕并调用云端视觉 API 对屏幕内容进行理解；"
-        "返回当前应用、主要文字内容、界面布局。"
+        "按需截取当前屏幕并使用 Skydive 快速视觉理解管线（1022×664 JPEG + Fast 关思考流式 VLM）"
+        "对屏幕内容进行理解；返回当前应用、主要文字内容、界面布局。"
     ),
     params={
         "focus": "可选，关注重点（如「关注错误信息」「关注表格数据」）",
@@ -89,7 +89,7 @@ async def transcribe_audio(
     tags=["learning"],
 )
 async def understand_screen(focus: str = "") -> Dict[str, Any]:
-    """截图 + VLM 视觉理解（async 确保与 ToolRegistry.call_tool 兼容）"""
+    """截图 + Skydive 快速 VLM 视觉理解（async 确保与 ToolRegistry.call_tool 兼容）"""
     try:
         screenshot_b64 = _capture_screen()
         if not screenshot_b64:
@@ -104,19 +104,29 @@ async def understand_screen(focus: str = "") -> Dict[str, Any]:
                 "window": window_info,
             }
 
-        return {
+        resp: Dict[str, Any] = {
             "success": True,
             "window": window_info,
             "understanding": vision_result.get("understanding", ""),
             "method": vision_result.get("method", "unknown"),
         }
+        if "elapsed_ms" in vision_result:
+            resp["elapsed_ms"] = vision_result["elapsed_ms"]
+        if "ttft_ms" in vision_result:
+            resp["ttft_ms"] = vision_result["ttft_ms"]
+        return resp
     except Exception as e:
         return {"error": f"屏幕理解失败: {e}"}
 
 
 # @link:block FnInfraToolManagerToolsPerceptionToolsCaptureScreen_3289a9 = Structure
 def _capture_screen() -> str:
-    """截取屏幕，返回 base64 编码的 PNG"""
+    """截取屏幕，优先使用 Skydive 抓屏与 1022×664 JPEG 编码管线，未注册时回落通用截图。"""
+    cap_factory = get_capability("skydive_screen_capture")
+    if cap_factory is not None:
+        capture_fn = cap_factory()
+        if callable(capture_fn):
+            return capture_fn() or ""
     from utils.screen_capture import capture_screen
     return capture_screen() or ""
 
@@ -176,7 +186,13 @@ async def _vision_understand(
     window_info: str,
     focus: str,
 ) -> Dict[str, Any]:
-    """视觉理解（async）：使用 ImageAnalyzer 调用本地 MLX-VLM"""
+    """视觉理解（async）：优先使用 Skydive 快速视觉理解管线，未注册时回落 ImageAnalyzer。"""
+    cap_factory = get_capability("skydive_screen_understand")
+    if cap_factory is not None:
+        understand_fn = cap_factory()
+        if callable(understand_fn):
+            return await understand_fn(screenshot_b64, window_info, focus)
+
     try:
         import base64 as b64
         import time
