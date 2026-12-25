@@ -229,15 +229,12 @@ class ModelRunner(
             ws = getattr(self._thinker, "_context_window_size", 0)
             if isinstance(ws, int) and ws > 0:
                 return ws
-        try:
-            identity = getattr(self.instance, "identity", None)
-            from modules.thinking.identity import ModelIdentity
-            if isinstance(identity, ModelIdentity) and isinstance(getattr(identity, "context_length", 0), int) and identity.context_length > 0:
-                return identity.context_length
-            from config.settings import settings as _cfg
-            return _cfg.get_context_length(self.tier)
-        except Exception:
-            return 128000
+        identity = getattr(self.instance, "identity", None)
+        from modules.thinking.identity import ModelIdentity
+        if isinstance(identity, ModelIdentity) and isinstance(getattr(identity, "context_length", 0), int) and identity.context_length > 0:
+            return identity.context_length
+        from config.settings import settings as _cfg
+        return _cfg.get_context_length(self.tier)
 
 # @link:block FnModulesThinkingCoreModelRunnerSupervisor_0347b7 = Structure
     @property
@@ -368,18 +365,15 @@ class ModelRunner(
                 logger.warning(f"[_run_task] ignored Exception: {_swallowed_err}", exc_info=True)
             # 正常结束或崩溃后都要清理：否则后续用户输入会认为 large 仍在运行
             if self.manager and self.model_id:
-                try:
-                    with self.manager._lock:
-                        if self.model_id in self.manager._runners:
-                            del self.manager._runners[self.model_id]
-                            self.manager._count_by_tier[self.tier] = max(
-                                0, self.manager._count_by_tier.get(self.tier, 0) - 1
-                            )
-                            logger.info(
-                                f"[ModelRunner] {self.model_id} 结束清理完成"
-                            )
-                except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
-                    logger.debug(f"[ModelRunner] {self.model_id} 清理失败 (非致命): {e}")
+                with self.manager._lock:
+                    if self.model_id in self.manager._runners:
+                        del self.manager._runners[self.model_id]
+                        self.manager._count_by_tier[self.tier] = max(
+                            0, self.manager._count_by_tier.get(self.tier, 0) - 1
+                        )
+                        logger.info(
+                            f"[ModelRunner] {self.model_id} 结束清理完成"
+                        )
 
     # 注意：此方法被 _think_loop 以 await 调用（line 563），
     # 若改为 sync 函数必须同步修改调用处的 await，否则抛出
@@ -464,7 +458,7 @@ class ModelRunner(
                 was_cancelled = True
                 raise
             except Exception as e:
-                logger.debug(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
+                logger.warning(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
 
             while self._running:
                 try:
@@ -548,7 +542,7 @@ class ModelRunner(
                         waiting_delegation_id=_waiting_did,
                     )
                 except Exception as _cp_err:
-                    logger.debug(f"[ModelRunner] 工作流检查点挂起保存跳过 (非致命): {_cp_err}")
+                    logger.warning(f"[ModelRunner] 工作流检查点挂起保存失败: {_cp_err}")
 
                 # 等待超时由工具（continue_thinking wait_seconds）自行设置，拒绝 bool/NaN/inf/越界值
                 wait_timeout = 300.0
@@ -570,22 +564,19 @@ class ModelRunner(
                 if not self._running:
                     break
                 if wakeup is None:
-                    try:
-                        _pending = getattr(self._thinker, "_pending_delegations", None) or {}
-                        _failed_n = 0
-                        for _k, _v in _pending.items():
-                            if isinstance(_v, dict) and _v.get("status") == "pending":
-                                _v["status"] = "failed"
-                                _v["error"] = "等待委托结果超时"
-                                _v["reply_time"] = time.time()
-                                _failed_n += 1
-                        if _failed_n:
-                            logger.warning(
-                                f"[ModelRunner] {self.model_id} 等待超时，"
-                                f"已将 {_failed_n} 条 pending 委托标记为 failed"
-                            )
-                    except Exception as _e:
-                        logger.debug(f"[ModelRunner] pending 委托清理失败 (非致命): {_e}")
+                    _pending = getattr(self._thinker, "_pending_delegations", None) or {}
+                    _failed_n = 0
+                    for _k, _v in _pending.items():
+                        if isinstance(_v, dict) and _v.get("status") == "pending":
+                            _v["status"] = "failed"
+                            _v["error"] = "等待委托结果超时"
+                            _v["reply_time"] = time.time()
+                            _failed_n += 1
+                    if _failed_n:
+                        logger.warning(
+                            f"[ModelRunner] {self.model_id} 等待超时，"
+                            f"已将 {_failed_n} 条 pending 委托标记为 failed"
+                        )
                     await self._notify_timeout_to_parent()
                     break
 
@@ -594,7 +585,7 @@ class ModelRunner(
                     try:
                         _cp_mgr.resume(_waiting_did, str(wakeup)[:500])
                     except Exception as _cp_err:
-                        logger.debug(f"[ModelRunner] 工作流检查点唤醒跳过 (非致命): {_cp_err}")
+                        logger.warning(f"[ModelRunner] 工作流检查点唤醒失败: {_cp_err}")
 
                 wakeup_cycles += 1
                 self._wakeup_cycles = wakeup_cycles
@@ -724,7 +715,7 @@ class ModelRunner(
                 except RuntimeError as _swallowed_err:
                     logger.warning(f"[_flush_streaming_broadcast] ignored RuntimeError: {_swallowed_err}", exc_info=True)
         except Exception as e:
-            logger.debug(f"[ModelRunner] 流式推送失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 流式推送失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPushStreamChunk_f43411 = Structure
     def _push_stream_chunk(self, delta: str, turn: int) -> None:
@@ -1009,12 +1000,12 @@ class ModelRunner(
                         metadata={"failed": bool(is_failed_output)},
                     )
                 except Exception as _inst_err:
-                    logger.debug(f"[ModelRunner] 连续实例终态回写跳过: {_inst_err}")
+                    logger.warning(f"[ModelRunner] 连续实例终态回写失败: {_inst_err}")
 
             # 记忆提取已改为按 owner 消息数阈值触发（见 api_stream.maybe_extract_memory），
             # 由 _append_message 落库时累加计数，不再在子 runner 结束时逐次触发。
         except Exception as e:
-            logger.debug(f"[ModelRunner] 最终响应写入失败: {e}")
+            logger.error(f"[ModelRunner] 最终响应写入失败: {e}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerOnWakeupMessage_09b154 = Structure
 
@@ -1113,10 +1104,7 @@ class ModelRunner(
         slicer = ContextSlicer()
         _active_runners = None
         if self.tier in ("large", "supervisor") and self.manager and hasattr(self.manager, "list_runners"):
-            try:
-                _active_runners = self.manager.list_runners()
-            except (RuntimeError, ValueError, TypeError, AttributeError):
-                _active_runners = None
+            _active_runners = self.manager.list_runners() if hasattr(self.manager, "list_runners") else None
         if self.blackboard:
             if self.tier == "large":
                 dialog_context = slicer.slice_for_large(
@@ -1226,7 +1214,7 @@ class ModelRunner(
                     from modules.database.session_repo import get_session_repo
                     state = get_session_repo().get_context_summary(self.session_id)
                 except (SQLAlchemyError, ImportError, OSError) as _e:
-                    logger.debug(f"[ModelRunner] 读取滚动摘要失败 (非致命): {_e}")
+                    logger.warning(f"[ModelRunner] 读取滚动摘要失败: {_e}")
                     state = None
                 if state and str(state.get("summary") or "").strip():
                     # 没有水位线的历史摘要不可信：退回全量，避免漏读
@@ -1264,11 +1252,8 @@ class ModelRunner(
                 # 发言者身份名 → assistant.name（OpenAI 格式支持），让模型区分多 agent 谁说的。
                 # 受配置开关控制，关闭时保持旧的"裸 assistant"行为（兼容不接受 name 的端点）。
                 if msg.role == "assistant":
-                    try:
-                        from config.settings import settings as _cfg
-                        _with_name = bool(getattr(_cfg, "LLM_ASSISTANT_NAME_ENABLED", True))
-                    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
-                        _with_name = True
+                    from config.settings import settings as _cfg
+                    _with_name = bool(getattr(_cfg, "LLM_ASSISTANT_NAME_ENABLED", True))
                     if _with_name:
                         identity = str(m.get("identity_name") or "")
                         if identity:
@@ -1279,7 +1264,7 @@ class ModelRunner(
                 out.append(msg)
             return out
         except Exception as e:
-            logger.debug(f"[ModelRunner] 结构化历史读取失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 结构化历史读取失败，回退空历史: {e}")
             return []
 
     GENERATE_RETRIES = 2         # 模型调用最大重试次数
@@ -1389,7 +1374,7 @@ class ModelRunner(
             from modules.thinking import projections
             projections.record_token_usage(self.session_id, self.tier, usage)
         except Exception as e:
-            logger.debug(f"[ModelRunner] 记录 token 用量失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 记录 token 用量失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPushTodoUpdate_c307e1 = Structure
     def _push_todo_update(self) -> None:
@@ -1401,7 +1386,7 @@ class ModelRunner(
                 self.session_id, "todos", projections.build_todos(self.session_id)
             )
         except Exception as e:
-            logger.debug(f"[ModelRunner] todo 投影推送失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] todo 投影推送失败: {e}")
         try:
             from modules.thinking.api_stream import connection_manager, _build_event
             event = _build_event(
@@ -1415,7 +1400,7 @@ class ModelRunner(
             # 同上：本会话单点投递，WS/SSE 由 ConnectionManager 扇出
             connection_manager.send_json_from_thread(self.session_id, event)
         except Exception as e:
-            logger.debug(f"[ModelRunner] todo 推送失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] todo 推送失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPushToolEvent_f36353 = Structure
     def _push_tool_event(self, event: str, data: Dict[str, Any]) -> None:
@@ -1438,7 +1423,7 @@ class ModelRunner(
             _record_event(self.session_id, envelope)
             connection_manager.send_json_from_thread(self.session_id, envelope)
         except Exception as e:
-            logger.debug(f"[ModelRunner] 工具事件推送失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 工具事件推送失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPushRunnerErrorEvent_c02158 = Structure
     def _push_runner_error_event(self, error: str) -> None:
@@ -1468,7 +1453,7 @@ class ModelRunner(
             _record_event(self.session_id, envelope)
             connection_manager.send_json_from_thread(self.session_id, envelope)
         except Exception as e:
-            logger.debug(f"[ModelRunner] runner 失败事件推送失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] runner 失败事件推送失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerToolIdentityName_0ed86c = Structure
     def _tool_identity_name(self) -> str:
@@ -1529,7 +1514,7 @@ class ModelRunner(
             _record_event(self.session_id, envelope)
             connection_manager.send_json_from_thread(self.session_id, envelope)
         except Exception as e:
-            logger.debug(f"[ModelRunner] 技能事件推送失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 技能事件推送失败: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerSetActiveSkill_8335ac = Structure
     def _set_active_skill(self, skill) -> None:
@@ -1610,7 +1595,7 @@ class ModelRunner(
                     f"(session={self.session_id[:8]})"
                 )
         except Exception as e:
-            logger.debug(f"[ModelRunner] 握手失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 前端送达握手失败: {e}")
 
         client = self.instance.client
         _native_tools = self._supports_native_tool_chat(client)
@@ -1627,7 +1612,7 @@ class ModelRunner(
             if _frag and _frag.content:
                 _perception_content = _frag.content
         except Exception as e:
-            logger.debug(f"[ModelRunner] 感知上下文收集失败: {e}")
+            logger.warning(f"[ModelRunner] 感知上下文收集失败: {e}")
 
         # 大模型注入时间感知 + 用户身份（专家/主管不需要）
         _time_ctx = self._build_time_context() if self.tier == "large" else ""
@@ -1840,7 +1825,7 @@ class ModelRunner(
                 bb.persist()
             logger.info(f"[ModelRunner] 委托链已记录: {did} → {role} (parent={getattr(self, '_delegation_id', '')})")
         except Exception as e:
-            logger.debug(f"[ModelRunner] 委托链记录失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 委托链记录失败: {e}")
 
 
 # @link:block FnModulesThinkingCoreModelRunnerSaveResumeContext_e6d6f1 = Structure

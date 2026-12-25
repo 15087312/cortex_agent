@@ -21,7 +21,7 @@ _BUG_EXC = frozenset({"AttributeError", "TypeError", "KeyError"})
 _IO_RT_EXC = frozenset({"OSError", "RuntimeError"})
 
 # 真实宽泛 except 总数棘轮上限（含裸 except、Exception/BaseException、元组内 Exception/BaseException 与大杂烩元组）
-BROAD_EXCEPT_RATCHET_MAX = 1195
+BROAD_EXCEPT_RATCHET_MAX = 1193
 
 # 大杂烩元组棘轮上限（全库已清零，零容忍）
 GRAB_BAG_TUPLE_RATCHET_MAX = 0

@@ -136,7 +136,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.security_gate:get_model_permissions_cls` | 端口访问器 | `security.identities` | 1 | — |
 | `infra.security_gate:get_security_api` | 端口访问器 | `security.api` | 1 | — |
 | `infra.security_gate:get_tool_permission_controller` | 端口访问器 | `security.permission_controller` | 2 | — |
-| `infra.security_gate:get_tool_security_gate` | 端口访问器 | `security.tool_gate` | 2 | — |
+| `infra.security_gate:get_tool_security_gate` | 端口访问器 | `security.tool_gate` | 3 | — |
 | `infra.security_gate:get_tool_security_gate_cls` | 端口访问器 | `security.tool_gate` | 2 | — |
 | `infra.voice_policy:evaluate_voice_policy` | 端口访问器 | `desktop_pet.store` | 3 | — |
 | `modules.cortex.file_history:_default_file_history` | 端口包装 | `file_history` | — | — |
