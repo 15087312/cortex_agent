@@ -208,7 +208,7 @@ def test_root_returns_app_info(client, reset_rate_limit):
     assert resp.status_code == 200
     data = resp.json()
     assert data["success"] is True
-    assert data["data"]["name"] == "Humanoid AGI"
+    assert data["data"]["name"] == "Cortex Agent"
     assert data["data"]["status"] == "running"
     assert "X-Request-ID" in resp.headers
     assert float(resp.headers["X-Process-Time"]) >= 0

@@ -30,7 +30,7 @@ async def root():
     return {
         "success": True,
         "data": {
-            "name": "Humanoid AGI",
+            "name": "Cortex Agent",
             "version": m._CORTEX_VERSION,
             "status": "running",
             "storage_path": getattr(m.settings, "storage_path", "") or "",

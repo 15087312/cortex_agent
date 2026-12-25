@@ -331,7 +331,7 @@ def _apply_startup_system_settings() -> None:
 # @link:block App
 async def lifespan(app: FastAPI):
     """应用生命周期管理 — 每一步把「怎么撤」登记在「怎么起」旁边。"""
-    logger.info("Starting Humanoid AGI...")
+    logger.info("Starting Cortex Agent...")
     from utils.startup_timer import mark as _mark, report as _report
     _mark("后端 lifespan 开始")
     async with AsyncExitStack() as stack:
@@ -473,7 +473,7 @@ async def lifespan(app: FastAPI):
         _mark(" lifespan MCP 屏幕源启动完成")
         _report("后端启动耗时（到端口就绪前）")
         yield
-        logger.info("Shutting down Humanoid AGI...")
+        logger.info("Shutting down Cortex Agent...")
         try:
             from infra.tool_manager.tools.web_search import close_crawler
             await close_crawler()
@@ -515,7 +515,7 @@ _MODEL_CONFIG_KEYS = {
 
 
 app = FastAPI(
-    title="Humanoid AGI",
+    title="Cortex Agent",
     description="类人智能架构系统 API",
     version=_CORTEX_VERSION,
     lifespan=lifespan

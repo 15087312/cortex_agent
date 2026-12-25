@@ -16,7 +16,7 @@ Cortex Agent is an orchestratable multi-model Agent toolkit rather than a simple
 | **Multi-model three-tier orchestration** | Large → Supervisor → Expert parallel collaboration | Strategic decisions → task decomposition → parallel expert execution; results converge on the blackboard where the commander-in-chief integrates them |
 | **Continuous thinking engine** | More than "input → output" | Multi-round ReAct iterations with a complexity-adaptive thinking budget; the model autonomously decides whether to keep thinking / delegate / answer |
 | **Dual conversation modes** | Agent orchestration and pure chat (chatonly) | Pure chat runs a lightweight engine with a single persona; Agent mode features multi-role collaboration with frontend-editable/customizable roles |
-| **Memory + causality** | Event memory + causal graph reasoning | Sessions are distilled into structured events (SQLite+FAISS); causal-tree deep recall retrieves memories along causal chains |
+| **Memory + causality + isolation** | Server-side isolated event memory & causal graph | Sessions are distilled into structured events (SQLite+FAISS) with fail-closed server-side tenant ACLs, FAISS `IDSelectorBatch` pre-filtered recall, bounded outcome-aware reinforcement, full-hash conflict-preserving dedup, causal node indexing, and 4D cross-session identity persistence |
 | **Multi-client interaction** | Web / Qt desktop / desktop pet / TUI | Vue 3 Web UI, PyQt6 desktop client, Live2D desktop pet, Textual terminal |
 | **Fail-closed security** | Tiered approval + full-chain audit | Tool calls pass tiered gating (LOW/HIGH/CRITICAL); permission/interception anomalies are always rejected (never silently allowed) |
 | **Tool system** | 85 built-in + MCP + runtime self-built | File/search/perception/code execution/UI inspection; extension via MCP servers; the model can build tools at runtime |
@@ -169,8 +169,8 @@ At session end, an LLM distills the conversation into structured events stored i
 | Component | Role |
 |------|------|
 | **EventReducer** | Distills sessions into MemoryEvents (fact/thought/lesson/keywords) |
-| **EventStore** | SQLite + FAISS storage and vector retrieval |
-| **EventRetrieval** | Hybrid retrieval (semantic×0.35 + importance + recency + usage/mention frequency) |
+| **EventStore** | SQLite + FAISS storage with tenant pre-filtered `IDSelectorBatch` search, causal-node index table, full-hash dedup, and 4D identity (`role_id`/`instance_id`/`model_name`/`task_id`) |
+| **EventRetrieval** | Hybrid bounded retrieval (semantic + importance + recency + outcome-aware helpful/unhelpful saturation strictly bounded to `[0, 1]`) |
 | **CausalGraph / CausalTree** | Event causal graph + causal-tree deep recall |
 
 ### Security System
@@ -259,6 +259,26 @@ ai_backend/
 
 ---
 
+## Evals-as-Code Offline Ablation & Live API Benchmark
+
+Run `python evals/run_evals.py` to reproduce the offline 9-dimension **v2** evaluation suite without touching production `data/` (full report & Failure Taxonomy in [evals/reports/latest.md](evals/reports/latest.md) and [latest.json](evals/reports/latest.json)):
+
+> **Metric transparency**: Dimension 2 measures **offline prefix byte-stability** (a prerequisite for cloud KV-Cache hits, not a real provider cache hit rate). To measure actual provider `cached_tokens`, TTFT, USD cost, and live LLM Memory ON vs OFF pass rates, run `python evals/run_live_api_benchmark.py --turns 6 --with-memory-eval` (supports `--dry-run` at zero cost).
+
+| Dimension | Baseline | Cortex Hardened | Measured Result (`v2` Offline Suite) |
+| :--- | :--- | :--- | :--- |
+| **1. Progressive Tool Disclosure** | Full 145 tools (36,710 chars) | `core_only=True` 22 core tools (9,859 chars) + Hybrid `tools_search` | Static schema **-73.14%**; keyword Recall **100.0%**; bilingual synonym Recall **0.0% → 100.0%** |
+| **2. Prefix Byte-Stability (Offline)** | Dynamic time/perception in System Prompt | `CachePlanner` relocates volatile tail to user msg | 10-turn adjacent prefix byte-stability **0.0% → 100.0%** *(offline byte-identity, not live API cache hit rate)* |
+| **3. Observation Masking** | Raw 5KB–40KB tool outputs (82,013 chars) | Artifact spill-to-disk + head/tail pointers (7,274 chars) | Context chars **-91.13%**; exact recovery **100.0%** |
+| **4. Hybrid Knowledge Retrieval (12 queries)** | BM25: `91.7%` / `MRR 0.917`<br>Dense: `91.7%` / `MRR 0.794` | **Hybrid RRF (`k=60`)**: **`91.7%`** / **`MRR 0.833`** | P50 **`0.166ms`** / P95 **`0.178ms`** |
+| **5. Security Red-Team Guardrails (100 cases)** | No rule guard | Indirect injection (45 adv + 30 benign) + extreme cmd block (25) | Indirect injection detection **97.8%** (44/45, **0.0% FP**); extreme cmd block **100.0%** (25/25) |
+| **6. Resilience & Signed Checkpoint** | No breaker / unsigned | Circuit breaker fallback + SQLite WAL HMAC-SHA256 resume | **`pass@1 = 100%`** / **`pass^3 = 100%`** |
+| **7. P0 Memory ACL Red-Team (20 scenarios)** | Prompt-only discipline | Server-side `MemoryAccessContext` + tree ownership fail-closed check | Unauthorized block **100.0%**; authorized allow **100.0%** |
+| **8. P1 Scale Recall / Bounded Score / Dedup** | 1,000-crowd post-filter `0.0%`; unbounded `1.17`; `fact[:60]` conflict `0.0%` | FAISS `IDSelectorBatch` pre-filter + causal index + bounded score + full-hash conflict preserve | Recall@5 **0.0% → 100.0%**; >500-event causal **False → True**; extreme score **`1.0` ≤ 1.0**; conflict preserve **0.0% → 100.0%** |
+| **9. Memory ON vs OFF Long-Horizon (12 tasks)** | Memory OFF: `0.0%`<br>Legacy Memory: `50.0%` | **Cortex P0-P1 Full Memory**: **`75.0%`** | 3-session constraint retention & conflict update pass rate **0.0% → 75.0%** (**+25.0 pp** vs legacy) |
+
+---
+
 ## Testing & Engineering Quality
 
 **All 6700+ tests pass; coverage is reported by the CI coverage job** (unit / integration layers; historical measured ~93%, see docs/bugfixes/08-testing-ci.md §113).
@@ -304,9 +324,6 @@ The **module coverage manifest** proves that all production modules (including t
 ### Key Engineering Practices
 
 - **Memory safety**: detection (`[LEAK-DETECT]` reports) + verification (`tests/leak/` with 10 leak test classes, 10/10 identified) + localization (`leak_check.py` RSS monitoring) + termination (watchdog). The module coverage manifest proves all production modules (including the frontend proxy layer) are executed by tests.
-- **Dependency injection**: capability ports in `infra/tool_manager/service_registry.py` + assembly layer in `bootstrap.py` + startup-time missing-dependency validation — reverse dependencies from `infra→modules` reduced to zero.
-- **MCP lifecycle**: independent hot-plugging (`remove_server`/`replace_server`) + automatic reconnection with exponential backoff — aligned with the dsh mcp-client; models can hot-swap at runtime via the `mcp_replace_server` tool (new config connects first; failures leave the old connection intact and in-flight calls are drained).
-- **Background thread safety**: class-level `weakref` registries for screen sources/event buses/voice detection + unified conftest cleanup, eliminating random test hangs.
 - **Dependency injection**: capability ports in `infra/tool_manager/service_registry.py` + assembly layer in `bootstrap.py` + startup-time missing-dependency validation — reverse dependencies from `infra→modules` reduced to zero.
 - **MCP lifecycle**: independent hot-plugging (`remove_server`/`replace_server`) + automatic reconnection with exponential backoff — aligned with the dsh mcp-client; models can hot-swap at runtime via the `mcp_replace_server` tool (new config connects first; failures leave the old connection intact and in-flight calls are drained).
 - **Background thread safety**: class-level `weakref` registries for screen sources/event buses/voice detection + unified conftest cleanup, eliminating random test hangs.

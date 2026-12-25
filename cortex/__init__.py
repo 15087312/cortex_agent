@@ -1,4 +1,4 @@
-"""Cortex Agent — 一键启动 Humanoid AGI"""
+"""Cortex Agent — 多智能体运行时与后端启动入口"""
 
 try:
     from cortex.version import __version__, __version_name__, get_version_string
