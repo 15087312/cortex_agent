@@ -428,6 +428,7 @@ class ModelRunner(
                 runner_ref=self,
                 synthesis_fn=None if _gen_overridden else self._generate_synthesis,
             )
+            self._thinker._identity_name = str(getattr(self.identity, "name", "") or "").strip()
 
         logger.info(
             f"[ModelRunner] {self.model_id} 开始思考循环 "

@@ -372,7 +372,48 @@ class WorkflowCheckpointManager:
             target_cp.updated_at = time.time()
 
             try:
-                self._persist_row(target_cp)
+                # 跨进程原子 CAS：仅当 DB 行仍处于 suspended 且 waiting_delegation_id 匹配时才允许唤醒
+                state_json = json.dumps(target_cp.state, ensure_ascii=False, default=str)
+                conn = self._connect()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    cur = conn.execute(
+                        """
+                        UPDATE workflow_checkpoints
+                        SET status = ?, state_json = ?, waiting_delegation_id = NULL, updated_at = ?
+                        WHERE checkpoint_id = ? AND waiting_delegation_id = ? AND status = 'suspended'
+                        """,
+                        (
+                            CheckpointStatus.ACTIVE.value,
+                            state_json,
+                            target_cp.updated_at,
+                            target_cp.checkpoint_id,
+                            waiting_delegation_id,
+                        ),
+                    )
+                    won_cas = int(cur.rowcount or 0) == 1
+                    conn.execute("COMMIT")
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error as _exc:
+                        logger.warning("[resume] 事务 ROLLBACK 失败: %s", _exc)
+                    raise
+                finally:
+                    conn.close()
+                if not won_cas:
+                    target_cp.status = old_status
+                    target_cp.waiting_delegation_id = old_waiting_id
+                    target_cp.updated_at = old_updated_at
+                    if has_old_result:
+                        target_cp.state["last_delegation_result"] = old_result
+                    else:
+                        target_cp.state.pop("last_delegation_result", None)
+                    self._memory_cache.pop(target_cp.checkpoint_id, None)
+                    logger.info(
+                        f"[Checkpoint] CAS 竞争失败，跳过重复唤醒: {target_cp.checkpoint_id} (delegation={waiting_delegation_id})"
+                    )
+                    return None
                 logger.info(f"[Checkpoint] 成功唤醒工作流: {target_cp.checkpoint_id} (delegation={waiting_delegation_id})")
             except Exception as e:
                 target_cp.status = old_status
@@ -437,8 +478,8 @@ class WorkflowCheckpointManager:
                 logger.warning(f"[Checkpoint] 查询挂起检查点失败，降级使用内存缓存: {e}")
                 return [cp for cp in self._memory_cache.values() if cp.status == CheckpointStatus.SUSPENDED]
 
-    def prune_expired(self, ttl_seconds: float = 86400.0) -> int:
-        """按 updated_at TTL 清理 SQLite 与内存热缓存中的过期检查点，返回数据库删除行数。"""
+    def prune_expired(self, ttl_seconds: float = 86400.0, *, include_suspended: bool = False) -> int:
+        """按 updated_at TTL 清理过期检查点；默认保护 suspended 长挂起任务不被误删。"""
         cutoff = time.time() - max(0.0, float(ttl_seconds))
         deleted = 0
         with self._lock:
@@ -446,10 +487,16 @@ class WorkflowCheckpointManager:
                 conn = self._connect()
                 try:
                     conn.execute("BEGIN IMMEDIATE")
-                    cur = conn.execute(
-                        "DELETE FROM workflow_checkpoints WHERE updated_at < ?",
-                        (cutoff,),
-                    )
+                    if include_suspended:
+                        cur = conn.execute(
+                            "DELETE FROM workflow_checkpoints WHERE updated_at < ?",
+                            (cutoff,),
+                        )
+                    else:
+                        cur = conn.execute(
+                            "DELETE FROM workflow_checkpoints WHERE updated_at < ? AND status != 'suspended'",
+                            (cutoff,),
+                        )
                     conn.execute("COMMIT")
                     deleted = max(0, int(cur.rowcount or 0))
                 except (sqlite3.Error, OSError):
@@ -463,7 +510,10 @@ class WorkflowCheckpointManager:
             except Exception as e:
                 logger.warning(f"[Checkpoint] 清理过期检查点失败: {e}")
                 return 0
-            stale_keys = [k for k, cp in self._memory_cache.items() if cp.updated_at < cutoff]
+            stale_keys = [
+                k for k, cp in self._memory_cache.items()
+                if cp.updated_at < cutoff and (include_suspended or cp.status != CheckpointStatus.SUSPENDED)
+            ]
             for k in stale_keys:
                 self._memory_cache.pop(k, None)
         if deleted:

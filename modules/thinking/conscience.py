@@ -210,6 +210,23 @@ class Conscience:
         return "\n".join(parts) if parts else "（暂无相关因果经验）"
 
 # @link:block FnModulesThinkingConscienceGetNodeIdsFromEvents_a5f75d = Structure
+    @staticmethod
+    def _resolve_conscience_owners(owner_id: str) -> Any:
+        oid = str(owner_id or "").strip()
+        owners: List[str] = [oid] if oid else []
+        if oid == "large_primary":
+            try:
+                from modules.thinking.identity import get_identities
+                for _v in (get_identities() or {}).values():
+                    if isinstance(_v, dict) and _v.get("tier") == "large" and _v.get("name"):
+                        name = str(_v["name"]).strip()
+                        if name and name not in owners:
+                            owners.append(name)
+                        break
+            except (ImportError, KeyError, AttributeError, RuntimeError):
+                pass
+        return owners if len(owners) > 1 else owner_id
+
     def _get_node_ids_from_events(self, user_input: str, owner_id: str = "large_primary") -> List[str]:
         """同步版：从 EventRetrieval 检索事件并提取 causal_node_ids（兼容旧同步调用）。"""
         try:
@@ -217,15 +234,20 @@ class Conscience:
             from modules.memory.event_retrieval import EventRetrieval
 
             retrieval = EventRetrieval.get_instance()
+            resolved_owner = self._resolve_conscience_owners(owner_id)
             loop = asyncio.get_event_loop()
             if loop.is_running():
                 events = asyncio.run_coroutine_threadsafe(
-                    retrieval.retrieve(user_input, max_results=10, threshold=0.0, owner_id=owner_id),
+                    retrieval.retrieve(
+                        user_input, max_results=10, threshold=0.0, owner_id=resolved_owner, include_shared=True
+                    ),
                     loop,
                 ).result(timeout=10)
             else:
                 events = loop.run_until_complete(
-                    retrieval.retrieve(user_input, max_results=10, threshold=0.0, owner_id=owner_id)
+                    retrieval.retrieve(
+                        user_input, max_results=10, threshold=0.0, owner_id=resolved_owner, include_shared=True
+                    )
                 )
             return self._extract_top_node_ids(events)
         except Exception as e:
@@ -239,8 +261,11 @@ class Conscience:
             from modules.memory.event_retrieval import EventRetrieval
 
             retrieval = EventRetrieval.get_instance()
+            resolved_owner = self._resolve_conscience_owners(owner_id)
             events = await asyncio.wait_for(
-                retrieval.retrieve(user_input, max_results=10, threshold=0.0, owner_id=owner_id),
+                retrieval.retrieve(
+                    user_input, max_results=10, threshold=0.0, owner_id=resolved_owner, include_shared=True
+                ),
                 timeout=10.0,
             )
             return self._extract_top_node_ids(events)

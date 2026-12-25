@@ -349,7 +349,13 @@ async def run_risk_session(
                         asg_rec if isinstance(asg_rec, dict) else {"assignment_id": f"asg_{sup_obj.member_id}", "scope_version": 1}
                     )
 
-            async def _with_owner_memory(owner_id: str, query_text: str, rno: int, posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            async def _with_owner_memory(
+                owner_id: str,
+                query_text: str,
+                rno: int,
+                posts: List[Dict[str, Any]],
+                owner_aliases: tuple = (),
+            ) -> List[Dict[str, Any]]:
                 if active_recaller is None or not owner_id:
                     return posts
                 try:
@@ -357,6 +363,7 @@ async def run_risk_session(
                         owner_id=owner_id,
                         query=query_text,
                         round_no=rno,
+                        owner_aliases=owner_aliases,
                     )
                     if rec.formatted_text:
                         return [{"kind": "memory", "sender_name": "记忆召回", "body": rec.formatted_text, "owner_id": owner_id}] + list(posts)
@@ -381,6 +388,7 @@ async def run_risk_session(
                 user_input,
                 1,
                 db.list_recent_public_posts(spec.run_id, limit=100),
+                owner_aliases=(commander.display_name,) if commander.display_name else (),
             )
             ok, _, rsv_id = budget.reserve(
                 category="required",
@@ -545,6 +553,7 @@ async def run_risk_session(
                                     current_question,
                                     round_no,
                                     board_snapshot,
+                                    owner_aliases=(sup.display_name,) if sup.display_name else (),
                                 )
                                 res = await asyncio.wait_for(
                                     caller.call_supervisor_report(

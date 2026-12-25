@@ -541,18 +541,51 @@ class WorkflowThinker:
             retrieval = get_event_retrieval()
             tier = getattr(self, "_tier", "large")
             model_id = getattr(self, "_model_id", "")
-            owner_id = f"{tier}::{model_id}" if tier and model_id else None
+            owner_aliases: List[str] = []
+            ident_name = str(getattr(self, "_identity_name", "") or "").strip()
+            if not ident_name:
+                runner_ref = getattr(self, "_runner_ref", None)
+                ident_obj = getattr(runner_ref, "identity", None) if runner_ref is not None else None
+                ident_name = str(getattr(ident_obj, "name", "") or "").strip()
+            if not ident_name and tier == "large":
+                try:
+                    from modules.thinking.identity import get_identities
+                    identities = get_identities() or {}
+                    for _k, _v in identities.items():
+                        if isinstance(_v, dict) and _v.get("tier") == "large" and _v.get("name"):
+                            ident_name = str(_v["name"]).strip()
+                            break
+                except (ImportError, KeyError, AttributeError, RuntimeError):
+                    pass
+            if ident_name:
+                owner_aliases.append(ident_name)
+            canonical_owner = f"{tier}::{model_id}" if tier and model_id else ""
+            if canonical_owner and canonical_owner not in owner_aliases:
+                owner_aliases.append(canonical_owner)
+            owner_id = owner_aliases if owner_aliases else None
             has_conversation = len(history) > 0
             events = []
             memory_focus = getattr(self, "_memory_focus", None)
             if memory_focus:
                 events = await asyncio.wait_for(
-                    retrieval.retrieve_mixed(mix=memory_focus, max_results=5, threshold=0.10, owner_id=owner_id),
+                    retrieval.retrieve_mixed(
+                        mix=memory_focus,
+                        max_results=5,
+                        threshold=0.10,
+                        owner_id=owner_id,
+                        include_shared=True,
+                    ),
                     timeout=10,
                 )
             elif has_conversation:
                 events = await asyncio.wait_for(
-                    retrieval.retrieve(query=initial_question or "", max_results=5, threshold=0.10, owner_id=owner_id),
+                    retrieval.retrieve(
+                        query=initial_question or "",
+                        max_results=5,
+                        threshold=0.10,
+                        owner_id=owner_id,
+                        include_shared=True,
+                    ),
                     timeout=10,
                 )
             if events:

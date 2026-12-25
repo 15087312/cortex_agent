@@ -800,43 +800,56 @@ async def _stream_sse(
     mode: Optional[str] = None,
     client_request_id: str = "",
 ):
-    # 1) SSE 断点续传：客户端重连携带 Last-Event-ID（对应 session_events.seq）时，
-    #    先从持久化事件日志无损补发断连期间遗漏的全部事件。
-    if last_event_id is not None and str(last_event_id).strip():
-        try:
-            after_seq = int(str(last_event_id).strip())
-        except (TypeError, ValueError):
-            after_seq = -1
-        if after_seq >= 0:
+    # 0) 若为持续流式订阅（含 question），必须先订阅再查 DB 补发，消除“补发与订阅之间”漏帧竞态。
+    stream_queue: Optional[asyncio.Queue] = None
+    replayed_max_seq = 0
+    if question:
+        stream_queue = connection_manager.subscribe_stream(session_id)
+
+    try:
+        # 1) SSE 断点续传：客户端重连携带 Last-Event-ID（对应 session_events.seq）时，
+        #    从持久化事件日志补发断连期间遗漏的事件，并记录 replayed_max_seq 供后续实时队列去重。
+        if last_event_id is not None and str(last_event_id).strip():
             try:
-                from modules.database.session_events import get_session_event_repo
+                after_seq = int(str(last_event_id).strip())
+            except (TypeError, ValueError):
+                after_seq = -1
+            if after_seq >= 0:
+                try:
+                    from modules.database.session_events import get_session_event_repo
 
-                _sse_repo = get_session_event_repo()
-                _cursor = after_seq
-                _page_size = 500
-                for _ in range(100):
-                    missed = _sse_repo.list_events(
-                        session_id, after_seq=_cursor, limit=_page_size
-                    )
-                    if not missed:
-                        break
-                    for ev in missed:
-                        ev_seq = int(ev.get("_seq", 0) or 0)
-                        if ev_seq > _cursor:
-                            _cursor = ev_seq
-                        yield {
-                            "id": str(ev.get("_seq", "")),
-                            "event": ev.get("event", ev.get("type", "message")),
-                            "data": json.dumps(ev, ensure_ascii=False),
-                        }
-                    if len(missed) < _page_size:
-                        break
-            except Exception as e:
-                logger.warning(f"[SSE] Last-Event-ID={last_event_id} 断点补发失败 (非致命): {e}")
+                    _sse_repo = get_session_event_repo()
+                    _cursor = after_seq
+                    _page_size = 500
+                    for _ in range(100):
+                        missed = _sse_repo.list_events(
+                            session_id, after_seq=_cursor, limit=_page_size
+                        )
+                        if not missed:
+                            break
+                        for ev in missed:
+                            ev_seq = int(ev.get("_seq", 0) or 0)
+                            if ev_seq > _cursor:
+                                _cursor = ev_seq
+                            if ev_seq > replayed_max_seq:
+                                replayed_max_seq = ev_seq
+                            yield {
+                                "id": str(ev.get("_seq", "")),
+                                "event": ev.get("event", ev.get("type", "message")),
+                                "data": json.dumps(ev, ensure_ascii=False),
+                            }
+                        if len(missed) < _page_size:
+                            break
+                except Exception as e:
+                    logger.warning(f"[SSE] Last-Event-ID={last_event_id} 断点补发失败 (非致命): {e}")
 
-    # 纯补发模式（无新 question）：补完即结束，避免空问题重复触发思考
-    if not question:
-        return
+        # 纯补发模式（无新 question）：补完即结束，避免空问题重复触发思考
+        if not question:
+            return
+    except GeneratorExit:
+        if stream_queue is not None:
+            connection_manager.unsubscribe_stream(session_id, stream_queue)
+        raise
 
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -847,10 +860,6 @@ async def _stream_sse(
     system = get_thinking_system()
     await system.start(session_id)
 
-    # 工具调用、流式正文、投影、可应答帧不经 `callback` —— model_runner._push_* /
-    # projections / pending_requests 都直接投给 connection_manager。把自己注册成
-    # 一个流订阅者，SSE 才能和 WebSocket 看到同样的东西（否则只有调度事件）。
-    stream_queue = connection_manager.subscribe_stream(session_id)
     # 同一个 envelope 对象既经 callback 又经扇出到达（_emit 两条都走）→ 按对象
     # 身份去重。deque 里存对象本身而不是 id()：只存 int 时对象释放后 id 会被复用，
     # 新的一帧可能撞上刚释放的 id 而被误丢。
@@ -899,12 +908,18 @@ async def _stream_sse(
                     continue
             if any(e is event for e in seen):
                 continue
+            seq_val = event.get("_seq")
+            if replayed_max_seq > 0 and seq_val is not None:
+                try:
+                    if 0 < int(seq_val) <= replayed_max_seq:
+                        continue
+                except (TypeError, ValueError):
+                    pass
             seen.append(event)
             frame: Dict[str, Any] = {
                 "event": event.get("event", event.get("type", "message")),
                 "data": json.dumps(event, ensure_ascii=False),
             }
-            seq_val = event.get("_seq")
             if seq_val is not None:
                 frame["id"] = str(seq_val)
             yield frame

@@ -605,15 +605,15 @@ class DepthRecallScheduler:
                 self._store.save_event(ev)
                 self._update_stats["linked"] += 1
 
-                # 同步更新节点上的 event_count
+                # 同步更新节点上的 event_count，并受每日置信度上限约束（防自增固化）
                 for nid in node_ids:
                     node = self._graph.get_node(nid)
                     if node:
                         has_event_already = nid in current_ids
                         if not has_event_already:
                             node.event_count += 1
-                        node.confidence = min(0.99, node.confidence + 0.02)
-                        self._graph.save_node(node)
+                            self._graph.save_node(node)
+                        self._graph.boost_confidence(nid, 0.02)
 
         # 2. 提升召回链路上各边的置信度
         seen_edges: set = set()
@@ -633,12 +633,9 @@ class DepthRecallScheduler:
                         self._graph.save_edge(existing)
                         self._update_stats["boosted"] += 1
 
-        # 3. 提升锚点节点自身的置信度
+        # 3. 提升锚点节点自身的置信度（遵守每日置信度上限）
         if result.anchor:
-            node = self._graph.get_node(result.anchor.id)
-            if node:
-                node.confidence = min(0.99, node.confidence + 0.01)
-                self._graph.save_node(node)
+            self._graph.boost_confidence(result.anchor.id, 0.01)
 
         # 4. 如果有共享因子，尝试补全新节点（高阶：检查是否已有节点，没有则创建）
         for factor in result.shared_factors:

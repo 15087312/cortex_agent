@@ -22,8 +22,8 @@ logger = setup_logger("open_app_tool")
             "description": "可选，仅切换到已运行的应用窗口，不启动新进程（默认 false）",
         },
     },
-    risk_level="LOW",
-    category="query",
+    risk_level="MEDIUM",
+    category="mutation",
     tags=[],
     core=True,
 )

@@ -583,28 +583,34 @@ class CausalGraph:
         return results
 
 # @link:block FnModulesMemoryCausalGraphGetPredecessors_162c5b = Structure
-    def get_predecessors(self, node_id: str, min_confidence: float = 0.0) -> List[CausalNode]:
-        """获取前驱因节点（溯源用）"""
+    def get_predecessors(
+        self, node_id: str, min_confidence: float = 0.0, *, causal_only: bool = False,
+    ) -> List[CausalNode]:
+        """获取前驱因节点（溯源用）；causal_only=True 时排除 prevents 与纯共现 correlation 边。"""
         _start = time.time()
+        extra = " AND e.relation != 'prevents' AND e.edge_type != 'correlation'" if causal_only else ""
         rows = self._get_conn().execute(
-            """SELECT n.* FROM nodes n
-               JOIN edges e ON e.from_id = n.id
-               WHERE e.to_id = ? AND e.confidence >= ?
-               ORDER BY e.confidence DESC""",
+            f"""SELECT n.* FROM nodes n
+                JOIN edges e ON e.from_id = n.id
+                WHERE e.to_id = ? AND e.confidence >= ?{extra}
+                ORDER BY e.confidence DESC""",
             (node_id, min_confidence),
         ).fetchall()
         self.record_query_time(time.time() - _start)
         return [CausalNode.from_dict(dict(r)) for r in rows]
 
 # @link:block FnModulesMemoryCausalGraphGetSuccessors_7e007f = Structure
-    def get_successors(self, node_id: str, min_confidence: float = 0.0) -> List[CausalNode]:
-        """获取后继果节点（预测用）"""
+    def get_successors(
+        self, node_id: str, min_confidence: float = 0.0, *, causal_only: bool = False,
+    ) -> List[CausalNode]:
+        """获取后继果节点（预测用）；causal_only=True 时排除 prevents 与纯共现 correlation 边。"""
         _start = time.time()
+        extra = " AND e.relation != 'prevents' AND e.edge_type != 'correlation'" if causal_only else ""
         rows = self._get_conn().execute(
-            """SELECT n.* FROM nodes n
-               JOIN edges e ON e.to_id = n.id
-               WHERE e.from_id = ? AND e.confidence >= ?
-               ORDER BY e.confidence DESC""",
+            f"""SELECT n.* FROM nodes n
+                JOIN edges e ON e.to_id = n.id
+                WHERE e.from_id = ? AND e.confidence >= ?{extra}
+                ORDER BY e.confidence DESC""",
             (node_id, min_confidence),
         ).fetchall()
         self.record_query_time(time.time() - _start)

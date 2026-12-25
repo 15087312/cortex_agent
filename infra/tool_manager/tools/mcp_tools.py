@@ -107,7 +107,7 @@ def mcp_server_status() -> Dict[str, Any]:
 @ToolRegistry.register("mcp_register_server", description="动态安装并启动一个新的 MCP 服务器。输入命令后自动安装（如 npx 下载 npm 包）并连接，连接后工具立即可用。需要指定服务器名和启动命令。", params={
     "name": "服务器名称，如 filesystem、sqlite",
     "command": "启动命令，如 npx -y @modelcontextprotocol/server-filesystem ./",
-}, risk_level="MEDIUM", category="admin")
+}, risk_level="HIGH", category="admin")
 async def mcp_register_server(name: str, command: str) -> Dict[str, Any]:
     """动态注册一个新的 MCP server"""
     import shlex
@@ -148,7 +148,7 @@ async def mcp_register_server(name: str, command: str) -> Dict[str, Any]:
     "headers": "可选，HTTP 头 JSON 字符串（含鉴权），如 {\"Authorization\": \"Bearer xxx\"}",
     "disabled_tools": '可选，禁用工具名列表 JSON 字符串，如 ["dangerous_tool"]',
     "timeout_seconds": "可选，连接/调用超时秒数",
-}, risk_level="MEDIUM", category="admin")
+}, risk_level="HIGH", category="admin")
 async def mcp_replace_server(name: str, command: str = "", url: str = "",
                              headers: str = "", disabled_tools: str = "",
                              timeout_seconds: Optional[float] = None) -> Dict[str, Any]:

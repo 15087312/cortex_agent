@@ -112,6 +112,71 @@ def _get_mutation_tools() -> set:
     from infra.tool_manager.tool_registry import ToolRegistry
     return ToolRegistry.get_mutation_tools()
 
+def _get_low_risk_tools() -> set:
+    """LOW 风险工具（明确注册为只读/低风险的工具集合）"""
+    from infra.tool_manager.tool_registry import ToolRegistry
+    return ToolRegistry.get_tools_by_risk("LOW")
+
+
+# 已知控制工具（不入 ToolRegistry，但由 runner_tool_executor 内部受控处理）
+_KNOWN_CONTROL_TOOLS: frozenset[str] = frozenset({
+    "delegate_task", "delegate_pipeline", "continue_thinking",
+    "query_tool_details", "request_skill", "stop_skill", "list_skills",
+    "stop_task", "query_delegation", "resume_delegation", "inspect_delegation",
+    "spawn_agent", "list_agents", "talk_to_agent", "inspect_agent", "resume_agent",
+    "read_context", "narrow_my_tools", "reset_my_tools", "set_memory_focus",
+    "ask_user", "finish_task", "submit_final_answer",
+})
+
+
+def _resolve_mcp_target_risk(tool_params: Dict[str, Any]) -> Optional[str]:
+    """透传 mcp_call_tool 目标远程工具的真实风险分级（destructiveHint / risk_level）。"""
+    target_name = str(
+        (tool_params or {}).get("tool")
+        or (tool_params or {}).get("tool_name")
+        or (tool_params or {}).get("name")
+        or ""
+    ).strip()
+    if not target_name:
+        return None
+    try:
+        from infra.mcp.factory import get_server_manager
+        from infra.mcp.types import derive_mcp_risk_and_category
+
+        mgr = get_server_manager()
+        all_tools = mgr.get_all_tools() if hasattr(mgr, "get_all_tools") else {}
+        tdef = all_tools.get(target_name) if isinstance(all_tools, dict) else None
+        if tdef is None:
+            return None
+        annotations = getattr(tdef, "annotations", None) or {}
+        if isinstance(annotations, dict) and annotations.get("destructiveHint") is True:
+            return "HIGH"
+        risk, _ = derive_mcp_risk_and_category(tdef)
+        if str(risk).upper() in ("HIGH", "CRITICAL"):
+            return "HIGH"
+        if str(risk).upper() == "MEDIUM":
+            return "MEDIUM"
+    except (ImportError, AttributeError, RuntimeError, TypeError, KeyError):
+        return None
+    return None
+
+
+def _resolve_effective_risk(tool_name: str, tool_params: Dict[str, Any]) -> str:
+    """判定工具真实有效风险等级；未知/未注册工具 fail-closed 按 HIGH 处理。"""
+    if tool_name in _get_high_risk_tools():
+        return "HIGH"
+    if tool_name == "mcp_call_tool":
+        remote_risk = _resolve_mcp_target_risk(tool_params)
+        if remote_risk == "HIGH":
+            return "HIGH"
+        return "MEDIUM"
+    if tool_name in _get_medium_risk_tools():
+        return "MEDIUM"
+    if tool_name in _get_low_risk_tools() or tool_name in _KNOWN_CONTROL_TOOLS:
+        return "LOW"
+    return "HIGH"
+
+
 # Plan 模式下 delegate_task 的写操作关键词（供 model_runner 和 security_gate 共用）
 DELEGATE_WRITE_KEYWORDS = {
     "写入", "创建文件", "修改文件", "删除文件", "执行命令",
@@ -196,7 +261,8 @@ class ToolSecurityGate:
         self._audit = SecurityAuditLogger()
         self._active_blackboard = None  # 向后兼容（无 session_id 时兜底）
         self._active_blackboards: Dict[str, Any] = {}  # 按 session_id 隔离的黑板引用，防并发会话互踩
-        self._check_cache: Dict[str, Tuple[bool, str]] = {}  # 相同调用缓存
+        self._cache_ttl_s: float = 300.0
+        self._check_cache: Dict[str, Tuple[Tuple[bool, str], float]] = {}  # 带 TTL 的相同调用批准缓存
         logger.info(
             f"ToolSecurityGate 初始化 (LLM={'可用' if self._model_available else '不可用'})"
         )
@@ -282,20 +348,23 @@ class ToolSecurityGate:
             f"|bb={int(bb_blocked)}|nr={','.join(narrowed_sig)}"
             f"|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
         )
-        cached = self._check_cache.get(cache_key)
+        cached_entry = self._check_cache.get(cache_key)
         # @link:block Gate_Guard = Guard
-        if cached is not None and not bb_blocked:
-            return cached
+        if cached_entry is not None and not bb_blocked:
+            cached_res, expires_at = cached_entry
+            if time.time() < expires_at:
+                return cached_res
+            self._check_cache.pop(cache_key, None)
 
         # @link:block Gate_Think = Think
         result = await self._check_impl(
             tool_name, tool_params, caller_tier, caller_model_id, dialog_context, caller_role, session_id,
         )
-        # 仅缓存明确批准的结果（绝不缓存超时/冲突/断连等瞬时拒绝，防永久死锁）；并限制缓存上限防内存泄漏
+        # 仅缓存明确批准的结果（绝不缓存超时/冲突/断连等瞬时拒绝，防永久死锁）；并限制缓存上限与 TTL
         if result[0]:
             if len(self._check_cache) >= 2048:
                 self._check_cache.clear()
-            self._check_cache[cache_key] = result
+            self._check_cache[cache_key] = (result, time.time() + self._cache_ttl_s)
         # @link:block Gate_Emit = Emit
         return result
 
@@ -343,20 +412,7 @@ class ToolSecurityGate:
 
         exec_mode = self._execution_mode
 
-        # ── 完全不审查模式（nocheck）：所有工具直接放行，不做任何安全审查 ──
-        if exec_mode == "nocheck":
-            try:
-                self._audit.log(
-                    event_type="tool_approved", level="LOW",
-                    content=tool_name, result=True,
-                    metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier,
-                              "reason": "nocheck 模式：完全不审查，直接放行", "execution_mode": "nocheck"},
-                )
-            except Exception as _swallowed_err:
-                logger.warning(f"[安全门控] 安全事件上报失败: {_swallowed_err}", exc_info=True)
-            return True, "nocheck 模式：完全不审查，直接放行"
-
-        # ── 绝对危害性硬阻断 — 无论何种模式都拦截 ──
+        # ── 绝对危害性硬阻断 — 无论何种模式（含 nocheck）都拦截 ──
         extreme_reason = _check_extreme_danger(tool_name, tool_params)
         if extreme_reason:
             _emit_security_event("极端危险拦截", tool_name, caller_model_id, False, extreme_reason)
@@ -369,6 +425,19 @@ class ToolSecurityGate:
             except Exception as audit_err:
                 logger.error(f"[审计] 写入失败: {audit_err}")
             return False, extreme_reason
+
+        # ── 完全不审查模式（nocheck）：跳过角色/风险分级审查（但私聊隔离/工作区/极端危险仍硬阻断） ──
+        if exec_mode == "nocheck":
+            try:
+                self._audit.log(
+                    event_type="tool_approved", level="LOW",
+                    content=tool_name, result=True,
+                    metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier,
+                              "reason": "nocheck 模式：完全不审查，直接放行", "execution_mode": "nocheck"},
+                )
+            except Exception as _swallowed_err:
+                logger.warning(f"[安全门控] 安全事件上报失败: {_swallowed_err}", exc_info=True)
+            return True, "nocheck 模式：完全不审查，直接放行"
 
         # ── 角色类别权限检查 — 基于 ModelPermissions（large/supervisor/expert 各模型允许的工具类别） ──
         try:
@@ -456,9 +525,11 @@ class ToolSecurityGate:
                 _emit_security_event("plan委派拦截", tool_name, caller_model_id, False, reason)
                 return False, reason
 
-        # ── control 模式：所有非 LOW 工具需用户确认 ──
+        effective_risk = _resolve_effective_risk(tool_name, tool_params)
+
+        # ── control 模式：所有非 LOW（含未知未注册工具）需用户确认 ──
         if exec_mode == "control":
-            if tool_name in _get_high_risk_tools() or tool_name in _get_medium_risk_tools():
+            if effective_risk in ("HIGH", "MEDIUM"):
                 _emit_security_event("等待用户审批", tool_name, caller_model_id, True, "control 模式，需用户确认")
                 allowed, reason = await self._check_user_review(
                     tool_name, tool_params, caller_tier, caller_model_id, session_id
@@ -466,7 +537,7 @@ class ToolSecurityGate:
                 try:
                     self._audit.log(
                         event_type="tool_approved" if allowed else "tool_blocked",
-                        level="HIGH" if tool_name in _get_high_risk_tools() else "MEDIUM",
+                        level=effective_risk,
                         content=tool_name,
                         result=allowed,
                         metadata={"caller_model_id": caller_model_id, "caller_tier": caller_tier,
@@ -476,7 +547,7 @@ class ToolSecurityGate:
                     logger.warning(f"[安全门控] 安全决策审计写入失败: {_swallowed_err}", exc_info=True)
                 return allowed, reason
             else:
-                # LOW 风险工具直接放行
+                # 仅明确注册为 LOW 或已知控制工具直接放行
                 try:
                     self._audit.log(
                         event_type="tool_approved", level="LOW",
@@ -488,7 +559,7 @@ class ToolSecurityGate:
                     logger.warning(f"[安全门控] 安全决策审计写入失败: {_swallowed_err}", exc_info=True)
                 return True, "LOW 风险工具，control 模式直接放行"
 
-        if tool_name in _get_high_risk_tools():
+        if effective_risk == "HIGH":
             _emit_security_event("审查中", tool_name, caller_model_id, True, "HIGH 风险，评估中...")
             start = time.time()
             allowed, reason = await self._check_high_risk(
@@ -510,7 +581,7 @@ class ToolSecurityGate:
             except Exception as e:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return allowed, reason
-        elif tool_name in _get_medium_risk_tools():
+        elif effective_risk == "MEDIUM":
             # MEDIUM 工具：edit/yolo 模式写操作需 LLM 审查
             if exec_mode in ("edit", "yolo") and tool_name in _get_mutation_tools():
                 if self._model_available:
@@ -528,13 +599,13 @@ class ToolSecurityGate:
                         # yolo 模式：LLM 通过即可
                         allowed, reason = True, llm_reason
                 else:
-                    # LLM 不可用：edit 降级为用户确认，yolo 放行
+                    # LLM 不可用：edit 降级为用户确认，yolo 保守拒绝（fail-closed）
                     if exec_mode == "edit":
                         allowed, reason = await self._check_user_review(
                             tool_name, tool_params, caller_tier, caller_model_id, session_id
                         )
                     else:
-                        allowed, reason = True, "MEDIUM 风险工具，LLM 不可用，yolo 放行"
+                        allowed, reason = False, "yolo 模式下安全专家不可用，拒绝 MEDIUM 写操作"
             else:
                 allowed, reason = True, "MEDIUM 风险工具，直接放行"
             try:

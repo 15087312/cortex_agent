@@ -539,6 +539,11 @@ def run_command(command: str, timeout: Optional[int] = None, workdir: Optional[s
         logger.error(f"[安全拦截] run_command: {priv_reason}")
         return {"error": priv_reason, "exit_code": -1, "blocked": True}
 
+    extreme_block = _check_extreme_danger(command)
+    if extreme_block:
+        logger.error(f"[极端危险拦截] run_command: {extreme_block} | {command[:100]}")
+        return {"error": extreme_block, "exit_code": -1, "blocked": True}
+
     # 白名单检查：提取命令名（第一个 token）
     try:
         cmd_parts = shlex.split(command)

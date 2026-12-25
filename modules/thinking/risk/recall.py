@@ -156,12 +156,21 @@ class RiskMemoryRecaller:
         query: str,
         round_no: int = 1,
         token_budget: Optional[int] = None,
+        owner_aliases: Any = (),
     ) -> RecallResult:
         """为指定 owner 执行首轮主动或后续增量召回。"""
         oid = (owner_id or "").strip()
         q = (query or "").strip()
         if not oid:
             raise ValueError("owner_id 不能为空（禁止无归属的公共记忆召回）")
+
+        # 同身份等价别名（如显示名）纳入查询与放行集合；绝不包含其他成员或 shared
+        allowed_owners: List[str] = [oid]
+        for alias in (owner_aliases or ()):
+            a = str(alias or "").strip()
+            if a and a != "shared" and a not in allowed_owners:
+                allowed_owners.append(a)
+        allowed_owner_set = set(allowed_owners)
 
         seen = self._seen_by_owner.setdefault(oid, set())
         st = self._owner_stats(oid)
@@ -187,12 +196,15 @@ class RiskMemoryRecaller:
         raw_events: List[Any] = []
 
         try:
-            first_pass = await self._run_retrieve(
-                query=q,
-                owner_id=oid,
-                max_results=max_items,
-                threshold=threshold,
-            )
+            first_pass: List[Any] = []
+            for query_oid in allowed_owners:
+                part = await self._run_retrieve(
+                    query=q,
+                    owner_id=query_oid,
+                    max_results=max_items,
+                    threshold=threshold,
+                )
+                first_pass.extend(part)
             raw_events.extend(first_pass)
 
             should_deep = (
@@ -202,13 +214,14 @@ class RiskMemoryRecaller:
             if should_deep:
                 deep_triggered = True
                 st["deep_passes"] += 1
-                second_pass = await self._run_retrieve(
-                    query=q,
-                    owner_id=oid,
-                    max_results=candidates_k,
-                    threshold=max(0.0, threshold * 0.6),
-                )
-                raw_events.extend(second_pass)
+                for query_oid in allowed_owners:
+                    second_pass = await self._run_retrieve(
+                        query=q,
+                        owner_id=query_oid,
+                        max_results=candidates_k,
+                        threshold=max(0.0, threshold * 0.6),
+                    )
+                    raw_events.extend(second_pass)
         except asyncio.TimeoutError:
             timed_out = True
             st["timeouts"] += 1
@@ -226,7 +239,7 @@ class RiskMemoryRecaller:
                 private_filtered += 1
                 continue
             ev_owner = str(getattr(ev, "owner_id", "") or "").strip()
-            if not ev_owner or ev_owner != oid:
+            if not ev_owner or ev_owner not in allowed_owner_set:
                 # 严格拒绝无归属记忆及跨 owner 记忆泄漏
                 private_filtered += 1 if not ev_owner else 0
                 continue

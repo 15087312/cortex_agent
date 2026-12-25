@@ -117,7 +117,7 @@ class TestPlanMode:
     @pytest.mark.asyncio
     async def test_read_file_allowed(self, gate_no_llm):
         _set_mode(gate_no_llm, "plan")
-        allowed, _ = await gate_no_llm.check("read_file", {"path": "/tmp/x"}, "expert", "m1")
+        allowed, _ = await gate_no_llm.check("read", {"path": "/tmp/x"}, "expert", "m1")
         assert allowed is True
 
     @pytest.mark.asyncio
@@ -157,7 +157,7 @@ class TestEditMode:
     @pytest.mark.asyncio
     async def test_low_tool_allowed(self, gate_no_llm):
         _set_mode(gate_no_llm, "edit")
-        allowed, _ = await gate_no_llm.check("read_file", {"path": "/tmp"}, "expert", "m1")
+        allowed, _ = await gate_no_llm.check("read", {"path": "/tmp"}, "expert", "m1")
         assert allowed is True
 
     @pytest.mark.asyncio
@@ -257,7 +257,7 @@ class TestYoloMode:
     @pytest.mark.asyncio
     async def test_low_always_allowed(self, gate_no_llm):
         _set_mode(gate_no_llm, "yolo")
-        allowed, _ = await gate_no_llm.check("read_file", {"path": "/tmp"}, "expert", "m1")
+        allowed, _ = await gate_no_llm.check("read", {"path": "/tmp"}, "expert", "m1")
         assert allowed is True
 
 
@@ -289,7 +289,7 @@ class TestControlMode:
     @pytest.mark.asyncio
     async def test_low_allowed(self, gate_no_llm):
         _set_mode(gate_no_llm, "control")
-        allowed, _ = await gate_no_llm.check("read_file", {}, "expert", "m1")
+        allowed, _ = await gate_no_llm.check("read", {}, "expert", "m1")
         assert allowed is True
 
 
@@ -448,7 +448,7 @@ class TestAuditLogging:
 
     @pytest.mark.asyncio
     async def test_low_risk_audit_emitted_with_correct_fields(self, mock_audit_gate):
-        await mock_audit_gate.check("list_files", {"path": "/tmp"}, "expert", "m1")
+        await mock_audit_gate.check("list_directory", {"path": "/tmp"}, "expert", "m1")
         mock_audit_gate._audit.log.assert_called_once()
         call = mock_audit_gate._audit.log.call_args
         assert _audit_call_field(call, "event_type", 0) == "tool_approved"
@@ -457,11 +457,11 @@ class TestAuditLogging:
 
     @pytest.mark.asyncio
     async def test_medium_audit_emitted_with_tool_approved(self, mock_audit_gate):
-        """yolo 模式下 MEDIUM 不阻断 → tool_approved 留痕"""
-        await mock_audit_gate.check("run_python", {"code": "exec('pass')"}, "expert", "m1")
+        """yolo 模式下无 LLM 时 MEDIUM 写工具 fail-closed 拒绝并留痕 tool_blocked"""
+        await mock_audit_gate.check("git_add", {"path": "a.py"}, "expert", "m1")
         call = mock_audit_gate._audit.log.call_args
-        assert _audit_call_field(call, "event_type", 0) == "tool_approved"
-        assert _audit_call_field(call, "result", 3) is True
+        assert _audit_call_field(call, "event_type", 0) == "tool_blocked"
+        assert _audit_call_field(call, "result", 3) is False
 
     @pytest.mark.asyncio
     async def test_high_risk_audit_level(self):
@@ -484,7 +484,7 @@ class TestAuditLogging:
     async def test_audit_exception_does_not_propagate(self, mock_audit_gate):
         """audit.log 抛异常时 check 仍能完成"""
         mock_audit_gate._audit.log.side_effect = IOError("disk full")
-        allowed, _ = await mock_audit_gate.check("read_file", {}, "expert", "m1")
+        allowed, _ = await mock_audit_gate.check("read", {}, "expert", "m1")
         assert allowed is True
 
 
@@ -522,7 +522,7 @@ class TestFailClosedOnCheckExceptions:
         ctrl = MagicMock()
         ctrl.check_execution_permission.side_effect = RuntimeError("db down")
         monkeypatch.setattr(tpc, "get_tool_permission_controller", lambda: ctrl)
-        allowed, reason = await gate_no_llm.check("read_file", {"path": "/tmp/x"}, "expert", "m1")
+        allowed, reason = await gate_no_llm.check("read", {"path": "/tmp/x"}, "expert", "m1")
         assert allowed is False
         assert "安全拒绝" in reason
 

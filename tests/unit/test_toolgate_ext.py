@@ -97,12 +97,13 @@ def test_execution_mode_exception(gate, monkeypatch):
 # ── check() 缓存命中 ─────────────────────────────────────────────────────
 
 async def test_check_cache_hit(gate):
+    import time
     from infra.workspace import get_workspace_dir
     _set_mode("edit")
-    # 缓存 key 含 会话/调用者，避免跨会话复用审批结果
-    key = f"edit|{get_workspace_dir()}||m1||expert|bb=0|nr=|read_file|{{}}"
-    gate._check_cache[key] = (True, "cached")
-    allowed, reason = await gate.check("read_file", {}, "expert", "m1")
+    # 缓存 key 含 会话/调用者，避免跨会话复用审批结果，且带 TTL
+    key = f"edit|{get_workspace_dir()}||m1||expert|bb=0|nr=|read|{{}}"
+    gate._check_cache[key] = ((True, "cached"), time.time() + 60.0)
+    allowed, reason = await gate.check("read", {}, "expert", "m1")
     assert allowed is True
     assert reason == "cached"
 
@@ -138,7 +139,7 @@ async def test_perm_check_exception_emit_fails(gate, monkeypatch):
     monkeypatch.setattr(tpc, "get_tool_permission_controller", lambda: ctrl)
     with patch("modules.security_system.tool_security_gate._emit_security_event",
                side_effect=RuntimeError("emit down")):
-        allowed, reason = await gate.check("read_file", {}, "expert", "m1")
+        allowed, reason = await gate.check("read", {}, "expert", "m1")
     assert allowed is False
     assert "安全拒绝" in reason
 
@@ -192,7 +193,7 @@ async def test_control_high_audit_exception(gate, allow_perm):
 async def test_control_low_audit_exception(gate):
     _set_mode("control")
     gate._audit.log.side_effect = IOError("disk full")
-    allowed, reason = await gate.check("read_file", {}, "expert", "m1")
+    allowed, reason = await gate.check("read", {}, "expert", "m1")
     assert allowed is True
     assert "LOW" in reason
 
@@ -245,8 +246,8 @@ async def test_medium_yolo_no_llm_direct(gate, allow_perm):
     _set_mode("yolo")
     gate._model_available = False
     allowed, reason = await gate.check("git_add", {"path": "/tmp/x"}, "expert", "m1")
-    assert allowed is True
-    assert "yolo" in reason
+    assert allowed is False
+    assert "yolo" in reason and "拒绝" in reason
 
 
 async def test_medium_non_write_direct(gate, allow_perm):

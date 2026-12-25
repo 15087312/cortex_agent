@@ -904,13 +904,22 @@ class RunnerToolExecutorMixin:
                                 )
                                 tool_args.setdefault("owner_id", str(owner or "shared"))
                                 tool_args.setdefault("scope", "global")
+                            step_id = (
+                                str(getattr(tc, "id", "") or "").strip()
+                                or f"{self.model_id}:{getattr(self, '_current_round', 0)}:{tc.name}"
+                            )
                             tool_request = ToolCallRequest(
                                 tool_name=tc.name,
                                 params=tool_args,
                                 caller_role=self.tier,
                                 caller_model_id=self.model_id,
                                 source="model_runner",
-                                metadata={"archive_original": mask_enabled, "artifact_root": str(masker.artifact_root)},
+                                metadata={
+                                    "session_id": self.session_id,
+                                    "step_id": step_id,
+                                    "archive_original": mask_enabled,
+                                    "artifact_root": str(masker.artifact_root),
+                                },
                             )
                             # 同步 MCP execute 会阻塞事件循环（工具可能耗时 20-30s），
                             # 导致 WebSocket 无法处理 ping 而断开。用 to_thread 避免阻塞。

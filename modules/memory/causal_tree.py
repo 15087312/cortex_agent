@@ -404,7 +404,10 @@ class CausalTree:
 
 # @link:block FnModulesMemoryCausalTreeDfsUp_6c4b4a = Structure
     def _dfs_up(self, node_id, path_nodes, path_edges, max_depth, min_confidence, results, visited, time_window=None):
-        predecessors = self._graph.get_predecessors(node_id, min_confidence)
+        try:
+            predecessors = self._graph.get_predecessors(node_id, min_confidence, causal_only=True)
+        except TypeError:
+            predecessors = self._graph.get_predecessors(node_id, min_confidence)
         if not predecessors or len(path_nodes) >= max_depth:
             if path_nodes:
                 chain = CausalChain(
@@ -438,7 +441,7 @@ class CausalTree:
             else:
                 time_cond = ""
             
-            query = f"SELECT * FROM edges WHERE from_id=? AND to_id=?{time_cond}"
+            query = f"SELECT * FROM edges WHERE from_id=? AND to_id=? AND relation != 'prevents' AND edge_type != 'correlation'{time_cond}"
             edges = self._graph._get_conn().execute(query, (pred.id, node_id)).fetchall()
             edge_list = [CausalEdge.from_dict(dict(e)) for e in edges]
             path_nodes.append(pred)
@@ -451,7 +454,10 @@ class CausalTree:
 
 # @link:block FnModulesMemoryCausalTreeDfsDownLegacy_27fe79 = Structure
     def _dfs_down_legacy(self, node_id, path_nodes, path_edges, max_depth, min_confidence, results, visited, time_window=None):
-        successors = self._graph.get_successors(node_id, min_confidence)
+        try:
+            successors = self._graph.get_successors(node_id, min_confidence, causal_only=True)
+        except TypeError:
+            successors = self._graph.get_successors(node_id, min_confidence)
         if not successors or len(path_nodes) >= max_depth:
             if path_nodes:
                 chain = CausalChain(
@@ -483,7 +489,7 @@ class CausalTree:
             else:
                 time_cond = ""
             
-            query = f"SELECT * FROM edges WHERE from_id=? AND to_id=?{time_cond}"
+            query = f"SELECT * FROM edges WHERE from_id=? AND to_id=? AND relation != 'prevents' AND edge_type != 'correlation'{time_cond}"
             edges = self._graph._get_conn().execute(query, (node_id, succ.id)).fetchall()
             edge_list = [CausalEdge.from_dict(dict(e)) for e in edges]
             path_nodes.append(succ)
@@ -653,7 +659,7 @@ class CausalTree:
             else:
                 time_cond = ""
             
-            query = f"SELECT * FROM edges WHERE from_id=? AND to_id=?{time_cond}"
+            query = f"SELECT * FROM edges WHERE from_id=? AND to_id=? AND relation != 'prevents' AND edge_type != 'correlation'{time_cond}"
             edges = self._graph._get_conn().execute(query, (node_id, succ.id)).fetchall()
             edge_list = [CausalEdge.from_dict(dict(e)) for e in edges]
             path_nodes.append(succ)
@@ -676,11 +682,16 @@ class CausalTree:
 
 # @link:block FnModulesMemoryCausalTreeCompareLateral_5f2904 = Structure
     def compare_lateral(self, node_ids: List[str], max_depth: int = 3, min_confidence: float = 0.0) -> List[str]:
-        """横向对比：找多条链路的共享因子"""
-        all_labels = set()
+        """横向对比：找多条链路的共享因子（真实交集，空输入返回空列表）。"""
+        if not node_ids:
+            return []
+        per_node_sets: List[set] = []
         for nid in node_ids:
+            labels = set()
             chains = self.trace_up(nid, max_depth, min_confidence)
             for c in chains:
                 for n in c.nodes:
-                    all_labels.add(n.label)
-        return list(all_labels)
+                    labels.add(n.label)
+            per_node_sets.append(labels)
+        shared = set.intersection(*per_node_sets) if per_node_sets else set()
+        return sorted(shared)

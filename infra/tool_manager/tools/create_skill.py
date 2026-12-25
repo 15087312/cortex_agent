@@ -28,7 +28,7 @@ logger = setup_logger("create_skill_tool")
         "tool_allow_tags": "可选，允许的工具标签列表，如 ['learned']",
         "tool_block_tools": "可选，禁止的工具名列表，如 ['exec_command']",
     },
-    risk_level="LOW",
+    risk_level="MEDIUM",
     category="mutation",
     core=False,
     tags=["learning"],

@@ -30,7 +30,7 @@ class EmbeddingEngine:
         # 推理锁：双 libomp（faiss+torch 各捆绑一份）并存时，并发 torch 推理会段错误。
         # worker 后台线程与主线程同时 embed 必须串行（见 docs/ERRORS_AND_FIXES.md §27）
         self._infer_lock = threading.Lock()
-        self.dim = 768  # paraphrase-multilingual-MiniLM-L12-v2
+        self.dim = 384  # paraphrase-multilingual-MiniLM-L12-v2 真实输出维度
 
 # @link:block FnModulesMemoryEmbeddingGetInstance_336080 = Structure
     @classmethod

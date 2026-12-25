@@ -170,7 +170,9 @@ class CognitiveBlackboard:
 
         # ── 对话历史 (替代 SharedDialog) ──
         self._dialog_entries: deque = deque(maxlen=500)
+        self._dialog_total_count: int = 0
         self._last_read_index: int = 0
+        self._last_read_seq: int = 0
         self._change_callbacks: List[Callable[[str], None]] = []
 
         # ── 断点续思考上下文（工具循环 messages 结构化快照，随黑板按 session+blackboard_id 落库）──
@@ -200,7 +202,9 @@ class CognitiveBlackboard:
             self.final_response = None
             self._write_cursors.clear()
             self._dialog_entries.clear()
+            self._dialog_total_count = 0
             self._last_read_index = 0
+            self._last_read_seq = 0
             self.resume_context = None
             self.resume_checkpoints.clear()
         logger.info(f"[CognitiveBlackboard] turn={self._turn_id[:8]} 已清空")
@@ -326,7 +330,7 @@ class CognitiveBlackboard:
 
 # @link:block FnModulesThinkingCognitionBlackboardTrimDelegations_6ae86c = Structure
     def _trim_delegations(self, count: int) -> None:
-        """清理最旧的已完成/过期委托（pending/running 保留），防委托链无界增长"""
+        """清理最旧的已完成/过期委托；若活跃委托超硬上限（2×MAX_DELEGATIONS）也强制淘汰防泄漏。"""
         removable = sorted(
             [
                 k for k, d in self.delegations.items()
@@ -336,6 +340,18 @@ class CognitiveBlackboard:
         )[:count]
         for k in removable:
             del self.delegations[k]
+        hard_cap = self.MAX_DELEGATIONS * 2
+        if len(self.delegations) > hard_cap:
+            extra = len(self.delegations) - hard_cap
+            oldest_active = sorted(
+                self.delegations.keys(),
+                key=lambda k: self.delegations[k].updated_at,
+            )[:extra]
+            for k in oldest_active:
+                del self.delegations[k]
+            logger.warning(
+                f"[CognitiveBlackboard] 活跃委托超过硬上限 ({hard_cap})，已强制淘汰 {len(oldest_active)} 条最旧记录"
+            )
 
 # @link:block FnModulesThinkingCognitionBlackboardClearDelegations_3e70fc = Structure
     def clear_delegations(self, keep: int = 0) -> int:
@@ -621,6 +637,7 @@ class CognitiveBlackboard:
         )
         with self._lock:
             self._dialog_entries.append(entry)
+            self._dialog_total_count += 1
         self._notify_change()
         self._broadcast(entry)
         return entry
@@ -638,6 +655,7 @@ class CognitiveBlackboard:
         )
         with self._lock:
             self._dialog_entries.append(entry)
+            self._dialog_total_count += 1
         self._notify_change()
         self._broadcast(entry)
         return entry
@@ -652,6 +670,7 @@ class CognitiveBlackboard:
         )
         with self._lock:
             self._dialog_entries.append(entry)
+            self._dialog_total_count += 1
         self._notify_change()
         self._broadcast(entry)
         return entry
@@ -765,14 +784,16 @@ class CognitiveBlackboard:
 
 # @link:block FnModulesThinkingCognitionBlackboardNewEntries_ebbd3d = Structure
     def new_entries(self) -> List[Dict[str, Any]]:
-        """获取自上次读取以来的新条目（用于 CLI 实时流）"""
+        """获取自上次读取以来的新条目（基于单调计数器，解决 deque 满 500 挤出后恒返回空）。"""
         with self._lock:
-            current = len(self._dialog_entries)
-            if current <= self._last_read_index:
+            delta = self._dialog_total_count - self._last_read_seq
+            if delta <= 0:
                 return []
-            new = list(self._dialog_entries)[self._last_read_index:]
-            self._last_read_index = current
-            return [e.to_dict() for e in new]
+            self._last_read_seq = self._dialog_total_count
+            self._last_read_index = len(self._dialog_entries)
+            entries = list(self._dialog_entries)
+            take = min(delta, len(entries))
+            return [e.to_dict() for e in entries[-take:]] if take > 0 else []
 
 # @link:block FnModulesThinkingCognitionBlackboardGetLatestResponse_f937b2 = Structure
     def get_latest_response(
@@ -1022,6 +1043,7 @@ class CognitiveBlackboard:
                     timestamp=raw.get("timestamp", time.time()),
                     metadata=raw.get("metadata", {}) or {},
                 ))
+                self._dialog_total_count += 1
             self.resume_context = data.get("resume_context")
             raw_cps = data.get("resume_checkpoints")
             if isinstance(raw_cps, dict):
