@@ -11,6 +11,7 @@
 import asyncio
 import sqlite3
 import json
+import math
 import os
 import threading
 import time
@@ -23,6 +24,8 @@ from modules.desktop_pet.pet_context_mixin import PetContextMixin
 from modules.desktop_pet.pet_voice_mixin import PetVoiceMixin, _AudioPlayer
 
 logger = setup_logger("pet_engine")
+
+_MAX_EVENT_LISTENERS = 64
 
 class PetEngine(PetVoiceMixin, PetContextMixin):
     """桌宠对话引擎（单例，感知系统启动时创建）"""
@@ -69,10 +72,20 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         if listeners is None:
             listeners = set()
             self._event_listeners = listeners
+        try:
+            qsize = int(64 if isinstance(maxsize, bool) else maxsize)
+        except (TypeError, ValueError):
+            qsize = 64
+        qsize = max(1, min(256, qsize))
         loop = asyncio.get_running_loop()
-        q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
+        q: asyncio.Queue = asyncio.Queue(maxsize=qsize)
         handle = (loop, q)
         with lock:
+            closed = [h for h in listeners if h[0].is_closed()]
+            for h in closed:
+                listeners.discard(h)
+            if len(listeners) >= _MAX_EVENT_LISTENERS:
+                raise RuntimeError("桌宠事件订阅数已达上限")
             listeners.add(handle)
         return handle
 
@@ -344,7 +357,11 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             ev_loop = getattr(self, "_loop_async", None)
         if ev_loop is None or ev_loop.is_closed():
             return
-        delay = max(0.0, float(delay_s or 0.0))
+        try:
+            raw_d = float(5.0 if isinstance(delay_s, bool) else (delay_s or 0.0))
+            delay = max(0.0, min(86400.0, raw_d)) if math.isfinite(raw_d) else 5.0
+        except (TypeError, ValueError):
+            delay = 5.0
 
         def _fire() -> None:
             if getattr(self, "_auto_think_epoch", 0) != epoch:
@@ -437,14 +454,25 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             await fut
         except asyncio.CancelledError:
             return
-        except (asyncio.CancelledError, RuntimeError) as e:
+        except Exception as e:
             logger.error(f"[Pet] 定时思考执行失败: {e}")
             return
 
         if getattr(self, "_auto_think_epoch", 0) == epoch and self.enabled:
-            delay = float(getattr(self.loop, "_last_next_delay", 0.0) or 0.0)
+            try:
+                raw_delay = getattr(self.loop, "_last_next_delay", 0.0)
+                delay = float(0.0 if isinstance(raw_delay, bool) else (raw_delay or 0.0))
+                if not math.isfinite(delay):
+                    delay = 0.0
+            except (TypeError, ValueError):
+                delay = 0.0
             if delay <= 0:
-                delay = max(0.0, float(self.config.get("min_think_interval") or 0))
+                try:
+                    raw_iv = self.config.get("min_think_interval")
+                    iv = float(0.0 if isinstance(raw_iv, bool) else (raw_iv or 0.0))
+                    delay = max(0.0, iv) if math.isfinite(iv) else 5.0
+                except (TypeError, ValueError):
+                    delay = 5.0
             self._schedule_auto_think_timer(delay)
 
     async def chat(self, text: str) -> str:
@@ -671,9 +699,20 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                         first_reply_holder["reply"] = res
                 # 本轮完成后若未被新输入取消，按最新间隔预约下一轮定时主动思考
                 if getattr(self, "_auto_think_epoch", 0) == schedule_epoch and self.enabled:
-                    delay = float(getattr(loop, "_last_next_delay", 0.0) or 0.0)
+                    try:
+                        raw_delay = getattr(loop, "_last_next_delay", 0.0)
+                        delay = float(0.0 if isinstance(raw_delay, bool) else (raw_delay or 0.0))
+                        if not math.isfinite(delay):
+                            delay = 0.0
+                    except (TypeError, ValueError):
+                        delay = 0.0
                     if delay <= 0:
-                        delay = max(0.0, float(self.config.get("min_think_interval") or 0))
+                        try:
+                            raw_iv = self.config.get("min_think_interval")
+                            iv = float(0.0 if isinstance(raw_iv, bool) else (raw_iv or 0.0))
+                            delay = max(0.0, iv) if math.isfinite(iv) else 5.0
+                        except (TypeError, ValueError):
+                            delay = 5.0
                     self._schedule_auto_think_timer(delay)
                 return res or ""
             except asyncio.CancelledError:
@@ -723,7 +762,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         ROUND_DONE = "\x00ROUND_DONE\x00"
         TOOL_PREFIX = "\x00TOOL\x00"  # 工具事件哨兵：后续跟 JSON（tool_call/tool_result）
         SLEEP_PREFIX = "\x00SLEEP\x00"  # 休眠状态哨兵：后续跟 JSON（sleeping/seconds/reason）
-        queue: "asyncio.Queue" = asyncio.Queue()
+        queue: "asyncio.Queue" = asyncio.Queue(maxsize=1024)
         collected: list = []
 
 # @link:block FnModulesDesktopPetPetEngineOnToken_dc30dc = Structure
@@ -773,6 +812,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             await fut  # 任务内异常在此抛出
 
         task = asyncio.create_task(_runner())
+        task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         try:
             while True:
                 if task.done() and queue.empty():

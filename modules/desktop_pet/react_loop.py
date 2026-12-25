@@ -80,7 +80,12 @@ class DirectLoop(PetReactLoop):
     ) -> str:
         """单轮 ReAct：一次完整 think→tool→observe→answer，不计时不循环"""
         cfg = engine.config
-        max_tokens = max(1, int(cfg.get("max_output_tokens") or 512))
+        raw_mt = cfg.get("max_output_tokens")
+        try:
+            max_tokens = int(512 if (raw_mt is None or isinstance(raw_mt, bool)) else raw_mt)
+        except (TypeError, ValueError):
+            max_tokens = 512
+        max_tokens = max(1, min(32768, max_tokens))
         tools_enabled = bool(cfg.get("tools_enabled", True))
 
         context = await engine.build_context(text)
@@ -140,10 +145,18 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         任意真实产出（正文/工具调用）复位为 1；用户发消息会开新循环，同样复位。
         cap <= 1 时恒为 1（退避关闭）。
         """
-        cap = max(1.0, float(cap))
+        try:
+            raw_cap = float(CustomLoop.IDLE_BACKOFF_MAX_DEFAULT if isinstance(cap, bool) else cap)
+            cap = max(1.0, min(64.0, raw_cap)) if math.isfinite(raw_cap) else float(CustomLoop.IDLE_BACKOFF_MAX_DEFAULT)
+        except (TypeError, ValueError):
+            cap = float(CustomLoop.IDLE_BACKOFF_MAX_DEFAULT)
         # 指数先钉顶再取幂：2.0**1024 会 OverflowError（先乘后 min 挡不住），
         # 永不终止循环下空拍计数无上界，必须防溢出。2^60 已远超任何倍率上限。
-        exp = min(max(0, int(empty_streak)), 60)
+        try:
+            streak_int = 0 if isinstance(empty_streak, bool) else int(empty_streak)
+        except (TypeError, ValueError):
+            streak_int = 0
+        exp = min(max(0, streak_int), 60)
         return min(2.0 ** exp, cap)
     # 桌宠工具白名单（基础工具复用项目 ToolManager，只开放轻量查询/操作）
     PET_TOOL_WHITELIST = {
@@ -298,12 +311,24 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
     ) -> float:
         """计算下一次定时启动前需要等待的秒数（基础间隔 × 退避倍率 + 桌宠自主额外休眠）。"""
         c = cfg or {}
-        interval = max(0.0, float(c.get("min_think_interval") or 0))
         try:
-            backoff_cap = max(1.0, float(c.get("idle_backoff_max") or 1))
+            raw_iv = c.get("min_think_interval")
+            iv = float(0.0 if (raw_iv is None or isinstance(raw_iv, bool)) else raw_iv)
+            interval = max(0.0, min(3600.0, iv)) if math.isfinite(iv) else 5.0
+        except (TypeError, ValueError):
+            interval = 5.0
+        try:
+            raw_bc = c.get("idle_backoff_max")
+            bc = float(1.0 if (raw_bc is None or isinstance(raw_bc, bool)) else raw_bc)
+            backoff_cap = max(1.0, min(64.0, bc)) if math.isfinite(bc) else float(self.IDLE_BACKOFF_MAX_DEFAULT)
         except (TypeError, ValueError):
             backoff_cap = float(self.IDLE_BACKOFF_MAX_DEFAULT)
-        extra_sleep = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
+        try:
+            raw_es = getattr(self, "_extra_sleep", 0.0)
+            es = float(0.0 if (raw_es is None or isinstance(raw_es, bool)) else raw_es)
+            extra_sleep = max(0.0, min(self.MAX_EXTRA_SLEEP_SECONDS, es)) if math.isfinite(es) else 0.0
+        except (TypeError, ValueError):
+            extra_sleep = 0.0
         if consume_extra_sleep:
             self._extra_sleep = 0.0
         eff_streak = max(
@@ -313,6 +338,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         backoff = self._idle_backoff_mult(eff_streak, backoff_cap)
         base = interval if interval > 0 else (1.0 if (backoff > 1 or eff_streak > 0) else 0.0)
         delay = max(0.0, base * backoff + extra_sleep)
+        if not math.isfinite(delay):
+            delay = 5.0
         self._last_next_delay = delay
         return delay
 
@@ -470,13 +497,25 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         cfg = engine.config
 
         # @link:block PetThrottle = Throttle
-        interval = max(0.0, float(cfg.get("min_think_interval") or 0))
         try:
-            backoff_cap = max(1.0, float(cfg.get("idle_backoff_max") or 1))
+            raw_iv = cfg.get("min_think_interval")
+            iv = float(0.0 if (raw_iv is None or isinstance(raw_iv, bool)) else raw_iv)
+            interval = max(0.0, min(3600.0, iv)) if math.isfinite(iv) else 5.0
+        except (TypeError, ValueError):
+            interval = 5.0
+        try:
+            raw_bc = cfg.get("idle_backoff_max")
+            bc = float(1.0 if (raw_bc is None or isinstance(raw_bc, bool)) else raw_bc)
+            backoff_cap = max(1.0, min(64.0, bc)) if math.isfinite(bc) else float(self.IDLE_BACKOFF_MAX_DEFAULT)
         except (TypeError, ValueError):
             backoff_cap = float(self.IDLE_BACKOFF_MAX_DEFAULT)
         tools_enabled = bool(cfg.get("tools_enabled", True))
-        max_tokens = max(1, int(cfg.get("max_output_tokens") or 512))
+        raw_mt = cfg.get("max_output_tokens")
+        try:
+            max_tokens = int(512 if (raw_mt is None or isinstance(raw_mt, bool)) else raw_mt)
+        except (TypeError, ValueError):
+            max_tokens = 512
+        max_tokens = max(1, min(32768, max_tokens))
 
         # 1. 上下文：人设 + 历史 + 独立记忆/感知 + 用户输入（每轮新鲜构建）
         context = await engine.build_context(text)
@@ -525,6 +564,10 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             self._extra_sleep = 0.0
             required_gap = max(base * backoff + extra_sleep, float(getattr(self, "_last_next_delay", 0.0) or 0.0))
             wait = self._last_think_end + required_gap - time.time()
+            if not math.isfinite(wait):
+                wait = 0.0
+            else:
+                wait = min(wait, 86400.0)
             if wait > 0:
                 label = f"退避×{backoff:g}" if backoff > 1 else "正常"
                 if extra_sleep > 0:
@@ -612,21 +655,32 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
 
     @staticmethod
     def _capture_watch_frame():
-        """抓取低分辨率当前帧（优先复用共享 ScreenCaptureKit 单实例，失败回落 capture_screen_bytes）。"""
+        """抓取低分辨率当前帧（优先复用共享 ScreenCaptureKit 单实例，失败回落 capture_screen_bytes）；含隐私守卫。"""
         try:
             import io
             from PIL import Image
             from modules.desktop_pet.skydive_runtime.native_capture import get_shared_sck_stream
+            from modules.desktop_pet.skydive_runtime.privacy import PrivacyAndRiskGuard
+            from modules.desktop_pet.skydive_runtime.vision_stream import _get_active_window_tuple
+
+            win = _get_active_window_tuple()
+            if win is None or not PrivacyAndRiskGuard().check_window(win).allowed:
+                return None
 
             sck = get_shared_sck_stream()
             if sck is not None and sck.running:
                 pkt = sck.get_latest_frame(max_age_s=1.2)
                 if pkt is not None and pkt.image is not None:
-                    return pkt.image.convert("RGB")
+                    win_after = _get_active_window_tuple()
+                    if win_after is not None and win_after == win:
+                        return pkt.image.convert("RGB")
             from utils.screen_capture import capture_screen_bytes
 
             raw = capture_screen_bytes(max_width=640)
             if not raw:
+                return None
+            win_after = _get_active_window_tuple()
+            if win_after is None or win_after != win or not PrivacyAndRiskGuard().check_window(win_after).allowed:
                 return None
             return Image.open(io.BytesIO(raw)).convert("RGB")
         except Exception:
@@ -647,6 +701,13 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
           画面真正变化即提前唤醒并注入带时间戳的变化摘要，无变化则静默守候至上限，零额外模型调用。
         """
         c = cfg or {}
+        if isinstance(wait, bool) or not math.isfinite(wait) or wait <= 0:
+            return ""
+        wait = min(float(wait), 86400.0)
+        if isinstance(poll_interval_s, bool) or not math.isfinite(poll_interval_s):
+            poll_interval_s = 0.65
+        else:
+            poll_interval_s = max(0.05, min(60.0, float(poll_interval_s)))
         if extra_sleep > 0 or wait <= 1.2 or not bool(c.get("self_exploration_enabled", False)):
             await asyncio.sleep(wait)
             return ""
@@ -880,7 +941,12 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         if visual_inject_active and callable(sample_fn):
             import os as _os
             if not _os.environ.get("PYTEST_CURRENT_TEST") or getattr(engine, "_enable_mid_think_sampling", False):
-                interval_s = max(0.05, float(getattr(engine, "_mid_think_sample_interval_s", 0.8) or 0.8))
+                raw_int = getattr(engine, "_mid_think_sample_interval_s", 0.8)
+                try:
+                    iv_s = float(0.8 if (raw_int is None or isinstance(raw_int, bool)) else raw_int)
+                    interval_s = max(0.05, min(60.0, iv_s)) if math.isfinite(iv_s) else 0.8
+                except (TypeError, ValueError):
+                    interval_s = 0.8
 
                 async def _mid_think_sampler() -> None:
                     try:
