@@ -3,6 +3,7 @@ ModelRunner 控制工具处理器 Mixin
 
 从 model_runner.py 拆出，专职负责角色/人设管理、委托查询/继续/检查、上下文范围读取与工具自限。
 """
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Dict, List
 
 from utils.logger import setup_logger
@@ -43,13 +44,13 @@ class RunnerControlHandlersMixin:
             if tier:
                 return tier
         except Exception as _swallowed_err:
-            logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_resolve_role_tier] 读取动态身份表失败 (role={role}): {_swallowed_err}")
         try:
             from config.prompts.loader import get_loader
             builtin = ((get_loader().load("roles") or {}).get("roles") or {}).get(role) or {}
             return str(builtin.get("tier") or "").lower()
         except Exception as _swallowed_err:
-            logger.debug(f"[_resolve_role_tier] ignored Exception: {_swallowed_err}")
+            logger.warning(f"[_resolve_role_tier] 读取内置角色表失败 (role={role}): {_swallowed_err}")
         return ""
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleCreateAgent_1f6400 = Structure
@@ -89,8 +90,13 @@ class RunnerControlHandlersMixin:
         try:
             existing_custom = _cfg.get_custom_agents() or []
         except Exception as _exc:
-            logger.debug("[_handle_create_agent] 读取已有自定义角色失败: %s", _exc)
-            existing_custom = []
+            logger.warning(
+                "[_handle_create_agent] 读取已有自定义角色失败 (role=%s): %s",
+                role,
+                _exc,
+                exc_info=True,
+            )
+            return f"【创建角色失败】读取已有自定义角色失败: {_exc}"
         for ca in existing_custom:
             ca_role = str(ca.get("role") or "").strip()
             ca_norm = ca_role.lower().replace("-", "_")
@@ -123,7 +129,7 @@ class RunnerControlHandlersMixin:
                 if not (caller == "supervisor" and tpl_tier in ("large", "supervisor")):
                     model_id = model_id or str(getattr(tpl, "model_id", "") or "")
             except Exception as e:
-                logger.debug(f"[_handle_create_agent] 模板继承失败: {e}")
+                logger.warning(f"[_handle_create_agent] 模板继承失败 (template_key={tpl_key}): {e}")
 
         reserved_mids = {
             str(v.get("model_id") or "").strip()
@@ -156,9 +162,11 @@ class RunnerControlHandlersMixin:
             if tier == "large":
                 settings.deactivate_and_set_active(role, "large", builtin_roles, True)
         except Exception as e:
+            logger.warning(f"[_handle_create_agent] 持久化自定义角色失败 (role={role}): {e}", exc_info=True)
             return f"【创建角色失败】持久化失败: {e}"
 
         # 运行期身份表立即生效（set_custom_agent 已让缓存失效，这里注册动态身份）
+        runtime_sync_warn = ""
         try:
             from modules.thinking import identity as id_mod
             id_mod.register_dynamic_identity(role, {
@@ -168,12 +176,14 @@ class RunnerControlHandlersMixin:
                 "expertise": expertise, "weaknesses": [], "tool_whitelist": [],
             })
         except Exception as e:
-            logger.debug(f"[_handle_create_agent] 动态身份注册失败: {e}")
+            logger.warning(f"[_handle_create_agent] 动态身份注册失败 (role={role}): {e}", exc_info=True)
+            runtime_sync_warn = "\n⚠️ 注意：运行期动态身份注册失败，可能需要重新加载后方可委托。"
 
         logger.info(f"[ModelRunner] create_agent: role={role}, tier={tier}, caller={caller}")
         return (
             f"【创建角色成功】角色「{role}」({name}) 已创建，层级={tier}，model_id={model_id}。"
             f"现在可通过 delegate_task(role=\"{role}\", task=..., wait_seconds=120) 委托任务。"
+            f"{runtime_sync_warn}"
         )
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleUpdatePersona_3d41ef = Structure
@@ -218,9 +228,11 @@ class RunnerControlHandlersMixin:
             from config.settings import settings
             settings.set_persona_and_override(role, persona, system_override)
         except Exception as e:
+            logger.warning(f"[_handle_update_persona] 持久化人设失败 (role={role}): {e}", exc_info=True)
             return f"【修改人设失败】持久化失败: {e}"
 
         # 自定义角色的运行期身份同步更新，下一轮 prompt 无需重启
+        runtime_sync_warn = ""
         try:
             from config.settings import settings as _cfg
             custom_roles = {str(a.get("role") or "") for a in _cfg.get_custom_agents()}
@@ -232,11 +244,12 @@ class RunnerControlHandlersMixin:
                         role, {**ident, "personality": persona or str(ident.get("personality") or "")},
                     )
         except Exception as e:
-            logger.debug(f"[_handle_update_persona] 动态身份同步失败: {e}")
+            logger.warning(f"[_handle_update_persona] 动态身份同步失败 (role={role}): {e}", exc_info=True)
+            runtime_sync_warn = "（注意：运行期动态身份同步失败，可能需要重新加载后生效）"
 
         logger.info(f"[ModelRunner] update_persona: role={role}, caller={caller}")
         hint = "（已恢复默认人设）" if not persona.strip() else ""
-        return f"【人设已更新】角色「{role}」的人设已保存，下一轮对话生效。{hint}"
+        return f"【人设已更新】角色「{role}」的人设已保存，下一轮对话生效。{hint}{runtime_sync_warn}"
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleQueryDelegation_1ba276 = Structure
     async def _handle_query_delegation(self, args: Dict[str, Any]) -> str:
@@ -248,7 +261,7 @@ class RunnerControlHandlersMixin:
                 limit = int(raw_limit) if raw_limit not in (None, "") else 0
                 if limit:
                     limit = max(100, min(3000, limit))
-            except (TypeError, ValueError, KeyError, AttributeError):
+            except (TypeError, ValueError):
                 limit = 0
             if not did:
                 return "【查询失败】缺少 delegation_id 参数。"
@@ -262,11 +275,14 @@ class RunnerControlHandlersMixin:
             if not text:
                 # 列出当前所有委托供参考
                 existing = []
-                try:
-                    with bb._lock:
-                        existing = list(bb.delegations.keys())
-                except (TypeError, ValueError, KeyError, AttributeError, IndexError) as _swallowed_err:
-                    logger.debug(f"[_handle_query_delegation] ignored Exception: {_swallowed_err}")
+                lock = getattr(bb, "_lock", None)
+                delegations = getattr(bb, "delegations", None)
+                if isinstance(delegations, Mapping):
+                    if lock is not None and hasattr(lock, "__enter__") and hasattr(lock, "__exit__"):
+                        with lock:
+                            existing = list(delegations.keys())
+                    else:
+                        existing = list(delegations.keys())
                 hint = "、".join(existing[:10]) if existing else "（无）"
                 return f"【未找到委托】delegation_id={did} 不存在。当前黑板委托：{hint}"
             if chain:
@@ -276,7 +292,7 @@ class RunnerControlHandlersMixin:
                 text += f"\n委托链: {chain_txt}"
             return text
         except Exception as e:
-            logger.debug(f"[ModelRunner] query_delegation 异常 (非致命): {e}")
+            logger.warning(f"[ModelRunner] query_delegation 异常 (非致命): {e}", exc_info=True)
             return f"【查询异常】{e}"
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleResumeDelegation_d9cea3 = Structure
@@ -297,7 +313,7 @@ class RunnerControlHandlersMixin:
             wait_seconds = args.get("wait_seconds")
             try:
                 wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else 300
-            except (TypeError, ValueError, KeyError, AttributeError):
+            except (TypeError, ValueError):
                 wait_seconds = 300
             if not did:
                 return "【继续失败】缺少 delegation_id 参数。"
@@ -427,7 +443,7 @@ class RunnerControlHandlersMixin:
                 f"指令: {final_task[:200]}"
             )
         except Exception as e:
-            logger.debug(f"[ModelRunner] resume_delegation 异常 (非致命): {e}")
+            logger.warning(f"[ModelRunner] resume_delegation 异常 (非致命): {e}", exc_info=True)
             return f"【继续异常】{e}"
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleInspectDelegation_f6ac97 = Structure
@@ -442,12 +458,12 @@ class RunnerControlHandlersMixin:
             try:
                 limit = int(args.get("limit", 20) or 20)
                 limit = max(1, min(50, limit))
-            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            except (TypeError, ValueError):
                 limit = 20
             try:
                 max_len = int(args.get("max_len", 500) or 500)
                 max_len = max(100, min(2000, max_len))
-            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            except (TypeError, ValueError):
                 max_len = 500
             if not did:
                 return "【查询失败】缺少 delegation_id 参数。"
@@ -490,7 +506,7 @@ class RunnerControlHandlersMixin:
                             p_parts.append("【上一轮执行过程】\n" + "\n".join(p_lines))
                         return "\n".join(p_parts)
                 except Exception as _prev_err:
-                    logger.debug(f"[inspect_delegation] 读取上一轮黑板失败: {_prev_err}")
+                    logger.warning(f"[inspect_delegation] 读取上一轮黑板失败 (delegation_id={did}): {_prev_err}")
                 return f"【未找到委托】delegation_id={did} 不存在。"
             target = d.get("target_model_id") or d.get("role", "")
 
@@ -518,19 +534,20 @@ class RunnerControlHandlersMixin:
                 else:
                     parts.append("【实时状态】未找到正在运行的下级 runner（可能已结束或尚未启动）。")
             except Exception as _e:
-                logger.debug(f"[inspect_delegation] 状态查询失败: {_e}")
+                logger.warning(f"[inspect_delegation] 状态查询失败 (delegation_id={did}): {_e}")
 
             # 从黑板读取该模型的具体过程（思考/回复/对话）
             process_lines = []
             if bb and target and hasattr(bb, "read_dialog_by_model"):
                 entries = bb.read_dialog_by_model(target, limit=limit)
-                if not entries:
+                if not entries and callable(getattr(bb, "read_dialog", None)):
                     # 可能 target_model_id 尚未落库，回退按 role 匹配 tier 过滤
                     try:
                         entries = [e for e in bb.read_dialog(limit=500)
                                    if e.get("tier") == d.get("tier") and e.get("model_id") == target]
                         entries = entries[-limit:]
-                    except Exception:
+                    except Exception as _e:
+                        logger.warning(f"[inspect_delegation] 回退读取黑板对话失败 (delegation_id={did}): {_e}", exc_info=True)
                         entries = []
                 for e in entries:
                     et = e.get("type", "?")
@@ -546,7 +563,7 @@ class RunnerControlHandlersMixin:
                 parts.append("【执行过程】该委托暂无黑板上记录到的思考/回复（可能尚未开始或未写板）。")
             return "\n".join(parts)
         except Exception as e:
-            logger.debug(f"[ModelRunner] inspect_delegation 异常 (非致命): {e}")
+            logger.warning(f"[ModelRunner] inspect_delegation 异常 (非致命): {e}", exc_info=True)
             return f"【查询异常】{e}"
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleReadContext_2cb8a4 = Structure
@@ -555,16 +572,16 @@ class RunnerControlHandlersMixin:
         try:
             try:
                 round_start = int(args.get("round_start", 0) or 0)
-            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            except (TypeError, ValueError):
                 round_start = 0
             try:
                 round_end = int(args.get("round_end", 0) or 0)
-            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            except (TypeError, ValueError):
                 round_end = 0
             try:
                 limit = int(args.get("context_limit", 3000) or 3000)
                 limit = max(500, min(10000, limit))
-            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            except (TypeError, ValueError):
                 limit = 3000
             bb = getattr(self, "blackboard", None)
             if bb is None or not hasattr(bb, "read_dialog"):
@@ -619,7 +636,7 @@ class RunnerControlHandlersMixin:
                                 prev_text = prev_text[:limit] + f"...[已截断，共{len(prev_text)}字符]"
                             return f"【上一轮黑板记录】\n{prev_text}"
                 except Exception as _prev_err:
-                    logger.debug(f"[read_context] 读取上一轮黑板快照失败: {_prev_err}")
+                    logger.warning(f"[read_context] 读取上一轮黑板快照失败 (session_id={self.session_id}): {_prev_err}")
             if not dialog:
                 return f"【无对话记录】轮次范围 {round_start}~{round_end} 无记录。"
             lines = []
@@ -634,7 +651,7 @@ class RunnerControlHandlersMixin:
                 text = text[:limit] + f"...[已截断，共{len(text)}字符]"
             return f"【对话记录 轮{round_start}~{round_end}】\n{text}"
         except Exception as e:
-            logger.debug(f"[ModelRunner] read_context 异常 (非致命): {e}")
+            logger.warning(f"[ModelRunner] read_context 异常 (非致命): {e}", exc_info=True)
             return f"【读取异常】{e}"
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleNarrowMyTools_12821a = Structure
@@ -676,7 +693,7 @@ class RunnerControlHandlersMixin:
                 msg += f"超出用户范围已自动忽略：{', '.join(ignored)}（只能减不能加）。"
             return msg
         except Exception as e:
-            logger.debug(f"[ModelRunner] narrow_my_tools 异常 (非致命): {e}")
+            logger.warning(f"[ModelRunner] narrow_my_tools 异常 (非致命): {e}", exc_info=True)
             return f"【收窄异常】{e}"
 
 # @link:block FnModulesThinkingCoreModelRunnerHandleResetMyTools_441f0e = Structure
@@ -813,14 +830,14 @@ class RunnerControlHandlersMixin:
             return "【创建实例失败】缺少 template_key 参数。"
         try:
             count = max(1, min(5, int(args.get("count") or 1)))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except (TypeError, ValueError):
             count = 1
         custom_name = str(args.get("display_name", "") or "").strip()
         initial_task = str(args.get("task", "") or "").strip()
         workdir = str(args.get("workdir", "") or "").strip()
         try:
             wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except (TypeError, ValueError):
             wait_seconds = 300
 
         import re as _re
@@ -903,7 +920,7 @@ class RunnerControlHandlersMixin:
                 for r in mgr.list_runners():
                     live_by_id[str(r.get("model_id", ""))] = r
             except (AttributeError, TypeError, RuntimeError) as _exc:
-                logger.debug("[runner_control_handlers] 列举在线 runner 跳过: %s", _exc)
+                logger.warning("[runner_control_handlers] 列举在线 runner 跳过: %s", _exc)
 
         lines = [f"【你名下的连续实例（共 {len(instances)} 个）】"]
         for inst in instances:
@@ -929,7 +946,7 @@ class RunnerControlHandlersMixin:
         workdir = str(args.get("workdir", "") or "").strip()
         try:
             wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except (TypeError, ValueError):
             wait_seconds = 300
 
         if not inst_id or not message:
@@ -966,7 +983,7 @@ class RunnerControlHandlersMixin:
                         content={"action": "new_message", "content": f"【来自上级的便签】{message}"},
                     ))
                 except Exception as _bus_err:
-                    logger.debug(f"[talk_to_agent] 投递便签至活跃实例跳过: {_bus_err}")
+                    logger.warning(f"[talk_to_agent] 投递便签至活跃实例跳过 (inst_id={inst_id}): {_bus_err}")
             return f"【已留言给 {display_name}】({inst_id}) 已写入其专属对话框，供其参考。"
 
         mgr = getattr(self, "manager", None)
@@ -999,11 +1016,11 @@ class RunnerControlHandlersMixin:
             return "【查询失败】缺少 instance_id 参数。"
         try:
             limit = max(1, min(50, int(args.get("limit") or 20)))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except (TypeError, ValueError):
             limit = 20
         try:
             max_len = max(100, min(2000, int(args.get("max_len") or 600)))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except (TypeError, ValueError):
             max_len = 600
 
         allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
@@ -1041,7 +1058,7 @@ class RunnerControlHandlersMixin:
         instruction = str(args.get("instruction", "") or "").strip()
         try:
             wait_seconds = max(1, min(600, int(args.get("wait_seconds") or 300)))
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        except (TypeError, ValueError):
             wait_seconds = 300
 
         if not inst_id:
@@ -1056,7 +1073,13 @@ class RunnerControlHandlersMixin:
                 if inst_id in (mgr.get_active_runners() or {}):
                     return f"【续跑被拒绝】{inst['display_name']} ({inst_id}) 仍在运行中，请勿并发重复拉起；如需补充指示请使用 talk_to_agent。"
             except Exception as _exc:
-                logger.debug("[_handle_resume_agent] 检查活跃实例失败: %s", _exc)
+                logger.warning(
+                    "[_handle_resume_agent] 检查活跃实例失败 (inst_id=%s): %s",
+                    inst_id,
+                    _exc,
+                    exc_info=True,
+                )
+                return f"【续跑失败】无法确认实例活跃状态，请稍后重试: {_exc}"
 
         resume_did = str(inst.get("last_delegation_id") or "").strip()
         task_text = instruction or str(inst.get("last_task") or "").strip() or "从中断处继续完成任务"
