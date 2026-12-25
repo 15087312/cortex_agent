@@ -56,9 +56,12 @@ class MemoryEvent:
     unhelpful_count: int = 0     # 被反驳或任务失败的负反馈次数
     last_helpful_at: str = ""    # 最近一次确认有帮助的时间（用于刷新 recency）
 
-    # ── 归属 & 因果 ──
+    # ── 归属 & 因果 & 去重冲突追溯 ──
     owner_id: str = "shared"                      # 记忆所属模型
     causal_node_ids: List[str] = field(default_factory=list)  # 关联的因果节点 ID 列表
+    fact_hash: str = ""                           # 归一化全文 SHA-256（O(1) 精确去重）
+    conflict_with: List[str] = field(default_factory=list)    # 语义高相似但结论冲突的已有事件 ID
+    source_refs: List[Dict[str, str]] = field(default_factory=list)  # 来源追溯（会话/任务/模型）
 
 # @link:block FnModulesMemoryEventStoreToDict_8886aa = Structure
     def to_dict(self) -> Dict[str, Any]:
@@ -66,17 +69,28 @@ class MemoryEvent:
         d.pop("embedding", None)
         d["keywords"] = json.dumps(self.keywords, ensure_ascii=False)
         d["causal_node_ids"] = json.dumps(self.causal_node_ids, ensure_ascii=False)
+        d["conflict_with"] = json.dumps(self.conflict_with, ensure_ascii=False)
+        d["source_refs"] = json.dumps(self.source_refs, ensure_ascii=False)
         return d
 
 # @link:block FnModulesMemoryEventStoreFromDict_21cb8d = Structure
     @classmethod
     def from_dict(cls, row: Dict[str, Any]) -> "MemoryEvent":
+        def _parse_json_list(raw: Any) -> list:
+            if isinstance(raw, list):
+                return list(raw)
+            try:
+                parsed = json.loads(raw or "[]")
+                return parsed if isinstance(parsed, list) else []
+            except (json.JSONDecodeError, TypeError, ValueError):
+                return []
+
         return cls(
             id=row["id"],
             fact=row["fact"],
             thought=row.get("thought", ""),
             lesson=row.get("lesson", ""),
-            keywords=json.loads(row.get("keywords", "[]")),
+            keywords=_parse_json_list(row.get("keywords", "[]")),
             importance=row.get("importance", 0.5),
             time=row.get("time", ""),
             session_id=row.get("session_id", ""),
@@ -89,7 +103,10 @@ class MemoryEvent:
             unhelpful_count=row.get("unhelpful_count", 0),
             last_helpful_at=row.get("last_helpful_at", ""),
             owner_id=row.get("owner_id", "shared"),
-            causal_node_ids=json.loads(row.get("causal_node_ids", "[]")),
+            causal_node_ids=_parse_json_list(row.get("causal_node_ids", "[]")),
+            fact_hash=str(row.get("fact_hash", "") or ""),
+            conflict_with=_parse_json_list(row.get("conflict_with", "[]")),
+            source_refs=_parse_json_list(row.get("source_refs", "[]")),
         )
 
 
@@ -203,6 +220,7 @@ class EventStore:
         self._migrate_schema(conn)
         # 迁移后再建索引（确保字段已存在）
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner_fact_hash ON events(owner_id, fact_hash)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS event_causal_nodes (
                 event_id TEXT NOT NULL,
@@ -222,6 +240,7 @@ class EventStore:
         """)
         conn.commit()
         self._backfill_causal_node_index(conn)
+        self._backfill_fact_hashes(conn)
 
 # @link:block FnModulesMemoryEventStoreMigrateSchema_1cb0c9 = Structure
     def _migrate_schema(self, conn: sqlite3.Connection):
@@ -248,7 +267,32 @@ class EventStore:
             conn.execute("ALTER TABLE events ADD COLUMN unhelpful_count INTEGER DEFAULT 0")
         if "last_helpful_at" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN last_helpful_at TEXT DEFAULT ''")
+        if "fact_hash" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN fact_hash TEXT DEFAULT ''")
+        if "conflict_with" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN conflict_with TEXT DEFAULT '[]'")
+        if "source_refs" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN source_refs TEXT DEFAULT '[]'")
         conn.commit()
+
+    @staticmethod
+    def _backfill_fact_hashes(conn: sqlite3.Connection) -> None:
+        """幂等回填旧事件缺失的全文归一化 fact_hash（消除 500 条扫描上限）。"""
+        rows = conn.execute(
+            "SELECT id, fact FROM events WHERE fact_hash IS NULL OR fact_hash = ''"
+        ).fetchall()
+        if not rows:
+            return
+        from modules.memory.dedup import compute_fact_hash
+
+        updates = []
+        for row in rows:
+            fh = compute_fact_hash(str(row["fact"] or ""))
+            if fh:
+                updates.append((fh, str(row["id"])))
+        if updates:
+            conn.executemany("UPDATE events SET fact_hash = ? WHERE id = ?", updates)
+            conn.commit()
 
     @staticmethod
     def _backfill_causal_node_index(conn: sqlite3.Connection) -> None:
@@ -324,6 +368,9 @@ class EventStore:
             event.time = now.isoformat()
         if not event.last_accessed:
             event.last_accessed = event.time
+        if not event.fact_hash and event.fact:
+            from modules.memory.dedup import compute_fact_hash
+            event.fact_hash = compute_fact_hash(event.fact)
 
         # @link:block MemSaveInner_Write = Write
         conn = self._get_conn()
@@ -332,8 +379,8 @@ class EventStore:
                (id, fact, thought, lesson, keywords, importance, time, session_id,
                 type, last_accessed, access_count, mention_count,
                 exposure_count, helpful_count, unhelpful_count, last_helpful_at,
-                owner_id, causal_node_ids)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                owner_id, causal_node_ids, fact_hash, conflict_with, source_refs)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.id,
                 event.fact,
@@ -353,6 +400,9 @@ class EventStore:
                 event.last_helpful_at or "",
                 event.owner_id,
                 json.dumps(event.causal_node_ids, ensure_ascii=False),
+                event.fact_hash or "",
+                json.dumps(event.conflict_with or [], ensure_ascii=False),
+                json.dumps(event.source_refs or [], ensure_ascii=False),
             ),
         )
         conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event.id,))
@@ -516,16 +566,57 @@ class EventStore:
         return updated
 
 # @link:block FnModulesMemoryEventStoreIncrementMention_233487 = Structure
-    def increment_mention(self, event_id: str) -> bool:
-        """递增话题提及次数（EventReducer 合并时调用）"""
+    def increment_mention(
+        self,
+        event_id: str,
+        *,
+        source_ref: Optional[Dict[str, str]] = None,
+    ) -> bool:
+        """递增话题提及次数，并可选追加来源引用（不覆写既有事件正文）。"""
         with self._write_lock:
             conn = self._get_conn()
-            cur = conn.execute(
-                "UPDATE events SET mention_count = mention_count + 1 WHERE id = ?",
-                (event_id,),
-            )
+            if source_ref:
+                row = conn.execute(
+                    "SELECT source_refs FROM events WHERE id = ?", (event_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                try:
+                    refs = json.loads(row["source_refs"] or "[]")
+                    if not isinstance(refs, list):
+                        refs = []
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    refs = []
+                cleaned = {str(k): str(v) for k, v in source_ref.items() if str(v or "").strip()}
+                if cleaned and cleaned not in refs:
+                    refs.append(cleaned)
+                    if len(refs) > 50:
+                        refs = refs[-50:]
+                cur = conn.execute(
+                    "UPDATE events SET mention_count = mention_count + 1, source_refs = ? WHERE id = ?",
+                    (json.dumps(refs, ensure_ascii=False), event_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE events SET mention_count = mention_count + 1 WHERE id = ?",
+                    (event_id,),
+                )
             conn.commit()
             return cur.rowcount > 0
+
+    def find_by_fact_hash(self, owner_id: str, fact_hash: str) -> Optional[MemoryEvent]:
+        """按 (owner_id, fact_hash) O(1) 索引精确查询已有事件（全库范围，无 500 条限制）。"""
+        oid = str(owner_id or "").strip()
+        fh = str(fact_hash or "").strip()
+        if not oid or not fh:
+            return None
+        with self._write_lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT * FROM events WHERE owner_id = ? AND fact_hash = ? ORDER BY time DESC LIMIT 1",
+                (oid, fh),
+            ).fetchone()
+            return MemoryEvent.from_dict(dict(row)) if row is not None else None
 
 # @link:block FnModulesMemoryEventStoreGetEvent_b2bab7 = Structure
     def get_event(self, event_id: str) -> Optional[MemoryEvent]:

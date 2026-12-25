@@ -618,6 +618,9 @@ class WorkflowThinker:
                     keywords = getattr(ev, "keywords", None)
                     if keywords:
                         parts.append(f"    标签: {', '.join(keywords)}")
+                    conflict_with = getattr(ev, "conflict_with", None)
+                    if conflict_with:
+                        parts.append(f"    冲突更新(关联旧记录): {', '.join(conflict_with)}")
                 pool.add(ContextFragment("memory", "\n".join(parts), ("orchestrator", "supervisor", "expert"), "历史记忆", 30))
                 try:
                     from modules.thinking.core.model_runner import _session_memory_context

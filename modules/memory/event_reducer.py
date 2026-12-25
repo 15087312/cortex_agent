@@ -300,36 +300,125 @@ class EventReducer:
                 f"[EventReducer] 丢弃不合格事件：{item.fact}（{'; '.join(item.reasons)}）"
             )
 
-        # 跨会话去重：按 owner_id 隔离，避免不同身份/模型的记忆互相去重吞掉
-        existing_facts = {}
-        try:
-            existing = store.list_events(limit=500)
-            existing_facts = {
-                e.fact[:60]: e.id
-                for e in existing
-                if (getattr(e, "owner_id", "") or "") == owner_id
-            }
-        except Exception as e:
-            logger.warning(f"[EventReducer] 去重查询失败: {e}")
+        # 跨会话去重（P1-3）：全文归一化 SHA-256 哈希 + 同 owner 语义去重 + 冲突保留，
+        # 彻底替代旧版 fact[:60] 前缀截断与最近 500 条扫描上限。
+        from modules.memory.dedup import (
+            build_source_ref,
+            classify_dedup_action,
+            compute_fact_hash,
+        )
 
+        # 兼容未实现 find_by_fact_hash 的测试 Mock store：回退一次扫描按全文哈希建表
+        fallback_hash_map: Dict[str, MemoryEvent] = {}
+        has_hash_index = hasattr(store, "find_by_fact_hash")
+        if not has_hash_index:
+            try:
+                existing = store.list_events(limit=500)
+                for e in existing:
+                    if (getattr(e, "owner_id", "") or "") == owner_id:
+                        fh = getattr(e, "fact_hash", "") or compute_fact_hash(getattr(e, "fact", ""))
+                        if fh and fh not in fallback_hash_map:
+                            fallback_hash_map[fh] = e
+            except Exception as e:
+                logger.warning(f"[EventReducer] 去重查询失败: {e}")
+
+        embedder = self._get_embedder() if self._embedder is not None else None
+        if embedder is None:
+            try:
+                cand_emb = self._get_embedder()
+                if getattr(cand_emb, "_loaded", False):
+                    embedder = cand_emb
+            except (ImportError, RuntimeError, OSError):
+                embedder = None
+
+        def _lesson_sim(la: str, lb: str) -> Optional[float]:
+            if embedder is None or not la or not lb:
+                return None
+            try:
+                va = embedder.embed(la)
+                vb = embedder.embed(lb)
+                if va and vb and len(va) == len(vb):
+                    return float(sum(x * y for x, y in zip(va, vb)))
+            except (RuntimeError, ValueError, TypeError):
+                return None
+            return None
+
+        batch_by_hash: Dict[str, MemoryEvent] = {}
         saved = []
         failed = 0
         for ev in candidates:
-            # 跳过重复事件
-            fact_key = ev.fact[:60]
-            if fact_key in existing_facts:
+            ev.fact_hash = compute_fact_hash(ev.fact)
+            src_ref = build_source_ref(ev)
+
+            # L1: O(1) 全文哈希查询（含本批已落盘事件）
+            exact_match: Optional[MemoryEvent] = batch_by_hash.get(ev.fact_hash)
+            if exact_match is None and ev.fact_hash:
+                if has_hash_index:
+                    try:
+                        exact_match = store.find_by_fact_hash(owner_id, ev.fact_hash)
+                    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                        logger.warning(f"[EventReducer] 哈希去重查询失败: {exc}")
+                else:
+                    exact_match = fallback_hash_map.get(ev.fact_hash)
+
+            # L2: 仅在未精确命中时做同 owner 预过滤语义检索 Top-3（防同前缀异结论误合并）
+            semantic_candidates: List[tuple] = []
+            if (
+                exact_match is None
+                and embedder is not None
+                and hasattr(store, "list_event_ids_filtered")
+                and hasattr(store, "search_by_vector")
+            ):
                 try:
-                    store.increment_mention(existing_facts[fact_key])
-                    logger.debug(f"[EventReducer] 话题复现，mention_count+1: {fact_key}")
+                    owner_ids_for_vec = store.list_event_ids_filtered(owner_ids=(owner_id,))
+                    if owner_ids_for_vec:
+                        q_vec = embedder.embed(ev.fact)
+                        if q_vec:
+                            hits = store.search_by_vector(
+                                q_vec, top_k=3, allowed_event_ids=owner_ids_for_vec,
+                            )
+                            for hit_id, sim in hits:
+                                old_ev = store.get_event(hit_id)
+                                if old_ev is not None and old_ev.owner_id == owner_id:
+                                    semantic_candidates.append((old_ev, float(sim)))
+                except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                    logger.debug("[EventReducer] 语义去重检索跳过: %s", exc)
+
+            decision = classify_dedup_action(
+                ev,
+                semantic_candidates,
+                exact_match=exact_match,
+                lesson_sim_fn=_lesson_sim,
+            )
+
+            if decision.action == "merge" and decision.target_event_id:
+                try:
+                    try:
+                        store.increment_mention(decision.target_event_id, source_ref=src_ref)
+                    except TypeError:
+                        store.increment_mention(decision.target_event_id)
+                    logger.debug(
+                        f"[EventReducer] 去重合并({decision.reason})，mention_count+1: {decision.target_event_id}"
+                    )
                 except Exception as e:
                     logger.warning(f"[EventReducer] mention 累加失败: {e}")
                 continue
-            existing_facts[fact_key] = ""  # 新事件 id 落盘后由 save_event 分配，批内去重仍用 key
+
+            if decision.action == "conflict" and decision.conflict_ids:
+                ev.conflict_with = list(decision.conflict_ids)
+                logger.info(
+                    f"[EventReducer] 保留冲突记忆({decision.reason}): new='{ev.fact[:40]}...' conflicts={ev.conflict_with}"
+                )
+
+            if src_ref and src_ref not in (ev.source_refs or []):
+                ev.source_refs = list(ev.source_refs or []) + [src_ref]
 
             # save_event 内部会自动向量化 + 写 FAISS。
             # 单条落盘失败（DB 异常、FAISS 异常等）不得拖垮整批。
             try:
                 ev_id = store.save_event(ev)
+                if not ev.id:
+                    ev.id = ev_id
             except Exception as e:
                 failed += 1
                 logger.error(
@@ -338,6 +427,8 @@ class EventReducer:
                 )
                 continue
 
+            if ev.fact_hash and ev.fact_hash not in batch_by_hash:
+                batch_by_hash[ev.fact_hash] = ev
             saved.append(ev)
             logger.info(f"[EventReducer] 保存事件 {ev_id}: {ev.fact[:50]}... (重要性={ev.importance})")
 
