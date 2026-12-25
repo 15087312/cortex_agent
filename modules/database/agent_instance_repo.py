@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from modules.database.chat_models import AgentInstanceRecord, AgentMessageRecord
 from modules.database.connection import get_db_manager
@@ -48,15 +48,21 @@ def _row_to_instance(row: AgentInstanceRecord) -> Dict[str, Any]:
         meta = json.loads(row.metadata_json or "{}")
     except (json.JSONDecodeError, TypeError, ValueError):
         meta = {}
+    role_val = str(row.role or "")
     return {
         "instance_id": row.instance_id,
         "session_id": row.session_id,
+        "last_session_id": str(getattr(row, "last_session_id", "") or row.session_id or ""),
         "template_key": row.template_key,
         "display_name": row.display_name or row.instance_id,
         "tier": row.tier,
-        "role": row.role,
+        "role": role_val,
+        "role_id": str(getattr(row, "role_id", "") or role_val or row.template_key or ""),
         "owner_id": row.owner_id,
         "created_by": row.created_by,
+        "created_by_role": str(getattr(row, "created_by_role", "") or ""),
+        "model_name": str(getattr(row, "model_name", "") or ""),
+        "persistence_scope": str(getattr(row, "persistence_scope", "") or "persistent"),
         "instance_num": int(row.instance_num or 1),
         "status": row.status or "idle",
         "last_task": row.last_task or "",
@@ -78,8 +84,13 @@ def _row_to_message(row: AgentMessageRecord) -> Dict[str, Any]:
         "id": row.id,
         "session_id": row.session_id,
         "instance_id": row.instance_id,
+        "thread_id": str(getattr(row, "thread_id", "") or ""),
+        "task_id": str(getattr(row, "task_id", "") or ""),
         "sender_id": row.sender_id,
         "recipient_id": row.recipient_id,
+        "sender_role": str(getattr(row, "sender_role", "") or ""),
+        "recipient_role": str(getattr(row, "recipient_role", "") or ""),
+        "model_name": str(getattr(row, "model_name", "") or ""),
         "direction": row.direction,
         "kind": row.kind,
         "content": row.content or "",
@@ -87,6 +98,15 @@ def _row_to_message(row: AgentMessageRecord) -> Dict[str, Any]:
         "metadata": meta,
         "created_at": row.created_at.isoformat() if row.created_at else "",
     }
+
+
+def build_thread_id(owner_or_creator: str, instance_id: str) -> str:
+    """为一对授权协作主体生成稳定的跨会话对话线程 ID。"""
+    creator = str(owner_or_creator or "").strip()
+    iid = str(instance_id or "").strip()
+    if not iid:
+        return ""
+    return f"thread::{creator or 'owner'}::{iid}"
 
 
 def create_instance(
@@ -100,13 +120,17 @@ def create_instance(
     created_by: str,
     display_name: str = "",
     metadata: Optional[Dict[str, Any]] = None,
+    role_id: str = "",
+    model_name: str = "",
+    created_by_role: str = "",
+    persistence_scope: str = "persistent",
 ) -> Dict[str, Any]:
-    """基于模板创建并持久化一个连续角色实例。
-
-    同 (session_id, template_key) 下查表取 max(instance_num) + 1，
-    确保即使之前的实例已 idle/归档或进程重启，编号也绝不冲突或复用记忆。
-    """
+    """基于模板创建并持久化一个连续角色实例（支持四维身份与跨会话延续）。"""
     prefix = re.sub(r"_\d{3}$", "", (base_prefix or "").strip()) or template_key
+    norm_scope = str(persistence_scope or "persistent").strip().lower()
+    if norm_scope not in ("persistent", "session"):
+        norm_scope = "persistent"
+    resolved_role_id = str(role_id or role or template_key).strip()
     db = get_db_manager()
     now = _utcnow()
     with db.get_session() as s:
@@ -117,7 +141,7 @@ def create_instance(
         )
         next_num = int(max_num or 0) + 1
         instance_id = f"{prefix}_{next_num:03d}"
-        # 极端情况下（例如不同模板共享同一 base_prefix）再顺延避让
+        # 跨会话全局唯一避让：保证不同窗口新建实例也不撞车
         while s.query(AgentInstanceRecord).filter_by(instance_id=instance_id).first() is not None:
             next_num += 1
             instance_id = f"{prefix}_{next_num:03d}"
@@ -127,12 +151,17 @@ def create_instance(
         rec = AgentInstanceRecord(
             instance_id=instance_id,
             session_id=session_id,
+            last_session_id=session_id,
             template_key=template_key,
             display_name=final_name,
             tier=tier,
             role=role,
+            role_id=resolved_role_id,
             owner_id=owner_id,
             created_by=created_by,
+            created_by_role=str(created_by_role or "").strip(),
+            model_name=str(model_name or "").strip(),
+            persistence_scope=norm_scope,
             instance_num=next_num,
             status="idle",
             metadata_json=json.dumps(metadata or {}, ensure_ascii=False, default=str),
@@ -161,15 +190,48 @@ def list_instances(
     session_id: str,
     *,
     created_by: str = "",
+    created_by_role: str = "",
     template_key: str = "",
     include_archived: bool = False,
+    cross_session: bool = False,
 ) -> List[Dict[str, Any]]:
-    """列出指定会话的实例（传 created_by 时只返回该上级名下创建的实例）。"""
+    """列出指定上级名下创建的实例；cross_session=True 时包含跨会话 persistent 实例。"""
     db = get_db_manager()
     with db.get_session() as s:
-        q = s.query(AgentInstanceRecord).filter_by(session_id=session_id)
+        q = s.query(AgentInstanceRecord)
+        if cross_session:
+            if session_id:
+                q = q.filter(
+                    or_(
+                        AgentInstanceRecord.session_id == session_id,
+                        AgentInstanceRecord.persistence_scope == "persistent",
+                    )
+                )
+            else:
+                q = q.filter(AgentInstanceRecord.persistence_scope == "persistent")
+        else:
+            q = q.filter_by(session_id=session_id)
+
+        creator_conds = []
         if created_by:
-            q = q.filter_by(created_by=created_by)
+            creator_conds.append(AgentInstanceRecord.created_by == created_by)
+        if created_by_role and cross_session:
+            # 仅跨会话且 persistent 实例允许按稳定 created_by_role 继承，
+            # 同会话内同角色多开主管严格按 created_by == caller_model_id 隔离。
+            if session_id:
+                creator_conds.append(
+                    (AgentInstanceRecord.created_by_role == created_by_role)
+                    & (AgentInstanceRecord.persistence_scope == "persistent")
+                    & (AgentInstanceRecord.session_id != session_id)
+                )
+            else:
+                creator_conds.append(
+                    (AgentInstanceRecord.created_by_role == created_by_role)
+                    & (AgentInstanceRecord.persistence_scope == "persistent")
+                )
+        if creator_conds:
+            q = q.filter(or_(*creator_conds))
+
         if template_key:
             q = q.filter_by(template_key=template_key)
         if not include_archived:
@@ -179,12 +241,13 @@ def list_instances(
 
 
 def update_instance(instance_id: str, **fields: Any) -> bool:
-    """更新实例状态或摘要字段。"""
+    """更新实例状态、底层模型或摘要字段。"""
     if not instance_id:
         return False
     allowed = {
         "display_name", "status", "last_task", "last_delegation_id",
         "last_summary", "has_resume_checkpoint", "metadata",
+        "model_name", "last_session_id", "persistence_scope", "role_id",
     }
     db = get_db_manager()
     with db.get_session() as s:
@@ -211,17 +274,40 @@ def check_ownership(
     instance_id: str,
     caller_model_id: str,
     session_id: str = "",
+    *,
+    caller_role: str = "",
+    cross_session: bool = False,
 ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
-    """树状归属硬校验：调用者只能操作自己创建的实例。"""
-    inst = get_instance(instance_id, session_id=session_id)
+    """树状归属硬校验：调用者只能操作自己创建的实例；支持 persistent 实例跨会话/换模型延续。"""
+    inst = get_instance(instance_id, session_id="" if cross_session else session_id)
     if inst is None:
         return False, None, f"未找到实例 {instance_id}。"
-    if inst.get("created_by") != caller_model_id:
+    if cross_session and session_id and inst.get("session_id") != session_id:
+        if inst.get("persistence_scope") != "persistent":
+            return (
+                False,
+                inst,
+                f"实例 {instance_id} 仅限原会话 {inst.get('session_id')} 使用，禁止跨会话访问。",
+            )
+    caller_mid = str(caller_model_id or "").strip()
+    caller_r = str(caller_role or "").strip()
+    created_by = str(inst.get("created_by") or "").strip()
+    created_by_role = str(inst.get("created_by_role") or "").strip()
+    owns_by_id = bool(caller_mid and created_by and created_by == caller_mid)
+    is_cross_window = bool(cross_session and session_id and inst.get("session_id") != session_id)
+    owns_by_role = bool(
+        is_cross_window
+        and caller_r
+        and created_by_role
+        and created_by_role == caller_r
+        and inst.get("persistence_scope") == "persistent"
+    )
+    if not (owns_by_id or owns_by_role):
         return (
             False,
             inst,
             f"无权操作实例 {instance_id}（{inst.get('display_name')}）："
-            f"该实例归属于 {inst.get('created_by') or '未知'}，你只能与自己创建的下级实例交互。",
+            f"该实例归属于 {created_by or '未知'}，你只能与自己创建的下级实例交互。",
         )
     return True, inst, ""
 
@@ -237,15 +323,35 @@ def append_message(
     content: str,
     delegation_id: str = "",
     metadata: Optional[Dict[str, Any]] = None,
+    thread_id: str = "",
+    task_id: str = "",
+    model_name: str = "",
+    sender_role: str = "",
+    recipient_role: str = "",
 ) -> Dict[str, Any]:
-    """追加一条消息到指定实例的专属对话框。"""
+    """追加一条消息到指定实例的跨会话独立协作线程（保留模型与任务归属）。"""
     db = get_db_manager()
     with db.get_session() as s:
+        resolved_thread = str(thread_id or "").strip()
+        if not resolved_thread:
+            inst_row = s.query(AgentInstanceRecord).filter_by(instance_id=instance_id).first()
+            creator_key = ""
+            if inst_row is not None:
+                creator_key = str(getattr(inst_row, "created_by_role", "") or inst_row.created_by or "")
+            else:
+                creator_key = sender_role or sender_id
+            resolved_thread = build_thread_id(creator_key, instance_id)
+
         rec = AgentMessageRecord(
             session_id=session_id,
             instance_id=instance_id,
+            thread_id=resolved_thread,
+            task_id=str(task_id or "").strip(),
             sender_id=sender_id,
             recipient_id=recipient_id,
+            sender_role=str(sender_role or "").strip(),
+            recipient_role=str(recipient_role or "").strip(),
+            model_name=str(model_name or "").strip(),
             direction=direction,
             kind=kind,
             content=str(content or ""),
@@ -262,29 +368,43 @@ def get_messages(
     instance_id: str,
     *,
     session_id: str = "",
+    thread_id: str = "",
+    task_id: str = "",
+    cross_session: bool = False,
     limit: int = 30,
 ) -> List[Dict[str, Any]]:
-    """读取实例专属对话框最近 limit 条消息（按时间正序返回）。"""
-    if not instance_id:
+    """读取实例专属对话框最近 limit 条消息（支持跨会话线程与按 task_id 过滤，按时间正序返回）。"""
+    if not instance_id and not thread_id:
         return []
     db = get_db_manager()
     with db.get_session() as s:
-        q = s.query(AgentMessageRecord).filter_by(instance_id=instance_id)
-        if session_id:
+        q = s.query(AgentMessageRecord)
+        if thread_id:
+            q = q.filter_by(thread_id=thread_id)
+        if instance_id:
+            q = q.filter_by(instance_id=instance_id)
+        if session_id and not cross_session and not thread_id:
             q = q.filter_by(session_id=session_id)
+        if task_id:
+            q = q.filter_by(task_id=task_id)
         rows = q.order_by(AgentMessageRecord.created_at.desc()).limit(max(1, min(200, int(limit)))).all()
         rows.reverse()
         return [_row_to_message(r) for r in rows]
 
 
-def count_messages(instance_id: str, session_id: str = "") -> int:
-    """统计实例专属对话框消息总数。"""
+def count_messages(
+    instance_id: str,
+    session_id: str = "",
+    *,
+    cross_session: bool = False,
+) -> int:
+    """统计实例专属对话框消息总数（cross_session=True 统计全跨会话线程）。"""
     if not instance_id:
         return 0
     db = get_db_manager()
     with db.get_session() as s:
         q = s.query(func.count(AgentMessageRecord.id)).filter_by(instance_id=instance_id)
-        if session_id:
+        if session_id and not cross_session:
             q = q.filter_by(session_id=session_id)
         return int(q.scalar() or 0)
 
@@ -342,11 +462,21 @@ def find_owned_subordinate(
             rows = q.order_by(AgentInstanceRecord.updated_at.desc()).all()
         for row in rows:
             inst = _row_to_instance(row)
+            if session_id and inst.get("session_id") != session_id:
+                if inst.get("persistence_scope") != "persistent":
+                    continue
             created_by = str(inst.get("created_by") or "").strip()
-            created_by_role = str(getattr(row, "created_by_role", "") or "").strip()
+            created_by_role = str(inst.get("created_by_role") or "").strip()
             if caller_mid and created_by and created_by == caller_mid:
                 return inst
-            if caller_r and created_by_role and created_by_role == caller_r:
+            is_cross_window = bool(session_id and inst.get("session_id") != session_id)
+            if (
+                is_cross_window
+                and caller_r
+                and created_by_role
+                and created_by_role == caller_r
+                and inst.get("persistence_scope") == "persistent"
+            ):
                 return inst
     return None
 

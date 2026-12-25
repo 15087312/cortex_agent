@@ -106,6 +106,16 @@ class DatabaseManager:
         """增量迁移：为已有数据库添加新列和索引"""
         migrations = [
             ("short_term_memories", "session_id", "VARCHAR(100) DEFAULT ''"),
+            ("agent_instances", "role_id", "VARCHAR(100) DEFAULT ''"),
+            ("agent_instances", "created_by_role", "VARCHAR(100) DEFAULT ''"),
+            ("agent_instances", "model_name", "VARCHAR(120) DEFAULT ''"),
+            ("agent_instances", "persistence_scope", "VARCHAR(20) DEFAULT 'persistent'"),
+            ("agent_instances", "last_session_id", "VARCHAR(100) DEFAULT ''"),
+            ("agent_messages", "thread_id", "VARCHAR(160) DEFAULT ''"),
+            ("agent_messages", "task_id", "VARCHAR(120) DEFAULT ''"),
+            ("agent_messages", "sender_role", "VARCHAR(100) DEFAULT ''"),
+            ("agent_messages", "recipient_role", "VARCHAR(100) DEFAULT ''"),
+            ("agent_messages", "model_name", "VARCHAR(120) DEFAULT ''"),
         ]
         for table, column, col_def in migrations:
             try:
@@ -132,6 +142,10 @@ class DatabaseManager:
             "CREATE INDEX IF NOT EXISTS idx_stm_session_id ON short_term_memories(session_id)",
             "CREATE INDEX IF NOT EXISTS idx_stm_created_at ON short_term_memories(created_at)",
             "CREATE INDEX IF NOT EXISTS idx_stm_is_active ON short_term_memories(is_active)",
+            "CREATE INDEX IF NOT EXISTS ix_agent_instances_role_id ON agent_instances(role_id)",
+            "CREATE INDEX IF NOT EXISTS ix_agent_instances_creator_role ON agent_instances(created_by_role, persistence_scope)",
+            "CREATE INDEX IF NOT EXISTS ix_agent_messages_thread_time ON agent_messages(thread_id, created_at)",
+            "CREATE INDEX IF NOT EXISTS ix_agent_messages_task_id ON agent_messages(task_id)",
         ]
         for sql in index_migrations:
             try:

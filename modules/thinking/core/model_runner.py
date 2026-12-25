@@ -1005,6 +1005,8 @@ class ModelRunner(
                         _inst_id,
                         status="failed" if is_failed_output else "idle",
                         last_summary=final_thought[:1000],
+                        last_session_id=self.session_id,
+                        model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
                         has_resume_checkpoint=_has_cp if is_failed_output else False,
                     )
                     append_message(
@@ -1012,6 +1014,9 @@ class ModelRunner(
                         instance_id=_inst_id,
                         sender_id=_inst_id,
                         recipient_id=self._return_to_model_id or "orchestrator",
+                        sender_role=str(getattr(self.identity, "role", "") or "").strip(),
+                        model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
+                        task_id=str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip(),
                         direction="out",
                         kind="status" if is_failed_output else "reply",
                         content=final_thought,

@@ -124,10 +124,11 @@ class BlackboardSnapshotRecord(Base):
 
 
 class AgentInstanceRecord(Base):
-    """连续角色实例表 — 模板创建的持久化主体（支持同模板多开：一号、二号、三号）。
+    """连续角色实例表 — 模板创建的持久化主体（支持同模板多开与跨会话/换模型延续）。
 
-    每个实例拥有固定 instance_id、独立 owner_id（事件记忆隔离）、独立对话框（agent_messages），
-    并严格记录 created_by 实现树状归属隔离（主管只能操作自己创建的专家）。
+    每个实例拥有固定 instance_id、稳定 role_id、独立 owner_id（事件记忆隔离）、
+    底层 model_name 追踪、独立跨会话对话框（agent_messages），
+    并严格记录 created_by / created_by_role 实现树状归属隔离。
     """
     __tablename__ = "agent_instances"
 
@@ -137,8 +138,13 @@ class AgentInstanceRecord(Base):
     display_name = Column(String(120), nullable=False, default="")
     tier = Column(String(20), nullable=False, default="expert")
     role = Column(String(100), nullable=False, default="")
+    role_id = Column(String(100), nullable=False, default="", index=True)
     owner_id = Column(String(200), nullable=False, default="")
     created_by = Column(String(120), nullable=False, default="", index=True)
+    created_by_role = Column(String(100), nullable=False, default="", index=True)
+    model_name = Column(String(120), nullable=False, default="")
+    persistence_scope = Column(String(20), nullable=False, default="persistent")  # persistent / session
+    last_session_id = Column(String(100), nullable=False, default="")
     instance_num = Column(Integer, nullable=False, default=1)
     status = Column(String(30), nullable=False, default="idle")  # idle/running/waiting_delegation/failed/archived
     last_task = Column(Text, default="")
@@ -152,18 +158,24 @@ class AgentInstanceRecord(Base):
     __table_args__ = (
         Index("ix_agent_instances_session_creator", "session_id", "created_by"),
         Index("ix_agent_instances_session_template", "session_id", "template_key"),
+        Index("ix_agent_instances_creator_role", "created_by_role", "persistence_scope"),
     )
 
 
 class AgentMessageRecord(Base):
-    """模型间实例专属对话框消息表 — 记录每个实例与上级之间的连续对话/派活/笔记/回复。"""
+    """模型间实例专属对话框消息表 — 支持跨会话独立协作线程、模型追溯与任务归属。"""
     __tablename__ = "agent_messages"
 
     id = Column(String(100), primary_key=True, default=lambda: f"amsg_{uuid.uuid4().hex[:12]}")
     session_id = Column(String(100), nullable=False, index=True)
     instance_id = Column(String(120), nullable=False, index=True)
+    thread_id = Column(String(160), nullable=False, default="", index=True)
+    task_id = Column(String(120), nullable=False, default="", index=True)
     sender_id = Column(String(120), nullable=False, default="")
     recipient_id = Column(String(120), nullable=False, default="")
+    sender_role = Column(String(100), nullable=False, default="")
+    recipient_role = Column(String(100), nullable=False, default="")
+    model_name = Column(String(120), nullable=False, default="")
     direction = Column(String(16), nullable=False, default="in")  # in / out / system
     kind = Column(String(24), nullable=False, default="chat")     # task / chat / note / reply / resume / status
     content = Column(Text, nullable=False, default="")
@@ -174,6 +186,7 @@ class AgentMessageRecord(Base):
     __table_args__ = (
         Index("ix_agent_messages_inst_time", "instance_id", "created_at"),
         Index("ix_agent_messages_session_inst", "session_id", "instance_id"),
+        Index("ix_agent_messages_thread_time", "thread_id", "created_at"),
     )
 
 

@@ -789,11 +789,16 @@ class RunnerControlHandlersMixin:
 
         probe_id = dlg_result.metadata.get("probe_id", "")
         target_tier = dlg_result.metadata.get("target_tier", inst.get("tier", "expert"))
+        caller_model_name = str(getattr(self.identity, "model_name", "") or "").strip()
         append_message(
             session_id=self.session_id,
             instance_id=inst_id,
             sender_id=self.model_id,
             recipient_id=inst_id,
+            sender_role=self._caller_role(),
+            recipient_role=str(inst.get("role_id") or role),
+            model_name=caller_model_name,
+            task_id=origin_tid,
             direction="in",
             kind=msg_kind,
             content=task,
@@ -804,6 +809,7 @@ class RunnerControlHandlersMixin:
             status="running",
             last_task=task[:500],
             last_delegation_id=probe_id,
+            last_session_id=self.session_id,
         )
         if hasattr(self, "_record_delegation_chain"):
             self._record_delegation_chain(
@@ -858,6 +864,10 @@ class RunnerControlHandlersMixin:
         base_model_id = str(tpl.get("model_id") or canonical_key).strip()
         base_prefix = _re.sub(r"_\d{3}$", "", base_model_id) or canonical_key
         role = str(tpl.get("role") or canonical_key).strip()
+        tpl_model_name = str(tpl.get("model_name") or "").strip()
+        persistence_scope = str(args.get("persistence_scope") or "persistent").strip().lower()
+        if persistence_scope not in ("persistent", "session"):
+            persistence_scope = "persistent"
 
         created: List[Dict[str, Any]] = []
         for _ in range(count):
@@ -866,9 +876,13 @@ class RunnerControlHandlersMixin:
                 template_key=canonical_key,
                 tier=target_tier,
                 role=role,
+                role_id=role,
+                model_name=tpl_model_name,
                 base_name=base_name,
                 base_prefix=base_prefix,
                 created_by=self.model_id,
+                created_by_role=self._caller_role(),
+                persistence_scope=persistence_scope,
                 display_name=custom_name if count == 1 else "",
             )
             created.append(inst)
@@ -899,16 +913,20 @@ class RunnerControlHandlersMixin:
         return "\n".join(lines)
 
     async def _handle_list_agents(self, args: Dict[str, Any]) -> str:
-        """list_agents：只列出当前调用者名下创建的连续实例。"""
+        """list_agents：列出当前调用者名下创建的连续实例（默认包含跨会话 persistent 实例）。"""
         from modules.database.agent_instance_repo import count_messages, list_instances
 
         template_key = str(args.get("template_key", "") or "").strip()
         include_archived = bool(args.get("include_archived", False))
+        scope = str(args.get("scope", "all") or "all").strip().lower()
+        cross_session = scope != "current_session"
         instances = list_instances(
             self.session_id,
             created_by=self.model_id,
+            created_by_role=self._caller_role(),
             template_key=template_key,
             include_archived=include_archived,
+            cross_session=cross_session,
         )
         if not instances:
             return "【名下暂无实例】你尚未创建任何连续角色实例，可调用 spawn_agent(template_key=..., count=...) 创建。"
@@ -927,17 +945,18 @@ class RunnerControlHandlersMixin:
             iid = inst["instance_id"]
             live = live_by_id.get(iid)
             status = live.get("status") if live else inst["status"]
-            msg_cnt = count_messages(iid, session_id=self.session_id)
+            msg_cnt = count_messages(iid, session_id=self.session_id, cross_session=cross_session)
             cp_tag = " [有断点可 resume_agent]" if inst.get("has_resume_checkpoint") else ""
+            model_tag = f", model={inst['model_name']}" if inst.get("model_name") else ""
             task_preview = f" | 最近任务: {inst['last_task'][:60]}" if inst.get("last_task") else ""
             lines.append(
-                f"- {inst['display_name']} (instance_id={iid}, template={inst['template_key']}, "
-                f"status={status}, 消息={msg_cnt}){cp_tag}{task_preview}"
+                f"- {inst['display_name']} (instance_id={iid}, role={inst.get('role_id') or inst['template_key']}"
+                f"{model_tag}, status={status}, 消息={msg_cnt}){cp_tag}{task_preview}"
             )
         return "\n".join(lines)
 
     async def _handle_talk_to_agent(self, args: Dict[str, Any]) -> str:
-        """talk_to_agent：与自己创建的实例对话/派活/留笔记（硬校验归属）。"""
+        """talk_to_agent：与自己创建的实例对话/派活/留笔记（硬校验树状归属，支持跨会话延续）。"""
         from modules.database.agent_instance_repo import append_message, check_ownership
 
         inst_id = str(args.get("instance_id", "") or "").strip()
@@ -951,17 +970,28 @@ class RunnerControlHandlersMixin:
 
         if not inst_id or not message:
             return "【对话失败】缺少 instance_id 或 message 参数。"
-        allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
+        allowed, inst, err = check_ownership(
+            inst_id,
+            self.model_id,
+            session_id=self.session_id,
+            caller_role=self._caller_role(),
+            cross_session=True,
+        )
         if not allowed or inst is None:
             return f"【拒绝访问】{err}"
 
         display_name = inst["display_name"]
+        origin_tid = str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip()
         if mode == "note":
             append_message(
                 session_id=self.session_id,
                 instance_id=inst_id,
                 sender_id=self.model_id,
                 recipient_id=inst_id,
+                sender_role=self._caller_role(),
+                recipient_role=str(inst.get("role_id") or inst.get("role") or ""),
+                model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
+                task_id=origin_tid,
                 direction="in",
                 kind="note",
                 content=message,
@@ -1023,20 +1053,28 @@ class RunnerControlHandlersMixin:
         except (TypeError, ValueError):
             max_len = 600
 
-        allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
+        allowed, inst, err = check_ownership(
+            inst_id,
+            self.model_id,
+            session_id=self.session_id,
+            caller_role=self._caller_role(),
+            cross_session=True,
+        )
         if not allowed or inst is None:
             return f"【拒绝访问】{err}"
 
         parts = [
             f"【实例 {inst['display_name']} ({inst_id})】"
-            f"模板={inst['template_key']} | 状态={inst['status']} | 断点={'有' if inst.get('has_resume_checkpoint') else '无'}"
+            f"角色={inst.get('role_id') or inst['template_key']} | "
+            f"底层模型={inst.get('model_name') or '默认'} | "
+            f"状态={inst['status']} | 断点={'有' if inst.get('has_resume_checkpoint') else '无'}"
         ]
         if inst.get("last_task"):
             parts.append(f"最近任务: {inst['last_task'][:300]}")
         if inst.get("last_summary"):
             parts.append(f"最近结论: {inst['last_summary'][:300]}")
 
-        msgs = get_messages(inst_id, session_id=self.session_id, limit=limit)
+        msgs = get_messages(inst_id, session_id=self.session_id, cross_session=True, limit=limit)
         if not msgs:
             parts.append("【专属对话框】暂无消息记录。")
         else:
@@ -1046,7 +1084,9 @@ class RunnerControlHandlersMixin:
                 txt = str(m.get("content", ""))
                 if len(txt) > max_len:
                     txt = txt[:max_len] + "...[截断]"
-                lines.append(f"[{arrow} {m.get('kind', 'chat')}] {txt}")
+                meta_tags = [t for t in (m.get("session_id"), m.get("task_id"), m.get("model_name")) if t]
+                tag_suffix = f" ({' | '.join(meta_tags)})" if meta_tags else ""
+                lines.append(f"[{arrow} {m.get('kind', 'chat')}{tag_suffix}] {txt}")
             parts.append("【专属对话框】\n" + "\n".join(lines))
         return "\n".join(parts)
 
@@ -1063,7 +1103,13 @@ class RunnerControlHandlersMixin:
 
         if not inst_id:
             return "【续跑失败】缺少 instance_id 参数。"
-        allowed, inst, err = check_ownership(inst_id, self.model_id, session_id=self.session_id)
+        allowed, inst, err = check_ownership(
+            inst_id,
+            self.model_id,
+            session_id=self.session_id,
+            caller_role=self._caller_role(),
+            cross_session=True,
+        )
         if not allowed or inst is None:
             return f"【拒绝访问】{err}"
 

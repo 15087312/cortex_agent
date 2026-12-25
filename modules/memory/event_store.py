@@ -56,8 +56,12 @@ class MemoryEvent:
     unhelpful_count: int = 0     # 被反驳或任务失败的负反馈次数
     last_helpful_at: str = ""    # 最近一次确认有帮助的时间（用于刷新 recency）
 
-    # ── 归属 & 因果 & 去重冲突追溯 ──
-    owner_id: str = "shared"                      # 记忆所属模型
+    # ── 归属 & 四维身份 & 因果 & 去重冲突追溯 ──
+    owner_id: str = "shared"                      # 记忆所属规范标识（{tier}::{instance_or_model_id}）
+    role_id: str = ""                             # 稳定角色 ID（跨会话/换模型不变，如 code_writer）
+    instance_id: str = ""                         # 持久化运行实例 ID（如 code_writer_001）
+    model_name: str = ""                          # 产出该记忆时的底层模型名（换模型可追溯）
+    task_id: str = ""                             # 关联任务 / 委托归属 ID
     causal_node_ids: List[str] = field(default_factory=list)  # 关联的因果节点 ID 列表
     fact_hash: str = ""                           # 归一化全文 SHA-256（O(1) 精确去重）
     conflict_with: List[str] = field(default_factory=list)    # 语义高相似但结论冲突的已有事件 ID
@@ -103,6 +107,10 @@ class MemoryEvent:
             unhelpful_count=row.get("unhelpful_count", 0),
             last_helpful_at=row.get("last_helpful_at", ""),
             owner_id=row.get("owner_id", "shared"),
+            role_id=str(row.get("role_id", "") or ""),
+            instance_id=str(row.get("instance_id", "") or ""),
+            model_name=str(row.get("model_name", "") or ""),
+            task_id=str(row.get("task_id", "") or ""),
             causal_node_ids=_parse_json_list(row.get("causal_node_ids", "[]")),
             fact_hash=str(row.get("fact_hash", "") or ""),
             conflict_with=_parse_json_list(row.get("conflict_with", "[]")),
@@ -221,6 +229,9 @@ class EventStore:
         # 迁移后再建索引（确保字段已存在）
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner_fact_hash ON events(owner_id, fact_hash)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_role_id ON events(role_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_instance_id ON events(instance_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_task_id ON events(task_id)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS event_causal_nodes (
                 event_id TEXT NOT NULL,
@@ -273,6 +284,14 @@ class EventStore:
             conn.execute("ALTER TABLE events ADD COLUMN conflict_with TEXT DEFAULT '[]'")
         if "source_refs" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN source_refs TEXT DEFAULT '[]'")
+        if "role_id" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN role_id TEXT DEFAULT ''")
+        if "instance_id" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN instance_id TEXT DEFAULT ''")
+        if "model_name" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN model_name TEXT DEFAULT ''")
+        if "task_id" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN task_id TEXT DEFAULT ''")
         conn.commit()
 
     @staticmethod
@@ -339,8 +358,10 @@ class EventStore:
     def add_event(self, *, fact: str, thought: str = "", lesson: str = "",
                   keywords: Optional[List[str]] = None, importance: float = 0.5,
                   type: str = "fact", owner_id: str = "shared", session_id: str = "",
-                  causal_node_ids: Optional[List[str]] = None) -> str:
-        """新增一条记忆事件（构建 MemoryEvent 后走 save_event，含自动向量化）。
+                  causal_node_ids: Optional[List[str]] = None,
+                  role_id: str = "", instance_id: str = "",
+                  model_name: str = "", task_id: str = "") -> str:
+        """新增一条记忆事件（构建 MemoryEvent 后走 save_event，含自动向量化与四维身份归属）。
 
         供工具层调用：工具不需要 import MemoryEvent，只传字段即可。
         """
@@ -352,6 +373,10 @@ class EventStore:
             importance=importance,
             type=type,
             owner_id=owner_id or "shared",
+            role_id=str(role_id or "").strip(),
+            instance_id=str(instance_id or "").strip(),
+            model_name=str(model_name or "").strip(),
+            task_id=str(task_id or "").strip(),
             session_id=session_id or "",
             causal_node_ids=list(causal_node_ids or []),
         )
@@ -379,8 +404,9 @@ class EventStore:
                (id, fact, thought, lesson, keywords, importance, time, session_id,
                 type, last_accessed, access_count, mention_count,
                 exposure_count, helpful_count, unhelpful_count, last_helpful_at,
-                owner_id, causal_node_ids, fact_hash, conflict_with, source_refs)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                owner_id, role_id, instance_id, model_name, task_id,
+                causal_node_ids, fact_hash, conflict_with, source_refs)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.id,
                 event.fact,
@@ -399,6 +425,10 @@ class EventStore:
                 max(int(event.unhelpful_count or 0), 0),
                 event.last_helpful_at or "",
                 event.owner_id,
+                event.role_id or "",
+                event.instance_id or "",
+                event.model_name or "",
+                event.task_id or "",
                 json.dumps(event.causal_node_ids, ensure_ascii=False),
                 event.fact_hash or "",
                 json.dumps(event.conflict_with or [], ensure_ascii=False),
@@ -617,6 +647,46 @@ class EventStore:
                 (oid, fh),
             ).fetchone()
             return MemoryEvent.from_dict(dict(row)) if row is not None else None
+
+    def list_events_by_identity(
+        self,
+        *,
+        role_id: str = "",
+        instance_id: str = "",
+        task_id: str = "",
+        model_name: str = "",
+        owner_ids: Optional[Sequence[str]] = None,
+        limit: int = 50,
+    ) -> List[MemoryEvent]:
+        """按四维身份（role_id / instance_id / model_name / task_id）与授权 owner 集合检索记忆。"""
+        conds: List[str] = []
+        args: List[Any] = []
+        if owner_ids is not None:
+            cleaned = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned:
+                return []
+            ph = ",".join("?" for _ in cleaned)
+            conds.append(f"owner_id IN ({ph})")
+            args.extend(cleaned)
+        for col, val in (
+            ("role_id", role_id),
+            ("instance_id", instance_id),
+            ("task_id", task_id),
+            ("model_name", model_name),
+        ):
+            v = str(val or "").strip()
+            if v:
+                conds.append(f"{col} = ?")
+                args.append(v)
+        sql = "SELECT * FROM events"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        sql += " ORDER BY time DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        with self._write_lock:
+            conn = self._get_conn()
+            rows = conn.execute(sql, args).fetchall()
+            return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
 # @link:block FnModulesMemoryEventStoreGetEvent_b2bab7 = Structure
     def get_event(self, event_id: str) -> Optional[MemoryEvent]:

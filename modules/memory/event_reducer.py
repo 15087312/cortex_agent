@@ -213,8 +213,18 @@ class EventReducer:
     # ------------------------------------------------------------------
 
 # @link:block FnModulesMemoryEventReducerReduce_2ccfd2 = Structure
-    async def reduce(self, session_id: str, conversation_text: str, owner_id: str = None,
-                     existing_nodes: Optional[List[dict]] = None) -> List[MemoryEvent]:
+    async def reduce(
+        self,
+        session_id: str,
+        conversation_text: str,
+        owner_id: str = None,
+        existing_nodes: Optional[List[dict]] = None,
+        *,
+        role_id: str = "",
+        instance_id: str = "",
+        model_name: str = "",
+        task_id: str = "",
+    ) -> List[MemoryEvent]:
         """分析对话并生成记忆事件 + 因果图，同时判断已有经验是否被确认/反驳。
 
         Args:
@@ -222,6 +232,10 @@ class EventReducer:
             conversation_text: 对话文本
             owner_id: 记忆所属模型 ID（如 "large::large_primary"），默认 "large::large_primary"
             existing_nodes: 可选已有经验节点（id/label/keywords）；不传则自动从因果图筛选
+            role_id: 稳定角色 ID（跨会话/换模型保持不变）
+            instance_id: 持久化运行实例 ID
+            model_name: 底层 LLM 模型名（便于跨模型追溯）
+            task_id: 任务/委托归属 ID
         """
         owner_id = owner_id or "large::large_primary"
         logger.info(f"[EventReducer] 分析会话 {session_id} ({len(conversation_text)} 字)")
@@ -267,9 +281,21 @@ class EventReducer:
         # 填充元数据 + 校验 + 去重 + 存储
         store = self._get_store()
 
+        resolved_model_name = str(
+            model_name or getattr(self._model_client, "model_name", "") or ""
+        ).strip()
+        resolved_instance_id = str(instance_id or "").strip()
+        if not resolved_instance_id and "::" in owner_id:
+            resolved_instance_id = owner_id.partition("::")[2].strip()
+        resolved_role_id = str(role_id or "").strip()
+
         for ev in events:
             ev.session_id = session_id
-            ev.owner_id = owner_id  # 标记所属模型
+            ev.owner_id = owner_id  # 标记所属规范标识
+            ev.role_id = resolved_role_id or ev.role_id
+            ev.instance_id = resolved_instance_id or ev.instance_id
+            ev.model_name = resolved_model_name or ev.model_name
+            ev.task_id = str(task_id or "").strip() or ev.task_id
             # 把事件挂到本轮提取出的因果节点：label/keywords 命中即绑定。
             # 没有这个绑定，CausalGraph 的共现/扩散检索拿不到事件（因果图与记忆库脱钩）。
             text_for_match = " ".join(

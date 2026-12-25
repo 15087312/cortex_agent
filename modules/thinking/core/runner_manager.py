@@ -257,9 +257,11 @@ class ModelRunnerManager:
                         status="running",
                         last_task=task_description[:500],
                         last_delegation_id=probe_id or "",
+                        last_session_id=self.session_id,
+                        model_name=str(getattr(identity, "model_name", "") or "").strip(),
                     )
                     runner._instance_dialog_history = get_messages(
-                        _explicit_inst_id, session_id=self.session_id, limit=20,
+                        _explicit_inst_id, session_id=self.session_id, cross_session=True, limit=20,
                     )
                 except (SQLAlchemyError, ImportError, OSError) as _inst_err:
                     logger.debug(f"[ModelRunnerManager] 连续实例状态/对话加载跳过: {_inst_err}")

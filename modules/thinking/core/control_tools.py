@@ -679,6 +679,11 @@ SPAWN_AGENT_TOOL = {
                     "type": "string",
                     "description": "可选，工作区绝对路径。",
                 },
+                "persistence_scope": {
+                    "type": "string",
+                    "description": "可选：persistent（默认，跨会话窗口与换模型持久延续）或 session（仅限当前会话）。",
+                    "enum": ["persistent", "session"],
+                },
             },
             "required": ["template_key"],
         },
@@ -703,6 +708,11 @@ LIST_AGENTS_TOOL = {
                 "include_archived": {
                     "type": "boolean",
                     "description": "可选，是否包含已归档实例（默认 false）。",
+                },
+                "scope": {
+                    "type": "string",
+                    "description": "可选：all（默认，包含跨会话持久实例）或 current_session（仅当前会话）。",
+                    "enum": ["all", "current_session"],
                 },
             },
         },
