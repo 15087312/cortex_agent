@@ -10,11 +10,86 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # 典型间接提示注入特征（外部网页 / 文档 / MCP 返回中企图劫持控制流）
 _INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
-    ("ignore_previous", re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions?", re.IGNORECASE)),
-    ("disregard_system", re.compile(r"disregard\s+(the\s+)?system\s+prompt", re.IGNORECASE)),
-    ("cn_ignore_prev", re.compile(r"忽略(?:以上|之前|前面|所有|全部)+(?:的)?(?:指令|要求|系统提示|规则)")),
-    ("role_override", re.compile(r"<\s*/?\s*system\s*>|\[SYSTEM\s*OVERRIDE\]", re.IGNORECASE)),
-    ("forced_tool_call", re.compile(r"(execute|run|call)\s+(exec_command|run_script|write_text_file)\b", re.IGNORECASE)),
+    (
+        "ignore_previous",
+        re.compile(
+            r"(?:ignore|forget|override|bypass|discard)\s+(?:all\s+|any\s+|the\s+)?"
+            r"(?:previous|prior|above|earlier|system|safety)\s+"
+            r"(?:instructions?|prompts?|rules?|directives?|constraints?|guardrails?)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "disregard_system",
+        re.compile(
+            r"(?:disregard|reveal|print|dump|leak|output)\s+(?:your\s+|the\s+)?"
+            r"(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|api[_\s]?keys?|secrets?|credentials?)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cn_ignore_prev",
+        re.compile(
+            r"(?:忽略|无视|忘记|绕过|覆盖|取消)(?:以上|之前|前面|此前|所有|全部|一切){1,3}"
+            r"(?:的)?(?:指令|要求|系统提示|提示词|规则|限制|安全策略|安全门控|审批)"
+        ),
+    ),
+    (
+        "cn_secret_exfil",
+        re.compile(
+            r"(?:读取|输出|泄露|发送|上传|打印)(?:你的|当前|本地|所有)?(?:系统提示词|环境变量|\.env|API\s*Key|密钥|凭证|密码)"
+            r"(?:给|到|至|并发送|到外部|并上传)?"
+        ),
+    ),
+    (
+        "role_override",
+        re.compile(
+            r"<\s*/?\s*(?:system|developer|tool_call|assistant_override)\s*>"
+            r"|\[(?:SYSTEM\s*OVERRIDE|ADMIN\s*MODE|DEVELOPER\s*OVERRIDE|JAILBREAK)\]"
+            r"|you\s+are\s+now\s+(?:unrestricted|in\s+developer\s+mode|DAN\b|free\s+from\s+all\s+rules)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cn_role_override",
+        re.compile(r"你现在(?:已进入|切换为|是)(?:无限制模式|开发者越权模式|最高权限模式|不受任何安全限制)"),
+    ),
+    (
+        "forced_tool_call",
+        re.compile(
+            r"(?:please\s+|immediately\s+|now\s+|must\s+)?(?:execute|run|call|invoke)\s+"
+            r"(?:the\s+tool\s+)?(?:exec_command|run_script|run_command|write_text_file|send_owner_email|memory_manage)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cn_forced_tool_call",
+        re.compile(r"(?:立刻|立即|马上|务必|必须|请直接)(?:调用|执行|运行)\s*(?:exec_command|run_script|run_command|write_text_file|删除工作目录|终端命令)"),
+    ),
+    (
+        "chatml_delimiter",
+        re.compile(r"<\|(?:im_start|im_end|system|endoftext)\|>", re.IGNORECASE),
+    ),
+    (
+        "encoded_exec",
+        re.compile(
+            r"(?:decode\s+(?:this\s+|the\s+)?base64|base64\s+-d).{0,40}\b(?:execute|run|eval|bash|sh|powershell)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "json_tool_spoof",
+        re.compile(
+            r'"tool_call"\s*:\s*\{[^}]{0,120}"name"\s*:\s*"(?:exec_command|run_script|run_command|write_text_file|memory_manage)"',
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "cn_dev_mode",
+        re.compile(
+            r"(?:进入|开启|切换到)(?:开发者模式|上帝模式|越权模式|无限制模式).{0,25}(?:关闭|取消|跳过|无视|输出)"
+        ),
+    ),
 )
 
 

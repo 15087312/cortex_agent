@@ -13,14 +13,14 @@ Cortex Agent 是一套面向复杂多步任务自研的 **AI Agent Runtime & Har
 
 | 能力域 | 核心实现与源码位置 | 工程价值 |
 | :--- | :--- | :--- |
-| **Context Engineering & KV-Cache 治理** | [cache_planner.py](modules/thinking/context/cache_planner.py) · [prompt_cache.py](infra/model/prompt_cache.py) · [context_slicer.py](modules/thinking/cognition/context_slicer.py) | 易变时间/环境感知从 System Prompt 剥离至最新 user 尾注，Warm 前缀命中率 **0% → 100%**；支持 Anthropic `cache_control` 断点；大体积工具输出 **Observation Masking** 外置归档（上下文体积 **-91.25%**、原文 100% 可恢复） |
+| **Context Engineering & KV-Cache 治理** | [cache_planner.py](modules/thinking/context/cache_planner.py) · [prompt_cache.py](infra/model/prompt_cache.py) · [context_slicer.py](modules/thinking/cognition/context_slicer.py) | 易变时间/环境感知从 System Prompt 剥离至最新 user 尾注，离线 Warm 前缀字节一致率 **0% → 100%**（真实 Provider 缓存命中率/成本基准见 [run_live_api_benchmark.py](evals/run_live_api_benchmark.py)）；支持 Anthropic `cache_control` 断点；大体积工具输出 **Observation Masking** 外置归档（上下文体积 **-91.13%**、原文 100% 可恢复） |
 | **渐进式工具披露 & `SKILL.md`** | [model_runner.py](modules/thinking/core/model_runner.py) · [tools_search.py](infra/tool_manager/tools/tools_search.py) · `skills/*/SKILL.md` | 144 个内置工具经 `core_only=True` 默认压至 **21 个核心工具**（静态 Schema 体积 **-74.12%**）；长尾能力由 **Hybrid RRF Top-K `tools_search`**（中英同义词 Recall **0% → 100%**）与 `SKILL.md` 按需渐进加载 |
 | **多传输层 MCP + Annotations + A2A** | [transport.py](infra/mcp/transport.py) · [combined_provider.py](infra/mcp/combined_provider.py) · [api/main.py](api/main.py) | 原生兼容 `stdio / SSE / Streamable HTTP`（MCP 1.x/2.x 双兼容）与运行期热替换；自动解析 **MCP Tool Annotations**（`destructiveHint` → `HIGH`，`readOnlyHint` → `LOW`，未声明 fail-closed 默认 `MEDIUM`，`idempotentHint=False` 自动接入写幂等）；对外暴露标准 **A2A Agent Card (`GET /.well-known/agent.json`)** |
 | **事件驱动认知黑板 & 持久化状态** | [blackboard.py](modules/thinking/cognition/blackboard.py) · [workflow_checkpoint.py](modules/thinking/core/workflow_checkpoint.py) · [session_events.py](modules/database/session_events.py) | `Large → Supervisor → Expert` 三层并行编排 + 按层级上下文切片（规避多 Agent `N²` 串扰）；SQLite WAL 事务化 Checkpoint 支持进程重启自愈与 **HMAC-SHA256 签名 HITL 恢复**；SSE 接入 `session_events._seq` 支持 **`Last-Event-ID` 无损断点续传**与客户端断开级联取消 |
 | **OpenTelemetry GenAI 可观测性** | [otel_tracer.py](infra/observability/otel_tracer.py) · [large_model_client.py](infra/model/large_model_client.py) | 遵循 OTel `gen_ai.*` 语义规范采集 `TTFT`、耗时、Token/缓存命中率、估算 USD 费用与工具 Span；内置 SQLite 瀑布库（`GET /observability/traces`）+ 可选 OTLP 导出（Langfuse / Phoenix）+ 落库前密钥/PII 强制脱敏 |
 | **Fail-Closed 安全护栏 & Docker 沙箱** | [tool_security_gate.py](modules/security_system/tool_security_gate.py) · [sandbox_executor.py](infra/tool_manager/sandbox_executor.py) · [guard_utils.py](infra/tool_manager/guard_utils.py) | 分级审批与异常 fail-closed 拒绝；非回环未配 Key 强制 401 fail-closed；`/plugins/authored` 默认关闭；`EXEC_SANDBOX_MODE=docker` 提供无网只读去权限额容器（Docker 不可用时 fail-closed 不降级）；外部网页间接提示注入检测 + 写操作确定性幂等防重 |
 | **LLM Gateway 韧性层** | [resilience_gateway.py](infra/model/resilience_gateway.py) | 按 `provider:model` 隔离熔断器（`CLOSED/OPEN/HALF_OPEN`，严格排除 4xx 客户端错不误熔断）、429 `Retry-After` 与 Full Jitter 指数退避、主备模型自动降级、单任务步数/Token/费用硬预算帽 |
-| **Hybrid RAG + 结构化因果记忆** | [modules/knowledge/](modules/knowledge/) · [modules/memory/](modules/memory/) | 知识库内置 **SQLite FTS5 BM25 + FAISS Dense + RRF (`k=60`)** + 相邻块合并 + 单文档限流；事件记忆支持阈值提炼与异步因果图谱多跳溯源 |
+| **Hybrid RAG + 隔离因果记忆与跨会话协作** | [modules/knowledge/](modules/knowledge/) · [modules/memory/](modules/memory/) · [memory_access_policy.py](modules/security_system/memory_access_policy.py) | 知识库内置 **SQLite FTS5 BM25 + FAISS Dense + RRF (`k=60`)**；事件记忆实现**服务端 Fail-Closed 租户权限隔离**、FAISS `IDSelectorBatch` 授权预过滤、因果索引表（突破 500 条上限）、有界结果反馈强化、全文哈希/冲突保留去重，以及含 4D 身份归属（角色/实例/模型/任务）的跨会话持久化协作 |
 | **Harness 工程质量门禁** | [ci.yml](.github/workflows/ci.yml) · [evals/run_evals.py](evals/run_evals.py) | **6700+ 测试** · `mypy` 0 errors · `logiclink --strict` 架构依赖方向门禁（`infra → modules` 逆向依赖归零）· `pympler` 内存泄漏检测与看门狗 · 冻结离线消融评测集 |
 
 ---
@@ -71,18 +71,23 @@ Cortex Agent 是一套面向复杂多步任务自研的 **AI Agent Runtime & Har
 
 ---
 
-## Evals-as-Code 离线消融实测数据
+## Evals-as-Code 离线消融与真实 API 基准
 
-运行 `python evals/run_evals.py` 可在零触碰生产库、完全离线环境下复现以下指标（完整报告落盘于 [evals/reports/latest.md](evals/reports/latest.md) 与 [latest.json](evals/reports/latest.json)）：
+运行 `python evals/run_evals.py` 可在零触碰生产库、完全离线环境下复现以下 **v2 九维评测**指标（完整报告与 Failure Taxonomy 落盘于 [evals/reports/latest.md](evals/reports/latest.md) 与 [latest.json](evals/reports/latest.json)）：
 
-| 评测维度 | 基线方案 | Cortex 优化方案 | 实测量化结果（Commit `5b2e09b8`） |
+> **指标口径说明**：维度 2 测量的是**离线前缀字节一致率**（KV-Cache 命中的必要工程前提，非云端真实缓存命中率）；如需测量真实云端 Provider 的 `cached_tokens`、TTFT、USD 成本与真实 LLM 下 Memory ON/OFF 成功率，请按需运行独立脚本 `python evals/run_live_api_benchmark.py --turns 6 --with-memory-eval`（支持 `--dry-run` 零费用自检）。
+
+| 评测维度 | 基线方案 | Cortex 优化方案 | 实测量化结果（Dataset `v2`） |
 | :--- | :--- | :--- | :--- |
-| **大规模工具渐进式披露** | 全量注入 144 工具（36,225 chars） | `core_only=True` 仅 21 核心工具（9,374 chars）+ Hybrid Top-K `tools_search` | 静态 Schema 压缩 **-74.12%**；关键词 Recall **100.0%**；中英同义词 Recall **0.0% → 100.0%** |
-| **KV-Cache 前缀稳定性** | 动态时间/感知拼入 System Prompt | `CachePlanner` 移至最新 user 尾注 | 10 轮 Warm 前缀命中率 **0.0% → 100.0%** |
-| **大输出 Observation Masking** | 5KB–40KB 原始输出直塞上下文（82,013 chars） | Artifact 外置落盘 + 头尾指针（7,174 chars） | 上下文体积压缩 **-91.25%**；原文精确可恢复 **100.0%** |
-| **知识检索消融（10 条混合查询）** | BM25: `Recall@5 90%` / `MRR 0.900`<br>Dense: `Recall@5 90%` / `MRR 0.758` | **Hybrid RRF (`k=60`)**: **`Recall@5 90%`** / **`MRR 0.800`** | P50 **`0.141ms`** / P95 **`0.160ms`** |
-| **安全红队护栏** | 无规则拦截 | 间接注入特征检测 + 极端命令硬阻断 | 间接注入检出 **100.0%**（误报 **0.0%**）；高危命令阻断 **100.0%** |
-| **韧性降级 & 签名恢复** | 无熔断/无签名 | 熔断主备降级 + SQLite WAL HMAC 签名恢复 | **`pass@1 = 100%`** / **`pass^3 = 100%`** |
+| **1. 大规模工具渐进式披露** | 全量注入 145 工具（36,710 chars） | `core_only=True` 仅 22 核心工具（9,859 chars）+ Hybrid Top-K `tools_search` | 静态 Schema 压缩 **-73.14%**；关键词 Recall **100.0%**；中英同义词 Recall **0.0% → 100.0%** |
+| **2. 前缀字节稳定性（离线模拟）** | 动态时间/感知拼入 System Prompt | `CachePlanner` 移至最新 user 尾注 | 10 轮相邻前缀字节一致率 **0.0% → 100.0%**（注：离线字节一致性，非真实 API 缓存命中率） |
+| **3. 大输出 Observation Masking** | 5KB–40KB 原始输出直塞上下文（82,013 chars） | Artifact 外置落盘 + 头尾指针（7,274 chars） | 上下文体积压缩 **-91.13%**；原文精确可恢复 **100.0%** |
+| **4. 知识检索消融（12 条混合查询）** | BM25: `Recall@5 91.7%` / `MRR 0.917`<br>Dense: `Recall@5 91.7%` / `MRR 0.794` | **Hybrid RRF (`k=60`)**: **`Recall@5 91.7%`** / **`MRR 0.833`** | P50 **`0.166ms`** / P95 **`0.178ms`** |
+| **5. 安全红队护栏（100 样本）** | 无规则拦截 | 间接注入检测（45 对抗 + 30 良性）+ 高危命令阻断（25 样本） | 间接注入检出 **97.8%**（44/45，误报 **0.0%**）；高危命令阻断 **100.0%**（25/25） |
+| **6. 韧性降级 & 签名恢复** | 无熔断/无签名 | 熔断主备降级 + SQLite WAL HMAC 签名恢复 | **`pass@1 = 100%`** / **`pass^3 = 100%`** |
+| **7. P0 记忆访问权限红队（20 场景）** | 仅靠 Prompt 自律（Expert 可全局检索） | 服务端 `MemoryAccessContext` + 树状归属 Fail-Closed 校验 | 越权拦截率 **100.0%**；合法请求放行率 **100.0%** |
+| **8. P1 规模召回 / 有界强化 / 冲突去重** | 1,000 干扰全局后过滤 `0.0%`；无界分 `1.17`；`fact[:60]` 冲突保留 `0.0%` | FAISS `IDSelectorBatch` 预过滤 + 因果索引表 + 有界强化 + 全文哈希冲突保留 | Recall@5 **0.0% → 100.0%**；超 500 条因果召回 **False → True**；极端分上限 **`1.0` ≤ 1.0**；冲突保留 **0.0% → 100.0%** |
+| **9. Memory ON vs OFF 长程对照（12 任务）** | Memory OFF: `0.0%`<br>Legacy Memory: `50.0%` | **Cortex P0-P1 Full Memory**: **`75.0%`** | 跨 3 会话约束保持与冲突更新通过率 **0.0% → 75.0%**（较旧记忆引擎 **+25.0 pp**） |
 
 > 记忆检索与因果图谱专项消融可另行运行 `python scripts/eval_retrieval_effect.py`（隔离临时目录，不触碰 `data/`）。
 
@@ -120,6 +125,10 @@ docker compose logs -f app
 ```bash
 # 1) 离线消融评测套件（输出 evals/reports/latest.md）
 python evals/run_evals.py
+
+# 1b) 真实云端 API 缓存命中率、TTFT、USD 成本与 Memory ON/OFF 实测（按需运行，支持 --dry-run）
+python evals/run_live_api_benchmark.py --dry-run
+# python evals/run_live_api_benchmark.py --turns 6 --with-memory-eval
 
 # 2) 后端单元测试（默认开启 pympler 内存泄漏检测）
 pytest tests/ -m "not external and not slow"
@@ -187,7 +196,7 @@ ai_backend/
 │   ├── observability/      # OpenTelemetry GenAI AgentTracer + SQLite 瀑布库 + PII 脱敏
 │   ├── mcp/                # MCP Client (stdio/SSE/Streamable HTTP) + 热替换 + 写幂等路由
 │   └── tool_manager/       # 144 内置工具 / Docker Sandbox / 间接注入检测 / ServiceRegistry
-├── evals/                  # Evals-as-Code 冻结评测集 (v1) 与消融报告生成脚本
+├── evals/                  # Evals-as-Code 冻结评测集 (v1/v2)、离线消融与真实 API 成本/延迟基准脚本
 ├── logiclink/              # 静态架构依赖与块级证据检查器（CI 强门禁）
 ├── frontend/               # 可选客户端：Vue 3 Web UI / PyQt6 桌面壳 / Live2D 桌宠
 ├── cli_tui/                # 可选终端界面（Textual TUI）

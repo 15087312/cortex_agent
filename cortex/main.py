@@ -1,5 +1,5 @@
 """
-cortex — 一键启动 Humanoid AGI 后端 + CLI 终端
+cortex — 一键启动 Cortex Agent 后端 + CLI 终端
 
 用法:
   cortex                    # 启动后端 + TUI
@@ -65,7 +65,7 @@ def _get_project_root() -> Path:
 def parse_args():
     parser = argparse.ArgumentParser(
         prog="cortex",
-        description="Cortex Agent — 一键启动 Humanoid AGI",
+        description="Cortex Agent — 多智能体运行时后端与 CLI 启动器",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:

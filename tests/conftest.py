@@ -238,6 +238,8 @@ def _replay_ports() -> None:
         ("modules.security_system", "_register_security_facade_ports"),
         ("modules.security_system", "_register_keywords_port"),
         ("modules.security_system", "_register_narrowing_port"),
+        ("modules.security_system.memory_access_policy", "register_memory_access_policy"),
+        ("modules.database.agent_instance_repo", "_register_agent_instances_port"),
         ("modules.thinking.core.control_tools", "_register_control_tools_port"),
         ("modules.thinking.identity", "_register_identity_port"),
         ("modules.thinking.model_factory", "_register_model_factory_port"),

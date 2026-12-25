@@ -858,16 +858,44 @@ class RunnerToolExecutorMixin:
                         if msgs:
                             ctx_parts.append(self._format_messages_for_context(msgs[-10:]))
                         dialog_ctx = "\n".join(ctx_parts)
+                        # 构建服务端可信记忆访问上下文（供安全门与执行器共享，绝不信任模型参数）
+                        from infra.memory_scope import (
+                            MemoryAccessContext,
+                            build_canonical_owner_id,
+                            memory_access_context,
+                            normalize_caller_tier,
+                        )
+                        _norm_tier = normalize_caller_tier(self.tier) or self.tier
+                        _inst_id = str(getattr(self, "_instance_id", "") or "").strip()
+                        _ident_id = _inst_id or str(getattr(self, "model_id", "") or "").strip()
+                        _caller_mem_ctx = MemoryAccessContext(
+                            caller_tier=_norm_tier,
+                            caller_model_id=str(getattr(self, "model_id", "") or "").strip(),
+                            caller_role=str(getattr(self.identity, "role", "") or "").strip(),
+                            caller_owner_id=build_canonical_owner_id(_norm_tier, _ident_id),
+                            caller_instance_id=_inst_id,
+                            session_id=str(getattr(self, "session_id", "") or "").strip(),
+                            source="model_runner",
+                            scope="global",
+                            identity_name=str(getattr(self.identity, "name", "") or "").strip(),
+                            model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
+                            task_id=str(
+                                getattr(self, "_origin_task_id", "")
+                                or getattr(self, "_task_id", "")
+                                or ""
+                            ).strip(),
+                        )
                         try:
-                            allowed, reason = await gate.check(
-                                tool_name=tc.name,
-                                tool_params=tool_args,
-                                caller_tier=self.tier,
-                                caller_model_id=self.model_id,
-                                dialog_context=dialog_ctx,
-                                caller_role=getattr(self.identity, "role", ""),
-                                session_id=self.session_id,
-                            )
+                            with memory_access_context(_caller_mem_ctx):
+                                allowed, reason = await gate.check(
+                                    tool_name=tc.name,
+                                    tool_params=tool_args,
+                                    caller_tier=self.tier,
+                                    caller_model_id=self.model_id,
+                                    dialog_context=dialog_ctx,
+                                    caller_role=getattr(self.identity, "role", ""),
+                                    session_id=self.session_id,
+                                )
                         except Exception as gate_err:
                             # Gate 异常 → 硬停，报错到 TUI
                             error_msg = f"安全门控异常，停止执行: {gate_err}"
@@ -891,19 +919,11 @@ class RunnerToolExecutorMixin:
                                 f"tool={tc.name} reason={reason}"
                             )
                         else:
-                            # todo 工具：注入当前会话，任务列表按会话隔离（对齐主流 AI 的 per-task todo）
+                            # todo 工具：服务端强制锚定当前会话（不允许模型覆写 session_id 串会话）
                             if tc.name == "todo":
-                                tool_args.setdefault("session_id", self.session_id)
-                            elif tc.name == "memory_manage":
-                                # 主对话写入全局记忆库：默认归属当前调用方身份（与自动提炼的
-                                # identity_name 约定一致），模型自己写的记忆可被后续检索命中。
-                                owner = (
-                                    getattr(self.identity, "name", "")
-                                    or getattr(self.identity, "role", "")
-                                    or getattr(self, "model_id", "")
-                                )
-                                tool_args.setdefault("owner_id", str(owner or "shared"))
-                                tool_args.setdefault("scope", "global")
+                                tool_args["session_id"] = self.session_id
+                            # event_query / deep_recall / memory_manage 不再改写 tool_args，
+                            # 而是通过受信任的 _caller_context 由服务端强制裁决，防止模型覆写绕过。
                             step_id = (
                                 str(getattr(tc, "id", "") or "").strip()
                                 or f"{self.model_id}:{getattr(self, '_current_round', 0)}:{tc.name}"
@@ -919,6 +939,7 @@ class RunnerToolExecutorMixin:
                                     "step_id": step_id,
                                     "archive_original": mask_enabled,
                                     "artifact_root": str(masker.artifact_root),
+                                    "_caller_context": _caller_mem_ctx,
                                 },
                             )
                             # 同步 MCP execute 会阻塞事件循环（工具可能耗时 20-30s），

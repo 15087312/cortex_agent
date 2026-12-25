@@ -30,6 +30,7 @@ import uuid
 from typing import Any, Callable, Dict, Optional, Tuple
 from utils.logger import setup_logger
 from modules.security_system.audit_logger import SecurityAuditLogger
+import modules.security_system.memory_access_policy  # noqa: F401 — 注册服务端记忆访问策略端口
 
 logger = setup_logger("tool_security_gate")
 
@@ -410,6 +411,32 @@ class ToolSecurityGate:
                 logger.warning(f"[安全门控] 工作区拦截审计写入失败: {_swallowed_err}", exc_info=True)
             return False, ws_reason
 
+        # ── 记忆访问身份边界（硬边界，不受 nocheck/yolo 豁免）──
+        if tool_name in ("event_query", "deep_recall", "memory_manage"):
+            mem_ok, mem_reason = self._check_memory_access(
+                tool_name=tool_name,
+                tool_params=tool_params,
+                caller_tier=caller_tier,
+                caller_model_id=caller_model_id,
+                caller_role=caller_role,
+                session_id=session_id,
+            )
+            if not mem_ok:
+                _emit_security_event("记忆权限拦截", tool_name, caller_model_id, False, mem_reason)
+                try:
+                    self._audit.log(
+                        event_type="tool_blocked", level="HIGH",
+                        content=tool_name, result=False,
+                        metadata={
+                            "caller_model_id": caller_model_id,
+                            "caller_tier": caller_tier,
+                            "reason": mem_reason,
+                        },
+                    )
+                except (OSError, RuntimeError, ValueError, TypeError) as _audit_err:
+                    logger.warning(f"[安全门控] 记忆权限拦截审计写入失败: {_audit_err}", exc_info=True)
+                return False, mem_reason
+
         exec_mode = self._execution_mode
 
         # ── 绝对危害性硬阻断 — 无论何种模式（含 nocheck）都拦截 ──
@@ -631,6 +658,54 @@ class ToolSecurityGate:
             except Exception as e:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return True, "LOW 风险工具，直接放行"
+
+    @staticmethod
+    def _check_memory_access(
+        *,
+        tool_name: str,
+        tool_params: Dict[str, Any],
+        caller_tier: str,
+        caller_model_id: str,
+        caller_role: str,
+        session_id: str,
+    ) -> Tuple[bool, str]:
+        """校验 event_query / deep_recall / memory_manage 的服务端记忆访问权限。"""
+        from infra.memory_scope import (
+            MemoryAccessContext,
+            build_canonical_owner_id,
+            get_memory_access_context,
+            normalize_caller_tier,
+            resolve_memory_access,
+        )
+
+        active_ctx = get_memory_access_context()
+        norm_tier = normalize_caller_tier(caller_tier)
+        if (
+            active_ctx is not None
+            and normalize_caller_tier(active_ctx.caller_tier) == norm_tier
+            and (not caller_model_id or active_ctx.caller_model_id == caller_model_id)
+        ):
+            ctx = active_ctx
+        else:
+            ident = caller_model_id or caller_role
+            ctx = MemoryAccessContext(
+                caller_tier=norm_tier or caller_tier,
+                caller_model_id=caller_model_id,
+                caller_role=caller_role,
+                caller_owner_id=build_canonical_owner_id(norm_tier, ident),
+                session_id=session_id,
+                scope="pet" if norm_tier == "pet" else "global",
+            )
+        action = "write" if tool_name == "memory_manage" else "read"
+        req_owner = str((tool_params or {}).get("owner_id") or "")
+        req_scope = str((tool_params or {}).get("scope") or "") if tool_name == "memory_manage" else ""
+        decision = resolve_memory_access(
+            action,
+            requested_owner_id=req_owner,
+            requested_scope=req_scope,
+            ctx=ctx,
+        )
+        return decision.allowed, decision.reason
 
 # @link:block FnModulesSecuritySystemToolSecurityGateCheckHighRisk_800cb3 = Structure
     async def _check_high_risk(

@@ -8,6 +8,7 @@
 """
 from .connection import DatabaseManager, db_manager, Base, DatabaseConfig
 from .disk_cache import DiskCache, disk_cache
+from . import agent_instance_repo as _agent_instance_repo  # noqa: F401 — 注册 database.agent_instances 端口
 
 __all__ = [
     "DatabaseManager",

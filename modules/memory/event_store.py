@@ -14,7 +14,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, cast
 
 from config.settings import settings
 from utils.faiss_lock import faiss_file_lock
@@ -46,15 +46,26 @@ class MemoryEvent:
     session_id: str = ""    # 关联会话
     embedding: Optional[List[float]] = None  # 向量（不持久化到 SQLite）
 
-    # ── 遗忘曲线 & 强化 ──
+    # ── 遗忘曲线 & 有界强化 ──
     type: str = "fact"           # emotion | thought | fact | strategy
     last_accessed: str = ""      # ISO 时间戳，初始等于 time
-    access_count: int = 0        # 被成功检索的次数
+    access_count: int = 0        # 兼容字段（随曝光递增，不直接无限加权）
     mention_count: int = 1       # 话题累计提及次数
+    exposure_count: int = 0      # 被检索曝光次数（与任务成功解耦，防止自我强化）
+    helpful_count: int = 0       # 经任务成功/反馈确认真实有帮助的次数
+    unhelpful_count: int = 0     # 被反驳或任务失败的负反馈次数
+    last_helpful_at: str = ""    # 最近一次确认有帮助的时间（用于刷新 recency）
 
-    # ── 归属 & 因果 ──
-    owner_id: str = "shared"                      # 记忆所属模型
+    # ── 归属 & 四维身份 & 因果 & 去重冲突追溯 ──
+    owner_id: str = "shared"                      # 记忆所属规范标识（{tier}::{instance_or_model_id}）
+    role_id: str = ""                             # 稳定角色 ID（跨会话/换模型不变，如 code_writer）
+    instance_id: str = ""                         # 持久化运行实例 ID（如 code_writer_001）
+    model_name: str = ""                          # 产出该记忆时的底层模型名（换模型可追溯）
+    task_id: str = ""                             # 关联任务 / 委托归属 ID
     causal_node_ids: List[str] = field(default_factory=list)  # 关联的因果节点 ID 列表
+    fact_hash: str = ""                           # 归一化全文 SHA-256（O(1) 精确去重）
+    conflict_with: List[str] = field(default_factory=list)    # 语义高相似但结论冲突的已有事件 ID
+    source_refs: List[Dict[str, str]] = field(default_factory=list)  # 来源追溯（会话/任务/模型）
 
 # @link:block FnModulesMemoryEventStoreToDict_8886aa = Structure
     def to_dict(self) -> Dict[str, Any]:
@@ -62,17 +73,28 @@ class MemoryEvent:
         d.pop("embedding", None)
         d["keywords"] = json.dumps(self.keywords, ensure_ascii=False)
         d["causal_node_ids"] = json.dumps(self.causal_node_ids, ensure_ascii=False)
+        d["conflict_with"] = json.dumps(self.conflict_with, ensure_ascii=False)
+        d["source_refs"] = json.dumps(self.source_refs, ensure_ascii=False)
         return d
 
 # @link:block FnModulesMemoryEventStoreFromDict_21cb8d = Structure
     @classmethod
     def from_dict(cls, row: Dict[str, Any]) -> "MemoryEvent":
+        def _parse_json_list(raw: Any) -> list:
+            if isinstance(raw, list):
+                return list(raw)
+            try:
+                parsed = json.loads(raw or "[]")
+                return parsed if isinstance(parsed, list) else []
+            except (json.JSONDecodeError, TypeError, ValueError):
+                return []
+
         return cls(
             id=row["id"],
             fact=row["fact"],
             thought=row.get("thought", ""),
             lesson=row.get("lesson", ""),
-            keywords=json.loads(row.get("keywords", "[]")),
+            keywords=_parse_json_list(row.get("keywords", "[]")),
             importance=row.get("importance", 0.5),
             time=row.get("time", ""),
             session_id=row.get("session_id", ""),
@@ -80,8 +102,19 @@ class MemoryEvent:
             last_accessed=row.get("last_accessed", row.get("time", "")),
             access_count=row.get("access_count", 0),
             mention_count=row.get("mention_count", 1),
+            exposure_count=row.get("exposure_count", row.get("access_count", 0)),
+            helpful_count=row.get("helpful_count", 0),
+            unhelpful_count=row.get("unhelpful_count", 0),
+            last_helpful_at=row.get("last_helpful_at", ""),
             owner_id=row.get("owner_id", "shared"),
-            causal_node_ids=json.loads(row.get("causal_node_ids", "[]")),
+            role_id=str(row.get("role_id", "") or ""),
+            instance_id=str(row.get("instance_id", "") or ""),
+            model_name=str(row.get("model_name", "") or ""),
+            task_id=str(row.get("task_id", "") or ""),
+            causal_node_ids=_parse_json_list(row.get("causal_node_ids", "[]")),
+            fact_hash=str(row.get("fact_hash", "") or ""),
+            conflict_with=_parse_json_list(row.get("conflict_with", "[]")),
+            source_refs=_parse_json_list(row.get("source_refs", "[]")),
         )
 
 
@@ -110,6 +143,8 @@ class EventStore:
         self._conn: Optional[sqlite3.Connection] = None
         self._faiss_index = None  # 延迟加载
         self._id_map: List[str] = []  # FAISS position → event_id
+        self._id_to_pos: Dict[str, int] = {}  # event_id → FAISS position（O(1) 预过滤映射）
+        self._exposure_timestamps: Dict[str, float] = {}  # 曝光冷却窗口（防单会话刷分）
         self._embedding_dim: Optional[int] = None  # 初始化时为 None，实际维度由 EmbeddingEngine 决定
         self.logger = logger
 
@@ -193,7 +228,30 @@ class EventStore:
         self._migrate_schema(conn)
         # 迁移后再建索引（确保字段已存在）
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner_fact_hash ON events(owner_id, fact_hash)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_role_id ON events(role_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_instance_id ON events(instance_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_task_id ON events(task_id)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS event_causal_nodes (
+                event_id TEXT NOT NULL,
+                node_id  TEXT NOT NULL,
+                PRIMARY KEY (event_id, node_id)
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ecn_node_id ON event_causal_nodes(node_id, event_id)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS event_outcome_log (
+                event_id    TEXT NOT NULL,
+                task_id     TEXT NOT NULL,
+                helpful     INTEGER NOT NULL,
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY (event_id, task_id)
+            )
+        """)
         conn.commit()
+        self._backfill_causal_node_index(conn)
+        self._backfill_fact_hashes(conn)
 
 # @link:block FnModulesMemoryEventStoreMigrateSchema_1cb0c9 = Structure
     def _migrate_schema(self, conn: sqlite3.Connection):
@@ -211,7 +269,80 @@ class EventStore:
             conn.execute("ALTER TABLE events ADD COLUMN causal_node_ids TEXT DEFAULT '[]'")
         if "owner_id" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN owner_id TEXT DEFAULT 'shared'")
+        if "exposure_count" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN exposure_count INTEGER DEFAULT 0")
+            conn.execute("UPDATE events SET exposure_count = COALESCE(access_count, 0) WHERE exposure_count = 0")
+        if "helpful_count" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN helpful_count INTEGER DEFAULT 0")
+        if "unhelpful_count" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN unhelpful_count INTEGER DEFAULT 0")
+        if "last_helpful_at" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN last_helpful_at TEXT DEFAULT ''")
+        if "fact_hash" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN fact_hash TEXT DEFAULT ''")
+        if "conflict_with" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN conflict_with TEXT DEFAULT '[]'")
+        if "source_refs" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN source_refs TEXT DEFAULT '[]'")
+        if "role_id" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN role_id TEXT DEFAULT ''")
+        if "instance_id" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN instance_id TEXT DEFAULT ''")
+        if "model_name" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN model_name TEXT DEFAULT ''")
+        if "task_id" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN task_id TEXT DEFAULT ''")
         conn.commit()
+
+    @staticmethod
+    def _backfill_fact_hashes(conn: sqlite3.Connection) -> None:
+        """幂等回填旧事件缺失的全文归一化 fact_hash（消除 500 条扫描上限）。"""
+        rows = conn.execute(
+            "SELECT id, fact FROM events WHERE fact_hash IS NULL OR fact_hash = ''"
+        ).fetchall()
+        if not rows:
+            return
+        from modules.memory.dedup import compute_fact_hash
+
+        updates = []
+        for row in rows:
+            fh = compute_fact_hash(str(row["fact"] or ""))
+            if fh:
+                updates.append((fh, str(row["id"])))
+        if updates:
+            conn.executemany("UPDATE events SET fact_hash = ? WHERE id = ?", updates)
+            conn.commit()
+
+    @staticmethod
+    def _backfill_causal_node_index(conn: sqlite3.Connection) -> None:
+        """幂等回填 event_causal_nodes 关联表（仅在关联表为空且旧数据有因果节点时执行）。"""
+        cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM event_causal_nodes").fetchone()
+        if cnt_row and cnt_row["cnt"] > 0:
+            return
+        rows = conn.execute(
+            "SELECT id, causal_node_ids FROM events WHERE causal_node_ids IS NOT NULL AND causal_node_ids != '' AND causal_node_ids != '[]'"
+        ).fetchall()
+        if not rows:
+            return
+        pairs: List[Tuple[str, str]] = []
+        for row in rows:
+            try:
+                node_ids = json.loads(row["causal_node_ids"] or "[]")
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+            if not isinstance(node_ids, list):
+                continue
+            eid = str(row["id"])
+            for nid in node_ids:
+                nid_s = str(nid or "").strip()
+                if nid_s:
+                    pairs.append((eid, nid_s))
+        if pairs:
+            conn.executemany(
+                "INSERT OR IGNORE INTO event_causal_nodes (event_id, node_id) VALUES (?, ?)",
+                pairs,
+            )
+            conn.commit()
 
     # ------------------------------------------------------------------
     # CRUD
@@ -227,8 +358,10 @@ class EventStore:
     def add_event(self, *, fact: str, thought: str = "", lesson: str = "",
                   keywords: Optional[List[str]] = None, importance: float = 0.5,
                   type: str = "fact", owner_id: str = "shared", session_id: str = "",
-                  causal_node_ids: Optional[List[str]] = None) -> str:
-        """新增一条记忆事件（构建 MemoryEvent 后走 save_event，含自动向量化）。
+                  causal_node_ids: Optional[List[str]] = None,
+                  role_id: str = "", instance_id: str = "",
+                  model_name: str = "", task_id: str = "") -> str:
+        """新增一条记忆事件（构建 MemoryEvent 后走 save_event，含自动向量化与四维身份归属）。
 
         供工具层调用：工具不需要 import MemoryEvent，只传字段即可。
         """
@@ -240,6 +373,10 @@ class EventStore:
             importance=importance,
             type=type,
             owner_id=owner_id or "shared",
+            role_id=str(role_id or "").strip(),
+            instance_id=str(instance_id or "").strip(),
+            model_name=str(model_name or "").strip(),
+            task_id=str(task_id or "").strip(),
             session_id=session_id or "",
             causal_node_ids=list(causal_node_ids or []),
         )
@@ -256,14 +393,20 @@ class EventStore:
             event.time = now.isoformat()
         if not event.last_accessed:
             event.last_accessed = event.time
+        if not event.fact_hash and event.fact:
+            from modules.memory.dedup import compute_fact_hash
+            event.fact_hash = compute_fact_hash(event.fact)
 
         # @link:block MemSaveInner_Write = Write
         conn = self._get_conn()
         conn.execute(
             """INSERT OR REPLACE INTO events
                (id, fact, thought, lesson, keywords, importance, time, session_id,
-                type, last_accessed, access_count, mention_count, owner_id, causal_node_ids)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                type, last_accessed, access_count, mention_count,
+                exposure_count, helpful_count, unhelpful_count, last_helpful_at,
+                owner_id, role_id, instance_id, model_name, task_id,
+                causal_node_ids, fact_hash, conflict_with, source_refs)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.id,
                 event.fact,
@@ -277,10 +420,27 @@ class EventStore:
                 event.last_accessed,
                 event.access_count,
                 event.mention_count,
+                max(int(event.exposure_count or 0), int(event.access_count or 0)),
+                max(int(event.helpful_count or 0), 0),
+                max(int(event.unhelpful_count or 0), 0),
+                event.last_helpful_at or "",
                 event.owner_id,
+                event.role_id or "",
+                event.instance_id or "",
+                event.model_name or "",
+                event.task_id or "",
                 json.dumps(event.causal_node_ids, ensure_ascii=False),
+                event.fact_hash or "",
+                json.dumps(event.conflict_with or [], ensure_ascii=False),
+                json.dumps(event.source_refs or [], ensure_ascii=False),
             ),
         )
+        conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event.id,))
+        if event.causal_node_ids:
+            conn.executemany(
+                "INSERT OR IGNORE INTO event_causal_nodes (event_id, node_id) VALUES (?, ?)",
+                [(event.id, str(nid).strip()) for nid in event.causal_node_ids if str(nid or "").strip()],
+            )
         conn.commit()
 
         # @link:block MemSaveInner_Embed = Retrieve
@@ -355,12 +515,13 @@ class EventStore:
 
 # @link:block FnModulesMemoryEventStoreTouchEvent_cfdc3c = Structure
     def touch_event(self, event_id: str) -> bool:
-        """标记事件被成功召回——更新 last_accessed 和递增 access_count"""
+        """兼容旧入口：更新 last_accessed 并递增 access_count / exposure_count。"""
         with self._write_lock:
             conn = self._get_conn()
             now = datetime.now(timezone.utc).isoformat()
             cur = conn.execute(
-                "UPDATE events SET last_accessed = ?, access_count = access_count + 1 WHERE id = ?",
+                "UPDATE events SET last_accessed = ?, access_count = access_count + 1, "
+                "exposure_count = exposure_count + 1 WHERE id = ?",
                 (now, event_id),
             )
             conn.commit()
@@ -368,17 +529,164 @@ class EventStore:
                 self.logger.debug(f"[EventStore] touch {event_id} at {now}")
             return cur.rowcount > 0
 
-# @link:block FnModulesMemoryEventStoreIncrementMention_233487 = Structure
-    def increment_mention(self, event_id: str) -> bool:
-        """递增话题提及次数（EventReducer 合并时调用）"""
+    def record_exposure(self, event_id: str, *, cooldown_seconds: float = 0.0) -> bool:
+        """记录检索曝光（不重置 last_accessed / last_helpful_at，抑制热门记忆自我强化）。"""
+        import time as _time
+
+        eid = str(event_id or "").strip()
+        if not eid:
+            return False
         with self._write_lock:
+            if cooldown_seconds > 0:
+                now_mono = _time.monotonic()
+                last_ts = self._exposure_timestamps.get(eid)
+                if last_ts is not None and (now_mono - last_ts) < cooldown_seconds:
+                    return False
+                if len(self._exposure_timestamps) >= 4096:
+                    self._exposure_timestamps.clear()
+                self._exposure_timestamps[eid] = now_mono
             conn = self._get_conn()
             cur = conn.execute(
-                "UPDATE events SET mention_count = mention_count + 1 WHERE id = ?",
-                (event_id,),
+                "UPDATE events SET exposure_count = exposure_count + 1, "
+                "access_count = access_count + 1 WHERE id = ?",
+                (eid,),
             )
             conn.commit()
             return cur.rowcount > 0
+
+    def record_outcome(
+        self,
+        event_ids: Sequence[str],
+        *,
+        helpful: bool,
+        task_id: str = "",
+    ) -> int:
+        """记录任务级反馈（区分真实有帮助与被动曝光；带 task_id 幂等去重）。"""
+        unique_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
+        if not unique_ids:
+            return 0
+        tid = str(task_id or "").strip()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated = 0
+        with self._write_lock:
+            conn = self._get_conn()
+            for eid in unique_ids:
+                if tid:
+                    ins = conn.execute(
+                        "INSERT OR IGNORE INTO event_outcome_log (event_id, task_id, helpful, recorded_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (eid, tid, 1 if helpful else 0, now_iso),
+                    )
+                    if ins.rowcount == 0:
+                        continue
+                if helpful:
+                    cur = conn.execute(
+                        "UPDATE events SET helpful_count = helpful_count + 1, "
+                        "last_helpful_at = ? WHERE id = ?",
+                        (now_iso, eid),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE events SET unhelpful_count = unhelpful_count + 1 WHERE id = ?",
+                        (eid,),
+                    )
+                if cur.rowcount:
+                    updated += 1
+            conn.commit()
+        return updated
+
+# @link:block FnModulesMemoryEventStoreIncrementMention_233487 = Structure
+    def increment_mention(
+        self,
+        event_id: str,
+        *,
+        source_ref: Optional[Dict[str, str]] = None,
+    ) -> bool:
+        """递增话题提及次数，并可选追加来源引用（不覆写既有事件正文）。"""
+        with self._write_lock:
+            conn = self._get_conn()
+            if source_ref:
+                row = conn.execute(
+                    "SELECT source_refs FROM events WHERE id = ?", (event_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                try:
+                    refs = json.loads(row["source_refs"] or "[]")
+                    if not isinstance(refs, list):
+                        refs = []
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    refs = []
+                cleaned = {str(k): str(v) for k, v in source_ref.items() if str(v or "").strip()}
+                if cleaned and cleaned not in refs:
+                    refs.append(cleaned)
+                    if len(refs) > 50:
+                        refs = refs[-50:]
+                cur = conn.execute(
+                    "UPDATE events SET mention_count = mention_count + 1, source_refs = ? WHERE id = ?",
+                    (json.dumps(refs, ensure_ascii=False), event_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE events SET mention_count = mention_count + 1 WHERE id = ?",
+                    (event_id,),
+                )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def find_by_fact_hash(self, owner_id: str, fact_hash: str) -> Optional[MemoryEvent]:
+        """按 (owner_id, fact_hash) O(1) 索引精确查询已有事件（全库范围，无 500 条限制）。"""
+        oid = str(owner_id or "").strip()
+        fh = str(fact_hash or "").strip()
+        if not oid or not fh:
+            return None
+        with self._write_lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT * FROM events WHERE owner_id = ? AND fact_hash = ? ORDER BY time DESC LIMIT 1",
+                (oid, fh),
+            ).fetchone()
+            return MemoryEvent.from_dict(dict(row)) if row is not None else None
+
+    def list_events_by_identity(
+        self,
+        *,
+        role_id: str = "",
+        instance_id: str = "",
+        task_id: str = "",
+        model_name: str = "",
+        owner_ids: Optional[Sequence[str]] = None,
+        limit: int = 50,
+    ) -> List[MemoryEvent]:
+        """按四维身份（role_id / instance_id / model_name / task_id）与授权 owner 集合检索记忆。"""
+        conds: List[str] = []
+        args: List[Any] = []
+        if owner_ids is not None:
+            cleaned = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned:
+                return []
+            ph = ",".join("?" for _ in cleaned)
+            conds.append(f"owner_id IN ({ph})")
+            args.extend(cleaned)
+        for col, val in (
+            ("role_id", role_id),
+            ("instance_id", instance_id),
+            ("task_id", task_id),
+            ("model_name", model_name),
+        ):
+            v = str(val or "").strip()
+            if v:
+                conds.append(f"{col} = ?")
+                args.append(v)
+        sql = "SELECT * FROM events"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        sql += " ORDER BY time DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        with self._write_lock:
+            conn = self._get_conn()
+            rows = conn.execute(sql, args).fetchall()
+            return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
 # @link:block FnModulesMemoryEventStoreGetEvent_b2bab7 = Structure
     def get_event(self, event_id: str) -> Optional[MemoryEvent]:
@@ -393,13 +701,14 @@ class EventStore:
     def delete_event(self, event_id: str) -> bool:
         with self._write_lock:
             conn = self._get_conn()
+            conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event_id,))
             cur = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
             conn.commit()
             deleted = cur.rowcount > 0
-            if deleted:
+            if deleted and (self._faiss_index is not None or os.path.exists(self._faiss_index_path)):
                 try:
                     self.remove_embedding(event_id)
-                except (sqlite3.Error, OSError) as e:
+                except (sqlite3.Error, OSError, RuntimeError) as e:
                     logger.warning(f"[EventStore] 删除事件 {event_id} 的 FAISS 向量失败: {e}")
             return deleted
 
@@ -447,6 +756,86 @@ class EventStore:
             rows = conn.execute(sql, args).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
+    def list_event_ids_filtered(
+        self,
+        *,
+        owner_ids: Optional[Sequence[str]] = None,
+        types: Optional[Sequence[str]] = None,
+        min_importance: float = 0.0,
+    ) -> List[str]:
+        """在 SQLite 侧按授权 owner 集合、类型与重要性预过滤，返回授权事件 ID 列表。"""
+        conds: List[str] = []
+        args: List[Any] = []
+        if owner_ids is not None:
+            cleaned_owners = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned_owners:
+                return []
+            ph = ",".join("?" for _ in cleaned_owners)
+            conds.append(f"owner_id IN ({ph})")
+            args.extend(cleaned_owners)
+        if types:
+            cleaned_types = [str(t).strip().lower() for t in types if str(t).strip()]
+            if cleaned_types:
+                ph = ",".join("?" for _ in cleaned_types)
+                conds.append(f"LOWER(type) IN ({ph})")
+                args.extend(cleaned_types)
+        if min_importance > 0:
+            conds.append("importance >= ?")
+            args.append(float(min_importance))
+        sql = "SELECT id FROM events"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        with self._write_lock:
+            conn = self._get_conn()
+            rows = conn.execute(sql, args).fetchall()
+            return [str(r["id"]) for r in rows]
+
+    def list_events_by_causal_nodes(
+        self,
+        node_ids: Sequence[str],
+        *,
+        owner_ids: Optional[Sequence[str]] = None,
+        types: Optional[Sequence[str]] = None,
+        min_importance: float = 0.0,
+        limit: int = 200,
+    ) -> List[MemoryEvent]:
+        """按因果节点 ID 关联表索引检索授权事件（无 500 条全局事件截断限制）。"""
+        cleaned_nodes = [str(n).strip() for n in node_ids if str(n).strip()]
+        if not cleaned_nodes:
+            return []
+        conds: List[str] = []
+        args: List[Any] = []
+        n_ph = ",".join("?" for _ in cleaned_nodes)
+        conds.append(f"ecn.node_id IN ({n_ph})")
+        args.extend(cleaned_nodes)
+        if owner_ids is not None:
+            cleaned_owners = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned_owners:
+                return []
+            o_ph = ",".join("?" for _ in cleaned_owners)
+            conds.append(f"e.owner_id IN ({o_ph})")
+            args.extend(cleaned_owners)
+        if types:
+            cleaned_types = [str(t).strip().lower() for t in types if str(t).strip()]
+            if cleaned_types:
+                t_ph = ",".join("?" for _ in cleaned_types)
+                conds.append(f"LOWER(e.type) IN ({t_ph})")
+                args.extend(cleaned_types)
+        if min_importance > 0:
+            conds.append("e.importance >= ?")
+            args.append(float(min_importance))
+        sql = (
+            "SELECT DISTINCT e.* FROM events e "
+            "INNER JOIN event_causal_nodes ecn ON e.id = ecn.event_id "
+            "WHERE " + " AND ".join(conds) +
+            " ORDER BY e.importance DESC, e.time DESC LIMIT ?"
+        )
+        args.append(max(1, int(limit)))
+        with self._write_lock:
+            conn = self._get_conn()
+            rows = conn.execute(sql, args).fetchall()
+            return [MemoryEvent.from_dict(dict(r)) for r in rows]
+
     # ------------------------------------------------------------------
     # FAISS 索引管理
     # ------------------------------------------------------------------
@@ -486,6 +875,7 @@ class EventStore:
                         self._id_map = json.load(f)
                     assert len(self._id_map) == self._faiss_index.ntotal, \
                         f"ID 映射长度 ({len(self._id_map)}) 与 FAISS 向量数 ({self._faiss_index.ntotal}) 不匹配"
+                self._id_to_pos = {eid: idx for idx, eid in enumerate(self._id_map)}
             except ImportError:
                 self.logger.warning("[EventStore] faiss 未安装，向量检索不可用")
                 self._faiss_index = None
@@ -528,6 +918,7 @@ class EventStore:
             faiss.normalize_L2(vec)
             self._faiss_index.add(vec)
             self._id_map.append(event_id)
+            self._id_to_pos[event_id] = len(self._id_map) - 1
             self._save_faiss()
         except (sqlite3.Error, ImportError, OSError) as e:
             self.logger.warning(f"[EventStore] 添加向量失败: {e}")
@@ -570,47 +961,100 @@ class EventStore:
             else:
                 self._faiss_index = faiss.IndexFlatIP(self._embedding_dim)
             self._id_map = new_id_map
+            self._id_to_pos = {eid: i for i, eid in enumerate(new_id_map)}
             self._save_faiss()
         except (sqlite3.Error, ImportError, OSError) as e:
             self.logger.warning(f"[EventStore] 移除向量失败: {e}")
 
+    def _sync_id_to_pos(self) -> None:
+        """防御性同步 _id_to_pos（防止外部直接修改 _id_map 导致映射漂移）。"""
+        if len(self._id_to_pos) != len(self._id_map):
+            self._id_to_pos = {eid: idx for idx, eid in enumerate(self._id_map)}
+
 # @link:block FnModulesMemoryEventStoreSearchByVector_7ee5f7 = Structure
-    def search_by_vector(self, query_embedding: List[float], top_k: int = 10) -> List[tuple]:
-        """向量搜索，返回 [(event_id, score), ...]"""
-        self._load_faiss()
-        if self._faiss_index is None or self._faiss_index.ntotal == 0:
-            return []
-        try:
-            import numpy as np
-            import faiss
-            vec = np.array([query_embedding], dtype=np.float32)
-            faiss.normalize_L2(vec)
-            scores, indices = self._faiss_index.search(vec, min(top_k, self._faiss_index.ntotal))
-            results = []
-            for score, idx in zip(scores[0], indices[0]):
-                if idx >= 0 and idx < len(self._id_map):
-                    results.append((self._id_map[idx], float(score)))
-            return results
-        except (sqlite3.Error, ImportError, OSError) as e:
-            self.logger.warning(f"[EventStore] 向量搜索失败: {e}")
-            return []
+    def search_by_vector(
+        self,
+        query_embedding: List[float],
+        top_k: int = 10,
+        allowed_event_ids: Optional[Collection[str]] = None,
+    ) -> List[tuple]:
+        """向量搜索，支持按 allowed_event_ids 在 FAISS 侧预过滤（防止他者记录挤爆 Top-K）。"""
+        with self._write_lock:
+            self._load_faiss()
+            if self._faiss_index is None or self._faiss_index.ntotal == 0:
+                return []
+            try:
+                import numpy as np
+                import faiss
+
+                vec = np.array([query_embedding], dtype=np.float32)
+                faiss.normalize_L2(vec)
+
+                if allowed_event_ids is None:
+                    scores, indices = self._faiss_index.search(
+                        vec, min(top_k, self._faiss_index.ntotal)
+                    )
+                    results = []
+                    for score, idx in zip(scores[0], indices[0]):
+                        if 0 <= idx < len(self._id_map):
+                            results.append((self._id_map[idx], float(score)))
+                    return results
+
+                self._sync_id_to_pos()
+                positions = [
+                    self._id_to_pos[eid]
+                    for eid in allowed_event_ids
+                    if eid in self._id_to_pos
+                ]
+                if not positions:
+                    return []
+                k = min(max(1, int(top_k)), len(positions))
+
+                if hasattr(faiss, "SearchParameters") and hasattr(faiss, "IDSelectorBatch"):
+                    pos_arr = np.array(positions, dtype=np.int64)
+                    sel = faiss.IDSelectorBatch(pos_arr)
+                    params = faiss.SearchParameters(sel=sel)
+                    try:
+                        scores, indices = self._faiss_index.search(vec, k, params=params)
+                        results = []
+                        for score, idx in zip(scores[0], indices[0]):
+                            if 0 <= idx < len(self._id_map):
+                                results.append((self._id_map[idx], float(score)))
+                        return results
+                    except TypeError:
+                        # 自定义/Mock 索引不支持 params 参数时回退子集精确点积
+                        pass
+
+                dim = self._faiss_index.d
+                q_vec = vec[0]
+                scored_pairs: List[Tuple[str, float]] = []
+                buf = np.zeros((1, dim), dtype=np.float32)
+                for pos in positions:
+                    self._faiss_index.reconstruct(pos, buf[0])
+                    scored_pairs.append((self._id_map[pos], float(np.dot(q_vec, buf[0]))))
+                scored_pairs.sort(key=lambda item: item[1], reverse=True)
+                return scored_pairs[:k]
+            except (sqlite3.Error, ImportError, OSError, RuntimeError) as e:
+                self.logger.warning(f"[EventStore] 向量搜索失败: {e}")
+                return []
 
 # @link:block FnModulesMemoryEventStoreGetEmbedding_be6e33 = Structure
     def get_embedding(self, event_id: str) -> Optional[List[float]]:
         """取回某事件的 FAISS 向量（用于计算候选事件的真实余弦相似度）"""
-        self._load_faiss()
-        if self._faiss_index is None or not self._id_map:
-            return None
         with self._write_lock:
+            self._load_faiss()
+            if self._faiss_index is None or not self._id_map:
+                return None
             try:
                 import numpy as np
-                if event_id not in self._id_map:
+                self._sync_id_to_pos()
+                idx = self._id_to_pos.get(event_id)
+                if idx is None:
                     return None
-                idx = self._id_map.index(event_id)
                 vec = np.zeros((1, self._faiss_index.d), dtype=np.float32)
                 self._faiss_index.reconstruct(idx, vec[0])
                 return vec[0].tolist()
-            except (ArithmeticError, ValueError, TypeError) as e:
+            except (ArithmeticError, ValueError, TypeError, RuntimeError) as e:
                 self.logger.warning(f"[EventStore] 取回向量失败: {e}")
                 return None
 
@@ -619,19 +1063,37 @@ class EventStore:
     # ------------------------------------------------------------------
 
 # @link:block FnModulesMemoryEventStoreSearchByKeywords_0a4b4b = Structure
-    def search_by_keywords(self, keywords: List[str], limit: int = 20) -> List[MemoryEvent]:
-        """精确关键词匹配"""
+    def search_by_keywords(
+        self,
+        keywords: List[str],
+        limit: int = 20,
+        owner_ids: Optional[Sequence[str]] = None,
+    ) -> List[MemoryEvent]:
+        """精确关键词匹配（支持按 owner_ids 预过滤）"""
         if not keywords:
             return []
+        if owner_ids is not None:
+            cleaned_owners = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned_owners:
+                return []
+        else:
+            cleaned_owners = None
         with self._write_lock:
             conn = self._get_conn()
             placeholders = ",".join("?" for _ in keywords)
+            args: List[Any] = [k.lower() for k in keywords]
+            owner_clause = ""
+            if cleaned_owners is not None:
+                o_ph = ",".join("?" for _ in cleaned_owners)
+                owner_clause = f" AND e.owner_id IN ({o_ph})"
+                args.extend(cleaned_owners)
+            args.append(limit)
             rows = conn.execute(
                 f"SELECT DISTINCT e.* FROM events e "
                 f"WHERE EXISTS (SELECT 1 FROM json_each(e.keywords) AS je "
-                f"               WHERE LOWER(je.value) IN ({placeholders})) "
+                f"               WHERE LOWER(je.value) IN ({placeholders})){owner_clause} "
                 f"ORDER BY e.importance DESC, e.time DESC LIMIT ?",
-                [k.lower() for k in keywords] + [limit],
+                args,
             ).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
@@ -653,10 +1115,14 @@ class EventStore:
     def clear_all(self):
         """清空所有数据（测试用）"""
         conn = self._get_conn()
+        conn.execute("DELETE FROM event_outcome_log")
+        conn.execute("DELETE FROM event_causal_nodes")
         conn.execute("DELETE FROM events")
         conn.commit()
         self._faiss_index = None
         self._id_map = []
+        self._id_to_pos = {}
+        self._exposure_timestamps.clear()
         if os.path.exists(self._faiss_index_path):
             os.remove(self._faiss_index_path)
         if os.path.exists(self._id_map_path):

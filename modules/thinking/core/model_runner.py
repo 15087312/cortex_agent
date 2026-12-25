@@ -969,6 +969,25 @@ class ModelRunner(
                 if has_final_result and not is_failed_output:
                     self._clear_resume_context()
 
+            # 任务级记忆效用反馈：将本轮实际注入的事件与任务成功/失败归因挂钩（按 task_id 幂等去重）
+            _injected_ids = list(getattr(getattr(self, "_thinker", None), "_injected_event_ids", None) or [])
+            if _injected_ids:
+                try:
+                    from modules.memory.event_store import EventStore
+                    _fb_task_id = str(
+                        getattr(self, "_delegation_id", "")
+                        or getattr(self, "_task_id", "")
+                        or getattr(self, "session_id", "")
+                        or ""
+                    ).strip()
+                    EventStore.get_instance().record_outcome(
+                        _injected_ids,
+                        helpful=bool(has_final_result and not is_failed_output),
+                        task_id=_fb_task_id,
+                    )
+                except (ImportError, OSError, RuntimeError, AttributeError) as _fb_err:
+                    logger.debug(f"[ModelRunner] 记忆效用反馈记录跳过: {_fb_err}")
+
             # 连续角色实例终态回写：更新状态（idle/failed）、摘要、断点标记，并将回复写入专属对话框
             _inst_id = str(getattr(self, "_instance_id", "") or "").strip()
             if _inst_id:
@@ -987,6 +1006,8 @@ class ModelRunner(
                         _inst_id,
                         status="failed" if is_failed_output else "idle",
                         last_summary=final_thought[:1000],
+                        last_session_id=self.session_id,
+                        model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
                         has_resume_checkpoint=_has_cp if is_failed_output else False,
                     )
                     append_message(
@@ -994,6 +1015,9 @@ class ModelRunner(
                         instance_id=_inst_id,
                         sender_id=_inst_id,
                         recipient_id=self._return_to_model_id or "orchestrator",
+                        sender_role=str(getattr(self.identity, "role", "") or "").strip(),
+                        model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
+                        task_id=str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", "") or "").strip(),
                         direction="out",
                         kind="status" if is_failed_output else "reply",
                         content=final_thought,

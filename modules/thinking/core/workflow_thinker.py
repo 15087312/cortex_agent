@@ -536,18 +536,26 @@ class WorkflowThinker:
 
         # 事件记忆（全局记忆）注入
         try:
+            from infra.memory_scope import (
+                MemoryAccessContext,
+                build_canonical_owner_id,
+                normalize_caller_tier,
+                resolve_memory_access,
+            )
             from modules.memory.event_retrieval import get_event_retrieval
 
             retrieval = get_event_retrieval()
             tier = getattr(self, "_tier", "large")
             model_id = getattr(self, "_model_id", "")
+            norm_tier = normalize_caller_tier(tier) or tier
+            owner_id = build_canonical_owner_id(norm_tier, model_id) if norm_tier and model_id else None
             owner_aliases: List[str] = []
             ident_name = str(getattr(self, "_identity_name", "") or "").strip()
             if not ident_name:
                 runner_ref = getattr(self, "_runner_ref", None)
                 ident_obj = getattr(runner_ref, "identity", None) if runner_ref is not None else None
                 ident_name = str(getattr(ident_obj, "name", "") or "").strip()
-            if not ident_name and tier == "large":
+            if not ident_name and norm_tier == "large":
                 try:
                     from modules.thinking.identity import get_identities
                     identities = get_identities() or {}
@@ -559,36 +567,76 @@ class WorkflowThinker:
                     pass
             if ident_name:
                 owner_aliases.append(ident_name)
-            canonical_owner = f"{tier}::{model_id}" if tier and model_id else ""
-            if canonical_owner and canonical_owner not in owner_aliases:
-                owner_aliases.append(canonical_owner)
-            owner_id = owner_aliases if owner_aliases else None
+            if owner_id and owner_id not in owner_aliases:
+                owner_aliases.append(owner_id)
+            owner_ids = None
+            if owner_id:
+                mem_ctx = MemoryAccessContext(
+                    caller_tier=norm_tier,
+                    caller_model_id=model_id,
+                    caller_owner_id=owner_id,
+                    session_id=str(getattr(self, "_session_id", "") or ""),
+                    source="workflow_thinker",
+                    scope="global",
+                )
+                decision = resolve_memory_access("read", requested_owner_id="", ctx=mem_ctx)
+                if decision.allowed and decision.allowed_owner_ids:
+                    merged_owners = list(decision.allowed_owner_ids)
+                    for alias in owner_aliases:
+                        if alias not in merged_owners:
+                            merged_owners.append(alias)
+                    owner_ids = tuple(merged_owners)
+                elif owner_aliases:
+                    owner_ids = tuple(owner_aliases)
             has_conversation = len(history) > 0
             events = []
             memory_focus = getattr(self, "_memory_focus", None)
             if memory_focus:
-                events = await asyncio.wait_for(
-                    retrieval.retrieve_mixed(
-                        mix=memory_focus,
-                        max_results=5,
-                        threshold=0.10,
-                        owner_id=owner_id,
-                        include_shared=True,
-                    ),
-                    timeout=10,
-                )
+                try:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve_mixed(
+                            mix=memory_focus,
+                            max_results=5,
+                            threshold=0.10,
+                            owner_id=owner_id,
+                            owner_ids=owner_ids,
+                            include_shared=True,
+                        ),
+                        timeout=10,
+                    )
+                except TypeError:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve_mixed(
+                            mix=memory_focus, max_results=5, threshold=0.10, owner_id=owner_id,
+                        ),
+                        timeout=10,
+                    )
             elif has_conversation:
-                events = await asyncio.wait_for(
-                    retrieval.retrieve(
-                        query=initial_question or "",
-                        max_results=5,
-                        threshold=0.10,
-                        owner_id=owner_id,
-                        include_shared=True,
-                    ),
-                    timeout=10,
-                )
+                try:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve(
+                            query=initial_question or "",
+                            max_results=5,
+                            threshold=0.10,
+                            owner_id=owner_id,
+                            owner_ids=owner_ids,
+                            include_shared=True,
+                        ),
+                        timeout=10,
+                    )
+                except TypeError:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve(
+                            query=initial_question or "", max_results=5, threshold=0.10, owner_id=owner_id,
+                        ),
+                        timeout=10,
+                    )
             if events:
+                self._injected_event_ids = [
+                    str(getattr(ev, "id", "") or "").strip()
+                    for ev in events
+                    if str(getattr(ev, "id", "") or "").strip()
+                ]
                 parts = [
                     "【曾经发生的事】",
                     "（以下为曾经发生的事，是过去的历史事件记忆，仅供参考。"
@@ -613,6 +661,9 @@ class WorkflowThinker:
                     keywords = getattr(ev, "keywords", None)
                     if keywords:
                         parts.append(f"    标签: {', '.join(keywords)}")
+                    conflict_with = getattr(ev, "conflict_with", None)
+                    if conflict_with:
+                        parts.append(f"    冲突更新(关联旧记录): {', '.join(conflict_with)}")
                 pool.add(ContextFragment("memory", "\n".join(parts), ("orchestrator", "supervisor", "expert"), "历史记忆", 30))
                 try:
                     from modules.thinking.core.model_runner import _session_memory_context

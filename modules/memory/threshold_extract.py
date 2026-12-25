@@ -133,15 +133,45 @@ def _list_owners(repo: Any) -> List[str]:
     return sorted(owners)
 
 
+def _normalize_extracted_owner(raw_owner: str) -> str:
+    """将消息 metadata.identity_name 规范化为 `{tier}::{model_id}`（未知自定义名保留原值）。"""
+    cleaned = str(raw_owner or "").strip()
+    if not cleaned or "::" in cleaned or cleaned.startswith("pet:"):
+        return cleaned
+    from infra import ports
+    from infra.memory_scope import build_canonical_owner_id, normalize_caller_tier
+
+    provider = ports.resolve("security.identities")
+    if provider is None or not hasattr(provider, "get_identities"):
+        return cleaned
+    try:
+        identities = provider.get_identities() or {}
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        return cleaned
+    for tpl_key, tpl in identities.items():
+        if not isinstance(tpl, dict):
+            continue
+        tier = normalize_caller_tier(str(tpl.get("tier") or ""))
+        mid = str(tpl.get("model_id") or "").strip()
+        name = str(tpl.get("name") or "").strip()
+        role = str(tpl.get("role") or tpl_key).strip()
+        if tier and mid and cleaned in (name, mid, role, tpl_key):
+            canon = build_canonical_owner_id(tier, mid)
+            if canon:
+                return canon
+    return cleaned
+
+
 # @link:block FnModulesMemoryThresholdExtractSummarize_766ac2 = Structure
 async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> bool:
-    """调用 EventReducer 总结并落库（只总结传入文本，owner_id 固定）。"""
+    """调用 EventReducer 总结并落库（只总结传入文本，owner_id 统一规范化）。"""
     try:
         from modules.memory.event_reducer import EventReducer, get_memory_model_client
         from modules.memory.event_store import EventStore
         from modules.memory.embedding import get_embedding_engine
         from config.settings import settings
 
+        canonical_owner = _normalize_extracted_owner(owner_id)
         model_client = get_memory_model_client()
         if model_client is None:
             try:
@@ -169,7 +199,7 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str) -> 
 
         if model_client is None:
             return False
-        await reducer.reduce(session_id, conversation_text, owner_id=owner_id)
+        await reducer.reduce(session_id, conversation_text, owner_id=canonical_owner)
         if getattr(reducer, "last_llm_failed", False):
             logger.warning(
                 f"[threshold_extract] owner={owner_id} LLM 调用失败/超时，保留 pending_count 与水位线等待重试"

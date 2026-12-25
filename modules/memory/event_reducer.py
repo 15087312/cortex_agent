@@ -213,8 +213,18 @@ class EventReducer:
     # ------------------------------------------------------------------
 
 # @link:block FnModulesMemoryEventReducerReduce_2ccfd2 = Structure
-    async def reduce(self, session_id: str, conversation_text: str, owner_id: str = None,
-                     existing_nodes: Optional[List[dict]] = None) -> List[MemoryEvent]:
+    async def reduce(
+        self,
+        session_id: str,
+        conversation_text: str,
+        owner_id: str = None,
+        existing_nodes: Optional[List[dict]] = None,
+        *,
+        role_id: str = "",
+        instance_id: str = "",
+        model_name: str = "",
+        task_id: str = "",
+    ) -> List[MemoryEvent]:
         """分析对话并生成记忆事件 + 因果图，同时判断已有经验是否被确认/反驳。
 
         Args:
@@ -222,6 +232,10 @@ class EventReducer:
             conversation_text: 对话文本
             owner_id: 记忆所属模型 ID（如 "large::large_primary"），默认 "large::large_primary"
             existing_nodes: 可选已有经验节点（id/label/keywords）；不传则自动从因果图筛选
+            role_id: 稳定角色 ID（跨会话/换模型保持不变）
+            instance_id: 持久化运行实例 ID
+            model_name: 底层 LLM 模型名（便于跨模型追溯）
+            task_id: 任务/委托归属 ID
         """
         owner_id = owner_id or "large::large_primary"
         logger.info(f"[EventReducer] 分析会话 {session_id} ({len(conversation_text)} 字)")
@@ -255,15 +269,33 @@ class EventReducer:
             causal_nodes, causal_edges, feedback=feedback, allowed_ids=allowed_ids
         ) or {}
 
+        # 经验反馈同步反哺给当前 owner 挂载在对应因果节点上的事件效用分（区分确认 vs 反驳）
+        if has_feedback:
+            self._propagate_event_outcome_feedback(
+                feedback=feedback, owner_id=owner_id, session_id=session_id,
+            )
+
         if not events:
             return []
 
         # 填充元数据 + 校验 + 去重 + 存储
         store = self._get_store()
 
+        resolved_model_name = str(
+            model_name or getattr(self._model_client, "model_name", "") or ""
+        ).strip()
+        resolved_instance_id = str(instance_id or "").strip()
+        if not resolved_instance_id and "::" in owner_id:
+            resolved_instance_id = owner_id.partition("::")[2].strip()
+        resolved_role_id = str(role_id or "").strip()
+
         for ev in events:
             ev.session_id = session_id
-            ev.owner_id = owner_id  # 标记所属模型
+            ev.owner_id = owner_id  # 标记所属规范标识
+            ev.role_id = resolved_role_id or ev.role_id
+            ev.instance_id = resolved_instance_id or ev.instance_id
+            ev.model_name = resolved_model_name or ev.model_name
+            ev.task_id = str(task_id or "").strip() or ev.task_id
             # 把事件挂到本轮提取出的因果节点：label/keywords 命中即绑定。
             # 没有这个绑定，CausalGraph 的共现/扩散检索拿不到事件（因果图与记忆库脱钩）。
             text_for_match = " ".join(
@@ -294,36 +326,125 @@ class EventReducer:
                 f"[EventReducer] 丢弃不合格事件：{item.fact}（{'; '.join(item.reasons)}）"
             )
 
-        # 跨会话去重：按 owner_id 隔离，避免不同身份/模型的记忆互相去重吞掉
-        existing_facts = {}
-        try:
-            existing = store.list_events(limit=500)
-            existing_facts = {
-                e.fact[:60]: e.id
-                for e in existing
-                if (getattr(e, "owner_id", "") or "") == owner_id
-            }
-        except Exception as e:
-            logger.warning(f"[EventReducer] 去重查询失败: {e}")
+        # 跨会话去重（P1-3）：全文归一化 SHA-256 哈希 + 同 owner 语义去重 + 冲突保留，
+        # 彻底替代旧版 fact[:60] 前缀截断与最近 500 条扫描上限。
+        from modules.memory.dedup import (
+            build_source_ref,
+            classify_dedup_action,
+            compute_fact_hash,
+        )
 
+        # 兼容未实现 find_by_fact_hash 的测试 Mock store：回退一次扫描按全文哈希建表
+        fallback_hash_map: Dict[str, MemoryEvent] = {}
+        has_hash_index = hasattr(store, "find_by_fact_hash")
+        if not has_hash_index:
+            try:
+                existing = store.list_events(limit=500)
+                for e in existing:
+                    if (getattr(e, "owner_id", "") or "") == owner_id:
+                        fh = getattr(e, "fact_hash", "") or compute_fact_hash(getattr(e, "fact", ""))
+                        if fh and fh not in fallback_hash_map:
+                            fallback_hash_map[fh] = e
+            except Exception as e:
+                logger.warning(f"[EventReducer] 去重查询失败: {e}")
+
+        embedder = self._get_embedder() if self._embedder is not None else None
+        if embedder is None:
+            try:
+                cand_emb = self._get_embedder()
+                if getattr(cand_emb, "_loaded", False):
+                    embedder = cand_emb
+            except (ImportError, RuntimeError, OSError):
+                embedder = None
+
+        def _lesson_sim(la: str, lb: str) -> Optional[float]:
+            if embedder is None or not la or not lb:
+                return None
+            try:
+                va = embedder.embed(la)
+                vb = embedder.embed(lb)
+                if va and vb and len(va) == len(vb):
+                    return float(sum(x * y for x, y in zip(va, vb)))
+            except (RuntimeError, ValueError, TypeError):
+                return None
+            return None
+
+        batch_by_hash: Dict[str, MemoryEvent] = {}
         saved = []
         failed = 0
         for ev in candidates:
-            # 跳过重复事件
-            fact_key = ev.fact[:60]
-            if fact_key in existing_facts:
+            ev.fact_hash = compute_fact_hash(ev.fact)
+            src_ref = build_source_ref(ev)
+
+            # L1: O(1) 全文哈希查询（含本批已落盘事件）
+            exact_match: Optional[MemoryEvent] = batch_by_hash.get(ev.fact_hash)
+            if exact_match is None and ev.fact_hash:
+                if has_hash_index:
+                    try:
+                        exact_match = store.find_by_fact_hash(owner_id, ev.fact_hash)
+                    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                        logger.warning(f"[EventReducer] 哈希去重查询失败: {exc}")
+                else:
+                    exact_match = fallback_hash_map.get(ev.fact_hash)
+
+            # L2: 仅在未精确命中时做同 owner 预过滤语义检索 Top-3（防同前缀异结论误合并）
+            semantic_candidates: List[tuple] = []
+            if (
+                exact_match is None
+                and embedder is not None
+                and hasattr(store, "list_event_ids_filtered")
+                and hasattr(store, "search_by_vector")
+            ):
                 try:
-                    store.increment_mention(existing_facts[fact_key])
-                    logger.debug(f"[EventReducer] 话题复现，mention_count+1: {fact_key}")
+                    owner_ids_for_vec = store.list_event_ids_filtered(owner_ids=(owner_id,))
+                    if owner_ids_for_vec:
+                        q_vec = embedder.embed(ev.fact)
+                        if q_vec:
+                            hits = store.search_by_vector(
+                                q_vec, top_k=3, allowed_event_ids=owner_ids_for_vec,
+                            )
+                            for hit_id, sim in hits:
+                                old_ev = store.get_event(hit_id)
+                                if old_ev is not None and old_ev.owner_id == owner_id:
+                                    semantic_candidates.append((old_ev, float(sim)))
+                except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                    logger.debug("[EventReducer] 语义去重检索跳过: %s", exc)
+
+            decision = classify_dedup_action(
+                ev,
+                semantic_candidates,
+                exact_match=exact_match,
+                lesson_sim_fn=_lesson_sim,
+            )
+
+            if decision.action == "merge" and decision.target_event_id:
+                try:
+                    try:
+                        store.increment_mention(decision.target_event_id, source_ref=src_ref)
+                    except TypeError:
+                        store.increment_mention(decision.target_event_id)
+                    logger.debug(
+                        f"[EventReducer] 去重合并({decision.reason})，mention_count+1: {decision.target_event_id}"
+                    )
                 except Exception as e:
                     logger.warning(f"[EventReducer] mention 累加失败: {e}")
                 continue
-            existing_facts[fact_key] = ""  # 新事件 id 落盘后由 save_event 分配，批内去重仍用 key
+
+            if decision.action == "conflict" and decision.conflict_ids:
+                ev.conflict_with = list(decision.conflict_ids)
+                logger.info(
+                    f"[EventReducer] 保留冲突记忆({decision.reason}): new='{ev.fact[:40]}...' conflicts={ev.conflict_with}"
+                )
+
+            if src_ref and src_ref not in (ev.source_refs or []):
+                ev.source_refs = list(ev.source_refs or []) + [src_ref]
 
             # save_event 内部会自动向量化 + 写 FAISS。
             # 单条落盘失败（DB 异常、FAISS 异常等）不得拖垮整批。
             try:
                 ev_id = store.save_event(ev)
+                if not ev.id:
+                    ev.id = ev_id
             except Exception as e:
                 failed += 1
                 logger.error(
@@ -332,6 +453,8 @@ class EventReducer:
                 )
                 continue
 
+            if ev.fact_hash and ev.fact_hash not in batch_by_hash:
+                batch_by_hash[ev.fact_hash] = ev
             saved.append(ev)
             logger.info(f"[EventReducer] 保存事件 {ev_id}: {ev.fact[:50]}... (重要性={ev.importance})")
 
@@ -524,6 +647,46 @@ class EventReducer:
             )
             events.append(ev)
         return events
+
+    def _propagate_event_outcome_feedback(
+        self,
+        *,
+        feedback: dict,
+        owner_id: str,
+        session_id: str,
+    ) -> None:
+        """将因果节点确认/反驳反馈同步记录到同 owner 关联事件的 helpful/unhelpful 计数。"""
+        store = self._get_store()
+        if not (
+            hasattr(store, "list_events_by_causal_nodes")
+            and hasattr(store, "record_outcome")
+        ):
+            return
+        try:
+            confirmed = feedback.get("confirmed_nodes") or []
+            if confirmed:
+                evs = store.list_events_by_causal_nodes(
+                    confirmed, owner_ids=(owner_id,), limit=50,
+                )
+                if evs:
+                    store.record_outcome(
+                        [e.id for e in evs],
+                        helpful=True,
+                        task_id=f"reduce_confirm:{session_id}" if session_id else "",
+                    )
+            contradicted = feedback.get("contradicted_nodes") or []
+            if contradicted:
+                evs = store.list_events_by_causal_nodes(
+                    contradicted, owner_ids=(owner_id,), limit=50,
+                )
+                if evs:
+                    store.record_outcome(
+                        [e.id for e in evs],
+                        helpful=False,
+                        task_id=f"reduce_contradict:{session_id}" if session_id else "",
+                    )
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.debug("[EventReducer] 事件效用反馈同步跳过: %s", exc)
 
 # @link:block FnModulesMemoryEventReducerApplyExperienceFeedback_6f0ae4 = Structure
     def _apply_experience_feedback(self, graph, feedback: dict,

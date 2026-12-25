@@ -136,7 +136,11 @@ class SkydiveToolBridge:
                     ),
                 }
 
-            raw = await tm.call_tool(name, safe_params, caller_role="pet")
+            pet_meta = {"_caller_context": {"caller_tier": "pet", "caller_role": "pet", "scope": "pet", "source": "skydive_tool_bridge"}}
+            try:
+                raw = await tm.call_tool(name, safe_params, caller_role="pet", metadata=pet_meta)
+            except TypeError:
+                raw = await tm.call_tool(name, safe_params, caller_role="pet")
             if name == "memory_manage" and safe_params.get("action") == "remember":
                 CustomLoop._mirror_remembered_fact(safe_params, raw)
             formatted = CustomLoop._fmt_result(name, raw, max_chars=max_chars)

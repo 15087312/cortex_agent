@@ -6,9 +6,9 @@
 本项目不做插件安全，所以「插件能碰到什么」没有声明可查——这份表是从源码的
 import/调用关系算出来的，不是人写的。它按「今天能不能真的接管」分三档：
 
-- 端口 69 个（业务 53 / 门面 16）：有人经端口取用 69 个，**死端口 0 个**
-- 候选缝隙 175 处：单例访问器 66 处，端口优先访问器 73 处，端口包装的对象 34 处，import 期快照 3 处
-- ✅ 已可接管（端口在用、无人硬 import）：**119 处**
+- 端口 71 个（业务 53 / 门面 18）：有人经端口取用 71 个，**死端口 0 个**
+- 候选缝隙 183 处：单例访问器 67 处，端口优先访问器 79 处，端口包装的对象 35 处，import 期快照 3 处
+- ✅ 已可接管（端口在用、无人硬 import）：**121 处**
 - ❌ 还没有端口、又被别的文件硬 import：**13 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**3 处**
 - 只在类型标注里点名、行为不绕过的：2 处（见文末附表）
@@ -45,8 +45,8 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `model_factory` | 业务 | `_model_factory` | `modules.thinking.model_factory:_default_model_factory` | `modules/thinking/model_factory.py` | 在用 |
 | `pet_engine` | 业务 | `_pet_engine` | （对象）`modules.desktop_pet.pet_engine:PetEngine`, （对象）`modules.desktop_pet.pet_engine:PetEngine._builtin_instance` | `modules/desktop_pet/pet_engine.py` | 在用 |
 | `pet_memory` | 业务 | `_pet_memory` | （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory`, （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory._builtin_instance` | `modules/desktop_pet/skydive_runtime/pet_memory.py` | 在用 |
-| `pet_memory_bank` | 业务 | `_pet_memory_bank` | （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory`, （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory._builtin_instance` | `infra/tool_manager/tools/memory_manage.py` | 在用 |
-| `pet_store` | 业务 | `_pet_store` | （对象）`modules.desktop_pet.store:PetStore`, （对象）`modules.desktop_pet.store:PetStore._builtin_instance` | `infra/tool_manager/tools/memory_manage.py`, `modules/desktop_pet/store.py` | 在用 |
+| `pet_memory_bank` | 业务 | `_pet_memory_bank` | （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory`, （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory._builtin_instance` | `infra/tool_manager/tools/event_query.py`, `infra/tool_manager/tools/memory_manage.py` | 在用 |
+| `pet_store` | 业务 | `_pet_store` | （对象）`modules.desktop_pet.store:PetStore`, （对象）`modules.desktop_pet.store:PetStore._builtin_instance` | `infra/memory_scope.py`, `infra/tool_manager/tools/event_query.py`, `infra/tool_manager/tools/memory_manage.py`, `modules/desktop_pet/store.py` 等 5 处 | 在用 |
 | `pet_task_queue` | 业务 | `_pet_task_queue` | （对象）`modules.desktop_pet.task_queue:PetTaskQueue`, （对象）`modules.desktop_pet.task_queue:PetTaskQueue._builtin_instance` | `modules/desktop_pet/task_queue.py` | 在用 |
 | `pet_window_supervisor` | 业务 | `_pet_window_supervisor` | （对象）`modules.desktop_pet.window_supervisor:PetWindowSupervisor`, （对象）`modules.desktop_pet.window_supervisor:PetWindowSupervisor._builtin_instance` | `modules/desktop_pet/window_supervisor.py` | 在用 |
 | `prevent_sleep` | 业务 | `_prevent_sleep` | `utils.power:_default_prevent_sleep` | `utils/power.py` | 在用 |
@@ -70,11 +70,13 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `value_formatter` | 业务 | `_value_formatter` | （对象）`config.values_store:get_value_system`, （对象）`modules.thinking.value_formatter:ValueFormatter` | `infra/tool_manager/tools/value_tools.py` | 在用 |
 | `value_system` | 业务 | `_value_system` | `config.values_store:_default_value_system` | `config/values_store.py` | 在用 |
 | `video_analyzer` | 业务 | `_video_analyzer` | `infra.data_process.core.video_analyzer:_default_video_analyzer` | `infra/data_process/core/video_analyzer.py` | 在用 |
+| `database.agent_instances` | 门面 | `?` | （对象）`modules.database.agent_instance_repo:_AgentInstancesPort` | `modules/security_system/memory_access_policy.py` | 在用 |
 | `desktop_pet.engine` | 门面 | `?` | — | `modules/management/sensitive_setup.py` | 在用 |
 | `desktop_pet.store` | 门面 | `PetStore` | （对象）`modules.desktop_pet.store:PetStore` | `infra/voice_policy.py`, `modules/management/sensitive_setup.py` | 在用 |
 | `security.api` | 门面 | `provider` | — | `infra/security_gate.py` | 在用 |
 | `security.audit_logger` | 门面 | `SecurityAuditLogger` | — | `modules/management/api.py` | 在用 |
-| `security.identities` | 门面 | `provider, ?` | （对象）`modules.thinking.identity:_IdentityProvider` | `infra/security_gate.py` | 在用 |
+| `security.identities` | 门面 | `provider, ?` | （对象）`modules.thinking.identity:_IdentityProvider` | `infra/security_gate.py`, `modules/memory/threshold_extract.py`, `modules/security_system/memory_access_policy.py` | 在用 |
+| `security.memory_access_policy` | 门面 | `_policy_instance` | — | `infra/memory_scope.py` | 在用 |
 | `security.permission_controller` | 门面 | `provider` | — | `infra/security_gate.py` | 在用 |
 | `security.port` | 门面 | `?` | — | `modules/management/core/interfaces.py` | 在用 |
 | `security.tool_gate` | 门面 | `provider` | — | `infra/security_gate.py` | 在用 |
@@ -130,7 +132,8 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.mcp.factory:_default_mcp_tool_service` | 访问器 | `mcp_tool_service` | — | — |
 | `infra.mcp.factory:_default_server_manager` | 访问器 | `mcp_server_manager` | — | — |
 | `infra.mcp.factory:get_mcp_tool_service` | 端口访问器 | `mcp_tool_service` | 3 | — |
-| `infra.mcp.factory:get_server_manager` | 端口访问器 | `mcp_server_manager` | 1 | — |
+| `infra.mcp.factory:get_server_manager` | 端口访问器 | `mcp_server_manager` | 2 | — |
+| `infra.memory_scope:resolve_memory_access` | 端口访问器 | `security.memory_access_policy` | 6 | — |
 | `infra.model.base_model:consume_turn_images_for_tier` | 端口访问器 | `turn_images` | 2 | — |
 | `infra.security_gate:get_control_tools` | 端口访问器 | `thinking.control_tools` | 3 | — |
 | `infra.security_gate:get_identities` | 端口访问器 | `security.identities` | 1 | — |
@@ -143,6 +146,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.voice_policy:evaluate_voice_policy` | 端口访问器 | `desktop_pet.store` | 3 | — |
 | `modules.cortex.file_history:_default_file_history` | 端口包装 | `file_history` | — | — |
 | `modules.cortex.file_history:get_file_history` | 端口访问器 | `file_history` | 1 | — |
+| `modules.database.agent_instance_repo:_AgentInstancesPort` | 端口包装 | `database.agent_instances` | — | — |
 | `modules.database.blackboard_repo:query_observations` | 端口包装 | `blackboard_query` | — | — |
 | `modules.database.connection:_default_db_manager` | 访问器 | `db_manager` | — | — |
 | `modules.database.connection:get_db_manager` | 端口访问器 | `db_manager` | 9 | — |
@@ -189,17 +193,15 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.memory.event_retrieval:_default_event_retrieval` | 端口包装 | `event_retrieval` | — | — |
 | `modules.memory.event_retrieval:get_event_retrieval` | 端口访问器 | `event_retrieval` | 3 | — |
 | `modules.memory.event_store:EventStore._builtin_instance` | 端口包装 | `event_store` | — | — |
-| `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 10 | — |
+| `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 11 | — |
 | `modules.output_system.tts:_default_tts_output_dir` | 访问器 | `tts_output_dir` | — | — |
 | `modules.output_system.tts:get_tts_output_dir` | 端口访问器 | `tts_output_dir` | 1 | — |
 | `modules.security_system.api:_default_security_api` | 访问器 | `security_api` | — | — |
 | `modules.security_system.api:get_security_api` | 端口访问器 | `security_api` | 2 | — |
 | `modules.security_system.interface:_default_security_port` | 访问器 | `security_port` | — | — |
 | `modules.security_system.interface:get_security_port` | 端口访问器 | `security_port` | 1 | — |
-| `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | 访问器 | `tool_permission_controller` | — | — |
-| `modules.security_system.tool_permission_controller:get_tool_permission_controller` | 端口访问器 | `tool_permission_controller` | 1 | — |
 
-（本表列前 80 行，共 119 处。）
+（本表列前 80 行，共 121 处。）
 
 ## ❌ 二、还没有端口的特权核心
 
@@ -210,9 +212,9 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | 访问器 | 文件 | 硬 import 的读者 |
 |---|---|---|
 | `modules.desktop_pet.skydive_runtime.session:get_session_manager` | `modules/desktop_pet/skydive_runtime/session.py` | `modules/desktop_pet/pet_voice_mixin.py`, `modules/desktop_pet/react_loop_tools.py`, `modules/desktop_pet/skydive_api.py`, `modules/desktop_pet/skydive_runtime/orchestrator.py`, `modules/desktop_pet/voice/pipeline.py` |
+| `modules.database.risk_private_repo:get_risk_private_repo` | `modules/database/risk_private_repo.py` | `api/main.py`, `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py` |
 | `modules.database.risk_repo:get_risk_repo` | `modules/database/risk_repo.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py`, `modules/thinking/stream_thinking_system.py` |
 | `infra.observability.otel_tracer:get_tracer` | `infra/observability/otel_tracer.py` | `api/routers/system.py`, `infra/mcp/tool_service.py`, `infra/model/large_model_client.py` |
-| `modules.database.risk_private_repo:get_risk_private_repo` | `modules/database/risk_private_repo.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py` |
 | `modules.thinking.risk.rounds:get_active_risk_run_registry` | `modules/thinking/risk/rounds.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/engine.py`, `modules/thinking/stream_thinking_system.py` |
 | `infra.voiceprint_gate:get_dropped_segments_count` | `infra/voiceprint_gate.py` | `modules/desktop_pet/api.py`, `modules/desktop_pet/pet_voice_mixin.py` |
 | `modules.memory.event_reducer:get_memory_model_client` | `modules/memory/event_reducer.py` | `modules/memory/threshold_extract.py`, `modules/thinking/chat_light/continuous_thinker.py` |
@@ -264,7 +266,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 （本表列前 60 行，共 2 处。）
 
-其余 40 处不进表：没有硬 import 的读者，
+其余 46 处不进表：没有硬 import 的读者，
 也没有「在用的端口」——要么是模块内部自己的封装，要么端口注册了却没人经端口取。
 口径限制见生成器 docstring：端口名要写成字面量；第三方、局部同名遮蔽等
 解析不出来源的引用不算读者。
