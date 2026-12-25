@@ -12,9 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import infra.data_process.core.image_analyzer as image_analyzer_mod
 import infra.data_process.core.speech_recognizer as speech_recognizer_mod
-import utils.screen_capture
 from infra.tool_manager.service_registry import (
     get_capability,
     register_capability,
@@ -126,14 +124,14 @@ async def test_understand_screen_success(monkeypatch):
     monkeypatch.setattr(perception_tools, "_get_active_window", lambda: "Safari")
 
     async def vision(*args):
-        return {"understanding": "显示登录界面", "method": "mlx_vlm"}
+        return {"understanding": "显示登录界面", "method": "skydive_fast:test-model"}
 
     monkeypatch.setattr(perception_tools, "_vision_understand", vision)
     r = await perception_tools.understand_screen()
     assert r["success"] is True
     assert r["window"] == "Safari"
     assert r["understanding"] == "显示登录界面"
-    assert r["method"] == "mlx_vlm"
+    assert r["method"] == "skydive_fast:test-model"
 
 
 async def test_understand_screen_exception(monkeypatch):
@@ -149,15 +147,17 @@ async def test_understand_screen_exception(monkeypatch):
 
 # ── _capture_screen ──────────────────────────────────────────────────────────
 
-def test_capture_screen_ok(monkeypatch):
+def test_capture_screen_unregistered_returns_empty(monkeypatch):
     monkeypatch.setattr(perception_tools, "get_capability", lambda name: None)
-    monkeypatch.setattr(utils.screen_capture, "capture_screen", lambda: "b64data")
-    assert perception_tools._capture_screen() == "b64data"
+    assert perception_tools._capture_screen() == ""
 
 
-def test_capture_screen_empty(monkeypatch):
-    monkeypatch.setattr(perception_tools, "get_capability", lambda name: None)
-    monkeypatch.setattr(utils.screen_capture, "capture_screen", lambda: None)
+def test_capture_screen_skydive_none_returns_empty(monkeypatch):
+    monkeypatch.setattr(
+        perception_tools,
+        "get_capability",
+        lambda name: (lambda: (lambda: None)) if name == "skydive_screen_capture" else None,
+    )
     assert perception_tools._capture_screen() == ""
 
 
@@ -271,44 +271,10 @@ def test_active_window_unknown_platform(monkeypatch):
 
 # ── _vision_understand ───────────────────────────────────────────────────────
 
-def _patch_analyzer(monkeypatch, result=None, exc=None):
+async def test_vision_understand_unregistered_returns_error(monkeypatch):
     monkeypatch.setattr(perception_tools, "get_capability", lambda name: None)
-    analyzer = MagicMock()
-    analyzer.model_type = "mlx_vlm"
-    if result is not None:
-        analyzer.analyze = AsyncMock(return_value=result)
-
-    async def get_analyzer():
-        if exc is not None:
-            raise exc
-        return analyzer
-
-    monkeypatch.setattr(image_analyzer_mod, "get_default_analyzer", get_analyzer)
-    return analyzer
-
-
-async def test_vision_understand_success(monkeypatch):
-    _patch_analyzer(monkeypatch, result={"description": "桌面图标"})
     r = await perception_tools._vision_understand("aGVsbG8=", "PyCharm", "看图标")
-    assert r == {"understanding": "桌面图标", "method": "mlx_vlm"}
-
-
-async def test_vision_understand_error_result(monkeypatch):
-    _patch_analyzer(monkeypatch, result={"error": "后端不可用"})
-    r = await perception_tools._vision_understand("aGVsbG8=", "", "")
-    assert r == {"error": "后端不可用"}
-
-
-async def test_vision_understand_empty_content(monkeypatch):
-    _patch_analyzer(monkeypatch, result={})
-    r = await perception_tools._vision_understand("aGVsbG8=", "", "")
-    assert r == {"error": "视觉理解返回空内容"}
-
-
-async def test_vision_understand_exception(monkeypatch):
-    _patch_analyzer(monkeypatch, exc=RuntimeError("model load fail"))
-    r = await perception_tools._vision_understand("aGVsbG8=", "", "")
-    assert r == {"error": "视觉理解失败: model load fail"}
+    assert r == {"error": "Skydive 视觉理解服务未注册"}
 
 
 async def test_vision_understand_prefers_skydive_capability(monkeypatch):

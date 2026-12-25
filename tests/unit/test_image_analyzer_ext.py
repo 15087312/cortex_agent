@@ -350,24 +350,6 @@ def test_analyze_openai_deepseek_format_inline(monkeypatch):
     assert isinstance(msg, str) and msg.startswith("[image: data:image/jpeg;base64,")
 
 
-# ── _detect_objects / _classify_scene 异常分支 ─────────────────────────────
-
-def test_detect_objects_invalid_image():
-    inst = _make()
-    assert asyncio.run(inst._detect_objects(b"not image")) == []
-
-
-def test_classify_scene_invalid_image():
-    inst = _make()
-    assert asyncio.run(inst._classify_scene(b"not image")) == "unknown"
-
-
-def test_detect_objects_valid_image():
-    inst = _make()
-    r = asyncio.run(inst._detect_objects(_png()))
-    assert len(r) == 1 and r[0]["label"] == "物体"
-
-
 # ── analyze_base64 / close / ensure_model_type ──────────────────────────────
 
 def test_analyze_base64():
@@ -648,30 +630,6 @@ def test_draw_elements_invalid_image_returns_input():
     inst = _make()
     bad = b"not an image"
     assert inst.draw_elements(bad, []) == bad
-
-
-def test_get_click_point():
-    p = ia_mod.ImageAnalyzer.get_click_point({"center": {"x": 100, "y": 200}}, offset_range=0, random_seed=1)
-    assert p == (100, 200)
-    p2 = ia_mod.ImageAnalyzer.get_click_point({"center": {"x": 100, "y": 200}}, offset_range=5, random_seed=42)
-    assert -5 <= p2[0] - 100 <= 5
-    p3 = ia_mod.ImageAnalyzer.get_click_point({}, random_seed=1)
-    assert -5 <= p3[0] <= 5 and -5 <= p3[1] <= 5
-
-
-def test_find_element_by_text():
-    elems = [{"type": "button", "text": "提交"}, {"type": "input", "text": "用户名"}]
-    assert ia_mod.ImageAnalyzer.find_element_by_text(elems, "提交")["type"] == "button"
-    assert ia_mod.ImageAnalyzer.find_element_by_text(elems, "提交", "input") is None
-    assert ia_mod.ImageAnalyzer.find_element_by_text(elems, "不存在") is None
-    assert ia_mod.ImageAnalyzer.find_element_by_text(elems, "提") is not None
-
-
-def test_find_element_by_color():
-    elems = [{"colors": {"bg": "#3498db", "text": "#ffffff"}}]
-    assert ia_mod.ImageAnalyzer.find_element_by_color(elems, "#3498db") is not None
-    assert ia_mod.ImageAnalyzer.find_element_by_color(elems, "#000000") is None
-    assert ia_mod.ImageAnalyzer.find_element_by_color([{}], "#fff") is None
 
 
 # ── get_default_analyzer ────────────────────────────────────────────────────

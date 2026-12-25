@@ -31,24 +31,6 @@ COMPONENTS = {
         "post_rename": ("icon_caption", "icon_caption_florence"),
         "size": "~1.5 GB",
     },
-    "qwen-vl-2b": {
-        "name": "Qwen2-VL-2B (transformers)",
-        "description": "通义千问视觉模型 2B 版，用于 understand_screen 本地识图（需 NVIDIA GPU）",
-        "repo": "Qwen/Qwen2-VL-2B-Instruct",
-        "files": [],  # 整个仓库
-        "target_dir": "models/qwen2-vl-2b",
-        "post_rename": None,
-        "size": "~4 GB",
-    },
-    "qwen-vl-7b-mlx": {
-        "name": "Qwen2-VL-7B-4bit (MLX)",
-        "description": "通义千问视觉模型 7B 4-bit 量化版，Apple Silicon 专用（M1/M2/M3/M4）",
-        "repo": "mlx-community/Qwen2-VL-7B-Instruct-4bit",
-        "files": [],
-        "target_dir": "models/qwen2-vl-7b-mlx",
-        "post_rename": None,
-        "size": "~4.5 GB",
-    },
 }
 
 

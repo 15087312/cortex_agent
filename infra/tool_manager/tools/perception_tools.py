@@ -2,7 +2,7 @@
 感知工具 — 模型可调用的感知操作
 
 - transcribe_audio: 语音转文字（上传音频文件）
-- understand_screen: 截图 + OCR + LLM 抽象理解
+- understand_screen: 截图 + Skydive 快速视觉理解管线
 - detect_ui_elements: 无障碍 API 检测 UI 元素
 """
 import base64
@@ -121,14 +121,13 @@ async def understand_screen(focus: str = "") -> Dict[str, Any]:
 
 # @link:block FnInfraToolManagerToolsPerceptionToolsCaptureScreen_3289a9 = Structure
 def _capture_screen() -> str:
-    """截取屏幕，优先使用 Skydive 抓屏与 1022×664 JPEG 编码管线，未注册时回落通用截图。"""
+    """截取屏幕（通过已注册的 Skydive 抓屏与 1022×664 JPEG 编码管线）。"""
     cap_factory = get_capability("skydive_screen_capture")
     if cap_factory is not None:
         capture_fn = cap_factory()
         if callable(capture_fn):
             return capture_fn() or ""
-    from utils.screen_capture import capture_screen
-    return capture_screen() or ""
+    return ""
 
 
 # @link:block FnInfraToolManagerToolsPerceptionToolsGetActiveWindow_fd6e96 = Structure
@@ -186,45 +185,13 @@ async def _vision_understand(
     window_info: str,
     focus: str,
 ) -> Dict[str, Any]:
-    """视觉理解（async）：优先使用 Skydive 快速视觉理解管线，未注册时回落 ImageAnalyzer。"""
+    """视觉理解（async）：通过已注册的 Skydive 快速视觉理解管线执行。"""
     cap_factory = get_capability("skydive_screen_understand")
     if cap_factory is not None:
         understand_fn = cap_factory()
         if callable(understand_fn):
             return await understand_fn(screenshot_b64, window_info, focus)
-
-    try:
-        import base64 as b64
-        import time
-
-        from infra.data_process.core.image_analyzer import get_default_analyzer
-
-        analyzer = await get_default_analyzer()
-
-        prompt = (
-            "你是纯视觉描述模块，只负责客观描述屏幕上实际可见的视觉内容，你只是用于描述视觉效果，不具备人格。"
-            "不给任何操作建议或引导（不说'你应该…'、不指导下一步、不提醒等待）。"
-            "请用 2~3 句话客观描述当前屏幕：什么应用、主要界面、可见的关键标题文字，以及画面风格、角色神态或整体情绪氛围。"
-        )
-        if focus:
-            prompt += f" 重点描述：{focus}"
-
-        logger.info("[视觉理解] 开始分析图像...")
-        start = time.time()
-
-        result = await analyzer.analyze(b64.b64decode(screenshot_b64), prompt=prompt)
-        logger.info(f"[视觉理解] 分析完成 ({time.time()-start:.2f}s)")
-
-        understanding = result.get("description", "")
-        if understanding:
-            return {"understanding": understanding, "method": analyzer.model_type}
-        if "error" in result:
-            return {"error": result.get("error", "视觉理解失败")}
-        return {"error": "视觉理解返回空内容"}
-
-    except Exception as e:
-        logger.error(f"视觉理解失败: {e}")
-        return {"error": f"视觉理解失败: {e}"}
+    return {"error": "Skydive 视觉理解服务未注册"}
 
 
 # @link:block FnInfraToolManagerToolsPerceptionToolsDetectUiElements_008d41 = Structure

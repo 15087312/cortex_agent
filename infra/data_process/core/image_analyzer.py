@@ -4,7 +4,6 @@
 import base64
 import io
 import json
-import random
 from typing import Dict, Any, List, Optional, Tuple
 from PIL import Image, ImageDraw
 from utils.logger import setup_logger
@@ -221,28 +220,6 @@ class ImageAnalyzer:
             }
         finally:
             await client.close()
-
-
-
-# @link:block FnInfraDataProcessCoreImageAnalyzerDetectObjects_d893bd = Structure
-    async def _detect_objects(self, image_data: bytes) -> List[Dict[str, Any]]:
-        """目标检测（简化版）"""
-        try:
-            Image.open(io.BytesIO(image_data))
-            return [
-                {"label": "物体", "confidence": 0.9, "bbox": [0, 0, 100, 100]}
-            ]
-        except (OSError, ValueError, TypeError, KeyError):
-            return []
-
-# @link:block FnInfraDataProcessCoreImageAnalyzerClassifyScene_4c765a = Structure
-    async def _classify_scene(self, image_data: bytes) -> str:
-        """场景分类"""
-        try:
-            Image.open(io.BytesIO(image_data))
-            return "场景"
-        except (OSError, ValueError, TypeError, KeyError):
-            return "unknown"
 
 # @link:block FnInfraDataProcessCoreImageAnalyzerAnalyzeBase64_0fbe4d = Structure
     async def analyze_base64(
@@ -538,84 +515,6 @@ class ImageAnalyzer:
             "elements": elements,
             "coordinates": coords,
         }
-
-# @link:block FnInfraDataProcessCoreImageAnalyzerGetClickPoint_47467a = Structure
-    @staticmethod
-    def get_click_point(
-        element: Dict[str, Any],
-        offset_range: int = 5,
-        random_seed: int = None
-    ) -> Tuple[int, int]:
-        """
-        获取点击坐标（带随机偏移，防止被检测）
-        
-        Args:
-            element: UI元素
-            offset_range: 偏移范围（像素），默认5像素
-            random_seed: 随机种子（用于调试）
-        
-        Returns:
-            (x, y) 点击坐标
-        """
-        if random_seed is not None:
-            random.seed(random_seed)
-        
-        center = element.get("center", {})
-        cx = center.get("x", 0)
-        cy = center.get("y", 0)
-        
-        offset_x = random.randint(-offset_range, offset_range)
-        offset_y = random.randint(-offset_range, offset_range)
-        
-        return (cx + offset_x, cy + offset_y)
-
-# @link:block FnInfraDataProcessCoreImageAnalyzerFindElementByText_766d7a = Structure
-    @staticmethod
-    def find_element_by_text(
-        elements: List[Dict],
-        text: str,
-        element_type: str = None
-    ) -> Optional[Dict[str, Any]]:
-        """
-        根据文字查找UI元素
-        
-        Args:
-            elements: UI元素列表
-            text: 要查找的文字
-            element_type: 元素类型过滤
-        
-        Returns:
-            匹配的UI元素，未找到返回None
-        """
-        for elem in elements:
-            if element_type and elem.get("type") != element_type:
-                continue
-            elem_text = elem.get("text", "")
-            if text in elem_text or elem_text in text:
-                return elem
-        return None
-
-# @link:block FnInfraDataProcessCoreImageAnalyzerFindElementByColor_e027b4 = Structure
-    @staticmethod
-    def find_element_by_color(
-        elements: List[Dict],
-        color_hex: str
-    ) -> Optional[Dict[str, Any]]:
-        """
-        根据颜色查找UI元素
-        
-        Args:
-            elements: UI元素列表
-            color_hex: 颜色值，如 "#3498db"
-        
-        Returns:
-            匹配的UI元素
-        """
-        for elem in elements:
-            colors = elem.get("colors", {})
-            if any(color_hex in str(v) for v in colors.values()):
-                return elem
-        return None
 
 
 _default_analyzer: Optional[ImageAnalyzer] = None
