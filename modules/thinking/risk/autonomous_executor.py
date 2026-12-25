@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 from modules.thinking.risk.contracts import MemberSpec
 from utils.logger import setup_logger
@@ -20,11 +20,14 @@ logger = setup_logger("risk_autonomous_executor")
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
-# 只读检查默认允许的安全工具白名单
+# 只读检查默认允许的安全工具白名单（覆盖统一工具命名与 infra.tool_policy 中的只读查询工具）
 READONLY_TOOL_ALLOWLIST: frozenset[str] = frozenset({
     "read_file",
+    "read",
     "view_file",
     "list_dir",
+    "list_directory",
+    "directory_tree",
     "list_files",
     "grep_search",
     "search_files",
@@ -37,8 +40,14 @@ READONLY_TOOL_ALLOWLIST: frozenset[str] = frozenset({
     "web_search",
     "web_fetch",
     "query_knowledge",
+    "knowledge_search",
+    "knowledge_list",
     "search_memory",
+    "memory_match",
+    "event_query",
+    "deep_recall",
     "blackboard_history",
+    "todo",
 })
 
 # 任何自主任务都禁止通过工具直接触发的层级/控制类工具
@@ -55,12 +64,16 @@ _ALWAYS_FORBIDDEN_TOOLS: frozenset[str] = frozenset({
 # 有副作用工具：在 readonly_check / readonly_self_check 模式下强制拒绝
 _SIDE_EFFECT_TOOLS: frozenset[str] = frozenset({
     "write_file",
+    "write_text_file",
     "edit_file",
     "replace_file_content",
     "delete_file",
     "remove_file",
     "exec_command",
     "run_command",
+    "run_pytest",
+    "npm_run",
+    "npm_install",
     "bash",
     "shell",
     "git_commit",
@@ -69,6 +82,16 @@ _SIDE_EFFECT_TOOLS: frozenset[str] = frozenset({
     "send_email",
     "send_message",
     "http_post",
+    "causal_graph_edit",
+    "memory_manage",
+    "knowledge_ingest",
+    "knowledge_delete",
+    "knowledge_reindex",
+    "create_tool",
+    "edit_tool",
+    "delete_tool",
+    "create_skill",
+    "open_app",
 })
 
 ToolExecutorFn = Callable[[str, Dict[str, Any], MemberSpec], Awaitable[Dict[str, Any]]]
@@ -115,12 +138,107 @@ def _extract_tokens(usage: Any) -> Optional[int]:
     return None
 
 
+def _normalize_tool_names(tools: Iterable[str]) -> frozenset[str]:
+    return frozenset(str(t).strip() for t in tools if str(t or "").strip())
+
+
+def resolve_role_tool_allowlist(
+    actor: MemberSpec,
+    *,
+    check_kind: str = "readonly_check",
+    base_allowlist: Optional[frozenset[str]] = None,
+    role_allowlists: Optional[Dict[str, Iterable[str]]] = None,
+    use_default_role_whitelists: bool = True,
+) -> frozenset[str]:
+    """按成员/角色动态解析自主任务允许的工具集合（始终 fail-closed 收窄）。
+
+    优先级：
+    1. `actor.allowed_tools`（成员名册冻结的显式白名单）；
+    2. `role_allowlists`（按 `member_id` -> `role` -> `tier` 匹配）；
+    3. `infra.tool_policy.DEFAULT_TOOL_WHITELISTS`（按精确 `actor.role` 匹配，含 `"*"` 不收窄）；
+    4. 基础只读白名单 `base_allowlist`（默认 `READONLY_TOOL_ALLOWLIST`）。
+
+    无论来源如何，永久剔除 `_ALWAYS_FORBIDDEN_TOOLS`；在只读模式下强制剔除 `_SIDE_EFFECT_TOOLS`
+    且限定为 `base_allowlist` 的子集，防止任何角色配置在只读核查中越权放行副作用工具。
+    """
+    base = base_allowlist if base_allowlist is not None else READONLY_TOOL_ALLOWLIST
+    is_readonly = str(check_kind or "").strip().lower() in (
+        "",
+        "readonly_check",
+        "readonly_self_check",
+    )
+
+    candidate: Optional[frozenset[str]] = None
+    actor_tools = getattr(actor, "allowed_tools", ()) or ()
+    if actor_tools:
+        candidate = _normalize_tool_names(actor_tools)
+    elif role_allowlists:
+        for key in (actor.member_id, actor.role, actor.tier):
+            if key and key in role_allowlists:
+                candidate = _normalize_tool_names(role_allowlists[key])
+                break
+    elif use_default_role_whitelists and actor.role:
+        try:
+            from infra.tool_policy import DEFAULT_TOOL_WHITELISTS
+            raw_wl = DEFAULT_TOOL_WHITELISTS.get(actor.role)
+            if raw_wl is not None and "*" not in raw_wl:
+                candidate = _normalize_tool_names(raw_wl)
+        except ImportError as exc:
+            logger.debug("[risk_autonomous_executor] 加载默认工具白名单跳过: %s", exc)
+
+    if candidate is None:
+        effective = set(base)
+    elif "*" in candidate:
+        effective = set(base)
+    elif is_readonly:
+        effective = set(candidate & base)
+    else:
+        effective = set(candidate)
+
+    effective.difference_update(_ALWAYS_FORBIDDEN_TOOLS)
+    if is_readonly:
+        effective.difference_update(_SIDE_EFFECT_TOOLS)
+    return frozenset(effective)
+
+
+def make_tool_security_gate_check(
+    *,
+    session_id: str = "",
+    gate: Any = None,
+) -> SecurityCheckFn:
+    """将项目全局 ToolSecurityGate 包装为自主任务 `security_check` 钩子（fail-closed）。"""
+    async def _check(
+        tool_name: str,
+        params: Dict[str, Any],
+        actor: MemberSpec,
+    ) -> Tuple[bool, str]:
+        resolved_gate = gate
+        if resolved_gate is None:
+            from infra.security_gate import get_tool_security_gate
+            resolved_gate = get_tool_security_gate()
+        caller_tier = actor.tier if actor.tier in ("large", "supervisor", "expert") else "supervisor"
+        ok, reason = await resolved_gate.check(
+            tool_name=tool_name,
+            tool_params=params or {},
+            caller_tier=caller_tier,
+            caller_model_id=actor.member_id,
+            dialog_context="",
+            caller_role=actor.role or caller_tier,
+            session_id=session_id,
+        )
+        return bool(ok), str(reason or "")
+
+    return _check
+
+
 def authorize_autonomous_tool(
     tool_name: str,
     *,
     actor: MemberSpec,
     check_kind: str = "readonly_check",
     allowed_tools: Optional[frozenset[str]] = None,
+    role_allowlists: Optional[Dict[str, Iterable[str]]] = None,
+    use_default_role_whitelists: bool = True,
 ) -> Tuple[bool, str]:
     """校验自主任务是否允许调用指定工具（fail-closed）。"""
     name = str(tool_name or "").strip()
@@ -139,7 +257,13 @@ def authorize_autonomous_tool(
     if is_readonly and name in _SIDE_EFFECT_TOOLS:
         return False, "side_effect_tool_forbidden_in_readonly_mode"
 
-    effective_allow = allowed_tools if allowed_tools is not None else READONLY_TOOL_ALLOWLIST
+    effective_allow = resolve_role_tool_allowlist(
+        actor,
+        check_kind=check_kind,
+        base_allowlist=allowed_tools,
+        role_allowlists=role_allowlists,
+        use_default_role_whitelists=use_default_role_whitelists,
+    )
     if name not in effective_allow:
         return False, "tool_not_in_allowlist"
     return True, "ok"
@@ -177,7 +301,11 @@ def make_tool_enabled_autonomous_runner_fn(
     *,
     tool_executor: Optional[ToolExecutorFn] = None,
     security_check: Optional[SecurityCheckFn] = None,
+    use_security_gate: bool = False,
+    session_id: str = "",
     allowed_tools: Optional[frozenset[str]] = None,
+    role_allowlists: Optional[Dict[str, Iterable[str]]] = None,
+    use_default_role_whitelists: bool = True,
     max_tool_steps: int = 3,
     observation_max_chars: int = 2000,
 ) -> Callable[[MemberSpec, str, Optional[MemberSpec], str], Awaitable[Dict[str, Any]]]:
@@ -186,9 +314,13 @@ def make_tool_enabled_autonomous_runner_fn(
     - 模型可输出 `{"action":"tool_call","tool":"...","params":{...}}` 请求工具执行；
     - 或输出 `{"action":"final","public_evidence":"...","commander_report":"...","private_reply":"...","has_new_clue":false}` 结束；
     - 若模型直接输出不带 `action` 的结果 JSON，按 final 兼容处理。
+    - `use_security_gate=True` 且未显式提供 `security_check` 时，默认接入 `ToolSecurityGate`（fail-closed）。
     """
     exec_fn = tool_executor or _default_tool_executor
-    allowlist = allowed_tools if allowed_tools is not None else READONLY_TOOL_ALLOWLIST
+    effective_security_check = security_check
+    if effective_security_check is None and use_security_gate:
+        effective_security_check = make_tool_security_gate_check(session_id=session_id)
+    base_allow = allowed_tools if allowed_tools is not None else READONLY_TOOL_ALLOWLIST
     step_cap = max(1, min(int(max_tool_steps or 3), 5))
 
     async def _run(
@@ -210,7 +342,14 @@ def make_tool_enabled_autonomous_runner_fn(
                 "tool_trace": [],
             }
 
-        allowed_list = ", ".join(sorted(allowlist))
+        actor_allowlist = resolve_role_tool_allowlist(
+            actor,
+            check_kind=check_kind,
+            base_allowlist=base_allow,
+            role_allowlists=role_allowlists,
+            use_default_role_whitelists=use_default_role_whitelists,
+        )
+        allowed_list = ", ".join(sorted(actor_allowlist)) if actor_allowlist else "（无可用工具）"
         sys_prompt = (
             f"你是「{actor.display_name}」（层级：{tier}），正在执行一次受限自主核查（类型：{check_kind}）。"
             f"你最多可以调用 {step_cap} 次受限只读工具，允许的工具仅限：{allowed_list}。"
@@ -272,7 +411,9 @@ def make_tool_enabled_autonomous_runner_fn(
                 tool_name,
                 actor=actor,
                 check_kind=check_kind,
-                allowed_tools=allowlist,
+                allowed_tools=base_allow,
+                role_allowlists=role_allowlists,
+                use_default_role_whitelists=use_default_role_whitelists,
             )
             if not allowed:
                 tool_trace.append({
@@ -284,9 +425,9 @@ def make_tool_enabled_autonomous_runner_fn(
                 observations.append(f"[步骤{step + 1}] 工具 {tool_name} 被拒绝（{reason_code}）。")
                 continue
 
-            if security_check is not None:
+            if effective_security_check is not None:
                 try:
-                    sec_ok, sec_reason = await security_check(tool_name, params, actor)
+                    sec_ok, sec_reason = await effective_security_check(tool_name, params, actor)
                 except Exception as sec_exc:
                     sec_ok, sec_reason = False, f"security_check_error:{type(sec_exc).__name__}"
                 if not sec_ok:

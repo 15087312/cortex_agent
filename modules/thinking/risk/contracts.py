@@ -268,6 +268,7 @@ class MemberSpec:
     display_name: str
     role: str = ""
     can_delegate_experts: bool = False
+    allowed_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

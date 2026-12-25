@@ -464,7 +464,10 @@ async def run_risk_session(
                     if default_dec_fn is None:
                         default_dec_fn = make_default_decision_fn(caller, spec, budget, deadline)
                     if default_run_fn is None:
-                        default_run_fn = make_default_autonomous_runner_fn(caller)
+                        default_run_fn = make_default_autonomous_runner_fn(
+                            caller,
+                            session_id=spec.session_id,
+                        )
 
             while (
                 not active.cancel_event.is_set()

@@ -10,10 +10,13 @@ from modules.database.risk_repo import RiskRepository
 from modules.thinking.risk.autonomous_executor import (
     authorize_autonomous_tool,
     make_tool_enabled_autonomous_runner_fn,
+    make_tool_security_gate_check,
+    resolve_role_tool_allowlist,
 )
 from modules.thinking.risk.autonomous_task import execute_autonomous_task
 from modules.thinking.risk.budget import RiskBudgetTracker
 from modules.thinking.risk.contracts import MemberSpec, RiskSettingsModel
+from modules.thinking.risk.model_caller import make_default_autonomous_runner_fn
 
 
 def _sup() -> MemberSpec:
@@ -240,3 +243,167 @@ def test_authorize_autonomous_tool_checks_tier():
     ok, reason = authorize_autonomous_tool("read_file", actor=bad_actor)
     assert ok is False
     assert reason == "invalid_actor_tier"
+
+
+def test_resolve_role_tool_allowlist_narrows_builtin_and_member_tools():
+    # 1) 内置角色策略自动收窄：expert_customer 仅允许 event_query / todo
+    customer_expert = MemberSpec(
+        member_id="exp_cust",
+        instance_id="exp_cust",
+        owner_id="expert::expert_customer",
+        tier="expert",
+        display_name="客服专家",
+        role="expert_customer",
+    )
+    cust_allow = resolve_role_tool_allowlist(customer_expert, check_kind="readonly_self_check")
+    assert cust_allow == frozenset({"event_query", "todo"})
+    assert authorize_autonomous_tool("event_query", actor=customer_expert)[0] is True
+    assert authorize_autonomous_tool("read", actor=customer_expert) == (False, "tool_not_in_allowlist")
+
+    # 2) 内置角色包含副作用工具（如 run_command）时，在只读模式下强制剔除
+    reviewer_expert = MemberSpec(
+        member_id="exp_rev",
+        instance_id="exp_rev",
+        owner_id="expert::expert_code_reviewer",
+        tier="expert",
+        display_name="审查专家",
+        role="expert_code_reviewer",
+    )
+    rev_allow = resolve_role_tool_allowlist(reviewer_expert, check_kind="readonly_check")
+    assert "read" in rev_allow
+    assert "run_command" not in rev_allow
+    assert authorize_autonomous_tool("run_command", actor=reviewer_expert) == (
+        False,
+        "side_effect_tool_forbidden_in_readonly_mode",
+    )
+
+    # 3) 成员显式 allowed_tools 优先且绝不可放行禁用/副作用工具
+    scoped_sup = MemberSpec(
+        member_id="sup_scoped",
+        instance_id="sup_scoped",
+        owner_id="supervisor::sup_scoped",
+        tier="supervisor",
+        display_name="受限主管",
+        role="custom_sup",
+        allowed_tools=("read_file", "exec_command", "delegate_task"),
+    )
+    scoped_allow = resolve_role_tool_allowlist(scoped_sup, check_kind="readonly_check")
+    assert scoped_allow == frozenset({"read_file"})
+    assert authorize_autonomous_tool("read_file", actor=scoped_sup)[0] is True
+    assert authorize_autonomous_tool("git_status", actor=scoped_sup) == (False, "tool_not_in_allowlist")
+    assert authorize_autonomous_tool("delegate_task", actor=scoped_sup) == (
+        False,
+        "delegation_or_control_tool_forbidden",
+    )
+
+
+@pytest.mark.asyncio
+async def test_role_allowlists_apply_dynamically_to_target_expert():
+    caller = _FakeCaller([
+        (json.dumps({"action": "tool_call", "tool": "web_search", "params": {"q": "test"}}), {"total_tokens": 20}),
+        (json.dumps({"action": "tool_call", "tool": "read_file", "params": {"path": "a.py"}}), {"total_tokens": 20}),
+        (json.dumps({"action": "final", "private_reply": "ok"}), {"total_tokens": 10}),
+    ])
+    executed: List[str] = []
+
+    async def fake_exec(tool_name: str, params: Dict[str, Any], actor: MemberSpec):
+        executed.append(tool_name)
+        return {"success": True}
+
+    expert = MemberSpec(
+        member_id="exp_1",
+        instance_id="exp_1",
+        owner_id="expert::custom_reader",
+        tier="expert",
+        display_name="只读专家",
+        role="custom_reader",
+    )
+    runner = make_tool_enabled_autonomous_runner_fn(
+        caller,
+        tool_executor=fake_exec,
+        role_allowlists={"custom_reader": ["read_file"]},
+    )
+    out = await runner(_sup(), "核查文件", expert, "readonly_check")
+
+    assert executed == ["read_file"]
+    assert out["tool_trace"][0] == {
+        "step": 1,
+        "tool": "web_search",
+        "status": "denied",
+        "reason": "tool_not_in_allowlist",
+    }
+    assert out["tool_trace"][1] == {"step": 2, "tool": "read_file", "status": "ok", "reason": ""}
+
+
+@pytest.mark.asyncio
+async def test_security_gate_check_wires_params_and_enforces_decision():
+    recorded: List[Dict[str, Any]] = []
+
+    class _MockGate:
+        async def check(self, **kwargs):
+            recorded.append(kwargs)
+            if kwargs["tool_params"].get("path") == ".env":
+                return False, "gate_blocked_env"
+            return True, "ok"
+
+    gate_check = make_tool_security_gate_check(session_id="sess_p7", gate=_MockGate())
+    caller = _FakeCaller([
+        (json.dumps({"action": "tool_call", "tool": "read_file", "params": {"path": ".env"}}), {"total_tokens": 15}),
+        (json.dumps({"action": "tool_call", "tool": "read_file", "params": {"path": "README.md"}}), {"total_tokens": 15}),
+        (json.dumps({"action": "final", "public_evidence": "done"}), {"total_tokens": 10}),
+    ])
+    executed: List[str] = []
+
+    async def fake_exec(tool_name: str, params: Dict[str, Any], actor: MemberSpec):
+        executed.append(params.get("path", ""))
+        return {"success": True}
+
+    runner = make_tool_enabled_autonomous_runner_fn(
+        caller,
+        tool_executor=fake_exec,
+        security_check=gate_check,
+    )
+    out = await runner(_sup(), "安全门控测试", None, "readonly_check")
+
+    assert executed == ["README.md"]
+    assert len(recorded) == 2
+    assert recorded[0]["session_id"] == "sess_p7"
+    assert recorded[0]["caller_tier"] == "supervisor"
+    assert recorded[0]["caller_model_id"] == "sup_a"
+    assert recorded[0]["caller_role"] == "code_supervisor"
+    assert out["tool_trace"][0]["status"] == "denied"
+    assert out["tool_trace"][0]["reason"] == "gate_blocked_env"
+    assert out["tool_trace"][1]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_default_autonomous_runner_uses_security_gate_fail_closed(monkeypatch):
+    from infra import security_gate as sg_mod
+
+    class _FailingClosedGate:
+        async def check(self, **kwargs):
+            return False, f"gate_denied:{kwargs['session_id']}"
+
+    monkeypatch.setattr(sg_mod, "get_tool_security_gate", lambda: _FailingClosedGate())
+
+    caller = _FakeCaller([
+        (json.dumps({"action": "tool_call", "tool": "read_file", "params": {"path": "a.py"}}), {"total_tokens": 20}),
+        (json.dumps({"action": "final", "private_reply": "denied"}), {"total_tokens": 10}),
+    ])
+    called = False
+
+    async def fake_exec(tool_name: str, params: Dict[str, Any], actor: MemberSpec):
+        nonlocal called
+        called = True
+        return {"success": True}
+
+    runner = make_default_autonomous_runner_fn(
+        caller,
+        tool_executor=fake_exec,
+        session_id="sess_default_gate",
+    )
+    out = await runner(_sup(), "默认门控测试", None, "readonly_check")
+
+    assert called is False
+    assert out["tool_trace"][0]["status"] == "denied"
+    assert out["tool_trace"][0]["reason"] == "gate_denied:sess_default_gate"

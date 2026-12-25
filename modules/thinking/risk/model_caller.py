@@ -186,6 +186,20 @@ def _resolve_can_delegate_experts(role_key: str, raw_meta: Dict[str, Any]) -> bo
     return False
 
 
+def _extract_member_allowed_tools(raw_meta: Dict[str, Any]) -> Tuple[str, ...]:
+    """从角色定义或自定义 Agent 配置提取显式工具白名单（冻结元组）。"""
+    raw = raw_meta.get("allowed_tools")
+    if raw is None:
+        raw = raw_meta.get("tool_whitelist")
+    if isinstance(raw, str):
+        items = [s.strip() for s in raw.split(",") if s.strip()]
+        return tuple(dict.fromkeys(items))
+    if isinstance(raw, (list, tuple, set)):
+        items = [str(x).strip() for x in raw if str(x or "").strip()]
+        return tuple(dict.fromkeys(items))
+    return ()
+
+
 def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ...]:
     """从配置解析当前激活的总指挥与主管名册。"""
     if settings_obj is None:
@@ -241,6 +255,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
                     display_name=str(ident.get("name") or key),
                     role=key,
                     can_delegate_experts=can_del,
+                    allowed_tools=_extract_member_allowed_tools(ident),
                 )
             )
     except Exception as exc:
@@ -274,6 +289,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
                     display_name=str(ca.get("name") or role),
                     role=role,
                     can_delegate_experts=can_del,
+                    allowed_tools=_extract_member_allowed_tools(ca),
                 )
             )
     except Exception as exc:
@@ -549,9 +565,12 @@ def make_default_autonomous_runner_fn(
     enable_tools: bool = True,
     tool_executor: Optional[Any] = None,
     security_check: Optional[Any] = None,
+    use_security_gate: bool = True,
+    session_id: str = "",
+    role_allowlists: Optional[Dict[str, Any]] = None,
     max_tool_steps: int = 3,
 ) -> Callable[[MemberSpec, str, Optional[MemberSpec], str], Any]:
-    """构建默认自主任务执行回调（默认启用受权限约束的真实只读工具执行）。"""
+    """构建默认自主任务执行回调（默认启用受权限约束的真实只读工具执行与 ToolSecurityGate 门控）。"""
     if enable_tools:
         from modules.thinking.risk.autonomous_executor import (
             make_tool_enabled_autonomous_runner_fn,
@@ -561,6 +580,9 @@ def make_default_autonomous_runner_fn(
             caller,
             tool_executor=tool_executor,
             security_check=security_check,
+            use_security_gate=use_security_gate,
+            session_id=session_id,
+            role_allowlists=role_allowlists,
             max_tool_steps=max_tool_steps,
         )
 
