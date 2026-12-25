@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import functools
 import threading
 import time
 from concurrent.futures import CancelledError
@@ -321,12 +322,18 @@ class CombinedToolExecutor(ToolExecutorPort):
                     # 在共享线程池中调用 _run_async_in_thread，确保新事件循环
                     # 且带 timeout 安全清理
                     pool = _get_async_pool()
-                    future = pool.submit(worker_ctx.run, _run_async_in_thread, func, effective_params)
+                    future = pool.submit(
+                        worker_ctx.run,
+                        functools.partial(_run_async_in_thread, func, effective_params),
+                    )
                     timeout = 600
                     result = future.result(timeout=timeout)
                 else:
                     pool = _get_async_pool()
-                    future = pool.submit(worker_ctx.run, func, **effective_params)
+                    future = pool.submit(
+                        worker_ctx.run,
+                        functools.partial(func, **effective_params),
+                    )
                     timeout = 120
                     result = future.result(timeout=timeout)
             latency = (time.time() - start) * 1000
