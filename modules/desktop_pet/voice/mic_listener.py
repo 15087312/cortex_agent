@@ -86,7 +86,7 @@ class BackendMicListener:
 
         self._energy_threshold = _finite_float(raw_energy, 300.0, 1.0, 32768.0)
         self._silence_duration = _finite_float(raw_silence, 0.8, 0.05, 30.0)
-        self._max_utterance = _finite_float(raw_max_utt, 60.0, 1.0, 300.0)
+        self._max_utterance = _finite_float(raw_max_utt, 60.0, 0.1, 300.0)
 
         self._running = False
         self._stop_event = threading.Event()

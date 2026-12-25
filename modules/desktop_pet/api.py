@@ -10,6 +10,7 @@ import sqlite3
 import contextlib
 import ipaddress
 import json
+import math
 import os
 import re
 from typing import List, Optional
@@ -42,8 +43,8 @@ def _validate_pet_api_url(url: str) -> None:
         raise HTTPException(status_code=400, detail="禁止指向云元数据地址")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast:
-            raise HTTPException(status_code=400, detail="禁止指向链接本地或组播地址")
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise HTTPException(status_code=400, detail="禁止指向链接本地、未指定或组播地址")
     except ValueError as _exc:
         logger.debug("[_validate_pet_api_url] 忽略 ValueError: %s", _exc)
 
@@ -358,8 +359,8 @@ async def pet_chat_stream(body: PetChatRequest):
 
             engine = PetEngine.get_instance()
             # 思考过程实时转发（同步回调 → 队列 → SSE thinking 帧）
-            reason_q: asyncio.Queue = asyncio.Queue()
-            token_q: asyncio.Queue = asyncio.Queue()
+            reason_q: asyncio.Queue = asyncio.Queue(maxsize=256)
+            token_q: asyncio.Queue = asyncio.Queue(maxsize=1024)
             reply_parts: list = []  # 累积流式 token，供语音合成完整回复文本
 
 # @link:block FnModulesDesktopPetApiOnReasoning_99ca1d = Structure
@@ -378,13 +379,18 @@ async def pet_chat_stream(body: PetChatRequest):
             # CancelledError 触发 stream_chat 的 task.cancel() 误杀正在跑模型的 run()
 # @link:block FnModulesDesktopPetApiPump_e1fa17 = Structure
             async def _pump():
+                cancelled = False
                 try:
                     async for t in stream_gen:
                         await token_q.put(("token", t))
-                except (asyncio.QueueFull, asyncio.QueueEmpty, asyncio.CancelledError, RuntimeError) as e:
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
+                except Exception as e:
                     await token_q.put(("error", str(e)))
                 finally:
-                    await token_q.put(("done", None))
+                    if not cancelled:
+                        await token_q.put(("done", None))
 
             pump = asyncio.create_task(_pump())
             try:
@@ -448,7 +454,12 @@ async def pet_chat_stream(body: PetChatRequest):
                         audio_url = "/audio/" + os.path.basename(path)
                 except Exception as e:
                     logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
-            next_delay = float(getattr(getattr(engine, "loop", None), "_last_next_delay", 0.0) or 0.0)
+            try:
+                next_delay = float(getattr(getattr(engine, "loop", None), "_last_next_delay", 0.0) or 0.0)
+                if not math.isfinite(next_delay):
+                    next_delay = 0.0
+            except (TypeError, ValueError):
+                next_delay = 0.0
             yield {
                 "event": "done",
                 "data": json.dumps(
@@ -821,6 +832,14 @@ async def pet_voice_transcribe(
         owner_required=True,
         is_raw_pcm=False,
     )
+    raw_sim = vp.get("similarity", 0.0)
+    try:
+        sim_val = float(raw_sim) if not isinstance(raw_sim, bool) else 0.0
+        if not math.isfinite(sim_val):
+            sim_val = 0.0
+    except (TypeError, ValueError):
+        sim_val = 0.0
+
     if not vp.get("allowed"):
         return JSONResponse(
             status_code=403,
@@ -829,15 +848,16 @@ async def pet_voice_transcribe(
                 "code": "NOT_OWNER",
                 "message": "仅识别主人声音",
                 "reason": vp.get("reason", "not_owner"),
-                "similarity": vp.get("similarity", 0.0),
+                "similarity": sim_val,
                 "error": {"code": "NOT_OWNER", "message": "仅识别主人声音"},
             },
         )
 
+    lang = str(language or "zh").strip()[:32] or "zh"
     try:
         from infra.data_process.core.speech_recognizer import get_default_recognizer
         recognizer = await get_default_recognizer()
-        res = await recognizer.recognize(audio_bytes, language=language or "zh")
+        res = await recognizer.recognize(audio_bytes, language=lang)
         text = str((res.get("text") if isinstance(res, dict) else res) or "").strip()
     except Exception as e:
         logger.warning(f"[Pet] 手动录音转写失败: {e}")
@@ -853,7 +873,7 @@ async def pet_voice_transcribe(
             "owner_verified": bool(vp.get("is_owner")),
             "speaker": vp.get("speaker"),
             "role": vp.get("role"),
-            "similarity": vp.get("similarity", 0.0),
+            "similarity": sim_val,
         },
     }
 
@@ -866,8 +886,12 @@ async def pet_voice_websocket(websocket: WebSocket):
 
     仅当常开策略允许（已配置主人声纹 + 开启声纹识别）且启用了实时语音时可用。
     """
-    # WS 握手鉴权：浏览器无法设 header，前端用 ?api_key=；与主会话 WS 同一套校验
+    # WS 握手鉴权 + 本地 Origin 防护：防跨站 WS 劫持（CSWSH）
+    from modules.desktop_pet.skydive_api import _ws_local_origin_ok
     from modules.thinking.api_stream import _ws_auth_ok
+    if not _ws_local_origin_ok(websocket):
+        await websocket.close(code=1008, reason="Forbidden origin")
+        return
     if not _ws_auth_ok(websocket):
         await websocket.close(code=1008, reason="Unauthorized")
         return

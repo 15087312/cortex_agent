@@ -10,6 +10,7 @@
 复用 utils/logger 与 config.settings 的路径约定，但连接与表完全独立。
 """
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -320,27 +321,50 @@ class PetStore:
                 updates[k] = 1 if v else 0
             elif k == "min_think_interval":
                 try:
-                    updates[k] = max(0.0, float(v or 0))
+                    if isinstance(v, bool):
+                        raise TypeError("bool not allowed")
+                    fv = float(5.0 if v is None else v)
+                    updates[k] = max(0.0, min(3600.0, fv)) if math.isfinite(fv) else 5.0
                 except (TypeError, ValueError):
                     updates[k] = 5.0
             elif k == "idle_backoff_max":
                 try:
-                    updates[k] = max(1.0, float(v or 1))
+                    if isinstance(v, bool):
+                        raise TypeError("bool not allowed")
+                    fv = float(8.0 if v is None else v)
+                    updates[k] = max(1.0, min(3600.0, fv)) if math.isfinite(fv) else 8.0
                 except (TypeError, ValueError):
                     updates[k] = 8.0
-            elif k in ("max_history", "max_output_tokens"):
+            elif k == "max_history":
                 try:
-                    updates[k] = max(1, int(v or 1))
+                    if isinstance(v, bool):
+                        raise TypeError("bool not allowed")
+                    iv = int(self._DEFAULT_ROW[self._CONFIG_KEYS.index(k)] if v is None else v)
+                    updates[k] = max(1, min(200, iv))
+                except (TypeError, ValueError):
+                    updates[k] = self._DEFAULT_ROW[self._CONFIG_KEYS.index(k)]
+            elif k == "max_output_tokens":
+                try:
+                    if isinstance(v, bool):
+                        raise TypeError("bool not allowed")
+                    iv = int(self._DEFAULT_ROW[self._CONFIG_KEYS.index(k)] if v is None else v)
+                    updates[k] = max(1, min(32768, iv))
                 except (TypeError, ValueError):
                     updates[k] = self._DEFAULT_ROW[self._CONFIG_KEYS.index(k)]
             elif k == "max_loop_rounds":
                 try:
-                    updates[k] = max(0, int(v or 0))
+                    if isinstance(v, bool):
+                        raise TypeError("bool not allowed")
+                    iv = int(0 if v is None else v)
+                    updates[k] = max(0, min(1000, iv))
                 except (TypeError, ValueError):
                     updates[k] = 0
             elif k == "active_persona_id":
                 try:
-                    updates[k] = max(1, int(v or 1))
+                    if isinstance(v, bool):
+                        raise TypeError("bool not allowed")
+                    iv = int(1 if v is None else v)
+                    updates[k] = max(1, iv)
                 except (TypeError, ValueError):
                     updates[k] = 1
             elif k == "tools_whitelist":
@@ -435,36 +459,52 @@ class PetStore:
         prompt = (prompt or "").strip() or DEFAULT_PERSONA
         conn = self._connect()
         try:
+            conn.execute("BEGIN IMMEDIATE")
             dup = conn.execute(
                 "SELECT id FROM pet_personas WHERE lower(name) = lower(?)", (name,)
             ).fetchone()
             if dup:
+                conn.rollback()
                 return None
             cur = conn.execute(
                 "INSERT INTO pet_personas (name, prompt, created_at) VALUES (?, ?, ?)",
                 (name, prompt, time.time()),
             )
-            conn.commit()
             pid = cur.lastrowid
+            row = conn.execute(
+                "SELECT id, name, prompt, created_at FROM pet_personas WHERE id = ?",
+                (int(pid),),
+            ).fetchone() if pid is not None else None
+            conn.commit()
+            return dict(row) if row else None
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
-        return self.get_persona(pid) if pid is not None else None
 
 # @link:block FnModulesDesktopPetStoreUpdatePersona_a21768 = Structure
     def update_persona(self, pid: int, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        cur = self.get_persona(pid)
-        if not cur:
-            return None
-        name = (patch.get("name") or cur["name"]).strip() or cur["name"]
-        prompt = patch.get("prompt")
-        prompt = cur["prompt"] if prompt is None else str(prompt)
         conn = self._connect()
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur_row = conn.execute(
+                "SELECT id, name, prompt, created_at FROM pet_personas WHERE id = ?",
+                (int(pid),),
+            ).fetchone()
+            if not cur_row:
+                conn.rollback()
+                return None
+            cur = dict(cur_row)
+            name = (patch.get("name") or cur["name"]).strip() or cur["name"]
+            prompt = patch.get("prompt")
+            prompt = cur["prompt"] if prompt is None else str(prompt)
             dup = conn.execute(
                 "SELECT id FROM pet_personas WHERE lower(name) = lower(?) AND id != ?",
                 (name, int(pid)),
             ).fetchone()
             if dup:
+                conn.rollback()
                 return None
             conn.execute(
                 "UPDATE pet_personas SET name = ?, prompt = ? WHERE id = ?",
@@ -477,26 +517,42 @@ class PetStore:
                     "UPDATE pet_config SET persona = ?, updated_at = ? WHERE id = 1",
                     (prompt, time.time()),
                 )
+            row = conn.execute(
+                "SELECT id, name, prompt, created_at FROM pet_personas WHERE id = ?",
+                (int(pid),),
+            ).fetchone()
             conn.commit()
+            return dict(row) if row else None
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
-        return self.get_persona(pid)
 
 # @link:block FnModulesDesktopPetStoreSetActivePersona_80d3cb = Structure
     def set_active_persona(self, pid: int) -> Optional[Dict[str, Any]]:
-        persona = self.get_persona(pid)
-        if not persona:
-            return None
         conn = self._connect()
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT id, name, prompt, created_at FROM pet_personas WHERE id = ?",
+                (int(pid),),
+            ).fetchone()
+            if not row:
+                conn.rollback()
+                return None
+            persona = dict(row)
             conn.execute(
                 "UPDATE pet_config SET active_persona_id = ?, persona = ?, updated_at = ? WHERE id = 1",
                 (int(pid), persona["prompt"], time.time()),
             )
             conn.commit()
+            return persona
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
-        return persona
 
 # @link:block FnModulesDesktopPetStoreDeletePersona_af5f48 = Structure
     def delete_persona(self, pid: int) -> bool:
@@ -550,7 +606,7 @@ class PetStore:
                 placeholders = ", ".join("?" for _ in include_sources)
                 src_sql = f" AND source IN ({placeholders})"
                 params.extend(str(s) for s in include_sources)
-            params.append(max(1, int(limit)))
+            params.append(min(2000, max(1, int(limit))))
             rows = conn.execute(
                 "SELECT id, role, content, source FROM pet_history "
                 f"WHERE persona_id = ? AND id > ?{src_sql} ORDER BY id ASC LIMIT ?",
@@ -611,7 +667,7 @@ class PetStore:
                 placeholders = ", ".join("?" for _ in include_sources)
                 src_sql = f" AND source IN ({placeholders})"
                 params.extend(str(s) for s in include_sources)
-            params.append(max(1, int(limit)))
+            params.append(min(2000, max(1, int(limit))))
             rows = conn.execute(
                 "SELECT * FROM ("
                 "  SELECT id, role, content, source, thinking, tool_calls FROM pet_history"

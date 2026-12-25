@@ -121,6 +121,8 @@ def _log_file() -> Path:
 
 # @link:block FnModulesDesktopPetWindowSupervisorPidAlive_743555 = Structure
 def _pid_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
     try:
         os.kill(pid, 0)
         return True
@@ -145,6 +147,8 @@ def _settings_pet_enabled() -> bool:
 # @link:block FnModulesDesktopPetWindowSupervisorPidIsPet_715915 = Structure
 def _pid_is_pet(pid: int) -> bool:
     """校验 PID 确为桌宠进程（防 PID 复用误杀），失败时保守返回 False。"""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
     try:
         r = subprocess.run(
             ["ps", "-p", str(pid), "-o", "command="],
@@ -158,13 +162,22 @@ def _pid_is_pet(pid: int) -> bool:
 # @link:block FnModulesDesktopPetWindowSupervisorTerminatePid_900b2b = Structure
 def _terminate_pid(pid: int, timeout: float = _STOP_TIMEOUT) -> bool:
     """SIGTERM → 等待 → SIGKILL，返回是否已死。"""
+    import math as _math
     import signal as _signal
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        timeout_val = float(timeout)
+        if not _math.isfinite(timeout_val) or timeout_val < 0.0:
+            timeout_val = _STOP_TIMEOUT
+    except (TypeError, ValueError):
+        timeout_val = _STOP_TIMEOUT
     try:
         os.kill(pid, _signal.SIGTERM)
     except OSError:
         return True
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout_val
+    while time.monotonic() < deadline:
         if not _pid_alive(pid):
             return True
         time.sleep(0.2)
@@ -429,14 +442,22 @@ class PetWindowSupervisor:
 
 # @link:block FnModulesDesktopPetWindowSupervisorWritePidFileLocked_63dfae = Structure
     def _write_pid_file_locked(self, pid: int) -> None:
+        tmp = None
         try:
             p = _pid_file()
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(
+            tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+            tmp.write_text(
                 json.dumps({"pid": pid, "started_at": self._started_at}),
                 encoding="utf-8",
             )
+            os.replace(tmp, p)
         except (OSError, ValueError, TypeError, KeyError) as e:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
             logger.warning(f"[PetWindow] PID 文件写入失败: {e}")
 
 # @link:block FnModulesDesktopPetWindowSupervisorClearPidFileLocked_99f4da = Structure
@@ -468,8 +489,7 @@ class PetWindowSupervisor:
 
 # @link:block FnModulesDesktopPetWindowSupervisorMonitorLoop_4001fe = Structure
     def _monitor_loop(self) -> None:
-        while not self._monitor_stop.is_set():
-            time.sleep(_MONITOR_INTERVAL)
+        while not self._monitor_stop.wait(_MONITOR_INTERVAL):
             try:
                 self._monitor_tick()
             except Exception as e:
@@ -484,8 +504,8 @@ class PetWindowSupervisor:
             if self._alive_locked():
                 return
             # 意外死亡：记录并重启（退避 + 上限）
-            now = time.time()
-            if now - self._last_death > _DEATH_WINDOW:
+            now = time.monotonic()
+            if self._last_death > 0.0 and now - self._last_death > _DEATH_WINDOW:
                 self._death_streak = 0
             self._death_streak += 1
             self._last_death = now
