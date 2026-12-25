@@ -293,7 +293,7 @@ def pipeline(monkeypatch):
     """管线 + 可控 VAD/ASR + 假事件总线，ws_send 收集所有下行消息"""
     bus = MagicMock()
     monkeypatch.setattr(
-        "modules.perception.events.bus.get_event_bus", lambda: bus
+        "modules.shared.events.get_event_bus", lambda: bus
     )
     monkeypatch.setattr(
         "infra.voiceprint_gate.evaluate_voiceprint",
@@ -672,7 +672,7 @@ def test_pipeline_survives_missing_event_bus(monkeypatch):
     def boom():
         raise RuntimeError("bus not ready")
 
-    monkeypatch.setattr("modules.perception.events.bus.get_event_bus", boom)
+    monkeypatch.setattr("modules.shared.events.get_event_bus", boom)
     monkeypatch.setattr(
         "infra.voiceprint_gate.evaluate_voiceprint",
         lambda *a, **kw: {"allowed": True, "is_owner": True, "speaker": "主人", "role": "owner", "similarity": 0.9},

@@ -12,7 +12,7 @@ class TestSpeechInjectionFlow:
 
     def test_event_creation(self):
         """测试语音事件是否正确创建"""
-        from modules.perception.events.types import PerceptionEvent, PerceptionEventType
+        from modules.shared.events import PerceptionEvent, PerceptionEventType
 
         event = PerceptionEvent(
             event_type=PerceptionEventType.SPEECH_DETECTED,

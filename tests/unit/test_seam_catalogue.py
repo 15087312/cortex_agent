@@ -1397,8 +1397,8 @@ MIGRATED = {
         ("event_retrieval", "modules.memory.event_retrieval:_default_event_retrieval"),
     "modules.output_system.tts:get_tts_output_dir":
         ("tts_output_dir", "modules.output_system.tts:_default_tts_output_dir"),
-    "modules.perception.events.bus:get_event_bus":
-        ("event_bus", "modules.perception.events.bus:_default_event_bus"),
+    "modules.shared.events:get_event_bus":
+        ("event_bus", "modules.shared.events:_default_event_bus"),
     "modules.security_system.api:get_security_api":
         ("security_api", "modules.security_system.api:_default_security_api"),
     "modules.security_system.interface:get_security_port":

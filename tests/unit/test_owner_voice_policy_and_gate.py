@@ -224,7 +224,7 @@ def test_mic_listener_drops_non_owner_before_asr_and_no_tts_interrupt(monkeypatc
 @pytest.mark.asyncio
 async def test_pet_engine_and_integration_reject_unverified_speech(monkeypatch):
     from modules.desktop_pet.pet_engine import PetEngine
-    from modules.perception.events.types import PerceptionEvent, PerceptionEventType
+    from modules.shared.events import PerceptionEvent, PerceptionEventType
 
     engine = PetEngine()
     engine._running = True

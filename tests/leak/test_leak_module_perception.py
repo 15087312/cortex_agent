@@ -1,6 +1,6 @@
 """泄漏测试 G：感知模块场景泄漏（事件订阅/队列累积）
 
-模块域: modules/perception —— 模拟事件订阅 handler、感知事件队列无界累积
+模块域: modules/shared/events.py —— 模拟事件订阅 handler、感知事件队列无界累积
 预期: 检测系统报告 ⚠ 疑似内存泄漏
 """
 import pytest

@@ -140,7 +140,7 @@ def register_business_capabilities() -> None:
 
     # ── 感知事件总线 ──
     def _event_bus():
-        from modules.perception.events.bus import _default_event_bus
+        from modules.shared.events import _default_event_bus
         return _default_event_bus
 
     # ── 提示词加载器 ──

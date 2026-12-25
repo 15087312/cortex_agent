@@ -397,7 +397,7 @@ async def update_config(key: str, body: PutConfigRequest):
             elif key_upper == "DESKTOP_PET_ENABLED":
                 from modules.desktop_pet.pet_engine import PetEngine
                 from modules.desktop_pet.window_supervisor import get_pet_window_supervisor
-                from modules.perception.events.bus import get_event_bus
+                from modules.shared.events import get_event_bus
 
                 try:
                     _bus = get_event_bus()

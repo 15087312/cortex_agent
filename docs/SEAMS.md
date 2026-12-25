@@ -30,7 +30,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `disk_cache` | 业务 | `_disk_cache` | `modules.database.disk_cache:_default_disk_cache` | `modules/database/disk_cache.py` | 在用 |
 | `embedding_engine` | 业务 | `_embedding_engine` | （对象）`modules.memory.embedding:EmbeddingEngine`, （对象）`modules.memory.embedding:EmbeddingEngine._builtin_instance` | `modules/memory/embedding.py` | 在用 |
 | `error_bus` | 业务 | `_error_bus` | `infra.error_bus:_default_error_bus` | `infra/error_bus.py` | 在用 |
-| `event_bus` | 业务 | `_event_bus` | `modules.perception.events.bus:_default_event_bus` | `modules/perception/events/bus.py` | 在用 |
+| `event_bus` | 业务 | `_event_bus` | `modules.shared.events:_default_event_bus` | `modules/shared/events.py` | 在用 |
 | `event_reducer` | 业务 | `_event_reducer` | `modules.memory.event_reducer:_default_reducer` | `modules/memory/event_reducer.py` | 在用 |
 | `event_retrieval` | 业务 | `_event_retrieval` | （对象）`modules.memory.event_retrieval:_default_event_retrieval` | `infra/tool_manager/tools/event_query.py`, `modules/memory/event_retrieval.py` | 在用 |
 | `event_store` | 业务 | `_event_store` | （对象）`modules.memory.event_store:EventStore`, （对象）`modules.memory.event_store:EventStore._builtin_instance` | `infra/tool_manager/tools/causal_graph_edit.py`, `infra/tool_manager/tools/memory_manage.py`, `modules/memory/event_store.py` | 在用 |
@@ -192,12 +192,12 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 10 | — |
 | `modules.output_system.tts:_default_tts_output_dir` | 访问器 | `tts_output_dir` | — | — |
 | `modules.output_system.tts:get_tts_output_dir` | 端口访问器 | `tts_output_dir` | 1 | — |
-| `modules.perception.events.bus:_default_event_bus` | 访问器 | `event_bus` | — | — |
-| `modules.perception.events.bus:get_event_bus` | 端口访问器 | `event_bus` | 3 | — |
 | `modules.security_system.api:_default_security_api` | 访问器 | `security_api` | — | — |
 | `modules.security_system.api:get_security_api` | 端口访问器 | `security_api` | 2 | — |
 | `modules.security_system.interface:_default_security_port` | 访问器 | `security_port` | — | — |
 | `modules.security_system.interface:get_security_port` | 端口访问器 | `security_port` | 1 | — |
+| `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | 访问器 | `tool_permission_controller` | — | — |
+| `modules.security_system.tool_permission_controller:get_tool_permission_controller` | 端口访问器 | `tool_permission_controller` | 1 | — |
 
 （本表列前 80 行，共 119 处。）
 

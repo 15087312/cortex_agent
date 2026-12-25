@@ -205,7 +205,7 @@ class RealtimeVoicePipeline:
         self._asr.start()
 
         try:
-            from modules.perception.events.bus import get_event_bus
+            from modules.shared.events import get_event_bus
             self._event_bus = get_event_bus()
         except Exception as e:
             # 拿不到事件总线 = 整个实时语音管线启动后不会发布任何事件
@@ -507,7 +507,7 @@ class RealtimeVoicePipeline:
         dispatched_via_bus = False
         if self._event_bus:
             try:
-                from modules.perception.events.types import PerceptionEvent, PerceptionEventType
+                from modules.shared.events import PerceptionEvent, PerceptionEventType
                 ev_payload: dict[str, Any] = {
                     "text": text,
                     "language": self._language,

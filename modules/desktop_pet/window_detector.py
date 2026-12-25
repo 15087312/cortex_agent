@@ -66,7 +66,7 @@ class WindowDetector:
         if window_title == self._last_window and app_name == self._last_app:
             return []
 
-        from modules.perception.events.types import PerceptionEvent, PerceptionEventType
+        from modules.shared.events import PerceptionEvent, PerceptionEventType
 
         event = PerceptionEvent(
             event_type=PerceptionEventType.SCREEN_WINDOW,

@@ -270,7 +270,7 @@ def _start_desktop_pet_and_window(stack: AsyncExitStack) -> None:
         return
     try:
         from modules.desktop_pet.pet_engine import PetEngine
-        from modules.perception.events.bus import get_event_bus
+        from modules.shared.events import get_event_bus
         _pet_bus = get_event_bus()
         pet = PetEngine.get_instance(_pet_bus)
         pet.start()

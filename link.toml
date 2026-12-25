@@ -1,6 +1,6 @@
 # logiclink 宪法（全仓一份，仅根目录）——试点已扩到 modules/thinking
 [scan]
-roots = ["app.link", "modules/thinking", "modules/memory", "modules/perception", "modules/output_system", "modules/security_system", "modules/management", "modules/cortex", "modules/desktop_pet", "modules/database", "api", "cortex", "cli_tui", "infra", "tools", "utils"]
+roots = ["app.link", "modules/thinking", "modules/memory", "modules/output_system", "modules/security_system", "modules/management", "modules/cortex", "modules/desktop_pet", "modules/database", "api", "cortex", "cli_tui", "infra", "tools", "utils"]
 exclude = [".venv", "**/node_modules/**", "**/__pycache__/**", "**/test_*.py", "**/*_test.py"]
 extensions = [".py", ".link"]
 

@@ -350,7 +350,7 @@ def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatc
     from infra.data_process.api import router as dp_router
     from infra.data_process.core.speaker_classifier import SpeakerClassifier
     import infra.data_process.core.speaker_classifier as sc_mod
-    from modules.perception.events.bus import PerceptionEventBus
+    from modules.shared.events import PerceptionEventBus
     from modules.desktop_pet.voice.pipeline import RealtimeVoicePipeline
     from modules.desktop_pet.voice.turn_manager import VoiceState
 
