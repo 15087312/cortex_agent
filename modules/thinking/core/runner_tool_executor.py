@@ -130,6 +130,7 @@ class RunnerToolExecutorMixin:
     async def _exec_query_tool_details(self, *, messages: list, query_calls: list, chat_message_cls: Any) -> None:
         ChatMessage = chat_message_cls
         for tc in query_calls:
+            target_name = ""
             try:
                 args = json.loads(tc.arguments) if isinstance(tc.arguments, str) and tc.arguments.strip() else {}
                 target_name = str(args.get("tool_name", "")).strip()
@@ -154,6 +155,7 @@ class RunnerToolExecutorMixin:
                         ]
                         result = "\n".join(result_parts)
             except Exception as e:
+                logger.warning(f"[ModelRunner] query_tool_details 异常: {type(e).__name__}: {e}")
                 result = f"【查询异常】{e}"
             messages.append(ChatMessage(
                 role="tool",
@@ -260,8 +262,9 @@ class RunnerToolExecutorMixin:
                         try:
                             from config.settings import settings as _chk
                             _skills_on = getattr(_chk, "SKILLS_ENABLED", True)
-                        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
-                            _skills_on = True
+                        except (ImportError, AttributeError, TypeError) as _chk_err:
+                            logger.warning(f"[ModelRunner] 技能总开关检查失败，保守拒绝激活: {type(_chk_err).__name__}: {_chk_err}")
+                            _skills_on = False
                         if not _skills_on:
                             result = "【技能系统已关闭】管理员已关闭技能系统，无法激活技能。"
                         else:
@@ -269,7 +272,8 @@ class RunnerToolExecutorMixin:
                             try:
                                 from config.settings import settings as _settings
                                 _forced = _settings.get_forced_skill()
-                            except Exception:
+                            except Exception as _forced_err:
+                                logger.warning(f"[ModelRunner] 强制技能锁定检查失败 (request_skill): {type(_forced_err).__name__}: {_forced_err}")
                                 _forced = ""
                             if _forced and _forced != skill_id:
                                 result = f"【技能切换被拒绝】系统已强制使用技能 '{_forced}'，不可切换到其他技能。使用 list_skills 查看当前可用技能。"
@@ -292,7 +296,8 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings as _settings
                         _forced = _settings.get_forced_skill()
-                    except Exception:
+                    except Exception as _forced_err:
+                        logger.warning(f"[ModelRunner] 强制技能锁定检查失败 (stop_skill): {type(_forced_err).__name__}: {_forced_err}")
                         _forced = ""
                     if _forced:
                         result = f"【技能停用被拒绝】系统已强制使用技能 '{_forced}'，不可停用。"
@@ -386,7 +391,7 @@ class RunnerToolExecutorMixin:
                         tool_call_id=getattr(tc, 'id', None) or tc.name,
                     ))
             except Exception as e:
-                logger.debug(f"[ModelRunner] 控制工具处理异常 (非致命): {e}")
+                logger.warning(f"[ModelRunner] 控制工具 {getattr(tc, 'name', '?')} 处理异常 (非致命): {type(e).__name__}: {e}", exc_info=True)
                 # 若该工具已被 assistant.tool_calls 声明，必须补回 tool 响应，
                 # 否则 OpenAI 报"未应答的 tool_calls"并在下一轮重复调用
                 if tc.name in _CONTROL_RESULT_TOOLS:
@@ -408,8 +413,9 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings
                         exec_mode = settings.effective_execution_mode
-                    except ImportError:
-                        exec_mode = "edit"
+                    except ImportError as _mode_err:
+                        logger.warning(f"[ModelRunner] delegate_pipeline 读取执行模式失败，保守启用 plan 只读模式: {_mode_err}")
+                        exec_mode = "plan"
                     from modules.thinking.core.workflow_orchestration import (
                         start_delegation_pipeline,
                         validate_pipeline_steps,
@@ -502,8 +508,9 @@ class RunnerToolExecutorMixin:
                     try:
                         from config.settings import settings
                         exec_mode = settings.effective_execution_mode
-                    except ImportError:
-                        exec_mode = "edit"
+                    except ImportError as _mode_err:
+                        logger.warning(f"[ModelRunner] delegate_task 读取执行模式失败，保守启用 plan 只读模式: {_mode_err}")
+                        exec_mode = "plan"
                     if exec_mode == "plan":
                         from infra.security_gate import DELEGATE_WRITE_KEYWORDS
                         task_lower = task.lower()
@@ -531,7 +538,7 @@ class RunnerToolExecutorMixin:
                     wait_seconds = args.get("wait_seconds")
                     try:
                         wait_seconds = max(1, min(600, int(wait_seconds))) if wait_seconds else None
-                    except (TypeError, ValueError, KeyError, AttributeError):
+                    except (TypeError, ValueError):
                         wait_seconds = None
                     # 工作区：显式 > runner > 全局 WORKSPACE_DIR
                     from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
@@ -611,7 +618,8 @@ class RunnerToolExecutorMixin:
                                 if t.get("role")
                             ))
                             role_hint = "、".join(available_roles) if available_roles else "（无可用角色）"
-                        except Exception:
+                        except Exception as _id_err:
+                            logger.warning(f"[ModelRunner] 获取可用角色列表失败: {type(_id_err).__name__}: {_id_err}")
                             role_hint = "（无法获取角色列表）"
                         return (
                             f"【委托失败】角色「{role}」不存在或不可用。错误：{error_msg}\n"
@@ -682,7 +690,8 @@ class RunnerToolExecutorMixin:
                         delegate_notices.append(f"委托给 {role}：{task}")
                     else:
                         delegate_notices.append("正在委托任务")
-                except Exception:
+                except Exception as _fmt_err:
+                    logger.warning(f"[ModelRunner] 委托通知文本格式化失败: {type(_fmt_err).__name__}: {_fmt_err}")
                     delegate_notices.append("正在委托任务")
             logger.info(f"[ModelRunner] {self.model_id} ⭐ DELEGATE_ONLY: {len(delegate_calls)} 个委托调用")
             return "【委托】" + "；".join(delegate_notices)
@@ -758,7 +767,8 @@ class RunnerToolExecutorMixin:
                                 ctrl_notifications.append(f"思考结束：{summary}")
                             else:
                                 ctrl_notifications.append("思考结束，准备输出结果")
-                except Exception:
+                except Exception as _ctrl_err:
+                    logger.warning(f"[ModelRunner] 终结控制工具 {getattr(tc, 'name', '?')} 处理失败，回退继续思考: {type(_ctrl_err).__name__}: {_ctrl_err}", exc_info=True)
                     ctrl_notifications.append("继续思考")
             if skill_feedback:
                 return skill_feedback
@@ -842,7 +852,8 @@ class RunnerToolExecutorMixin:
                                     m for m in (peeked or [])
                                     if getattr(getattr(m, "msg_type", None), "value", "") != "broadcast"
                                 ]
-                            except Exception:
+                            except Exception as _peek_err:
+                                logger.warning(f"[ModelRunner] 安全门控审查上下文 peek 失败: {type(_peek_err).__name__}: {_peek_err}")
                                 msgs = []
                         if msgs:
                             ctx_parts.append(self._format_messages_for_context(msgs[-10:]))
@@ -917,7 +928,7 @@ class RunnerToolExecutorMixin:
                                     from infra.workspace import set_current_workdir
                                     _wd_token = set_current_workdir(_runner_wd)
                             except Exception as _swallowed_err:
-                                logger.debug(f"[workdir_ctx] ignored Exception: {_swallowed_err}")
+                                logger.warning(f"[ModelRunner] 工作区上下文注入失败 (workdir={getattr(self, 'workdir', '')!r}): {type(_swallowed_err).__name__}: {_swallowed_err}")
                             try:
                                 mcp_result = await asyncio.wait_for(
                                     asyncio.to_thread(mcp.execute, tool_request),
@@ -941,8 +952,8 @@ class RunnerToolExecutorMixin:
                                             f"{self.TOOL_CALL_TIMEOUT:.0f}s，已中止等待",
                                         )
                                     except Exception as _swallowed_err:
-                                        logger.debug(
-                                            f"[tool_timeout] 黑板写入失败 (非致命): {_swallowed_err}"
+                                        logger.warning(
+                                            f"[ModelRunner] 工具超时黑板记录失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}"
                                         )
                                 mcp_result = SimpleNamespace(
                                     success=False,
@@ -959,7 +970,7 @@ class RunnerToolExecutorMixin:
                                         from infra.workspace import reset_current_workdir
                                         reset_current_workdir(_wd_token)
                                     except Exception as _swallowed_err:
-                                        logger.debug(f"[workdir_ctx] reset ignored: {_swallowed_err}")
+                                        logger.warning(f"[ModelRunner] 工作区上下文重置失败: {type(_swallowed_err).__name__}: {_swallowed_err}")
                             if mcp_result.success:
                                 raw = mcp_result.result if mcp_result.result is not None else "(无返回值)"
                                 result, _ = await asyncio.to_thread(
@@ -984,6 +995,7 @@ class RunnerToolExecutorMixin:
                             if reason and reason.startswith("用户批准"):
                                 result = f"[用户审批已通过] {reason}\n{result}"
                 except Exception as e:
+                    logger.warning(f"[ModelRunner] 工具 {getattr(tc, 'name', '?')} 执行异常: {type(e).__name__}: {e}", exc_info=True)
                     _tool_status = "error"
                     _tool_error = str(e)
                     result = f"[工具 {tc.name} 执行失败: {e}]"
@@ -1009,11 +1021,10 @@ class RunnerToolExecutorMixin:
                             cmd = tool_args.get("command", "")[:60]
                             exit_code = "?"
                             try:
-                                import json as _json
-                                r = _json.loads(result) if result.startswith("{") else {}
-                                exit_code = r.get("exit_code", "?")
-                            except Exception as _swallowed_err:
-                                logger.debug(f"[_on_token] ignored Exception: {_swallowed_err}")
+                                r = json.loads(result) if result.startswith("{") else {}
+                                exit_code = r.get("exit_code", "?") if isinstance(r, dict) else "?"
+                            except (json.JSONDecodeError, TypeError, ValueError) as _parse_err:
+                                logger.debug(f"[Blackboard] 解析命令输出 exit_code 跳过: {_parse_err}")
                             summary = f"{tc.name}: {cmd} → exit={exit_code}"
                         elif tc.name == "git_status":
                             summary = "git_status: ok"
@@ -1040,7 +1051,7 @@ class RunnerToolExecutorMixin:
                                 target_model_id=self.model_id,
                             )
                     except Exception as e:
-                        logger.debug(f"[Blackboard] 工具结果写入失败 (非致命): {e}")
+                        logger.warning(f"[Blackboard] 工具结果写入失败 (非致命): {type(e).__name__}: {e}")
                 # Web 工具返回结果需用不可信块包裹（防间接 prompt 注入）
                 if tc.name in WEB_TOOLS:
                     from infra.tool_manager.guard_utils import detect_indirect_prompt_injection
