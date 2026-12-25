@@ -152,16 +152,28 @@ class _CortexWebPage(QWebEnginePage):
                 import logging as _logging; _logging.getLogger(__name__).debug("[_on_permission_requested] 拒绝权限回调失败: %s", _exc)
 
     def javaScriptPrompt(self, securityOrigin, msg, defaultValue):
-        if msg == "cortex:risk-private-close":
+        if msg in ("cortex:risk-private-close", "cortex:risk-private-is-open", "cortex:theme-changed"):
             expected = getattr(self, "_trusted_ui", None)
             if expected is not None and all(
                 url.host() in self._LOCAL_HOSTS and url.port() == expected.port() and url.scheme() == expected.scheme()
                 for url in (securityOrigin, self.url())
             ):
                 host = getattr(self, "_host_window", None)
-                if host is not None and hasattr(host, "close_risk_private_panes"):
-                    host.close_risk_private_panes()
-                return True, "closed"
+                if msg == "cortex:risk-private-close":
+                    if host is not None and hasattr(host, "close_risk_private_panes"):
+                        host.close_risk_private_panes()
+                    return True, "closed"
+                if msg == "cortex:risk-private-is-open":
+                    is_open = bool(
+                        host is not None
+                        and hasattr(host, "has_visible_risk_private_pane")
+                        and host.has_visible_risk_private_pane()
+                    )
+                    return True, "open" if is_open else ""
+                if msg == "cortex:theme-changed":
+                    if host is not None and hasattr(host, "sync_risk_private_theme"):
+                        host.sync_risk_private_theme(defaultValue)
+                    return True, "ok"
             return False, ""
         if msg != "cortex:credential":
             return super().javaScriptPrompt(securityOrigin, msg, defaultValue)
@@ -248,6 +260,69 @@ def _window_bg(app):
 # ── Risk Private Independent Window ───────────────────────
 
 _risk_private_windows = []
+
+
+def _os_screen_sharing_lock_enabled() -> bool:
+    """是否启用 macOS 系统级防录屏锁（NSWindowSharingNone）；默认开启，设 0/false/no/off 可显式关闭。"""
+    raw = os.environ.get("CORTEX_OS_SCREEN_SHARING_LOCK")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _macos_nswindow_for_widget(widget):
+    """通过 libobjc (arm64/x86_64 ABI 安全显式签名) 从 Qt 顶层窗口获取 NSWindow 指针。"""
+    if sys.platform != "darwin" or widget is None:
+        return None, None
+    import ctypes
+    try:
+        win_id = int(widget.winId())
+        if not win_id:
+            return None, None
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        send_addr = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+        send_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(send_addr)
+        ns_win = send_ptr(win_id, objc.sel_registerName(b"window"))
+        if not ns_win:
+            return None, None
+        return objc, ns_win
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None, None
+
+
+def _get_macos_window_sharing_type(widget):
+    """读取 macOS NSWindow.sharingType（0=NSWindowSharingNone, 1=NSWindowSharingReadOnly）。"""
+    objc, ns_win = _macos_nswindow_for_widget(widget)
+    if objc is None or not ns_win:
+        return None
+    import ctypes
+    try:
+        send_addr = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+        send_get = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(send_addr)
+        return int(send_get(ns_win, objc.sel_registerName(b"sharingType")))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
+
+
+def _set_macos_window_sharing_protected(widget, protected: bool):
+    """在 macOS 上切换宿主窗口防录屏状态（NSWindowSharingNone=0 / NSWindowSharingReadOnly=1）。"""
+    if protected and not _os_screen_sharing_lock_enabled():
+        return None
+    objc, ns_win = _macos_nswindow_for_widget(widget)
+    if objc is None or not ns_win:
+        return None
+    import ctypes
+    try:
+        send_addr = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+        send_set = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)(send_addr)
+        send_get = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p)(send_addr)
+        target = 0 if protected else 1
+        send_set(ns_win, objc.sel_registerName(b"setSharingType:"), target)
+        return int(send_get(ns_win, objc.sel_registerName(b"sharingType")))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return None
 
 
 def build_risk_private_url(base_url: str, session_id: str, run_id: str) -> str:
@@ -430,6 +505,10 @@ class RiskPrivateWindow(QMainWindow):
         except RuntimeError:
             pass
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        _set_macos_window_sharing_protected(self, True)
+
     def closeEvent(self, event):
         if not self._ready_to_close:
             event.ignore()
@@ -442,6 +521,7 @@ class RiskPrivateWindow(QMainWindow):
                     self._ready_to_close = True
                     self.close()
             return
+        _set_macos_window_sharing_protected(self, False)
         try:
             _risk_private_windows.remove(self)
         except ValueError:
@@ -709,11 +789,13 @@ class MainWindow(QMainWindow):
         for existing in list(self._risk_private_panes):
             if existing.session_id == session_id and existing.run_id == run_id and not existing._closing:
                 existing.show()
+                _set_macos_window_sharing_protected(self, True)
                 self._sync_splitter_sizes()
                 return existing
         # 切换查看另一轮私聊时先关闭旧侧窗，保持右侧停靠栏整洁且及时撤销旧凭证
         for prev in list(self._risk_private_panes):
             prev.close()
+        _set_macos_window_sharing_protected(self, True)
         pane = RiskPrivateSidePane(
             target_url,
             session_id=session_id,
@@ -742,7 +824,20 @@ class MainWindow(QMainWindow):
             self._risk_private_panes.remove(pane)
         except ValueError:
             pass
+        if not self.has_visible_risk_private_pane():
+            _set_macos_window_sharing_protected(self, False)
         self._sync_splitter_sizes()
+
+    def has_visible_risk_private_pane(self) -> bool:
+        return any(not p._closing and p.isVisible() for p in self._risk_private_panes)
+
+    def sync_risk_private_theme(self, theme: str) -> None:
+        for pane in list(self._risk_private_panes):
+            if not pane._closing:
+                try:
+                    pane.apply_theme(theme)
+                except RuntimeError:
+                    pass
 
     def close_risk_private_panes(self) -> None:
         for pane in list(self._risk_private_panes):
@@ -750,6 +845,8 @@ class MainWindow(QMainWindow):
                 pane.close()
             except RuntimeError:
                 pass
+        if not self.has_visible_risk_private_pane():
+            _set_macos_window_sharing_protected(self, False)
 
     def _restore_geometry(self):
         geom = self._settings.value("window/geometry")

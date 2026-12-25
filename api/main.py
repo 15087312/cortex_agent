@@ -453,6 +453,38 @@ async def lifespan(app: FastAPI):
 
         _start_desktop_pet_and_window(stack)
 
+        # Risk 过期私聊自动清理：启动时清理一次，并挂每小时低频后台维护任务
+        import sqlite3 as _sqlite3
+        try:
+            from modules.database.risk_private_repo import get_risk_private_repo as _get_risk_private_repo
+
+            _purged = _get_risk_private_repo().purge_expired()
+            if _purged:
+                logger.info(f"✓ 已清理过期 Risk 私聊线程 {_purged} 条")
+
+            async def _risk_private_purge_loop() -> None:
+                while True:
+                    await asyncio.sleep(3600)
+                    try:
+                        cnt = await asyncio.to_thread(_get_risk_private_repo().purge_expired)
+                        if cnt:
+                            logger.info(f"✓ 定时清理过期 Risk 私聊线程 {cnt} 条")
+                    except (OSError, _sqlite3.Error, ValueError, RuntimeError) as _purge_err:
+                        logger.warning(f"定时清理过期 Risk 私聊失败 (非致命): {_purge_err}")
+
+            _risk_purge_task = asyncio.create_task(_risk_private_purge_loop())
+
+            async def _stop_risk_private_purge() -> None:
+                _risk_purge_task.cancel()
+                try:
+                    await _risk_purge_task
+                except asyncio.CancelledError:
+                    pass
+
+            _push_async(stack, _stop_risk_private_purge)
+        except (ImportError, OSError, _sqlite3.Error, ValueError) as _risk_purge_init_err:
+            logger.warning(f"Risk 过期私聊清理任务初始化失败 (非致命): {_risk_purge_init_err}")
+
         try:
             from modules.thinking.scheduled_tasks import get_task_manager
             task_manager = get_task_manager()

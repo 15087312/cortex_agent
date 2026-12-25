@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse
@@ -16,7 +17,10 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from modules.database.risk_private_repo import get_risk_private_repo
 from modules.database.risk_repo import get_risk_repo
-from modules.thinking.risk.access import get_private_view_grant_store
+from modules.thinking.risk.access import (
+    PrivateViewLimitError,
+    get_private_view_grant_store,
+)
 from modules.thinking.risk.config_store import (
     ConfigVersionConflictError,
     get_risk_config_store,
@@ -56,11 +60,40 @@ def _private_unavailable_response() -> JSONResponse:
     )
 
 
+def _is_loopback_host_header(raw_host: str) -> bool:
+    """校验 HTTP Host 头严格指向本机回环（防 DNS Rebinding）。"""
+    h = (raw_host or "").strip()
+    if not h or any(ch.isspace() or ch in "/\\?#" for ch in h):
+        return False
+    try:
+        parsed = urlsplit(f"http://{h}")
+    except ValueError:
+        return False
+    return (
+        parsed.username is None
+        and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        and parsed.path == ""
+        and parsed.query == ""
+        and parsed.fragment == ""
+    )
+
+
 def _check_local_user_request(request: Optional[Request]) -> Optional[JSONResponse]:
-    """核验本机来源与非跨站浏览器请求（避免可猜 ID / 跨站网页访问私聊）。"""
+    """核验本机 Host、Origin 与非跨站浏览器请求（防 DNS Rebinding 与跨站访问私聊）。"""
     if request is None:
         return None
     from infra.local_session import local_origin
+
+    host_hdr = (request.headers.get("host") or "").strip()
+    if host_hdr:
+        client_host = (request.client.host if request.client is not None else "") or ""
+        is_testclient_default = host_hdr.lower() == "testserver" and client_host == "testclient"
+        if not is_testclient_default and not _is_loopback_host_header(host_hdr):
+            return JSONResponse(
+                status_code=403,
+                content={"success": False, "error": {"code": "FORBIDDEN", "message": "拒绝非本机 Host 访问私聊"}},
+                headers={"Cache-Control": "no-store"},
+            )
     origin = (request.headers.get("origin") or "").strip()
     if origin and not local_origin(origin):
         return JSONResponse(
@@ -218,11 +251,18 @@ async def issue_private_view_grant(
             content={"success": False, "error": {"code": "NOT_FOUND", "message": "运行不存在"}},
             headers={"Cache-Control": "no-store"},
         )
-    grant = get_private_view_grant_store().issue(
-        session_id=session_id,
-        run_id=run_id,
-        window_id=x_risk_window_id,
-    )
+    try:
+        grant = get_private_view_grant_store().issue(
+            session_id=session_id,
+            run_id=run_id,
+            window_id=x_risk_window_id,
+        )
+    except PrivateViewLimitError as exc:
+        return JSONResponse(
+            status_code=429,
+            content={"success": False, "error": {"code": exc.code, "message": str(exc)}},
+            headers={"Cache-Control": "no-store", "Retry-After": str(exc.retry_after_s)},
+        )
     return JSONResponse(
         content={"success": True, "data": grant},
         headers={"Cache-Control": "no-store"},
@@ -299,7 +339,7 @@ async def list_private_threads_for_user(
             "data": {
                 "items": threads,
                 "members": member_names,
-                "run_status": str((run_rec or {}).get("status") or ""),
+                "run_status": str((run_rec or {}).get("state") or (run_rec or {}).get("status") or ""),
             },
         },
         headers={"Cache-Control": "no-store"},

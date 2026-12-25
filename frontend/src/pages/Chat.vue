@@ -300,6 +300,16 @@ function handleOpenRiskPrivate(runId) {
 }
 
 function toggleRiskPrivateSidePane() {
+  if (isQtWebEngine()) {
+    let nativeOpen = false
+    try {
+      nativeOpen = window.prompt('cortex:risk-private-is-open', '') === 'open'
+    } catch {}
+    if (nativeOpen) {
+      closeNativeRiskPrivatePane()
+      return
+    }
+  }
   if (showRiskPrivate.value) {
     showRiskPrivate.value = false
     return

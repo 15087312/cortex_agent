@@ -97,4 +97,61 @@ describe('Risk private route', () => {
     expect(wrapper.text()).not.toContain('private sample')
     expect(api.riskViewRevoke).toHaveBeenCalledTimes(1)
   })
+
+  it('polls incrementally during active runs, upserts updated decisions, displays member names, and stops on terminal state', async () => {
+    vi.useFakeTimers()
+    try {
+      api.riskViewThreads
+        .mockResolvedValueOnce({
+          data: {
+            items: [{ thread_id: 'th1', member_lo: 'sup_a', member_hi: 'sup_b', last_seq: 1 }],
+            members: { sup_a: '架构主管', sup_b: '安全主管' },
+            run_status: 'discussing',
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            items: [{ thread_id: 'th1', member_lo: 'sup_a', member_hi: 'sup_b', last_seq: 2 }],
+            members: { sup_a: '架构主管', sup_b: '安全主管' },
+            run_status: 'completed',
+          },
+        })
+      api.riskViewMessages
+        .mockResolvedValueOnce({
+          data: {
+            messages: [{ sender_id: 'sup_a', message_id: 'm1', seq: 1, body: 'first secret' }],
+            decisions: [{ message_id: 'm1', recipient_id: 'sup_b', decision: 'reply_only', state: 'pending' }],
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            messages: [{ sender_id: 'sup_b', message_id: 'm2', seq: 2, body: 'second secret' }],
+            decisions: [{ message_id: 'm1', recipient_id: 'sup_b', decision: 'investigate', state: 'accepted' }],
+          },
+        })
+
+      await open()
+      expect(wrapper.text()).toContain('架构主管')
+      expect(wrapper.text()).toContain('安全主管')
+      expect(wrapper.text()).toContain('first secret')
+
+      await vi.advanceTimersByTimeAsync(2600)
+      await flushPromises()
+      expect(api.riskViewMessages).toHaveBeenLastCalledWith(
+        's1', 'r1', 'th1', 'test_view', expect.any(String), { afterSeq: 1, limit: 200 }
+      )
+      expect(wrapper.text()).toContain('second secret')
+      // 同 key (m1:sup_b) 的决策更新应覆盖旧决策，而不是被去重吞掉
+      expect(wrapper.text()).toContain('自主调查')
+      expect(wrapper.text()).not.toContain('仅回复')
+
+      // run_status 已变为 completed，再推进计时器不得继续轮询
+      const callsBefore = api.riskViewThreads.mock.calls.length
+      await vi.advanceTimersByTimeAsync(6000)
+      await flushPromises()
+      expect(api.riskViewThreads.mock.calls.length).toBe(callsBefore)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

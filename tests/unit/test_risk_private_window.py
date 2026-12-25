@@ -67,6 +67,12 @@ def test_router_and_standalone_page_contract():
     assert "close_risk_private_panes" in qt_src
     assert "_sync_splitter_sizes" in qt_src
     assert "cortex:risk-private-close" in qt_src
+    assert "cortex:risk-private-is-open" in qt_src
+    assert "cortex:theme-changed" in qt_src
+    assert "_set_macos_window_sharing_protected" in qt_src
+    assert "_get_macos_window_sharing_type" in qt_src
+    assert "CORTEX_OS_SCREEN_SHARING_LOCK" in qt_src
+    assert "setSharingType:" in qt_src
     assert "setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)" in qt_src
     assert "WA_DeleteOnClose" in qt_src
     assert "deleteAllCookies" in qt_src

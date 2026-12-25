@@ -13,14 +13,21 @@ const { t } = useI18n()
 const sessionId = computed(() => String(route.params.sessionId || '').trim())
 const runId = computed(() => String(route.params.runId || '').trim())
 
+const ACTIVE_RUN_STATES = new Set(['preparing', 'discussing', 'reviewing', 'finalizing'])
+const POLL_INTERVAL_MS = 2500
+
 // 独立窗口专用：仅内存持有窗口 ID 与短期只读凭证，绝不落 localStorage / sessionStorage / URL
 const grant = createRiskViewGrant()
 let _loadSeq = 0
+let _pollTimer = null
+let _pollInFlight = false
 
 const loading = ref(false)
 const isolationReady = ref(false)
 const error = ref('')
 const threads = ref([])
+const memberNames = ref({})
+const runStatus = ref('')
 const selectedThreadId = ref('')
 const messages = ref([])
 const decisions = ref([])
@@ -42,15 +49,76 @@ const decisionsByMsg = computed(() => {
 })
 
 function memberLabel(id) {
-  return id || '?'
+  if (!id) return '?'
+  return memberNames.value[id] || id
+}
+
+function isRunActive(status) {
+  return ACTIVE_RUN_STATES.has(String(status || '').toLowerCase())
+}
+
+function stopPolling() {
+  if (_pollTimer !== null) {
+    clearInterval(_pollTimer)
+    _pollTimer = null
+  }
+  _pollInFlight = false
+}
+
+function syncPolling() {
+  if (isolationReady.value && grant.token && isRunActive(runStatus.value)) {
+    if (_pollTimer === null) {
+      _pollTimer = setInterval(() => {
+        pollIncremental()
+      }, POLL_INTERVAL_MS)
+    }
+  } else {
+    stopPolling()
+  }
+}
+
+function mergeDecisions(incoming) {
+  if (!Array.isArray(incoming) || !incoming.length) return
+  const byKey = new Map()
+  for (const d of decisions.value || []) {
+    byKey.set(`${d?.message_id || ''}:${d?.recipient_id || ''}`, d)
+  }
+  for (const d of incoming) {
+    byKey.set(`${d?.message_id || ''}:${d?.recipient_id || ''}`, d)
+  }
+  decisions.value = Array.from(byKey.values())
+}
+
+function mergeMessages(incoming) {
+  if (!Array.isArray(incoming) || !incoming.length) return
+  const seen = new Set(messages.value.map(m => m?.message_id))
+  const next = [...messages.value]
+  for (const m of incoming) {
+    if (!m?.message_id || seen.has(m.message_id)) continue
+    seen.add(m.message_id)
+    next.push(m)
+  }
+  messages.value = next
+}
+
+function currentLastSeq() {
+  let maxSeq = 0
+  for (const m of messages.value || []) {
+    const s = Number(m?.seq || 0)
+    if (s > maxSeq) maxSeq = s
+  }
+  return maxSeq
 }
 
 function resetSecrets() {
+  stopPolling()
   _loadSeq++
   const released = grant.clear()
   loading.value = false
   deletingId.value = ''
   threads.value = []
+  memberNames.value = {}
+  runStatus.value = ''
   selectedThreadId.value = ''
   messages.value = []
   decisions.value = []
@@ -96,11 +164,18 @@ async function ensureGrantAndLoadThreads(parentSeq = null) {
     const r = await endpoints.riskViewThreads(sessionId.value, runId.value, grant.token, grant.windowId)
     if (seq !== _loadSeq) return
     const items = Array.isArray(r?.data?.items) ? r.data.items : []
+    if (r?.data?.members && typeof r.data.members === 'object') {
+      memberNames.value = { ...memberNames.value, ...r.data.members }
+    }
+    if (typeof r?.data?.run_status === 'string') {
+      runStatus.value = r.data.run_status
+    }
     threads.value = items
     if (!items.length) {
       selectedThreadId.value = ''
       messages.value = []
       decisions.value = []
+      syncPolling()
       return
     }
     const nextId = items.some(x => x.thread_id === selectedThreadId.value)
@@ -108,6 +183,7 @@ async function ensureGrantAndLoadThreads(parentSeq = null) {
       : items[0].thread_id
     selectedThreadId.value = nextId
     await loadMessages(nextId, seq)
+    if (seq === _loadSeq) syncPolling()
   } catch (e) {
     if (seq !== _loadSeq) return
     if ([401, 403, 404].includes(e?.status)) resetSecrets()
@@ -144,6 +220,63 @@ async function loadMessages(threadId, parentSeq = null) {
     error.value = e?.body?.error?.message || e?.message || String(e)
   } finally {
     if (parentSeq == null && seq === _loadSeq) loading.value = false
+  }
+}
+
+async function pollIncremental() {
+  if (_pollInFlight || !isolationReady.value || !sessionId.value || !runId.value || !grant.token) {
+    return
+  }
+  const seq = _loadSeq
+  _pollInFlight = true
+  try {
+    const r = await endpoints.riskViewThreads(sessionId.value, runId.value, grant.token, grant.windowId)
+    if (seq !== _loadSeq) return
+    const items = Array.isArray(r?.data?.items) ? r.data.items : []
+    if (r?.data?.members && typeof r.data.members === 'object') {
+      memberNames.value = { ...memberNames.value, ...r.data.members }
+    }
+    if (typeof r?.data?.run_status === 'string') {
+      runStatus.value = r.data.run_status
+    }
+    threads.value = items
+    if (!items.length) {
+      selectedThreadId.value = ''
+      messages.value = []
+      decisions.value = []
+      syncPolling()
+      return
+    }
+    const stillValid = items.some(x => x.thread_id === selectedThreadId.value)
+    if (!stillValid) {
+      selectedThreadId.value = items[0].thread_id
+      messages.value = []
+      decisions.value = []
+    }
+    const tid = selectedThreadId.value
+    if (tid) {
+      const afterSeq = stillValid ? currentLastSeq() : 0
+      const mr = await endpoints.riskViewMessages(
+        sessionId.value,
+        runId.value,
+        tid,
+        grant.token,
+        grant.windowId,
+        { afterSeq, limit: 200 }
+      )
+      if (seq !== _loadSeq || selectedThreadId.value !== tid) return
+      mergeMessages(mr?.data?.messages)
+      mergeDecisions(mr?.data?.decisions)
+    }
+    syncPolling()
+  } catch (e) {
+    if (seq !== _loadSeq) return
+    if ([401, 403, 404].includes(e?.status)) {
+      resetSecrets()
+      if (e?.status === 403) isolationReady.value = false
+    }
+  } finally {
+    _pollInFlight = false
   }
 }
 

@@ -109,12 +109,20 @@ def _unavailable() -> str:
 )
 def knowledge_search(query: str, top_k: str = "5", path_prefix: str = "") -> str:
     """检索知识库 — 返回 JSON（hits + 渲染文本）"""
+    from infra.private_isolation import is_protected_private_path
+
+    prefix = (path_prefix or "").strip()
+    if prefix and is_protected_private_path(prefix):
+        return json.dumps(
+            {"error": "[私聊隔离拦截] 禁止检索受保护私聊存储路径", "hits": [], "count": 0},
+            ensure_ascii=False,
+        )
     svc = _service()
     if svc is None:
         return _unavailable()
     try:
         k = max(1, min(20, int(top_k or 5)))
-        hits = svc.search(query, top_k=k, path_prefix=path_prefix.strip())
+        hits = svc.search(query, top_k=k, path_prefix=prefix)
         if not hits:
             return _encode({
                 "hits": [], "count": 0,
@@ -124,7 +132,7 @@ def knowledge_search(query: str, top_k: str = "5", path_prefix: str = "") -> str
         return _encode({
             "hits": metas,
             "count": len(metas),
-            "rendered": svc.search_text(query, top_k=k, path_prefix=path_prefix.strip()),
+            "rendered": svc.search_text(query, top_k=k, path_prefix=prefix),
         })
     except Exception as e:
         logger.warning(f"[knowledge_search] 失败: {e}")
@@ -178,11 +186,16 @@ def knowledge_list(limit: str = "50") -> str:
 )
 def knowledge_ingest(path: str = "") -> str:
     """摄取文件/目录到知识库"""
+    from infra.private_isolation import is_protected_private_path
+
+    target = (path or "").strip()
+    if target and is_protected_private_path(target):
+        return json.dumps({"error": "[私聊隔离拦截] 禁止摄取受保护私聊存储或本机凭据"}, ensure_ascii=False)
     svc = _service()
     if svc is None:
         return _unavailable()
     try:
-        return _encode(svc.ingest(path.strip()))
+        return _encode(svc.ingest(target))
     except Exception as e:
         logger.warning(f"[knowledge_ingest] 失败: {e}")
         return json.dumps({"error": str(e)}, ensure_ascii=False)

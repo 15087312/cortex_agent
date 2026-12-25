@@ -80,13 +80,19 @@ def _is_sensitive_file(path: Path) -> bool:
 
 
 def _validate_workspace_path(file_path: str) -> Tuple[Optional[Path], Optional[str]]:
-    """校验路径必须位于允许的工作区目录内，且禁止访问敏感凭据/密钥文件。"""
+    """校验路径必须位于允许的工作区目录内，且禁止访问敏感凭据/密钥文件与受保护私聊目录。"""
     if not file_path or not isinstance(file_path, str):
         return None, "file_path 不能为空"
+    from infra.private_isolation import is_protected_private_path
+
+    if is_protected_private_path(file_path):
+        return None, "[私聊隔离拦截] 禁止访问受保护私聊存储或本机凭据"
     try:
         resolved = Path(file_path).resolve()
     except (OSError, ValueError) as exc:
         return None, f"无效文件路径: {exc}"
+    if is_protected_private_path(resolved):
+        return None, "[私聊隔离拦截] 禁止访问受保护私聊存储或本机凭据"
     if not any(resolved.is_relative_to(root) for root in _allowed_workspace_roots()):
         return None, f"禁止访问工作区外的文件: {file_path}"
     if _is_sensitive_file(resolved):

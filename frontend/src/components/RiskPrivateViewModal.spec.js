@@ -144,4 +144,18 @@ describe('RiskPrivateViewModal', () => {
     await buttons[1].trigger('click')
     expect(wrapper.emitted('select-run')?.[0]).toEqual(['r2'])
   })
+
+  it('displays friendly member names returned by /risk-view threads API', async () => {
+    threadsMock.mockResolvedValueOnce({
+      data: {
+        items: [{ thread_id: 'th1', member_lo: 'sup_alpha', member_hi: 'sup_beta', last_seq: 1 }],
+        members: { sup_alpha: '架构主管', sup_beta: '安全主管' },
+        run_status: 'completed',
+      },
+    })
+    const wrapper = mountModal({ members: [] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('架构主管')
+    expect(wrapper.text()).toContain('安全主管')
+  })
 })

@@ -92,16 +92,40 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_error(403)
                 return
         if path.startswith("/risk-view/"):
+            from urllib.parse import urlsplit
             from infra.local_session import local_origin
             origin = (self.headers.get("Origin") or "").strip()
             fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            host_hdr = (self.headers.get("Host") or "").strip()
+            host_ok = False
+            if host_hdr and not any(ch.isspace() or ch in "/\\?#" for ch in host_hdr):
+                try:
+                    _hp = urlsplit(f"http://{host_hdr}")
+                    host_ok = (
+                        _hp.username is None
+                        and _hp.hostname in ("127.0.0.1", "localhost", "::1")
+                        and _hp.path == ""
+                        and _hp.query == ""
+                        and _hp.fragment == ""
+                    )
+                except ValueError:
+                    host_ok = False
             if (
                 not peer
                 or peer[0] not in ("127.0.0.1", "::1")
+                or not host_ok
                 or (origin and not local_origin(origin))
                 or fetch_site == "cross-site"
             ):
                 self.send_error(403)
+                return
+            try:
+                _cl = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                self.send_error(400)
+                return
+            if _cl < 0 or _cl > 65536:
+                self.send_error(413)
                 return
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length) if content_length else None

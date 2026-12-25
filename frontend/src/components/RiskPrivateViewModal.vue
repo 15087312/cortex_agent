@@ -24,6 +24,7 @@ let _loadSeq = 0
 const loading = ref(false)
 const error = ref('')
 const threads = ref([])
+const apiMemberNames = ref({})
 const selectedThreadId = ref('')
 const messages = ref([])
 const decisions = ref([])
@@ -31,6 +32,9 @@ const deletingId = ref('')
 
 const memberNameMap = computed(() => {
   const map = new Map()
+  for (const [id, name] of Object.entries(apiMemberNames.value || {})) {
+    if (id && name) map.set(id, name)
+  }
   for (const m of props.members || []) {
     if (m?.id && m?.name) map.set(m.id, m.name)
     if (m?.member_id && m?.display_name) map.set(m.member_id, m.display_name)
@@ -63,6 +67,7 @@ function resetSecrets() {
   loading.value = false
   deletingId.value = ''
   threads.value = []
+  apiMemberNames.value = {}
   selectedThreadId.value = ''
   messages.value = []
   decisions.value = []
@@ -84,6 +89,9 @@ async function ensureGrantAndLoadThreads() {
     const r = await endpoints.riskViewThreads(props.sessionId, props.runId, grant.token, grant.windowId)
     if (seq !== _loadSeq) return
     const items = Array.isArray(r?.data?.items) ? r.data.items : []
+    if (r?.data?.members && typeof r.data.members === 'object') {
+      apiMemberNames.value = { ...apiMemberNames.value, ...r.data.members }
+    }
     threads.value = items
     if (!items.length) {
       selectedThreadId.value = ''

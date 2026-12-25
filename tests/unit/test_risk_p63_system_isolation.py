@@ -312,3 +312,316 @@ def test_frontend_proxy_risk_view_rejects_remote_cross_site_and_omits_cors_wildc
     assert "Access-Control-Allow-Origin" not in code_only
     assert '"Cache-Control", "no-store"' in code_only
     assert "http.client.HTTPConnection" in code_only
+
+
+def test_dev_file_history_knowledge_tools_block_private_paths_and_screen_lease(tmp_path, monkeypatch):
+    """证伪：dev_tools/file_history/knowledge_tools 直连防护与屏幕保护期拦截（含外部 MCP）。"""
+    from infra.private_isolation import is_tool_blocked_under_screen_protection
+    from infra.tool_manager.tools import file_history_tools, knowledge_tools
+
+    home, priv_dir, priv_db, ws = _setup_isolated_home(tmp_path, monkeypatch)
+    # 在 private 下放一个 .py 文件，确保 find_definition / find_references 遍历 home 时也不会扫出
+    (priv_dir / "secret_mod.py").write_text("def super_secret_fn():\n    return 42\n", encoding="utf-8")
+    (ws / "normal.py").write_text("def normal_fn():\n    return 1\n", encoding="utf-8")
+
+    # 1. find_definition / find_references 直接传私聊目录被拦截，扫父目录时跳过 private
+    assert "error" in dev_tools.find_definition("super_secret_fn", path=str(priv_dir))
+    assert "error" in dev_tools.find_references("super_secret_fn", path=str(priv_dir))
+    res_def = dev_tools.find_definition("super_secret_fn", path=str(home))
+    assert res_def.get("success") is True and res_def["count"] == 0
+    res_ref = dev_tools.find_references("super_secret_fn", path=str(home))
+    assert res_ref.get("success") is True and res_ref["count"] == 0
+
+    # 2. run_pytest / npm_run / npm_install 拦截受保护路径与命令注入
+    assert "error" in dev_tools.run_pytest(path=str(priv_dir))
+    assert "error" in dev_tools.run_pytest(args=f"-k foo {priv_db}")
+    assert "error" in dev_tools.npm_run("test", cwd=str(priv_dir))
+    assert "error" in dev_tools.npm_install("lodash", cwd=str(priv_dir))
+
+    # 3. 屏幕保护期间 run_pytest / npm_run / npm_install / mcp_call_tool 均暂停
+    for name in ("run_pytest", "npm_run", "npm_install", "mcp_call_tool"):
+        assert is_tool_blocked_under_screen_protection(name) is True
+    local_session.acquire_screen_lease("test_lease", ttl_s=30.0)
+    try:
+        assert "屏幕保护暂停" in (dev_tools.run_pytest(path=str(ws)).get("error") or "")
+        assert "屏幕保护暂停" in (dev_tools.npm_run("test", cwd=str(ws)).get("error") or "")
+        assert "屏幕保护暂停" in (dev_tools.npm_install("lodash", cwd=str(ws)).get("error") or "")
+    finally:
+        local_session.release_screen_lease("test_lease")
+
+    # 4. file_history_tools 即使允许工作区包含 home 也拦截 private
+    monkeypatch.setattr(file_history_tools, "_allowed_workspace_roots", lambda: [home])
+    resolved, err = file_history_tools._validate_workspace_path(str(priv_db))
+    assert resolved is None and "私聊隔离拦截" in (err or "")
+
+    # 5. knowledge_tools 拦截受保护私聊路径
+    ks = json.loads(knowledge_tools.knowledge_search("secret", path_prefix=str(priv_dir)))
+    assert "私聊隔离拦截" in (ks.get("error") or "")
+    ki = json.loads(knowledge_tools.knowledge_ingest(path=str(priv_dir)))
+    assert "私聊隔离拦截" in (ki.get("error") or "")
+
+
+@pytest.mark.asyncio
+async def test_risk_engine_respects_max_experts_limit(tmp_path, monkeypatch):
+    """证伪：RiskSettingsModel.max_experts 在运行时真实截断专家数量（含 0 禁用专家）。"""
+    from modules.database.connection import DatabaseManager, config as db_config
+    from modules.database.risk_private_repo import RiskPrivateRepository
+    from modules.database.risk_repo import RiskRepository
+    from modules.thinking.risk.contracts import MemberSpec, RiskSettingsModel, RunSpec
+    from modules.thinking.risk.engine import ModelTurnResult, run_risk_session
+
+    roster = (
+        MemberSpec("cmd", "cmd", "large::cmd", "large", "总指挥", "orchestrator", True),
+        MemberSpec("sup1", "sup1", "supervisor::sup1", "supervisor", "主管甲", "sup1", True),
+        MemberSpec("exp1", "exp1", "expert::exp1", "expert", "专家一", "exp1", False),
+        MemberSpec("exp2", "exp2", "expert::exp2", "expert", "专家二", "exp2", False),
+        MemberSpec("exp3", "exp3", "expert::exp3", "expert", "专家三", "exp3", False),
+    )
+
+    class _FakeCaller:
+        async def call_commander_open(self, **kwargs):
+            return ModelTurnResult(public_post="开场", next_question="q", tokens_used=20)
+
+        async def call_supervisor_report(self, **kwargs):
+            return ModelTurnResult(public_post="汇报内容", tokens_used=20)
+
+        async def call_commander_review(self, **kwargs):
+            return ModelTurnResult(public_post="评审结论", checks={"c": True}, tokens_used=20)
+
+        async def call_commander_finalize(self, **kwargs):
+            return ModelTurnResult(draft_final="最终结论", tokens_used=20)
+
+    for limit, expected_ids in ((0, []), (1, ["exp1"])):
+        monkeypatch.setattr(db_config, "sqlite_path", str(tmp_path / f"risk_{limit}.db"))
+        mgr = DatabaseManager()
+        mgr.initialize()
+        risk_db = RiskRepository(mgr)
+        priv_db = RiskPrivateRepository(db_path=str(tmp_path / f"priv_{limit}.db"))
+        cfg = RiskSettingsModel(rounds=1, min_rounds=1, max_experts=limit, private_enabled=False)
+        spec = RunSpec(
+            session_id="sess_exp",
+            run_id=f"run_exp_{limit}",
+            user_message_id=f"u_{limit}",
+            mode="risk",
+            config_version=1,
+            settings=cfg,
+            roster=roster,
+            client_request_id=f"req_exp_{limit}",
+            generation=1,
+        )
+        await run_risk_session(
+            spec=spec,
+            user_input="测试专家截断",
+            caller=_FakeCaller(),
+            repo=risk_db,
+            private_repo=priv_db,
+        )
+        experts = [m["member_id"] for m in risk_db.list_members(spec.run_id) if m["tier"] == "expert"]
+        assert experts == expected_ids
+
+
+@pytest.mark.asyncio
+async def test_risk_view_threads_includes_member_names_and_run_status(tmp_path, monkeypatch):
+    """证伪：/risk-view/{session}/{run}/threads 返回 members 显示名映射与 run_status。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules.database.connection import DatabaseManager, config as db_config
+    from modules.database.risk_private_repo import RiskPrivateRepository
+    from modules.database.risk_repo import RiskRepository
+    from modules.thinking.risk import api as risk_api
+
+    _setup_isolated_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(db_config, "sqlite_path", str(tmp_path / "risk.db"))
+    mgr = DatabaseManager()
+    mgr.initialize()
+    risk_db = RiskRepository(mgr)
+    priv_db = RiskPrivateRepository(db_path=str(tmp_path / "priv.db"))
+    store = PrivateViewGrantStore()
+    monkeypatch.setattr(risk_api, "get_risk_repo", lambda: risk_db)
+    monkeypatch.setattr(risk_api, "get_risk_private_repo", lambda: priv_db)
+    monkeypatch.setattr(risk_api, "get_private_view_grant_store", lambda: store)
+
+    risk_db.create_run(
+        session_id="s_names",
+        run_id="r_names",
+        client_request_id="req_names",
+        user_message_id="u_names",
+        mode="risk",
+        config_version=1,
+        config_snapshot={},
+        memory_lib_id="default",
+        target_rounds=2,
+        round_policy="fixed",
+        generation=1,
+    )
+    risk_db.update_run_state("r_names", state="discussing", expected_generation=1)
+    risk_db.register_member(
+        run_id="r_names",
+        member_id="sup_alpha",
+        instance_id="sup_alpha",
+        owner_id="sup_alpha",
+        tier="supervisor",
+        display_name="架构主管",
+        role="architect",
+        can_delegate_experts=True,
+        joined_seq=0,
+    )
+    risk_db.register_member(
+        run_id="r_names",
+        member_id="sup_beta",
+        instance_id="sup_beta",
+        owner_id="sup_beta",
+        tier="supervisor",
+        display_name="安全主管",
+        role="security",
+        can_delegate_experts=True,
+        joined_seq=0,
+    )
+    priv_db.get_or_create_thread(session_id="s_names", run_id="r_names", member_a="sup_alpha", member_b="sup_beta")
+
+    app = FastAPI()
+    app.include_router(risk_api.risk_view_router)
+    client = TestClient(app)
+
+    g = client.post("/risk-view/s_names/r_names/grant", headers={"X-Risk-Window-Id": "w_names"}).json()["data"]
+    resp = client.get(
+        "/risk-view/s_names/r_names/threads",
+        headers={"X-Risk-View-Token": g["view_token"], "X-Risk-Window-Id": "w_names"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["members"]["sup_alpha"] == "架构主管"
+    assert data["members"]["sup_beta"] == "安全主管"
+    assert data["run_status"] == "discussing"
+
+
+def test_private_view_grant_store_enforces_window_cap_reuse_and_rate_limit(tmp_path, monkeypatch):
+    """证伪：单运行窗口并发上限、全局上限、同窗续签不漏槽位，以及 60 秒签发频控返回 429。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules.database.connection import DatabaseManager, config as db_config
+    from modules.database.risk_repo import RiskRepository
+    from modules.thinking.risk import api as risk_api
+    from modules.thinking.risk.access import PrivateViewLimitError
+
+    _setup_isolated_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(db_config, "sqlite_path", str(tmp_path / "risk_cap.db"))
+    mgr = DatabaseManager()
+    mgr.initialize()
+    risk_db = RiskRepository(mgr)
+    for rid in ("r_cap_1", "r_cap_2"):
+        risk_db.create_run(
+            session_id="s_cap",
+            run_id=rid,
+            client_request_id=f"req_{rid}",
+            user_message_id=f"u_{rid}",
+            mode="risk",
+            config_version=1,
+            config_snapshot={},
+            memory_lib_id="default",
+            target_rounds=1,
+            round_policy="fixed",
+            generation=1,
+        )
+
+    store = PrivateViewGrantStore(max_active_per_run=2, max_total_grants=3, max_issues_per_minute=4)
+    monkeypatch.setattr(risk_api, "get_risk_repo", lambda: risk_db)
+    monkeypatch.setattr(risk_api, "get_private_view_grant_store", lambda: store)
+
+    app = FastAPI()
+    app.include_router(risk_api.risk_view_router)
+    client = TestClient(app)
+
+    # 1. 同一窗口续签替换旧 token，不额外占用并发槽位
+    g1_a = client.post("/risk-view/s_cap/r_cap_1/grant", headers={"X-Risk-Window-Id": "w1"})
+    assert g1_a.status_code == 200
+    tok1_a = g1_a.json()["data"]["view_token"]
+    g1_b = client.post("/risk-view/s_cap/r_cap_1/grant", headers={"X-Risk-Window-Id": "w1"})
+    assert g1_b.status_code == 200
+    tok1_b = g1_b.json()["data"]["view_token"]
+    assert store.verify(tok1_a, session_id="s_cap", run_id="r_cap_1", window_id="w1") is False
+    assert store.verify(tok1_b, session_id="s_cap", run_id="r_cap_1", window_id="w1") is True
+
+    # 2. 第 2 个窗口放行，第 3 个不同窗口命中单运行并发上限 -> 429 WINDOW_LIMIT_EXCEEDED
+    g2 = client.post("/risk-view/s_cap/r_cap_1/grant", headers={"X-Risk-Window-Id": "w2"})
+    assert g2.status_code == 200
+    g3 = client.post("/risk-view/s_cap/r_cap_1/grant", headers={"X-Risk-Window-Id": "w3"})
+    assert g3.status_code == 429
+    assert g3.json()["error"]["code"] == "WINDOW_LIMIT_EXCEEDED"
+    assert "no-store" in (g3.headers.get("cache-control") or "").lower()
+    assert int(g3.headers.get("retry-after") or 0) >= 1
+
+    # 3. 跨运行命中全局上限（已有 w1, w2 共 2 条；r_cap_2 开 w3 占满 3 条，开 w4 被拦）
+    assert client.post("/risk-view/s_cap/r_cap_2/grant", headers={"X-Risk-Window-Id": "w3"}).status_code == 200
+    g4 = client.post("/risk-view/s_cap/r_cap_2/grant", headers={"X-Risk-Window-Id": "w4"})
+    assert g4.status_code == 429
+    assert g4.json()["error"]["code"] == "WINDOW_LIMIT_EXCEEDED"
+
+    # 4. 释放全部槽位后，超过 60 秒滑动窗口签发频控 -> 429 RATE_LIMITED
+    store.revoke_run("s_cap", "r_cap_1")
+    assert client.post("/risk-view/s_cap/r_cap_1/grant", headers={"X-Risk-Window-Id": "w1"}).status_code == 200
+    # 此前 r_cap_1 已成功签发 4 次（w1_a, w1_b, w2, 再次 w1），第 5 次触发 RATE_LIMITED
+    g_rl = client.post("/risk-view/s_cap/r_cap_1/grant", headers={"X-Risk-Window-Id": "w2"})
+    assert g_rl.status_code == 429
+    assert g_rl.json()["error"]["code"] == "RATE_LIMITED"
+    with pytest.raises(PrivateViewLimitError) as exc_info:
+        store.issue(session_id="s_cap", run_id="r_cap_1", window_id="w9")
+    assert exc_info.value.code == "RATE_LIMITED"
+
+
+def test_risk_view_rejects_dns_rebinding_host_headers(tmp_path, monkeypatch):
+    """证伪：DNS Rebinding 伪造非本机 Host 头访问 /risk-view/* 必须被后端 403 拒绝。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules.database.connection import DatabaseManager, config as db_config
+    from modules.database.risk_repo import RiskRepository
+    from modules.thinking.risk import api as risk_api
+
+    _setup_isolated_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(db_config, "sqlite_path", str(tmp_path / "risk_host.db"))
+    mgr = DatabaseManager()
+    mgr.initialize()
+    risk_db = RiskRepository(mgr)
+    risk_db.create_run(
+        session_id="s_host",
+        run_id="r_host",
+        client_request_id="req_host",
+        user_message_id="u_host",
+        mode="risk",
+        config_version=1,
+        config_snapshot={},
+        memory_lib_id="default",
+        target_rounds=1,
+        round_policy="fixed",
+        generation=1,
+    )
+    store = PrivateViewGrantStore()
+    monkeypatch.setattr(risk_api, "get_risk_repo", lambda: risk_db)
+    monkeypatch.setattr(risk_api, "get_private_view_grant_store", lambda: store)
+
+    app = FastAPI()
+    app.include_router(risk_api.risk_view_router)
+    client = TestClient(app)
+
+    for bad_host in ("evil.example", "127.0.0.1.evil.com", "attacker@127.0.0.1:8080", "192.168.1.5:8080"):
+        resp = client.post(
+            "/risk-view/s_host/r_host/grant",
+            headers={"Host": bad_host, "X-Risk-Window-Id": "w_bad"},
+        )
+        assert resp.status_code == 403, (bad_host, resp.status_code)
+        assert "no-store" in (resp.headers.get("cache-control") or "").lower()
+
+    for good_host in ("127.0.0.1:8080", "localhost:8080", "[::1]:8080"):
+        resp = client.post(
+            "/risk-view/s_host/r_host/grant",
+            headers={"Host": good_host, "X-Risk-Window-Id": f"w_{good_host}"},
+        )
+        assert resp.status_code == 200, (good_host, resp.status_code)
+
+    # 校验 frontend/server.py 私聊代理也包含 Host 校验与请求体上限（413）
+    srv_src = Path("frontend/server.py").read_text(encoding="utf-8")
+    idx = srv_src.index('if path.startswith("/risk-view/"):')
+    block = srv_src[idx:idx + 2000]
+    assert 'self.headers.get("Host")' in block
+    assert "send_error(413)" in block
+

@@ -14,6 +14,9 @@ export const useThemeStore = defineStore('theme', () => {
 
   function apply() {
     document.body.setAttribute('data-theme', theme.value)
+    if (/QtWebEngine/i.test(globalThis?.navigator?.userAgent || '')) {
+      try { window.prompt('cortex:theme-changed', theme.value) } catch {}
+    }
   }
 
   function toggle() {

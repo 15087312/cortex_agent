@@ -14,8 +14,9 @@ import hmac
 import secrets
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Deque, Dict, Optional, Tuple
 
 from modules.thinking.risk.contracts import MemberSpec
 
@@ -85,12 +86,32 @@ def _sync_release_screen_lease(window_id: str) -> None:
         pass
 
 
+class PrivateViewLimitError(RuntimeError):
+    """私聊只读窗口凭证并发上限或签发频控超限。"""
+
+    def __init__(self, message: str, *, code: str = "RATE_LIMITED", retry_after_s: int = 5) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retry_after_s = max(1, int(retry_after_s))
+
+
 class PrivateViewGrantStore:
     """管理用户独立私聊只读窗口的短期凭证（绑定 session_id + run_id + window_id）。"""
 
-    def __init__(self, default_ttl_s: int = 900) -> None:
+    def __init__(
+        self,
+        default_ttl_s: int = 900,
+        *,
+        max_active_per_run: int = 8,
+        max_total_grants: int = 64,
+        max_issues_per_minute: int = 30,
+    ) -> None:
         self._default_ttl_s = max(60, int(default_ttl_s))
+        self._max_active_per_run = max(1, int(max_active_per_run))
+        self._max_total_grants = max(self._max_active_per_run, int(max_total_grants))
+        self._max_issues_per_minute = max(1, int(max_issues_per_minute))
         self._grants: Dict[str, _GrantRecord] = {}
+        self._issue_timestamps: Dict[Tuple[str, str], Deque[float]] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -110,19 +131,60 @@ class PrivateViewGrantStore:
         window_id: str = "default",
         ttl_s: Optional[int] = None,
     ) -> Dict[str, object]:
-        wid = (window_id or "").strip() or "default"
+        wid = ((window_id or "").strip() or "default")[:128]
         token = f"rvg_{secrets.token_urlsafe(32)}"
         ttl = max(60, min(int(ttl_s or self._default_ttl_s), 3600))
+        now = time.time()
         rec = _GrantRecord(
             token_hash=self._hash(token),
             session_id=session_id,
             run_id=run_id,
-            expires_at=time.time() + ttl,
+            expires_at=now + ttl,
             window_id=wid,
         )
+        run_key = (session_id, run_id)
         with self._lock:
             self._purge_locked()
+            # 1) 60 秒滑动窗口签发频控
+            dq = self._issue_timestamps.setdefault(run_key, deque())
+            cutoff = now - 60.0
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= self._max_issues_per_minute:
+                retry_after = max(1, int(60.0 - (now - dq[0])) + 1)
+                raise PrivateViewLimitError(
+                    "私聊查看凭证签发过于频繁，请稍后重试",
+                    code="RATE_LIMITED",
+                    retry_after_s=retry_after,
+                )
+
+            # 2) 同窗口续签复用槽位；不同窗口受单运行与全局并发上限约束
+            same_window_keys = [
+                k for k, v in self._grants.items()
+                if v.session_id == session_id and v.run_id == run_id and v.window_id == wid
+            ]
+            other_in_run = sum(
+                1 for k, v in self._grants.items()
+                if k not in same_window_keys and v.session_id == session_id and v.run_id == run_id
+            )
+            if other_in_run >= self._max_active_per_run:
+                raise PrivateViewLimitError(
+                    f"当前运行的私聊观察窗口已达并发上限（{self._max_active_per_run}）",
+                    code="WINDOW_LIMIT_EXCEEDED",
+                    retry_after_s=5,
+                )
+            other_total = len(self._grants) - len(same_window_keys)
+            if other_total >= self._max_total_grants:
+                raise PrivateViewLimitError(
+                    f"私聊观察窗口全局并发数已达上限（{self._max_total_grants}）",
+                    code="WINDOW_LIMIT_EXCEEDED",
+                    retry_after_s=5,
+                )
+
+            for old_k in same_window_keys:
+                self._grants.pop(old_k, None)
             self._grants[rec.token_hash] = rec
+            dq.append(now)
             _sync_acquire_screen_lease(wid, ttl_s=min(60.0, float(ttl)))
         return {
             "view_token": token,
@@ -206,6 +268,15 @@ class PrivateViewGrantStore:
                 removed_wids.add(rec.window_id)
         if removed_wids:
             self._release_unused_window_leases_locked(removed_wids)
+        cutoff = now - 60.0
+        empty_keys = []
+        for rkey, dq in self._issue_timestamps.items():
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if not dq:
+                empty_keys.append(rkey)
+        for rkey in empty_keys:
+            self._issue_timestamps.pop(rkey, None)
 
 
 _grant_store: Optional[PrivateViewGrantStore] = None
