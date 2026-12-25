@@ -160,7 +160,8 @@ class ToolManager:
 # @link:block FnInfraToolManagerToolManagerCallMcpSync_45b1ca = Structure
     def _call_mcp_sync(self, tool_name: str, params: Dict[str, Any],
                        caller_role: str, caller_model_id: str = "",
-                       source: str = "sync", timeout: float = 30) -> Dict[str, Any]:
+                       source: str = "sync", timeout: float = 30,
+                       metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Execute through MCP-shaped service while preserving legacy result shape."""
         from infra.mcp.types import ToolCallRequest
 
@@ -171,6 +172,7 @@ class ToolManager:
             caller_model_id=caller_model_id,
             timeout=timeout,
             source=source,
+            metadata=dict(metadata) if metadata else {},
         )
         result = self._get_mcp_service().execute(request)
         self._record_tool_event(
@@ -187,7 +189,8 @@ class ToolManager:
 # @link:block FnInfraToolManagerToolManagerCallTool_6e1b7d = Structure
     async def call_tool(self, tool_name: str, params: Dict[str, Any] = None,
                         caller_role: str = "expert",
-                        caller_model_id: str = "") -> Dict[str, Any]:
+                        caller_model_id: str = "",
+                        metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """调用工具（统一 MCP 路由 + 安全门检查）
 
         所有工具执行均通过 MCPToolService（CombinedToolExecutor）统一路由，
@@ -198,6 +201,7 @@ class ToolManager:
             params: 工具参数
             caller_role: 调用者角色 (large/supervisor/expert/user)
             caller_model_id: 调用者的 model_id
+            metadata: 可选受信任服务端元数据（如 _caller_context）
         """
         import asyncio
         return await asyncio.to_thread(
@@ -207,12 +211,14 @@ class ToolManager:
             caller_role,
             caller_model_id,
             source="async",
+            metadata=metadata,
         )
 
 # @link:block FnInfraToolManagerToolManagerCallToolSync_3b7039 = Structure
     def call_tool_sync(self, tool_name: str, params: Dict[str, Any] = None,
                        caller_role: str = "expert", max_retries: int = 3,
-                       caller_model_id: str = "") -> Dict[str, Any]:
+                       caller_model_id: str = "",
+                       metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """同步调用工具（统一 MCP 路由）
 
         Args:
@@ -221,8 +227,16 @@ class ToolManager:
             caller_role: 调用者角色
             max_retries: 保留参数（MCP 执行器内部处理重试/超时）
             caller_model_id: 调用者的 model_id
+            metadata: 可选受信任服务端元数据（如 _caller_context）
         """
-        return self._call_mcp_sync(tool_name, params or {}, caller_role, caller_model_id, source="sync")
+        return self._call_mcp_sync(
+            tool_name,
+            params or {},
+            caller_role,
+            caller_model_id,
+            source="sync",
+            metadata=metadata,
+        )
 
 # @link:block FnInfraToolManagerToolManagerGetToolEvents_533776 = Structure
     def get_tool_events(

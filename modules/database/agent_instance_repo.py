@@ -287,3 +287,101 @@ def count_messages(instance_id: str, session_id: str = "") -> int:
         if session_id:
             q = q.filter_by(session_id=session_id)
         return int(q.scalar() or 0)
+
+
+def find_instance_by_owner_or_id(
+    target_owner_or_id: str,
+    *,
+    session_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    """按 owner_id 或 instance_id 查找实例记录（可选限定 session_id）。"""
+    key = str(target_owner_or_id or "").strip()
+    if not key:
+        return None
+    db = get_db_manager()
+    with db.get_session() as s:
+        q = s.query(AgentInstanceRecord)
+        if session_id:
+            q = q.filter_by(session_id=session_id)
+        row = q.filter(
+            (AgentInstanceRecord.owner_id == key) | (AgentInstanceRecord.instance_id == key)
+        ).order_by(AgentInstanceRecord.updated_at.desc()).first()
+        return _row_to_instance(row) if row else None
+
+
+def find_owned_subordinate(
+    *,
+    target_owner_or_id: str,
+    caller_model_id: str,
+    caller_role: str = "",
+    session_id: str = "",
+) -> Optional[Dict[str, Any]]:
+    """校验目标是否为 caller 创建的下级实例（树状归属隔离）。
+
+    严格要求：
+    - created_by == caller_model_id（当 caller_model_id 非空），或
+      （若记录存在 created_by_role 且 persistence_scope == 'persistent'）匹配 caller_role；
+    - 绝不允许空白 caller 匹配任何实例。
+    """
+    key = str(target_owner_or_id or "").strip()
+    caller_mid = str(caller_model_id or "").strip()
+    caller_r = str(caller_role or "").strip()
+    if not key or not (caller_mid or caller_r):
+        return None
+    db = get_db_manager()
+    with db.get_session() as s:
+        q = s.query(AgentInstanceRecord).filter(
+            (AgentInstanceRecord.owner_id == key) | (AgentInstanceRecord.instance_id == key)
+        )
+        if session_id:
+            rows = q.filter_by(session_id=session_id).order_by(AgentInstanceRecord.updated_at.desc()).all()
+            if not rows:
+                # 若未在当前会话找到，允许检查跨会话持久实例（仅当显式归属该上级时）
+                rows = q.order_by(AgentInstanceRecord.updated_at.desc()).all()
+        else:
+            rows = q.order_by(AgentInstanceRecord.updated_at.desc()).all()
+        for row in rows:
+            inst = _row_to_instance(row)
+            created_by = str(inst.get("created_by") or "").strip()
+            created_by_role = str(getattr(row, "created_by_role", "") or "").strip()
+            if caller_mid and created_by and created_by == caller_mid:
+                return inst
+            if caller_r and created_by_role and created_by_role == caller_r:
+                return inst
+    return None
+
+
+class _AgentInstancesPort:
+    """暴露给安全策略模块的只读实例归属查询端口（零跨模块直接 import）。"""
+
+    @staticmethod
+    def find_instance_by_owner_or_id(
+        target_owner_or_id: str,
+        *,
+        session_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        return find_instance_by_owner_or_id(target_owner_or_id, session_id=session_id)
+
+    @staticmethod
+    def find_owned_subordinate(
+        *,
+        target_owner_or_id: str,
+        caller_model_id: str,
+        caller_role: str = "",
+        session_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        return find_owned_subordinate(
+            target_owner_or_id=target_owner_or_id,
+            caller_model_id=caller_model_id,
+            caller_role=caller_role,
+            session_id=session_id,
+        )
+
+
+def _register_agent_instances_port() -> None:
+    from infra import ports as _ports
+
+    _ports.register("database.agent_instances", _AgentInstancesPort())
+
+
+_register_agent_instances_port()

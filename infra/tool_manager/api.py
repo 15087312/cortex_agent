@@ -14,24 +14,48 @@ logger = __import__("utils.logger", fromlist=["setup_logger"]).setup_logger("too
 from infra.auth import require_api_key
 
 
+def _build_api_caller_context(caller_role: str):
+    """构造 HTTP Tool API 调用方的服务端可信记忆访问上下文。"""
+    from infra.memory_scope import (
+        MemoryAccessContext,
+        build_canonical_owner_id,
+        normalize_caller_tier,
+    )
+
+    norm_tier = normalize_caller_tier(caller_role) or "expert"
+    model_id = "large_primary" if norm_tier == "large" else f"api_{caller_role}"
+    return MemoryAccessContext(
+        caller_tier=norm_tier,
+        caller_model_id=model_id,
+        caller_role=caller_role,
+        caller_owner_id=build_canonical_owner_id(norm_tier, model_id),
+        source="tool_api",
+        scope="global",
+    )
+
+
 # @link:block Security_Gate = Guard
 async def _security_gate_check(tool_name: str, params: Dict[str, Any], caller_role: str) -> None:
     """执行模式安全门检查，拦截则抛出 HTTPException"""
+    from infra.memory_scope import memory_access_context
+
     factory = get_capability("tool_security_gate")
     if factory is None:
         # fail-closed：安全门未注册时默认拒绝，不绕过安全检查
         logger.warning(f"[ToolAPI] 安全门未注册，默认拦截: tool={tool_name}")
         raise HTTPException(status_code=503, detail="安全门未初始化")
     gate = factory()
-    allowed, reason = await gate.check(
-        tool_name=tool_name,
-        tool_params=params,
-        caller_tier=caller_role,
-        caller_model_id=f"api:{caller_role}",
-        caller_role=caller_role,
-        # 无会话上下文：该路径触发的用户审批不会被 WS 断开清理（reject_session_reviews）
-        # 自动拒绝——HTTP API 已要求 X-API-Key 认证，属可接受边界。
-    )
+    api_ctx = _build_api_caller_context(caller_role)
+    with memory_access_context(api_ctx):
+        allowed, reason = await gate.check(
+            tool_name=tool_name,
+            tool_params=params,
+            caller_tier=api_ctx.caller_tier,
+            caller_model_id=api_ctx.caller_model_id,
+            caller_role=caller_role,
+            # 无会话上下文：该路径触发的用户审批不会被 WS 断开清理（reject_session_reviews）
+            # 自动拒绝——HTTP API 已要求 X-API-Key 认证，属可接受边界。
+        )
     if not allowed:
         logger.warning(f"[ToolAPI] 安全门控拦截: tool={tool_name} role={caller_role} reason={reason}")
         raise HTTPException(status_code=403, detail=f"安全门控拦截: {reason}")
@@ -91,7 +115,14 @@ async def call_tool(
 ):
     """调用工具（经过安全门检查）"""
     await _security_gate_check(tool_name, params, caller_role)
-    result = await tool_manager.call_tool(tool_name, params, caller_role=caller_role)
+    api_ctx = _build_api_caller_context(caller_role)
+    result = await tool_manager.call_tool(
+        tool_name,
+        params,
+        caller_role=api_ctx.caller_tier,
+        caller_model_id=api_ctx.caller_model_id,
+        metadata={"_caller_context": api_ctx},
+    )
     return {"success": True, "data": result}
 
 
@@ -105,7 +136,15 @@ async def call_tool_sync(
     """同步调用工具（经过安全门检查，放线程池避免阻塞事件循环）"""
     import asyncio
     await _security_gate_check(tool_name, params, caller_role)
-    result = await asyncio.to_thread(tool_manager.call_tool_sync, tool_name, params, caller_role=caller_role)
+    api_ctx = _build_api_caller_context(caller_role)
+    result = await asyncio.to_thread(
+        tool_manager.call_tool_sync,
+        tool_name,
+        params,
+        caller_role=api_ctx.caller_tier,
+        caller_model_id=api_ctx.caller_model_id,
+        metadata={"_caller_context": api_ctx},
+    )
     return {"success": True, "data": result}
 
 
@@ -117,17 +156,30 @@ async def call_from_json(
 ):
     """从JSON调用工具（经过安全门检查）"""
     import asyncio
+    _role_rank = {"expert": 0, "supervisor": 1, "commander": 2}
     try:
         import json
         parsed = json.loads(json_str) if isinstance(json_str, str) else json_str
         tool_name = parsed.get("tool_name") or parsed.get("name", "")
         params = parsed.get("params") or parsed.get("arguments", {})
         raw_role = parsed.get("caller_role", auth_role)
-        caller_role = raw_role if raw_role in _EXTERNAL_ALLOWED_ROLES else "expert"
+        # 禁止 JSON 体提权超过请求头已认证角色
+        if raw_role in _EXTERNAL_ALLOWED_ROLES and _role_rank.get(raw_role, 0) <= _role_rank.get(auth_role, 0):
+            caller_role = raw_role
+        else:
+            caller_role = auth_role
     except (ImportError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid JSON format")
     await _security_gate_check(tool_name, params, caller_role)
-    result = await asyncio.to_thread(tool_manager.call_tool_sync, tool_name, params, caller_role=caller_role)
+    api_ctx = _build_api_caller_context(caller_role)
+    result = await asyncio.to_thread(
+        tool_manager.call_tool_sync,
+        tool_name,
+        params,
+        caller_role=api_ctx.caller_tier,
+        caller_model_id=api_ctx.caller_model_id,
+        metadata={"_caller_context": api_ctx},
+    )
     return {"success": True, "data": result}
 
 

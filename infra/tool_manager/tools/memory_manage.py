@@ -19,6 +19,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from infra.memory_scope import get_memory_access_context, resolve_memory_access
 from infra.tool_manager.service_registry import get_capability
 from infra.tool_manager.tool_registry import ToolRegistry
 from utils.logger import setup_logger
@@ -149,12 +150,25 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
     action = str(action or "").strip()
     if action not in _ACTIONS:
         return _out({"error": f"未知 action: {action}", "supported": list(_ACTIONS)})
-    scope = str(scope or "").strip().lower()
-    if scope not in ("pet", "global"):
-        scope = "global"
+
+    # 服务端强制权限校验：绝不信任模型传入的 scope / owner_id，防跨身份投毒或跨界写入
+    decision = resolve_memory_access(
+        "write",
+        requested_owner_id=str(owner_id or ""),
+        requested_scope=str(scope or ""),
+    )
+    if not decision.allowed:
+        logger.warning(
+            f"[memory_manage] 权限拒绝: action={action} scope={scope!r} owner_id={owner_id!r} reason={decision.reason}"
+        )
+        return _out({"error": f"记忆写入被拒绝: {decision.reason}", "action": action, "denied": True})
+
+    scope = decision.scope
+    enforced_owner = decision.write_owner_id
+    active_ctx = get_memory_access_context()
 
     try:
-        store, graph, resolved_owner = _backends(scope, owner_id)
+        store, graph, resolved_owner = _backends(scope, enforced_owner)
         if store is None or graph is None:
             return _out({"error": "记忆存储能力不可用（请检查服务注册）", "scope": scope})
 
@@ -173,17 +187,32 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
             event_type = str(type or "").strip()
             if event_type not in _VALID_EVENT_TYPES:
                 event_type = "fact"
-            eid = store.add_event(
-                fact=text[:200],
-                thought=str(thought or "")[:300],
-                lesson=str(lesson or "")[:300],
-                keywords=_words(keywords),
-                importance=_num(importance),
-                type=event_type,
-                owner_id=resolved_owner,
-                session_id=resolved_owner,
-                causal_node_ids=node_ids,
-            )
+            add_kwargs: Dict[str, Any] = {
+                "fact": text[:200],
+                "thought": str(thought or "")[:300],
+                "lesson": str(lesson or "")[:300],
+                "keywords": _words(keywords),
+                "importance": _num(importance),
+                "type": event_type,
+                "owner_id": resolved_owner,
+                "session_id": (active_ctx.session_id if active_ctx and active_ctx.session_id else resolved_owner),
+                "causal_node_ids": node_ids,
+            }
+            if active_ctx is not None:
+                if active_ctx.caller_role:
+                    add_kwargs["role_id"] = active_ctx.caller_role
+                if active_ctx.caller_instance_id or active_ctx.caller_model_id:
+                    add_kwargs["instance_id"] = active_ctx.caller_instance_id or active_ctx.caller_model_id
+                if active_ctx.model_name:
+                    add_kwargs["model_name"] = active_ctx.model_name
+                if active_ctx.task_id:
+                    add_kwargs["task_id"] = active_ctx.task_id
+            try:
+                eid = store.add_event(**add_kwargs)
+            except TypeError:
+                for extra_key in ("role_id", "instance_id", "model_name", "task_id"):
+                    add_kwargs.pop(extra_key, None)
+                eid = store.add_event(**add_kwargs)
             return _out({
                 "success": True, "action": action, "scope": scope,
                 "owner_id": resolved_owner, "event_id": eid,

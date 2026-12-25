@@ -64,11 +64,12 @@ def clear_session_guidance(session_id: str = "", model_id: str = "") -> None:
 # @link:block FnModulesThinkingProbesProbeToolsDeepRecall_2e2ac4 = Structure
 @ToolRegistry.register(
     "deep_recall",
-    description="深度因果回忆 — 当需要分析原因、预测后果、归纳规律时使用。比普通记忆检索更深，能给出因果链路和规律结论。",
+    description="深度因果回忆 — 当需要分析原因、预测后果、归纳规律时使用。比普通记忆检索更深，能给出因果链路和规律结论（默认仅限当前调用者自身记忆）。",
     params={
         "query": "查询内容（如\"项目延期的原因\"）",
         "depth_level": "1=标准（默认），2=深度（2跳邻域+全树遍历）",
         "max_events": "最多返回佐证事件数，默认5",
+        "owner_id": "可选，留空默认仅限自身；总指挥显式传 '*' 可全局检索或传指定目标；主管可传名下创建的下级实例",
     },
     risk_level="LOW",
     category="query",
@@ -76,12 +77,28 @@ def clear_session_guidance(session_id: str = "", model_id: str = "") -> None:
     core=True,
 )
 def deep_recall(
-    query: str, depth_level: int = 1, max_events: int = 5, **kwargs
+    query: str, depth_level: int = 1, max_events: int = 5, owner_id: str = "", **kwargs
 ) -> Dict[str, Any]:
-    """执行深度因果回忆"""
+    """执行深度因果回忆（服务端强制权限隔离）"""
     import asyncio
+    from infra.memory_scope import resolve_memory_access
     from modules.memory.depth_recall import DepthRecallScheduler
     from modules.memory.result_fusion import format_deep_recall_result
+
+    decision = resolve_memory_access("read", requested_owner_id=str(owner_id or ""))
+    if not decision.allowed:
+        logger.warning(f"[deep_recall] 权限拒绝: requested_owner={owner_id!r}, reason={decision.reason}")
+        return {
+            "success": False,
+            "error": f"记忆访问被拒绝: {decision.reason}",
+            "denied": True,
+        }
+    if decision.scope == "pet":
+        return {
+            "success": False,
+            "error": "桌宠作用域不支持全局因果深度回忆，请改用 event_query",
+            "denied": True,
+        }
 
     tmp_loop = None
     try:
@@ -95,15 +112,17 @@ def deep_recall(
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             tmp_loop = loop
+        coro = scheduler.deep_recall(
+            query,
+            max_results=max_events,
+            depth_level=depth_level,
+            owner_ids=None if decision.allow_global else decision.allowed_owner_ids,
+            allow_global=decision.allow_global,
+        )
         if loop.is_running():
-            result = asyncio.run_coroutine_threadsafe(
-                scheduler.deep_recall(query, max_results=max_events, depth_level=depth_level),
-                loop,
-            ).result(timeout=30)
+            result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=30)
         else:
-            result = loop.run_until_complete(
-                scheduler.deep_recall(query, max_results=max_events, depth_level=depth_level)
-            )
+            result = loop.run_until_complete(coro)
 
         if result.success and not result.fallback:
             formatted = format_deep_recall_result(result, max_events=max_events)

@@ -527,25 +527,67 @@ class WorkflowThinker:
 
         # 事件记忆（全局记忆）注入
         try:
+            from infra.memory_scope import (
+                MemoryAccessContext,
+                build_canonical_owner_id,
+                normalize_caller_tier,
+                resolve_memory_access,
+            )
             from modules.memory.event_retrieval import get_event_retrieval
 
             retrieval = get_event_retrieval()
             tier = getattr(self, "_tier", "large")
             model_id = getattr(self, "_model_id", "")
-            owner_id = f"{tier}::{model_id}" if tier and model_id else None
+            norm_tier = normalize_caller_tier(tier) or tier
+            owner_id = build_canonical_owner_id(norm_tier, model_id) if norm_tier and model_id else None
+            owner_ids = None
+            if owner_id:
+                mem_ctx = MemoryAccessContext(
+                    caller_tier=norm_tier,
+                    caller_model_id=model_id,
+                    caller_owner_id=owner_id,
+                    session_id=str(getattr(self, "_session_id", "") or ""),
+                    source="workflow_thinker",
+                    scope="global",
+                )
+                decision = resolve_memory_access("read", requested_owner_id="", ctx=mem_ctx)
+                if decision.allowed and decision.allowed_owner_ids:
+                    owner_ids = decision.allowed_owner_ids
             has_conversation = len(history) > 0
             events = []
             memory_focus = getattr(self, "_memory_focus", None)
             if memory_focus:
-                events = await asyncio.wait_for(
-                    retrieval.retrieve_mixed(mix=memory_focus, max_results=5, threshold=0.10, owner_id=owner_id),
-                    timeout=10,
-                )
+                try:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve_mixed(
+                            mix=memory_focus, max_results=5, threshold=0.10,
+                            owner_id=owner_id, owner_ids=owner_ids,
+                        ),
+                        timeout=10,
+                    )
+                except TypeError:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve_mixed(
+                            mix=memory_focus, max_results=5, threshold=0.10, owner_id=owner_id,
+                        ),
+                        timeout=10,
+                    )
             elif has_conversation:
-                events = await asyncio.wait_for(
-                    retrieval.retrieve(query=initial_question or "", max_results=5, threshold=0.10, owner_id=owner_id),
-                    timeout=10,
-                )
+                try:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve(
+                            query=initial_question or "", max_results=5, threshold=0.10,
+                            owner_id=owner_id, owner_ids=owner_ids,
+                        ),
+                        timeout=10,
+                    )
+                except TypeError:
+                    events = await asyncio.wait_for(
+                        retrieval.retrieve(
+                            query=initial_question or "", max_results=5, threshold=0.10, owner_id=owner_id,
+                        ),
+                        timeout=10,
+                    )
             if events:
                 parts = [
                     "【曾经发生的事】",

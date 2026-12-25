@@ -45,6 +45,8 @@ def _register_security_ports() -> None:
         "security.port",
         _as_factory(lambda: _security_interface.get_security_port()),
     )
+    from .memory_access_policy import register_memory_access_policy as _reg_mem_policy
+    _reg_mem_policy()
 
 
 _register_security_ports()

@@ -116,7 +116,11 @@ class CustomLoopToolsMixin:
                     f"工具 {tool_name} 需要参数：{', '.join(missing)}。"
                     f"参数说明：{hint}。请把 {', '.join(missing)} 补进 params 再调用。"
                 )
-            result = await tm.call_tool(tool_name, params, caller_role="pet")
+            pet_meta = {"_caller_context": {"caller_tier": "pet", "caller_role": "pet", "scope": "pet", "source": "pet_react_loop"}}
+            try:
+                result = await tm.call_tool(tool_name, params, caller_role="pet", metadata=pet_meta)
+            except TypeError:
+                result = await tm.call_tool(tool_name, params, caller_role="pet")
             if tool_name == "memory_manage" and params.get("action") == "remember":
                 self._mirror_remembered_fact(params, result)
             return self._fmt_result(tool_name, result, max_chars=max_chars)

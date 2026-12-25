@@ -14,7 +14,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Sequence, cast
 
 from config.settings import settings
 from utils.faiss_lock import faiss_file_lock
@@ -619,19 +619,37 @@ class EventStore:
     # ------------------------------------------------------------------
 
 # @link:block FnModulesMemoryEventStoreSearchByKeywords_0a4b4b = Structure
-    def search_by_keywords(self, keywords: List[str], limit: int = 20) -> List[MemoryEvent]:
-        """精确关键词匹配"""
+    def search_by_keywords(
+        self,
+        keywords: List[str],
+        limit: int = 20,
+        owner_ids: Optional[Sequence[str]] = None,
+    ) -> List[MemoryEvent]:
+        """精确关键词匹配（支持按 owner_ids 预过滤）"""
         if not keywords:
             return []
+        if owner_ids is not None:
+            cleaned_owners = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned_owners:
+                return []
+        else:
+            cleaned_owners = None
         with self._write_lock:
             conn = self._get_conn()
             placeholders = ",".join("?" for _ in keywords)
+            args: List[Any] = [k.lower() for k in keywords]
+            owner_clause = ""
+            if cleaned_owners is not None:
+                o_ph = ",".join("?" for _ in cleaned_owners)
+                owner_clause = f" AND e.owner_id IN ({o_ph})"
+                args.extend(cleaned_owners)
+            args.append(limit)
             rows = conn.execute(
                 f"SELECT DISTINCT e.* FROM events e "
                 f"WHERE EXISTS (SELECT 1 FROM json_each(e.keywords) AS je "
-                f"               WHERE LOWER(je.value) IN ({placeholders})) "
+                f"               WHERE LOWER(je.value) IN ({placeholders})){owner_clause} "
                 f"ORDER BY e.importance DESC, e.time DESC LIMIT ?",
-                [k.lower() for k in keywords] + [limit],
+                args,
             ).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 

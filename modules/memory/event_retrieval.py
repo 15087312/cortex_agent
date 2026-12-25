@@ -25,7 +25,7 @@ EventRetrieval — 事件检索（纯向量语义检索 + 因果图扩散）
 import math
 import threading
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from modules.memory.event_store import EventStore, MemoryEvent
 from modules.memory.embedding import EmbeddingEngine, get_embedding_engine
@@ -102,6 +102,19 @@ class EventRetrieval:
     # 主检索方法
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _resolve_owner_filter(
+        owner_id: Optional[str],
+        owner_ids: Optional[Sequence[str]],
+    ) -> Optional[Tuple[str, ...]]:
+        """规范化授权 owner 集合；None 表示全局不限，空元组表示无授权对象。"""
+        if owner_ids is not None:
+            return tuple(dict.fromkeys(str(o).strip() for o in owner_ids if str(o).strip()))
+        if owner_id:
+            cleaned = str(owner_id).strip()
+            return (cleaned,) if cleaned else None
+        return None
+
     # @link:block MemRetrieve
     async def retrieve(
         self,
@@ -111,6 +124,7 @@ class EventRetrieval:
         min_importance: float = 0.0,
         types: Optional[List[str]] = None,
         owner_id: Optional[str] = None,
+        owner_ids: Optional[Sequence[str]] = None,
         start_time: str = "",
         end_time: str = "",
     ) -> List[MemoryEvent]:
@@ -169,10 +183,13 @@ class EventRetrieval:
             scored = [(ev, s) for ev, s in scored
                       if self._in_time_range(ev.time, start_time, end_time)]
 
-        # owner_id 过滤：被动检索严格隔离——每个 owner（含 large 总指挥）只整合自己的记忆。
-        # 总指挥如需查其他 owner 的记忆，须显式调用 event_query 工具（工具传 owner_id=None 走全局）。
-        if owner_id:
-            scored = [(ev, s) for ev, s in scored if ev.owner_id == owner_id]
+        # owner_id / owner_ids 过滤：被动检索与服务端强制授权隔离
+        allowed_owners = self._resolve_owner_filter(owner_id, owner_ids)
+        if allowed_owners is not None:
+            if not allowed_owners:
+                return []
+            owner_set = set(allowed_owners)
+            scored = [(ev, s) for ev, s in scored if ev.owner_id in owner_set]
 
         # @link:block Mem_Rank = Retrieve
         # 6. 归一化 + 阈值 + 排序 + 截断
@@ -210,6 +227,7 @@ class EventRetrieval:
         threshold: float = 0.06,
         types: Optional[List[str]] = None,
         owner_id: Optional[str] = None,
+        owner_ids: Optional[Sequence[str]] = None,
     ) -> List[MemoryEvent]:
         """按主题配比多路检索合并。
 
@@ -255,8 +273,12 @@ class EventRetrieval:
             if types:
                 ts = set(t.lower() for t in types)
                 scored = [(ev, s) for ev, s in scored if ev.type in ts]
-            if owner_id:
-                scored = [(ev, s) for ev, s in scored if ev.owner_id == owner_id]
+            allowed_owners = self._resolve_owner_filter(owner_id, owner_ids)
+            if allowed_owners is not None:
+                if not allowed_owners:
+                    continue
+                owner_set = set(allowed_owners)
+                scored = [(ev, s) for ev, s in scored if ev.owner_id in owner_set]
             # 未加权过阈值：低权重主题不能被分数缩放直接抹掉
             passed = [(ev, s) for ev, s in scored if s / raw_max >= threshold]
             passed.sort(key=lambda item: item[1], reverse=True)

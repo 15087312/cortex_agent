@@ -14,7 +14,7 @@ DepthRecall — 深度回忆调度模块
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from modules.memory.causal_graph import CausalGraph, CausalNode
 from modules.memory.causal_tree import CausalTree, CausalChain
@@ -211,6 +211,23 @@ class DepthRecallScheduler:
         self._confidence_boost_delta = _get_confidence_boost_delta()
         self._confidence_max = _get_confidence_max()
 
+    @staticmethod
+    def _normalize_owner_scope(
+        owner_id: Optional[str],
+        owner_ids: Optional[Sequence[str]],
+        allow_global: bool,
+    ) -> Optional[Tuple[str, ...]]:
+        """解析深度回忆的授权 owner 集合；None 表示显式全局或未限定。"""
+        if allow_global:
+            return None
+        if owner_ids is not None:
+            cleaned = tuple(dict.fromkeys(str(o).strip() for o in owner_ids if str(o).strip()))
+            return cleaned
+        if owner_id:
+            cleaned_one = str(owner_id).strip()
+            return (cleaned_one,) if cleaned_one else None
+        return None
+
     # ── 主入口 ──
 
 # @link:block FnModulesMemoryDepthRecallDeepRecall_55c10e = Structure
@@ -221,16 +238,27 @@ class DepthRecallScheduler:
         depth_level: int = 1,      # 1=标准, 2=深度
         min_confidence: Optional[float] = None,
         task_type: str = "",
+        owner_id: Optional[str] = None,
+        owner_ids: Optional[Sequence[str]] = None,
+        allow_global: bool = False,
     ) -> DeepRecallResult:
-        """执行深度回忆（完整的三步闭环）"""
+        """执行深度回忆（完整的三步闭环，支持按授权 owner_ids 强隔离）"""
         # 缺省取用户配置（CAUSAL_MIN_CONFIDENCE）；显式传参保持覆盖权。
         # 此前硬编码 0.2 导致配置项存在但不生效。
         if min_confidence is None:
             min_confidence = _get_min_confidence()
-        logger.info(f"[DepthRecall] query='{query}' depth={depth_level}")
+        effective_owners = self._normalize_owner_scope(owner_id, owner_ids, allow_global)
+        if effective_owners is not None and not effective_owners:
+            return self._fallback(query, max_results, "empty_owner_scope")
+        scope_sig = "global" if effective_owners is None else "|".join(sorted(effective_owners))
+        logger.info(f"[DepthRecall] query='{query}' depth={depth_level} scope={scope_sig}")
 
-        # 热缓存（阈值变化必须让旧缓存失效，否则改配置后仍命中旧结果）
-        cache_key = f"{query}:{depth_level}:{min_confidence}"
+        # 热缓存（隔离模式强制拼入授权作用域签名，防止跨租户/跨角色缓存串台；全局保持既有键格式）
+        cache_key = (
+            f"{query}:{depth_level}:{min_confidence}"
+            if effective_owners is None
+            else f"{query}:{depth_level}:{min_confidence}:scope={scope_sig}"
+        )
         if cache_key in self._hot_cache:
             result, ts = self._hot_cache[cache_key]
             if time.time() - ts < self._hot_cache_ttl:
@@ -334,23 +362,32 @@ class DepthRecallScheduler:
         chains = unique_chains
         result.causal_chains = chains[:6]
 
-        # Step 3: 事件池召回（限流：最多 _get_max_events_recall() 条）
+        # Step 3: 事件池召回（限流：最多 _get_max_events_recall() 条；严格透传授权 owner 范围）
         actual_max = min(max_results, _get_max_events_recall())
         supporting, counter = await self._recall_events(
             query, chains, neighbor_nodes, actual_max, intent,
+            owner_ids=effective_owners,
         )
+        # 隔离模式下若无任何授权佐证事件，回退避免把他人专属因果链暴露给无权调用者
+        if effective_owners is not None and not supporting:
+            logger.info("[DepthRecall] 授权范围内无佐证事件，回退浅层检索")
+            return self._fallback(query, max_results, "no_authorized_supporting_events")
         result.supporting_events = supporting
         result.counter_examples = counter
 
         result.causal_conclusion = self._build_conclusion(chains, result.shared_factors)
         result.success = True
 
-        # 增量更新：关联事件→节点、上调边置信度
+        # 增量更新：关联事件→节点、上调边置信度（跨多 owner 全局查询时禁止跨租户回写事件挂链）
         involved_node_ids = {result.anchor.id} | {n.id for n in neighbor_nodes}
         for chain in chains:
             for node in chain.nodes:
                 involved_node_ids.add(node.id)
-        self._incremental_update(result, involved_node_ids)
+        self._incremental_update(
+            result,
+            involved_node_ids,
+            skip_cross_owner_linking=bool(allow_global),
+        )
 
         # 缓存（带容量上限）
         now_ts = time.time()
@@ -388,6 +425,7 @@ class DepthRecallScheduler:
         neighbor_nodes: List[CausalNode],
         max_results: int,
         intent: str = "default",
+        owner_ids: Optional[Sequence[str]] = None,
     ) -> Tuple[List[MemoryEvent], List[MemoryEvent]]:
         """用因果链约束召回事件，区分佐证与反例"""
         # 收集因果节点 ID 集合
@@ -410,15 +448,38 @@ class DepthRecallScheduler:
                 node_labels.append(n.label)
 
         store = self._store
-        keyword_events = store.search_by_keywords(list(set(node_labels)), limit=max_results * 3)
+        try:
+            keyword_events = store.search_by_keywords(
+                list(set(node_labels)), limit=max_results * 3, owner_ids=owner_ids,
+            )
+        except TypeError:
+            keyword_events = store.search_by_keywords(list(set(node_labels)), limit=max_results * 3)
 
         semantic_events: List[MemoryEvent] = []
         try:
-            semantic_events = await self._retrieval.retrieve(
-                query, max_results=max_results * 3, threshold=0.0,
-            )
+            if owner_ids is not None:
+                try:
+                    semantic_events = await self._retrieval.retrieve(
+                        query, max_results=max_results * 3, threshold=0.0, owner_ids=owner_ids,
+                    )
+                except TypeError:
+                    semantic_events = await self._retrieval.retrieve(
+                        query,
+                        max_results=max_results * 3,
+                        threshold=0.0,
+                        owner_id=owner_ids[0] if owner_ids else None,
+                    )
+            else:
+                semantic_events = await self._retrieval.retrieve(
+                    query, max_results=max_results * 3, threshold=0.0,
+                )
         except Exception as e:
             logger.warning(f"[DepthRecall] 语义检索失败: {e}")
+
+        if owner_ids is not None:
+            allowed_set = set(owner_ids)
+            keyword_events = [ev for ev in keyword_events if ev.owner_id in allowed_set]
+            semantic_events = [ev for ev in semantic_events if ev.owner_id in allowed_set]
 
         merged: Dict[str, Tuple[MemoryEvent, float, bool]] = {}
         for ev in keyword_events:
@@ -585,7 +646,13 @@ class DepthRecallScheduler:
     # ── 增量更新闭环 ──
 
     # @link:block DepthRecall_IncrementalUpdate = Loop(Guard · Write)
-    def _incremental_update(self, result: DeepRecallResult, node_ids: set):
+    def _incremental_update(
+        self,
+        result: DeepRecallResult,
+        node_ids: set,
+        *,
+        skip_cross_owner_linking: bool = False,
+    ):
         """每次深度回忆成功后执行增量更新
 
         1. 将佐证事件关联到因果节点（写 causal_node_ids）
@@ -593,27 +660,29 @@ class DepthRecallScheduler:
         """
         self._update_stats = {"linked": 0, "boosted": 0}
 
-        # 1. 把佐证事件挂载到因果节点（挂链守卫：因果关联不足的事件不永久污染因果图）
+        # 1. 把佐证事件挂载到因果节点（挂链守卫：因果关联不足的事件不永久污染因果图；
+        #    全局跨多租户检索时跳过事件挂链，防止把总指挥的因果节点污染到其他 Agent 事件上）
         min_rel = _get_min_event_relevance()
-        for ev in result.supporting_events:
-            if self._causal_relevance(ev, node_ids) < min_rel:
-                continue
-            current_ids = set(ev.causal_node_ids or [])
-            new_ids = current_ids | node_ids
-            if new_ids != current_ids:
-                ev.causal_node_ids = list(new_ids)
-                self._store.save_event(ev)
-                self._update_stats["linked"] += 1
+        if not skip_cross_owner_linking:
+            for ev in result.supporting_events:
+                if self._causal_relevance(ev, node_ids) < min_rel:
+                    continue
+                current_ids = set(ev.causal_node_ids or [])
+                new_ids = current_ids | node_ids
+                if new_ids != current_ids:
+                    ev.causal_node_ids = list(new_ids)
+                    self._store.save_event(ev)
+                    self._update_stats["linked"] += 1
 
-                # 同步更新节点上的 event_count
-                for nid in node_ids:
-                    node = self._graph.get_node(nid)
-                    if node:
-                        has_event_already = nid in current_ids
-                        if not has_event_already:
-                            node.event_count += 1
-                        node.confidence = min(0.99, node.confidence + 0.02)
-                        self._graph.save_node(node)
+                    # 同步更新节点上的 event_count
+                    for nid in node_ids:
+                        node = self._graph.get_node(nid)
+                        if node:
+                            has_event_already = nid in current_ids
+                            if not has_event_already:
+                                node.event_count += 1
+                            node.confidence = min(0.99, node.confidence + 0.02)
+                            self._graph.save_node(node)
 
         # 2. 提升召回链路上各边的置信度
         seen_edges: set = set()

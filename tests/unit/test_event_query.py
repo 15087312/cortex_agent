@@ -1,10 +1,11 @@
-"""event_query 工具测试：参数钳制 / 类型过滤 / 能力降级 / 异常路径"""
+"""event_query 工具测试：参数钳制 / 类型过滤 / 能力降级 / 异常路径 / 服务端上下文强约束"""
 import json
 import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import infra.tool_manager.tools.event_query as eq
+from infra.memory_scope import MemoryAccessContext, memory_access_context
 from infra.tool_manager.service_registry import (
     get_capability,
     register_capability,
@@ -22,7 +23,21 @@ def _event(**kw):
 
 
 @pytest.fixture
-def retrieval(monkeypatch):
+def large_ctx():
+    ctx = MemoryAccessContext(
+        caller_tier="large",
+        caller_model_id="large_primary",
+        caller_role="orchestrator",
+        caller_owner_id="large::large_primary",
+        session_id="ses_test",
+        source="test",
+    )
+    with memory_access_context(ctx):
+        yield ctx
+
+
+@pytest.fixture
+def retrieval(monkeypatch, large_ctx):
     original = get_capability("event_retrieval")
     fake = AsyncMock()
     fake.retrieve.return_value = []
@@ -32,6 +47,14 @@ def retrieval(monkeypatch):
         unregister_capability("event_retrieval")
     else:
         register_capability("event_retrieval", original)
+
+
+async def test_query_requires_server_context():
+    """无服务端调用者上下文时必须 fail-closed 拒绝。"""
+    out = json.loads(await eq.event_query(query="任何"))
+    assert out["count"] == 0
+    assert out["events"] == []
+    assert out.get("denied") is True
 
 
 async def test_query_success_formats_events(retrieval):
@@ -62,6 +85,8 @@ async def test_query_success_formats_events(retrieval):
     assert kwargs["min_importance"] == 0.4
     assert kwargs["types"] == ["fact", "strategy"]
     assert kwargs["start_time"] == "" and kwargs["end_time"] == ""
+    # 默认即使总指挥不传 owner_id，也只查自身（不再隐式全局）
+    assert kwargs["owner_id"] == "large::large_primary"
 
 
 async def test_query_clamps_top_k_and_importance(retrieval):
@@ -83,7 +108,7 @@ async def test_query_empty_types_passes_none(retrieval):
     assert kwargs["start_time"] == "2026-07-01"
 
 
-async def test_query_capability_missing():
+async def test_query_capability_missing(large_ctx):
     original = get_capability("event_retrieval")
     unregister_capability("event_retrieval")
     try:

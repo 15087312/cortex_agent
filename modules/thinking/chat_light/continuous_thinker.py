@@ -267,30 +267,53 @@ class ContinuousThinker:
             if not prior_msgs:
                 return ""
 
+            from infra.memory_scope import MemoryAccessContext, resolve_memory_access
             from modules.memory.event_retrieval import get_event_retrieval
             from modules.memory.depth_recall import should_trigger_deep_recall
             from modules.memory.result_fusion import (
                 format_deep_recall_result,
             )
 
+            # 轻量单循环模式限定为当前主角色自身作用域（兼容历史别名）
+            light_ctx = MemoryAccessContext(
+                caller_tier="large",
+                caller_model_id="large_primary",
+                caller_role="orchestrator",
+                caller_owner_id="large::large_primary",
+                session_id=session_id,
+                source="chat_light",
+                scope="global",
+            )
+            decision = resolve_memory_access("read", requested_owner_id="", ctx=light_ctx)
+            light_owners = decision.allowed_owner_ids if decision.allowed else ("large::large_primary",)
+
             parts = []
 
-            # 深度回忆（有历史对话时）
+            # 深度回忆（有历史对话时，严格限定当前主角色范围）
             try:
                 trigger_deep, _ = should_trigger_deep_recall(query)
                 if trigger_deep:
                     from modules.memory.depth_recall import DepthRecallScheduler
                     scheduler = DepthRecallScheduler()
-                    deep_result = await scheduler.deep_recall(query, max_results=10)
+                    deep_result = await scheduler.deep_recall(
+                        query, max_results=10, owner_ids=light_owners,
+                    )
                     if deep_result.success and not deep_result.fallback:
                         parts.append(format_deep_recall_result(deep_result))
             except Exception as e:
                 logger.debug(f"Deep recall failed: {e}")
 
-            # 浅层全局事件记忆（标注"曾经发生的事"，提示优先当前会话）
+            # 浅层事件记忆（标注"曾经发生的事"，提示优先当前会话）
             try:
                 retrieval = get_event_retrieval()
-                global_events = await retrieval.retrieve(query, max_results=10)
+                try:
+                    global_events = await retrieval.retrieve(
+                        query, max_results=10, owner_ids=light_owners,
+                    )
+                except TypeError:
+                    global_events = await retrieval.retrieve(
+                        query, max_results=10, owner_id="large::large_primary",
+                    )
                 if global_events:
                     lines = [
                         "【曾经发生的事】",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import threading
 import time
 from concurrent.futures import CancelledError
@@ -297,6 +298,7 @@ class CombinedToolExecutor(ToolExecutorPort):
                 latency_ms=(time.time() - start) * 1000,
             )
 
+        from infra.memory_scope import build_context_from_tool_request, memory_access_context
         from infra.workspace import apply_workspace_defaults
         effective_params = apply_workspace_defaults(request.tool_name, request.params, func=func)
         # 只有模型侧已安装归档器的调用才延迟正文裁剪；不接受模型参数开启此行为。
@@ -308,20 +310,25 @@ class CombinedToolExecutor(ToolExecutorPort):
             if defer and not is_artifact(effective_params.get("path"), Path(metadata.get("artifact_root") or ARTIFACT_ROOT)):
                 effective_params["_defer_limit"] = True
 
+        mem_ctx = build_context_from_tool_request(request)
         try:
-            if _asyncio.iscoroutinefunction(func):
-                # async 工具函数不能在已有事件循环中直接 asyncio.run()
-                # 在共享线程池中调用 _run_async_in_thread，确保新事件循环
-                # 且带 timeout 安全清理
-                pool = _get_async_pool()
-                future = pool.submit(_run_async_in_thread, func, effective_params)
-                timeout = 600
-                result = future.result(timeout=timeout)
-            else:
-                pool = _get_async_pool()
-                future = pool.submit(func, **effective_params)
-                timeout = 120
-                result = future.result(timeout=timeout)
+            with memory_access_context(mem_ctx):
+                # 线程池 worker 默认不继承调用线程的 ContextVar；显式复制上下文，
+                # 确保异步与同步工具内都能读取服务端绑定的 MemoryAccessContext 与 workdir。
+                worker_ctx = contextvars.copy_context()
+                if _asyncio.iscoroutinefunction(func):
+                    # async 工具函数不能在已有事件循环中直接 asyncio.run()
+                    # 在共享线程池中调用 _run_async_in_thread，确保新事件循环
+                    # 且带 timeout 安全清理
+                    pool = _get_async_pool()
+                    future = pool.submit(worker_ctx.run, _run_async_in_thread, func, effective_params)
+                    timeout = 600
+                    result = future.result(timeout=timeout)
+                else:
+                    pool = _get_async_pool()
+                    future = pool.submit(worker_ctx.run, func, **effective_params)
+                    timeout = 120
+                    result = future.result(timeout=timeout)
             latency = (time.time() - start) * 1000
             budget = tool_result_budget()
             raw = defer and isinstance(result, dict) and request.tool_name in {
