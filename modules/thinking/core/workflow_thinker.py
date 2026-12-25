@@ -147,10 +147,12 @@ class WorkflowThinker:
 
         # 兼容旧版传入的 MemoryManager：把本次会话 ID 同步给它
         if self.memory is not None:
-            try:
-                self.memory.set_session_id(self._session_id)
-            except Exception as e:
-                self.logger.debug(f"[WorkflowThinker] memory.set_session_id 跳过: {e}")
+            set_sid = getattr(self.memory, "set_session_id", None)
+            if callable(set_sid):
+                try:
+                    set_sid(self._session_id)
+                except Exception as e:
+                    self.logger.warning(f"[WorkflowThinker] memory.set_session_id 失败: {type(e).__name__}: {e}")
         self._topology_projector: Optional[Any] = None
         try:
             from modules.thinking.core.workflow_projection import WorkflowTopologyProjector
@@ -164,7 +166,8 @@ class WorkflowThinker:
                     {"from": "control", "to": "finalize"},
                 ],
             )
-        except Exception:
+        except Exception as e:
+            self.logger.warning(f"[WorkflowThinker] 初始化拓扑投影器失败，将跳过拓扑事件: {type(e).__name__}: {e}")
             self._topology_projector = None
 
     # ── 外部属性与接口对齐 ──
@@ -264,7 +267,10 @@ class WorkflowThinker:
                     error=response_msg if failed else "",
                 )
             except Exception as e:
-                self.logger.debug(f"[Blackboard] 委托状态更新失败 (非致命): {e}")
+                self.logger.warning(
+                    f"[Blackboard] 委托状态更新失败 (delegation_id={_match_id}, status={bb_status}): {type(e).__name__}: {e}",
+                    exc_info=True,
+                )
         return True
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerClearMemory_85344b = Structure
@@ -282,13 +288,13 @@ class WorkflowThinker:
                 elif hasattr(self.memory, "clear"):
                     self.memory.clear()
             except Exception as e:
-                self.logger.debug(f"[WorkflowThinker] 清除记忆异常: {e}")
+                self.logger.warning(f"[WorkflowThinker] 清除记忆异常: {type(e).__name__}: {e}")
         notebook = getattr(self, "notebook", None)
         if notebook is not None:
             try:
                 notebook.clear()
             except (OSError, RuntimeError, AttributeError, ValueError) as e:
-                self.logger.debug(f"[WorkflowThinker] 清除记事本异常: {e}")
+                self.logger.warning(f"[WorkflowThinker] 清除记事本异常: {type(e).__name__}: {e}")
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerClose_fcae7a = Structure
     async def close(self) -> None:
@@ -475,7 +481,10 @@ class WorkflowThinker:
             if hasattr(self, "_transient_prompts"):
                 self._transient_prompts.clear()
             return result
-        except Exception:
+        except Exception as e:
+            self.logger.warning(
+                f"[WorkflowThinker] ContextManager.build_external_guidance 失败，回退纯文本拼接: {type(e).__name__}: {e}"
+            )
             persistent = getattr(self, "_persistent_prompts", [])
             transient = getattr(self, "_transient_prompts", [])
             res = "\n".join(persistent + transient).strip()
@@ -576,9 +585,9 @@ class WorkflowThinker:
                     from modules.thinking.core.model_runner import _session_memory_context
                     _session_memory_context[self._session_id] = "\n".join(parts)
                 except Exception as e:
-                    self.logger.debug(f"[记忆上下文缓存] 失败 (非致命): {e}")
+                    self.logger.warning(f"[记忆上下文缓存] 写入失败 (非致命): {type(e).__name__}: {e}")
         except Exception as e:
-            self.logger.debug(f"[事件检索] 失败: {e}")
+            self.logger.warning(f"[事件检索] 失败，本轮无历史事件记忆: {type(e).__name__}: {e}")
 
         # 感知上下文
         try:
@@ -588,7 +597,7 @@ class WorkflowThinker:
             if frag is not None and getattr(frag, "content", None):
                 pool.add(frag)
         except Exception as e:
-            self.logger.debug(f"[感知上下文] 收集失败: {e}")
+            self.logger.warning(f"[感知上下文] 收集失败: {type(e).__name__}: {e}")
 
         # 外部 prompt builder（黑板）
         ext_builder = getattr(self, "_external_prompt_builder", None)
@@ -601,7 +610,10 @@ class WorkflowThinker:
                 if external_section:
                     pool.add(ContextFragment("blackboard", str(external_section).strip(), ("large",), "协作上下文", 50))
             except Exception as e:
-                self.logger.debug(f"[黑板外部 prompt builder] 调用失败: {e}")
+                self.logger.warning(
+                    f"[黑板外部 prompt builder] 调用失败 (session={(self._session_id or '')[:8]}, model={self._model_id}): {type(e).__name__}: {e}",
+                    exc_info=True,
+                )
 
         # 委托状态
         delegation_status = self._build_delegation_status_section()
@@ -620,10 +632,13 @@ class WorkflowThinker:
                 runner = getattr(self, "_runner_ref", None)
                 if not (runner and getattr(runner, "_active_skill", None)):
                     forced = ""
-                    try:
-                        forced = _sk_cfg.get_forced_skill()
-                    except Exception:
-                        forced = ""
+                    get_forced = getattr(_sk_cfg, "get_forced_skill", None)
+                    if callable(get_forced):
+                        try:
+                            forced = get_forced()
+                        except Exception as e:
+                            self.logger.warning(f"[技能建议] 读取 forced_skill 失败: {type(e).__name__}: {e}")
+                            forced = ""
                     suggested = None
                     if forced:
                         _fs = get_skill_manager().get_skill(forced)
@@ -644,7 +659,7 @@ class WorkflowThinker:
                                 ("large",), "技能建议", 70,
                             ))
         except Exception as e:
-            self.logger.debug(f"[技能建议] 跳过: {e}")
+            self.logger.warning(f"[技能建议] 获取失败，跳过技能推荐: {type(e).__name__}: {e}")
 
         try:
             from config.settings import settings as _cfg
@@ -660,7 +675,8 @@ class WorkflowThinker:
                 self._context_window_size = identity.context_length
             else:
                 self._context_window_size = _cfg.get_context_length(self._tier)
-        except Exception:
+        except Exception as e:
+            self.logger.warning(f"[WorkflowThinker] 获取上下文窗口大小失败，回退默认 128000: {type(e).__name__}: {e}")
             self._context_window_size = 128000
 
         composer = PromptComposer()
@@ -675,7 +691,8 @@ class WorkflowThinker:
         try:
             from modules.thinking.context.compression import get_compression_engine
             self._context_tokens = get_compression_engine().estimate_tokens(prompt)
-        except Exception:
+        except Exception as e:
+            self.logger.warning(f"[WorkflowThinker] 估算上下文 token 数失败，回退 0: {type(e).__name__}: {e}")
             self._context_tokens = 0
 
         return prompt
@@ -690,6 +707,7 @@ class WorkflowThinker:
             self.logger.warning("未配置思考函数")
             return {"thought": "", "duration_ms": 0, "error": "思考函数未配置"}
 
+        # 兼容 __slots__ 或只读 mock runner 的 EAFP 写法，仅忽略 AttributeError
         try:
             runner = getattr(self, "_runner_ref", None)
             if runner is not None:
@@ -736,7 +754,7 @@ class WorkflowThinker:
                             round_num=len(self.history_thoughts),
                         )
                     except Exception as _dlg_err:
-                        self.logger.debug(f"[SharedDialog] 写入失败 (非致命): {_dlg_err}")
+                        self.logger.warning(f"[SharedDialog] 写入失败 (非致命): {type(_dlg_err).__name__}: {_dlg_err}")
                 return {"thought": thought_str, "duration_ms": duration_ms}
             except asyncio.TimeoutError:
                 retries += 1
@@ -766,7 +784,7 @@ class WorkflowThinker:
                                 round_num=len(getattr(self, "history_thoughts", [])),
                             )
                         except Exception as _dlg_err:
-                            self.logger.debug(f"[SharedDialog] 超时写入失败 (非致命): {_dlg_err}")
+                            self.logger.warning(f"[SharedDialog] 超时写入失败 (非致命): {type(_dlg_err).__name__}: {_dlg_err}")
                     # 兜底产出 result_summary：否则 _write_final_result 无 summary 可写，
                     # 编排器拿不到任何结果 → 用户看到「没反应」。这是 0.1.0 有、
                     # workflow 引擎早期重构时丢失的关键容错。
@@ -1077,7 +1095,9 @@ class WorkflowThinker:
                     if idata.get("model_id") == mid:
                         return f"{idata.get('name', key)}({key})"
             except Exception as _swallowed_err:
-                logger.debug(f"[_readable] ignored Exception: {_swallowed_err}")
+                self.logger.warning(
+                    f"[_readable] 读取身份表失败 (model_id={mid}): {type(_swallowed_err).__name__}: {_swallowed_err}"
+                )
             return mid
 
         if tier == "supervisor":
@@ -1214,22 +1234,25 @@ class WorkflowThinker:
                     self.notebook.append(final_text, is_finished=True)
                 if self._get_dialog and self._model_id:
                     try:
-                        self._get_dialog.write_thought(
-                            model_id=self._model_id,
-                            tier=self._tier,
-                            content=final_text,
-                            round_num=len(self.history_thoughts),
-                            metadata={"phase": "final_synthesis"},
-                        )
-                    except TypeError:
-                        self._get_dialog.write_thought(
-                            model_id=self._model_id,
-                            tier=self._tier,
-                            content=final_text,
-                            round_num=len(self.history_thoughts),
-                        )
+                        try:
+                            self._get_dialog.write_thought(
+                                model_id=self._model_id,
+                                tier=self._tier,
+                                content=final_text,
+                                round_num=len(self.history_thoughts),
+                                metadata={"phase": "final_synthesis"},
+                            )
+                        except TypeError as _te:
+                            if "metadata" not in str(_te):
+                                raise
+                            self._get_dialog.write_thought(
+                                model_id=self._model_id,
+                                tier=self._tier,
+                                content=final_text,
+                                round_num=len(self.history_thoughts),
+                            )
                     except Exception as e:
-                        self.logger.debug(f"[Blackboard] 最终总结写入失败 (非致命): {e}")
+                        self.logger.warning(f"[Blackboard] 最终总结写入失败 (非致命): {type(e).__name__}: {e}")
                 self._process_collector.record_step(
                     round_num=len(results) + 1,
                     content=final_text,
@@ -1516,7 +1539,9 @@ class WorkflowThinker:
                         try:
                             updater(think_round=state.round_num, think_max=rounds, think_wait=wait_seconds)
                         except Exception as _swallowed_err:
-                            self.logger.debug(f"[continuous_think] _update_loop_state ignored: {_swallowed_err}")
+                            self.logger.warning(
+                                f"[continuous_think] 更新循环状态失败: {type(_swallowed_err).__name__}: {_swallowed_err}"
+                            )
 
                 if r < rounds - 1 and self._running and wait_seconds > 0:
                     await asyncio.sleep(wait_seconds)
@@ -1554,7 +1579,8 @@ class WorkflowThinker:
                 try:
                     from utils.activity import get_activity_clock
                     clock = get_activity_clock(getattr(self, "_session_id", "") or "")
-                except Exception:
+                except Exception as e:
+                    self.logger.warning(f"[WorkflowThinker] 获取活动时钟失败，回退 None: {type(e).__name__}: {e}")
                     return None
             self._clock_ref = clock
         return clock
@@ -1566,7 +1592,8 @@ class WorkflowThinker:
             from config.settings import settings as _s
             value = float(getattr(_s, "MODEL_THINK_MAX_WALL", 0) or 0)
             return value or None
-        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+        except (ImportError, TypeError, ValueError) as e:
+            self.logger.warning(f"[WorkflowThinker] 读取 MODEL_THINK_MAX_WALL 失败，回退不限时: {type(e).__name__}: {e}")
             return None
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerNotifyTimeoutRetry_938de0 = Structure
@@ -1591,7 +1618,10 @@ class WorkflowThinker:
                     f"[WorkflowThinker] 超时/异常重试将从断点续思考 ({msg_count} 条上下文消息)"
                 )
         except Exception as e:
-            self.logger.debug(f"[WorkflowThinker] 断点续思考设置失败 (非致命): {e}")
+            self.logger.warning(
+                f"[WorkflowThinker] 断点续思考设置失败 (session={(self._session_id or '')[:8]}, model={self._model_id}): {type(e).__name__}: {e}",
+                exc_info=True,
+            )
 
 # @link:block FnModulesThinkingCoreWorkflowThinkerDeepThink_fc9d02 = Structure
     def deep_think(self, question: str, max_rounds: int = 10) -> List[Dict[str, Any]]:
@@ -1667,7 +1697,7 @@ class WorkflowThinker:
                     },
                 )
             except Exception as e:
-                self.logger.debug(f"[Blackboard] 最终回复写入失败 (非致命): {e}")
+                self.logger.warning(f"[Blackboard] 最终回复写入失败 (非致命): {type(e).__name__}: {e}")
         notebook = getattr(self, "notebook", None)
         if notebook is not None and content:
             notebook.append(content, is_finished=True)
