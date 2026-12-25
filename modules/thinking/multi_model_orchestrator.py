@@ -97,7 +97,11 @@ def resolve_active_large_role() -> str:
             if ca.get("tier") == "large" and ca.get("role") and _cfg.get_agent_active(ca["role"]):
                 return ca["role"]
     except Exception as _swallowed_err:
-        logger.debug(f"[resolve_active_large_role] ignored Exception: {_swallowed_err}")
+        logger.warning(
+            "[编排器] 解析激活总指挥角色失败，降级为 orchestrator: %s: %s",
+            type(_swallowed_err).__name__,
+            _swallowed_err,
+        )
     return "orchestrator"
 
 
@@ -120,7 +124,12 @@ async def _push_mental_activity(session_id: str, inner_thoughts: str) -> None:
             persist=True,
         )
     except Exception as e:
-        logger.debug(f"[编排器] 心理活动推送失败 (非致命): {e}")
+        logger.warning(
+            "[编排器] 心理活动推送失败 (非致命, session=%s): %s: %s",
+            str(session_id or "")[:8],
+            type(e).__name__,
+            e,
+        )
 
 
 class MultiModelOrchestrator:
@@ -336,7 +345,12 @@ class MultiModelOrchestrator:
         try:
             self._get_activity_notifier().notify_activity()
         except Exception as e:
-            logger.debug(f"[活动通知] 非致命错误: {e}")
+            logger.warning(
+                "[编排器] 活动通知失败 (非致命, session=%s): %s: %s",
+                str(session_id or "")[:8],
+                type(e).__name__,
+                e,
+            )
 
         # @link:block Orch_Guard = Guard
         # ---- 1. 安全验证 ----
@@ -540,7 +554,11 @@ class MultiModelOrchestrator:
                 logger.info(f"[编排器] 强制技能生效: {forced}")
                 return forced
         except Exception as e:
-            logger.debug(f"[编排器] 读取强制技能失败 (非致命): {e}")
+            logger.warning(
+                "[编排器] 读取强制技能失败 (非致命): %s: %s",
+                type(e).__name__,
+                e,
+            )
         try:
             from modules.thinking.skills import get_skill_manager
             skill = get_skill_manager().match_skill(user_input, role=resolve_active_large_role())
@@ -548,7 +566,11 @@ class MultiModelOrchestrator:
                 logger.info(f"[编排器] 技能匹配: {skill.id} ({skill.name})")
                 return skill.id
         except Exception as e:
-            logger.debug(f"[编排器] 技能匹配失败 (非致命): {e}")
+            logger.warning(
+                "[编排器] 技能匹配失败 (非致命): %s: %s",
+                type(e).__name__,
+                e,
+            )
         return ""
 
     # ------------------------------------------------------------------
@@ -605,7 +627,13 @@ class MultiModelOrchestrator:
                     "started_at": time.time(),
                 }
         except Exception as e:
-            logger.debug(f"[编排器] 初始化失败 (非致命): {e}")
+            logger.warning(
+                "[编排器] 会话初始化失败 (session=%s): %s: %s",
+                str(session_id or "")[:8],
+                type(e).__name__,
+                e,
+                exc_info=True,
+            )
             blackboard = None
             turn_context = None
 
@@ -686,13 +714,22 @@ class MultiModelOrchestrator:
                         metadata={"context_type": "conversation_history"},
                     )
                 except Exception as _obs_err:
-                    logger.debug(f"[_inject_blackboard_context] 写入对话历史到黑板失败 (非致命): {_obs_err}")
+                    logger.warning(
+                        "[编排器] 写入对话历史到黑板失败 (非致命, session=%s): %s: %s",
+                        str(session_id or "")[:8],
+                        type(_obs_err).__name__,
+                        _obs_err,
+                    )
                 try:
-                    global _session_dialog_history, _session_dialog_history_lock
                     with _session_dialog_history_lock:
                         _session_dialog_history[session_id or ""] = history_text
-                except Exception as _swallowed_err:
-                    logger.debug(f"[_inject_blackboard_context] ignored Exception: {_swallowed_err}")
+                except Exception as _cache_err:
+                    logger.warning(
+                        "[编排器] 缓存会话对话历史失败 (非致命, session=%s): %s: %s",
+                        str(session_id or "")[:8],
+                        type(_cache_err).__name__,
+                        _cache_err,
+                    )
                 logger.info(f"[编排器] 注入对话历史到黑板: {len(history_lines)} 条, {len(history_text)} 字符")
         else:
             logger.info(f"[编排器] 无对话历史 (blackboard={bool(blackboard)}, context={len(context) if context else 0})")
@@ -709,7 +746,12 @@ class MultiModelOrchestrator:
                 from modules.thinking.probes.probe_tools import set_session_guidance
                 set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
             except Exception as e:
-                logger.debug(f"[编排器] 会话引导注入失败 (非致命): {e}")
+                logger.warning(
+                    "[编排器] 会话引导注入失败 (非致命, session=%s): %s: %s",
+                    str(session_id or "")[:8],
+                    type(e).__name__,
+                    e,
+                )
             await _push_mental_activity(session_id or "", inner_thoughts)
 
     async def _wait_for_large_model(
@@ -756,7 +798,12 @@ class MultiModelOrchestrator:
                                 if any(isinstance(v, dict) and v.get("status") == "pending" for v in pending.values()):
                                     return True
             except Exception as e:
-                logger.debug("检查 pending_delegations 失败: %s", e)
+                logger.warning(
+                    "[编排器] 检查 pending_delegations 失败 (session=%s): %s: %s",
+                    str(session_id or "")[:8],
+                    type(e).__name__,
+                    e,
+                )
             return False
 
         completed = False
@@ -787,8 +834,8 @@ class MultiModelOrchestrator:
                     await asyncio.wait_for(done_event.wait(), timeout=POLL_INTERVAL)
                     completed = True
                     break
-                except asyncio.TimeoutError as _swallowed_err:
-                    logger.debug(f"[_wait_for_large_model] ignored asyncio.TimeoutError: {_swallowed_err}")
+                except asyncio.TimeoutError:
+                    pass  # 正常 15s 轮询心跳，继续检查黑板状态与 pending 委托
 
                 elapsed = time.time() - t_wait_start
                 if blackboard and blackboard.final_response:
@@ -918,7 +965,12 @@ class MultiModelOrchestrator:
                 try:
                     blackboard.persist()
                 except Exception as _persist_err:
-                    logger.debug(f"[编排器] 本轮黑板收尾持久化失败 (非致命): {_persist_err}")
+                    logger.warning(
+                        "[编排器] 本轮黑板收尾持久化失败 (非致命, session=%s): %s: %s",
+                        str(session_id or "")[:8],
+                        type(_persist_err).__name__,
+                        _persist_err,
+                    )
 
             _advance_turn_state(turn_context, TurnState.INTEGRATING, session_id or "")
 
