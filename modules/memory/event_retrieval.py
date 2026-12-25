@@ -25,7 +25,7 @@ EventRetrieval — 事件检索（纯向量语义检索 + 因果图扩散）
 import math
 import threading
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from modules.memory.event_store import EventStore, MemoryEvent
 from modules.memory.embedding import EmbeddingEngine, get_embedding_engine
@@ -148,17 +148,42 @@ class EventRetrieval:
         3. 合并 + 打分 + 排序
         """
         # @link:block Mem_Embed = Retrieve
-        # 0. 向量化查询（一次，向量搜索与因果扩散共用）
+        # 0. 预解析授权范围 + 向量化查询（一次，向量搜索与因果扩散共用）
+        allowed_owners = self._resolve_owner_filter(owner_id, owner_ids)
+        if allowed_owners is not None and not allowed_owners:
+            return []
+
         query_embedding = self._get_embedder().embed(query)
         if query_embedding is None:
             return []
 
-        # @link:block Mem_Search = Retrieve
-        # 1. 向量语义搜索（唯一召回通路）
-        vector_results = await self._vector_search(query_embedding, top_k=max_results * 3)
+        # 0.5 授权与元条件预过滤（先限定 owner 与授权范围，再做 FAISS 检索，防他者挤爆 Top-K）
+        allowed_event_ids: Optional[List[str]] = None
+        store = self._get_store()
+        if (allowed_owners is not None or types or min_importance > 0) and hasattr(store, "list_event_ids_filtered"):
+            allowed_event_ids = store.list_event_ids_filtered(
+                owner_ids=allowed_owners,
+                types=types,
+                min_importance=min_importance,
+            )
+            if not allowed_event_ids:
+                return []
 
-        # 2. 因果图扩散：候选事件同样过真实语义门槛（不再硬编码 0.3 过关分）
-        causal_events = self._causal_search(query)
+        # @link:block Mem_Search = Retrieve
+        # 1. 授权范围内向量语义搜索（唯一主通路）
+        vector_results = await self._vector_search(
+            query_embedding,
+            top_k=max_results * 3,
+            allowed_event_ids=allowed_event_ids,
+        )
+
+        # 2. 因果图扩散：基于 SQLite 因果节点关联表索引查询（无 500 条上限），同样过真实语义门槛
+        causal_events = self._causal_search(
+            query,
+            owner_ids=allowed_owners,
+            types=types,
+            min_importance=min_importance,
+        )
         causal_results = self._compute_similarities(query_embedding, causal_events)
 
         # 3. 合并去重（同事件取较高语义分）
@@ -172,7 +197,7 @@ class EventRetrieval:
         scored = self._calculate_all_scores(list(merged.values()), now)
 
         # @link:block Mem_Filter = Guard
-        # 5. type 过滤 + 重要性过滤
+        # 5. type 过滤 + 重要性过滤 + 时间范围过滤 + 授权 owner 二次守卫
         if types:
             types_set = set(t.lower() for t in types)
             scored = [(ev, s) for ev, s in scored if ev.type in types_set]
@@ -183,11 +208,8 @@ class EventRetrieval:
             scored = [(ev, s) for ev, s in scored
                       if self._in_time_range(ev.time, start_time, end_time)]
 
-        # owner_id / owner_ids 过滤：被动检索与服务端强制授权隔离
-        allowed_owners = self._resolve_owner_filter(owner_id, owner_ids)
+        # owner_id / owner_ids 二次守卫（兼容未实现 list_event_ids_filtered 的测试 mock store）
         if allowed_owners is not None:
-            if not allowed_owners:
-                return []
             owner_set = set(allowed_owners)
             scored = [(ev, s) for ev, s in scored if ev.owner_id in owner_set]
 
@@ -258,6 +280,19 @@ class EventRetrieval:
         target = min(12, max(max_results, 3 * len(norm)))
         quotas = self._allocate_quotas(norm, target)
 
+        allowed_owners = self._resolve_owner_filter(owner_id, owner_ids)
+        if allowed_owners is not None and not allowed_owners:
+            return []
+        store = self._get_store()
+        allowed_event_ids: Optional[List[str]] = None
+        if (allowed_owners is not None or types) and hasattr(store, "list_event_ids_filtered"):
+            allowed_event_ids = store.list_event_ids_filtered(
+                owner_ids=allowed_owners,
+                types=types,
+            )
+            if not allowed_event_ids:
+                return []
+
         embedder = self._get_embedder()
         per_topic: Dict[str, List[Tuple[MemoryEvent, float]]] = {}
         now = datetime.now(timezone.utc)
@@ -267,16 +302,17 @@ class EventRetrieval:
             query_embedding = embedder.embed(topic)
             if query_embedding is None:
                 continue
-            # 候选量对所有主题一致：配额而非 top_k 决定最终占比
-            vector_results = await self._vector_search(query_embedding, top_k=max(target * 2, 6))
+            # 候选量对所有主题一致：先按授权范围预过滤，配额决定最终占比
+            vector_results = await self._vector_search(
+                query_embedding,
+                top_k=max(target * 2, 6),
+                allowed_event_ids=allowed_event_ids,
+            )
             scored = self._calculate_all_scores(vector_results, now)
             if types:
                 ts = set(t.lower() for t in types)
                 scored = [(ev, s) for ev, s in scored if ev.type in ts]
-            allowed_owners = self._resolve_owner_filter(owner_id, owner_ids)
             if allowed_owners is not None:
-                if not allowed_owners:
-                    continue
                 owner_set = set(allowed_owners)
                 scored = [(ev, s) for ev, s in scored if ev.owner_id in owner_set]
             # 未加权过阈值：低权重主题不能被分数缩放直接抹掉
@@ -392,10 +428,23 @@ class EventRetrieval:
     # ------------------------------------------------------------------
 
 # @link:block FnModulesMemoryEventRetrievalVectorSearch_d09792 = Structure
-    async def _vector_search(self, query_embedding: List[float], top_k: int = 15) -> List[Tuple[MemoryEvent, float]]:
-        """向量语义搜索（唯一召回通路）"""
+    async def _vector_search(
+        self,
+        query_embedding: List[float],
+        top_k: int = 15,
+        allowed_event_ids: Optional[Collection[str]] = None,
+    ) -> List[Tuple[MemoryEvent, float]]:
+        """向量语义搜索（支持按授权 allowed_event_ids 在 FAISS 侧预过滤）"""
         store = self._get_store()
-        results = store.search_by_vector(query_embedding, top_k=top_k)
+        if allowed_event_ids is not None:
+            try:
+                results = store.search_by_vector(
+                    query_embedding, top_k=top_k, allowed_event_ids=allowed_event_ids
+                )
+            except TypeError:
+                results = store.search_by_vector(query_embedding, top_k=top_k)
+        else:
+            results = store.search_by_vector(query_embedding, top_k=top_k)
         if not results:
             return []
         output = []
@@ -427,8 +476,16 @@ class EventRetrieval:
         return results
 
 # @link:block FnModulesMemoryEventRetrievalCausalSearch_6755e1 = Structure
-    def _causal_search(self, query: str) -> List[MemoryEvent]:
-        """因果关系检索：通过因果图的边关系找候选事件（仅召回，仍需过语义门槛）"""
+    def _causal_search(
+        self,
+        query: str,
+        *,
+        owner_ids: Optional[Sequence[str]] = None,
+        types: Optional[Sequence[str]] = None,
+        min_importance: float = 0.0,
+        limit: int = 200,
+    ) -> List[MemoryEvent]:
+        """因果关系检索：通过因果图边关系 + SQLite 因果关联索引找授权候选（无 500 条截断）"""
         try:
             graph = self._get_graph()
             store = self._get_store()
@@ -446,10 +503,26 @@ class EventRetrieval:
                 for n, _, _ in neighbors:
                     node_ids.add(n.id)
 
-            # 通过因果节点 ID 找候选事件
+            if not node_ids:
+                return []
+
+            # 优先走 SQLite event_causal_nodes 索引查询（消除 500 条上限与跨 owner 全表扫描）
+            if hasattr(store, "list_events_by_causal_nodes"):
+                return store.list_events_by_causal_nodes(
+                    list(node_ids),
+                    owner_ids=owner_ids,
+                    types=types,
+                    min_importance=min_importance,
+                    limit=limit,
+                )
+
+            # 兼容未实现索引表的测试 Mock store
             all_events = store.list_events(limit=500)
+            owner_set = set(owner_ids) if owner_ids is not None else None
             candidates = []
             for ev in all_events:
+                if owner_set is not None and ev.owner_id not in owner_set:
+                    continue
                 if ev.causal_node_ids and set(ev.causal_node_ids) & node_ids:
                     candidates.append(ev)
 

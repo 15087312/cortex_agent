@@ -14,7 +14,7 @@ import threading
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, cast
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, cast
 
 from config.settings import settings
 from utils.faiss_lock import faiss_file_lock
@@ -110,6 +110,7 @@ class EventStore:
         self._conn: Optional[sqlite3.Connection] = None
         self._faiss_index = None  # 延迟加载
         self._id_map: List[str] = []  # FAISS position → event_id
+        self._id_to_pos: Dict[str, int] = {}  # event_id → FAISS position（O(1) 预过滤映射）
         self._embedding_dim: Optional[int] = None  # 初始化时为 None，实际维度由 EmbeddingEngine 决定
         self.logger = logger
 
@@ -193,7 +194,16 @@ class EventStore:
         self._migrate_schema(conn)
         # 迁移后再建索引（确保字段已存在）
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS event_causal_nodes (
+                event_id TEXT NOT NULL,
+                node_id  TEXT NOT NULL,
+                PRIMARY KEY (event_id, node_id)
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ecn_node_id ON event_causal_nodes(node_id, event_id)")
         conn.commit()
+        self._backfill_causal_node_index(conn)
 
 # @link:block FnModulesMemoryEventStoreMigrateSchema_1cb0c9 = Structure
     def _migrate_schema(self, conn: sqlite3.Connection):
@@ -212,6 +222,37 @@ class EventStore:
         if "owner_id" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN owner_id TEXT DEFAULT 'shared'")
         conn.commit()
+
+    @staticmethod
+    def _backfill_causal_node_index(conn: sqlite3.Connection) -> None:
+        """幂等回填 event_causal_nodes 关联表（仅在关联表为空且旧数据有因果节点时执行）。"""
+        cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM event_causal_nodes").fetchone()
+        if cnt_row and cnt_row["cnt"] > 0:
+            return
+        rows = conn.execute(
+            "SELECT id, causal_node_ids FROM events WHERE causal_node_ids IS NOT NULL AND causal_node_ids != '' AND causal_node_ids != '[]'"
+        ).fetchall()
+        if not rows:
+            return
+        pairs: List[Tuple[str, str]] = []
+        for row in rows:
+            try:
+                node_ids = json.loads(row["causal_node_ids"] or "[]")
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+            if not isinstance(node_ids, list):
+                continue
+            eid = str(row["id"])
+            for nid in node_ids:
+                nid_s = str(nid or "").strip()
+                if nid_s:
+                    pairs.append((eid, nid_s))
+        if pairs:
+            conn.executemany(
+                "INSERT OR IGNORE INTO event_causal_nodes (event_id, node_id) VALUES (?, ?)",
+                pairs,
+            )
+            conn.commit()
 
     # ------------------------------------------------------------------
     # CRUD
@@ -281,6 +322,12 @@ class EventStore:
                 json.dumps(event.causal_node_ids, ensure_ascii=False),
             ),
         )
+        conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event.id,))
+        if event.causal_node_ids:
+            conn.executemany(
+                "INSERT OR IGNORE INTO event_causal_nodes (event_id, node_id) VALUES (?, ?)",
+                [(event.id, str(nid).strip()) for nid in event.causal_node_ids if str(nid or "").strip()],
+            )
         conn.commit()
 
         # @link:block MemSaveInner_Embed = Retrieve
@@ -393,13 +440,14 @@ class EventStore:
     def delete_event(self, event_id: str) -> bool:
         with self._write_lock:
             conn = self._get_conn()
+            conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event_id,))
             cur = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
             conn.commit()
             deleted = cur.rowcount > 0
-            if deleted:
+            if deleted and (self._faiss_index is not None or os.path.exists(self._faiss_index_path)):
                 try:
                     self.remove_embedding(event_id)
-                except (sqlite3.Error, OSError) as e:
+                except (sqlite3.Error, OSError, RuntimeError) as e:
                     logger.warning(f"[EventStore] 删除事件 {event_id} 的 FAISS 向量失败: {e}")
             return deleted
 
@@ -447,6 +495,86 @@ class EventStore:
             rows = conn.execute(sql, args).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
+    def list_event_ids_filtered(
+        self,
+        *,
+        owner_ids: Optional[Sequence[str]] = None,
+        types: Optional[Sequence[str]] = None,
+        min_importance: float = 0.0,
+    ) -> List[str]:
+        """在 SQLite 侧按授权 owner 集合、类型与重要性预过滤，返回授权事件 ID 列表。"""
+        conds: List[str] = []
+        args: List[Any] = []
+        if owner_ids is not None:
+            cleaned_owners = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned_owners:
+                return []
+            ph = ",".join("?" for _ in cleaned_owners)
+            conds.append(f"owner_id IN ({ph})")
+            args.extend(cleaned_owners)
+        if types:
+            cleaned_types = [str(t).strip().lower() for t in types if str(t).strip()]
+            if cleaned_types:
+                ph = ",".join("?" for _ in cleaned_types)
+                conds.append(f"LOWER(type) IN ({ph})")
+                args.extend(cleaned_types)
+        if min_importance > 0:
+            conds.append("importance >= ?")
+            args.append(float(min_importance))
+        sql = "SELECT id FROM events"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        with self._write_lock:
+            conn = self._get_conn()
+            rows = conn.execute(sql, args).fetchall()
+            return [str(r["id"]) for r in rows]
+
+    def list_events_by_causal_nodes(
+        self,
+        node_ids: Sequence[str],
+        *,
+        owner_ids: Optional[Sequence[str]] = None,
+        types: Optional[Sequence[str]] = None,
+        min_importance: float = 0.0,
+        limit: int = 200,
+    ) -> List[MemoryEvent]:
+        """按因果节点 ID 关联表索引检索授权事件（无 500 条全局事件截断限制）。"""
+        cleaned_nodes = [str(n).strip() for n in node_ids if str(n).strip()]
+        if not cleaned_nodes:
+            return []
+        conds: List[str] = []
+        args: List[Any] = []
+        n_ph = ",".join("?" for _ in cleaned_nodes)
+        conds.append(f"ecn.node_id IN ({n_ph})")
+        args.extend(cleaned_nodes)
+        if owner_ids is not None:
+            cleaned_owners = [str(o).strip() for o in owner_ids if str(o).strip()]
+            if not cleaned_owners:
+                return []
+            o_ph = ",".join("?" for _ in cleaned_owners)
+            conds.append(f"e.owner_id IN ({o_ph})")
+            args.extend(cleaned_owners)
+        if types:
+            cleaned_types = [str(t).strip().lower() for t in types if str(t).strip()]
+            if cleaned_types:
+                t_ph = ",".join("?" for _ in cleaned_types)
+                conds.append(f"LOWER(e.type) IN ({t_ph})")
+                args.extend(cleaned_types)
+        if min_importance > 0:
+            conds.append("e.importance >= ?")
+            args.append(float(min_importance))
+        sql = (
+            "SELECT DISTINCT e.* FROM events e "
+            "INNER JOIN event_causal_nodes ecn ON e.id = ecn.event_id "
+            "WHERE " + " AND ".join(conds) +
+            " ORDER BY e.importance DESC, e.time DESC LIMIT ?"
+        )
+        args.append(max(1, int(limit)))
+        with self._write_lock:
+            conn = self._get_conn()
+            rows = conn.execute(sql, args).fetchall()
+            return [MemoryEvent.from_dict(dict(r)) for r in rows]
+
     # ------------------------------------------------------------------
     # FAISS 索引管理
     # ------------------------------------------------------------------
@@ -486,6 +614,7 @@ class EventStore:
                         self._id_map = json.load(f)
                     assert len(self._id_map) == self._faiss_index.ntotal, \
                         f"ID 映射长度 ({len(self._id_map)}) 与 FAISS 向量数 ({self._faiss_index.ntotal}) 不匹配"
+                self._id_to_pos = {eid: idx for idx, eid in enumerate(self._id_map)}
             except ImportError:
                 self.logger.warning("[EventStore] faiss 未安装，向量检索不可用")
                 self._faiss_index = None
@@ -528,6 +657,7 @@ class EventStore:
             faiss.normalize_L2(vec)
             self._faiss_index.add(vec)
             self._id_map.append(event_id)
+            self._id_to_pos[event_id] = len(self._id_map) - 1
             self._save_faiss()
         except (sqlite3.Error, ImportError, OSError) as e:
             self.logger.warning(f"[EventStore] 添加向量失败: {e}")
@@ -570,47 +700,100 @@ class EventStore:
             else:
                 self._faiss_index = faiss.IndexFlatIP(self._embedding_dim)
             self._id_map = new_id_map
+            self._id_to_pos = {eid: i for i, eid in enumerate(new_id_map)}
             self._save_faiss()
         except (sqlite3.Error, ImportError, OSError) as e:
             self.logger.warning(f"[EventStore] 移除向量失败: {e}")
 
+    def _sync_id_to_pos(self) -> None:
+        """防御性同步 _id_to_pos（防止外部直接修改 _id_map 导致映射漂移）。"""
+        if len(self._id_to_pos) != len(self._id_map):
+            self._id_to_pos = {eid: idx for idx, eid in enumerate(self._id_map)}
+
 # @link:block FnModulesMemoryEventStoreSearchByVector_7ee5f7 = Structure
-    def search_by_vector(self, query_embedding: List[float], top_k: int = 10) -> List[tuple]:
-        """向量搜索，返回 [(event_id, score), ...]"""
-        self._load_faiss()
-        if self._faiss_index is None or self._faiss_index.ntotal == 0:
-            return []
-        try:
-            import numpy as np
-            import faiss
-            vec = np.array([query_embedding], dtype=np.float32)
-            faiss.normalize_L2(vec)
-            scores, indices = self._faiss_index.search(vec, min(top_k, self._faiss_index.ntotal))
-            results = []
-            for score, idx in zip(scores[0], indices[0]):
-                if idx >= 0 and idx < len(self._id_map):
-                    results.append((self._id_map[idx], float(score)))
-            return results
-        except (sqlite3.Error, ImportError, OSError) as e:
-            self.logger.warning(f"[EventStore] 向量搜索失败: {e}")
-            return []
+    def search_by_vector(
+        self,
+        query_embedding: List[float],
+        top_k: int = 10,
+        allowed_event_ids: Optional[Collection[str]] = None,
+    ) -> List[tuple]:
+        """向量搜索，支持按 allowed_event_ids 在 FAISS 侧预过滤（防止他者记录挤爆 Top-K）。"""
+        with self._write_lock:
+            self._load_faiss()
+            if self._faiss_index is None or self._faiss_index.ntotal == 0:
+                return []
+            try:
+                import numpy as np
+                import faiss
+
+                vec = np.array([query_embedding], dtype=np.float32)
+                faiss.normalize_L2(vec)
+
+                if allowed_event_ids is None:
+                    scores, indices = self._faiss_index.search(
+                        vec, min(top_k, self._faiss_index.ntotal)
+                    )
+                    results = []
+                    for score, idx in zip(scores[0], indices[0]):
+                        if 0 <= idx < len(self._id_map):
+                            results.append((self._id_map[idx], float(score)))
+                    return results
+
+                self._sync_id_to_pos()
+                positions = [
+                    self._id_to_pos[eid]
+                    for eid in allowed_event_ids
+                    if eid in self._id_to_pos
+                ]
+                if not positions:
+                    return []
+                k = min(max(1, int(top_k)), len(positions))
+
+                if hasattr(faiss, "SearchParameters") and hasattr(faiss, "IDSelectorBatch"):
+                    pos_arr = np.array(positions, dtype=np.int64)
+                    sel = faiss.IDSelectorBatch(pos_arr)
+                    params = faiss.SearchParameters(sel=sel)
+                    try:
+                        scores, indices = self._faiss_index.search(vec, k, params=params)
+                        results = []
+                        for score, idx in zip(scores[0], indices[0]):
+                            if 0 <= idx < len(self._id_map):
+                                results.append((self._id_map[idx], float(score)))
+                        return results
+                    except TypeError:
+                        # 自定义/Mock 索引不支持 params 参数时回退子集精确点积
+                        pass
+
+                dim = self._faiss_index.d
+                q_vec = vec[0]
+                scored_pairs: List[Tuple[str, float]] = []
+                buf = np.zeros((1, dim), dtype=np.float32)
+                for pos in positions:
+                    self._faiss_index.reconstruct(pos, buf[0])
+                    scored_pairs.append((self._id_map[pos], float(np.dot(q_vec, buf[0]))))
+                scored_pairs.sort(key=lambda item: item[1], reverse=True)
+                return scored_pairs[:k]
+            except (sqlite3.Error, ImportError, OSError, RuntimeError) as e:
+                self.logger.warning(f"[EventStore] 向量搜索失败: {e}")
+                return []
 
 # @link:block FnModulesMemoryEventStoreGetEmbedding_be6e33 = Structure
     def get_embedding(self, event_id: str) -> Optional[List[float]]:
         """取回某事件的 FAISS 向量（用于计算候选事件的真实余弦相似度）"""
-        self._load_faiss()
-        if self._faiss_index is None or not self._id_map:
-            return None
         with self._write_lock:
+            self._load_faiss()
+            if self._faiss_index is None or not self._id_map:
+                return None
             try:
                 import numpy as np
-                if event_id not in self._id_map:
+                self._sync_id_to_pos()
+                idx = self._id_to_pos.get(event_id)
+                if idx is None:
                     return None
-                idx = self._id_map.index(event_id)
                 vec = np.zeros((1, self._faiss_index.d), dtype=np.float32)
                 self._faiss_index.reconstruct(idx, vec[0])
                 return vec[0].tolist()
-            except (ArithmeticError, ValueError, TypeError) as e:
+            except (ArithmeticError, ValueError, TypeError, RuntimeError) as e:
                 self.logger.warning(f"[EventStore] 取回向量失败: {e}")
                 return None
 
@@ -671,10 +854,12 @@ class EventStore:
     def clear_all(self):
         """清空所有数据（测试用）"""
         conn = self._get_conn()
+        conn.execute("DELETE FROM event_causal_nodes")
         conn.execute("DELETE FROM events")
         conn.commit()
         self._faiss_index = None
         self._id_map = []
+        self._id_to_pos = {}
         if os.path.exists(self._faiss_index_path):
             os.remove(self._faiss_index_path)
         if os.path.exists(self._id_map_path):
