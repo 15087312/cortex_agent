@@ -10,9 +10,11 @@ const props = defineProps({
   sessionId: { type: String, default: '' },
   runId: { type: String, default: '' },
   members: { type: Array, default: () => [] },
+  liveRuns: { type: Array, default: () => [] },
   privateIsolationReady: { type: Boolean, default: false },
+  docked: { type: Boolean, default: false },
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'select-run'])
 const { t } = useI18n()
 
 // 仅内存持有窗口 ID 与短期只读凭证，绝不落 localStorage / sessionStorage
@@ -192,6 +194,9 @@ function openStandaloneWindow() {
   try {
     window.open(target, '_blank', 'noopener,noreferrer,width=920,height=640')
   } catch {}
+  if (props.docked) {
+    emit('close')
+  }
 }
 
 onMounted(() => {
@@ -210,8 +215,13 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
 </script>
 
 <template>
-  <div class="rpv-backdrop" data-testid="risk-private-modal" @click.self="emit('close')">
-    <div class="rpv-window" role="dialog" aria-modal="true">
+  <component
+    :is="docked ? 'aside' : 'div'"
+    :class="docked ? 'rpv-docked' : 'rpv-backdrop'"
+    data-testid="risk-private-modal"
+    @click.self="!docked && emit('close')"
+  >
+    <div :class="docked ? 'rpv-docked-inner' : 'rpv-window'" :role="docked ? 'complementary' : 'dialog'" :aria-modal="!docked">
       <header class="rpv-head">
         <div class="rpv-head-left">
           <Icon name="lock" :size="14" />
@@ -250,6 +260,19 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
           </button>
         </div>
       </header>
+
+      <div v-if="docked && liveRuns.length > 1" class="rpv-run-bar" data-testid="rpv-run-bar">
+        <button
+          v-for="r in liveRuns"
+          :key="r.runId"
+          type="button"
+          class="rpv-run-chip"
+          :class="{ active: r.runId === runId }"
+          @click="emit('select-run', r.runId)"
+        >
+          {{ r.runId }}
+        </button>
+      </div>
 
       <div v-if="!privateIsolationReady" class="rpv-locked" data-testid="rpv-locked">
         <Icon name="shield" :size="28" />
@@ -329,10 +352,73 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
         {{ $t('riskPrivate.footerNotice') }}
       </footer>
     </div>
-  </div>
+  </component>
 </template>
 
 <style scoped>
+.rpv-docked {
+  width: 400px;
+  max-width: 44vw;
+  min-width: 310px;
+  height: 100%;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  background: var(--bg-secondary, #ffffff);
+  color: var(--text-primary, #0f1115);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.rpv-docked-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.rpv-docked .rpv-layout {
+  flex-direction: column;
+}
+
+.rpv-docked .rpv-sidebar {
+  width: 100%;
+  max-height: 132px;
+  border-right: none;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+}
+
+.rpv-docked .rpv-bubble {
+  max-width: 90%;
+}
+
+.rpv-run-bar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 12px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.16));
+  flex-shrink: 0;
+}
+
+.rpv-run-chip {
+  font-size: 11px;
+  font-family: monospace;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rpv-run-chip.active {
+  background: rgba(59, 130, 246, 0.16);
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
 .rpv-backdrop {
   position: fixed;
   inset: 0;
@@ -347,8 +433,9 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
 .rpv-window {
   width: min(860px, 94vw);
   height: min(600px, 86vh);
-  background: var(--bg-panel, #181c24);
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.28));
+  background: var(--bg-secondary, #ffffff);
+  color: var(--text-primary, #0f1115);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.28));
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -361,7 +448,7 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2));
 }
 
 .rpv-head-left, .rpv-head-right {
@@ -404,7 +491,7 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
 .rpv-sidebar {
   width: 240px;
   flex-shrink: 0;
-  border-right: 1px solid var(--border-color, rgba(128, 128, 128, 0.18));
+  border-right: 1px solid var(--border, rgba(128, 128, 128, 0.18));
   overflow-y: auto;
   padding: 8px;
   display: flex;
@@ -469,8 +556,8 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   max-width: 78%;
   padding: 8px 11px;
   border-radius: 10px;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
-  background: var(--bg-card, rgba(128, 128, 128, 0.08));
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--bg-tertiary, rgba(128, 128, 128, 0.08));
 }
 
 .rpv-bubble-row.right .rpv-bubble {
@@ -518,6 +605,6 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   font-size: 11px;
   opacity: 0.65;
   padding: 7px 14px;
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.16));
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.16));
 }
 </style>

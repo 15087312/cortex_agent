@@ -740,6 +740,9 @@ export default {
       maxPairs: 'Max DM Pairs',
       privateExchanges: 'Max Exchanges per Pair',
       privateRetentionDays: 'DM Retention (days)',
+      retentionImmediate: 'Clear on end',
+      retentionDays: '{d}d',
+      resetDefaults: 'Reset Defaults',
       supervisorAutonomy: 'Supervisor Autonomy',
       supervisorAutonomyDesc: 'Allow supervisors to decide whether to reply, investigate, or report after a DM',
       allowExpertDelegation: 'Allow Expert Delegation',
@@ -1533,8 +1536,8 @@ export default {
   },
 
   riskPrivate: {
-    openWindow: 'Open in separate window',
-    title: 'Private DM Viewer',
+    openWindow: 'Open in isolated side pane',
+    title: 'Private DM Side Pane',
     readOnlyBadge: 'Read-Only Isolated',
     refresh: 'Refresh DMs',
     grantFailed: 'Failed to obtain private view token',

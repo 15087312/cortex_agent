@@ -1,6 +1,6 @@
 <script setup>
 defineOptions({ name: 'Chat' })
-import { ref, computed, onMounted, onActivated, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useChatStore } from '@/stores/chat.js'
 import { useSessionStore } from '@/stores/session.js'
@@ -260,21 +260,51 @@ const _onRisk = (d) => {
   scrollBottom()
 }
 
+function isQtWebEngine() {
+  return /QtWebEngine/i.test(globalThis?.navigator?.userAgent || '')
+}
+
+function closeNativeRiskPrivatePane() {
+  if (!isQtWebEngine()) return
+  try { window.prompt('cortex:risk-private-close', '') } catch {}
+}
+
 function handleOpenRiskBoard(runId) {
   if (runId) activeRiskRunId.value = runId
   else if (!activeRiskRunId.value && chat.riskRuns.length) {
     activeRiskRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
   }
+  showRiskPrivate.value = false
   showRiskBoard.value = true
 }
 
 function handleOpenRiskPrivate(runId) {
   if (!chat.riskPrivateIsolationReady) return
-  if (runId) activePrivateRunId.value = runId
-  else if (chat.riskRuns.length) {
-    activePrivateRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
+  const targetRunId = runId || activePrivateRunId.value || (chat.riskRuns.length ? chat.riskRuns[chat.riskRuns.length - 1].runId : '')
+  if (targetRunId) activePrivateRunId.value = targetRunId
+  // Cortex Qt 桌面端直接通过同源 window.open 交由 MainWindow 在会话栏右侧停靠独立无痕 QWebEngineView
+  if (isQtWebEngine() && session.sessionId && targetRunId) {
+    const sid = encodeURIComponent(session.sessionId)
+    const rid = encodeURIComponent(targetRunId)
+    const target = `${window.location.origin}${window.location.pathname}#/risk-private/${sid}/${rid}`
+    showRiskPrivate.value = false
+    try {
+      window.open(target, '_blank', 'noopener,noreferrer')
+      return
+    } catch {}
   }
+  showRiskBoard.value = false
+  showContext.value = false
+  showTodos.value = false
   showRiskPrivate.value = true
+}
+
+function toggleRiskPrivateSidePane() {
+  if (showRiskPrivate.value) {
+    showRiskPrivate.value = false
+    return
+  }
+  handleOpenRiskPrivate(activePrivateRunId.value || (chat.riskRuns.length ? chat.riskRuns[chat.riskRuns.length - 1].runId : ''))
 }
 
 const _onSkill = (d) => {
@@ -338,6 +368,15 @@ const _onAck = (d) => {
     return
   }
   if (!_isCurrent(d)) return
+  if (d.event === 'stop_ignored') {
+    const run = chat.riskRuns.find(r => r.runId === d.data?.run_id)
+    if (run?.stopping) {
+      run.stopping = false
+      if (run.stopReason === 'stopping') run.stopReason = ''
+      chat.loadRiskRuns(session.sessionId)
+    }
+    return
+  }
   // 任何 ack（received / busy）带 message_id 都回填最后一条 user 消息（供删除/编辑使用）。
   // busy 时后端也已保存 user 消息（不再丢弃），故需回填其 id 保持一致
   if (d.data?.message_id) {
@@ -587,8 +626,15 @@ onActivated(() => {
   if (session.sessionId && chat.messages.length) scrollBottom(true)
 })
 
+onDeactivated(() => {
+  showRiskPrivate.value = false
+  closeNativeRiskPrivatePane()
+})
+
 onUnmounted(() => {
   _unmounted = true
+  showRiskPrivate.value = false
+  closeNativeRiskPrivatePane()
   window.removeEventListener('cortex-context-window-updated', _onContextWindowUpdated)
   ws.wsClient.off('thinking', _onThinking)
   ws.wsClient.off('message', _onMessage)
@@ -626,6 +672,7 @@ async function handleNewSession() {
   showRiskPrivate.value = false
   activeRiskRunId.value = ''
   activePrivateRunId.value = ''
+  closeNativeRiskPrivatePane()
   // 仅重置当前视图，不中断后台运行中会话的 WS 连接与处理状态（支持多会话并行）
   await chat.startNewSession()
 }
@@ -635,6 +682,7 @@ async function handleSessionSelect(sid) {
   showRiskPrivate.value = false
   activeRiskRunId.value = ''
   activePrivateRunId.value = ''
+  closeNativeRiskPrivatePane()
   // switchToSession 内部先 resetProjections() 再按 seq 读回该会话的投影
   await chat.switchToSession(sid)
   // 进入会话默认定位到最新消息（强制，不受"接近底部才滚"守卫限制）
@@ -651,6 +699,9 @@ async function handleSessionDelete(sid) {
   if (!(await confirm(t('chat.confirmDeleteSession')))) return
   await session.deleteSession(sid)
   if (sid === session.sessionId) {
+    showRiskPrivate.value = false
+    activePrivateRunId.value = ''
+    closeNativeRiskPrivatePane()
     // 删除当前会话 → 切换到最近一个，否则回到新会话
     if (session.sessions.length > 0) {
       await chat.switchToSession(session.sessions[0].session_id)
@@ -796,6 +847,14 @@ function handleAnswerIntent(requestId, answer) {
           ><Icon name="activity" :size="13" /> {{ contextPctLabel }}</button>
           <button class="chat-btn-icon" :class="{ active: showContext }" @click="showContext = !showContext" :title="$t('chat.contextButton')"><Icon name="database" :size="15" /></button>
           <button class="chat-btn-icon" :class="{ active: showRiskBoard }" @click="showRiskBoard = !showRiskBoard" v-if="session.sessionId" :title="$t('riskBoard.title')"><Icon name="message" :size="15" /></button>
+          <button
+            class="chat-btn-icon"
+            :class="{ active: showRiskPrivate }"
+            data-testid="chat-risk-private-btn"
+            v-if="session.sessionId && chat.riskPrivateIsolationReady && chat.riskRuns.length"
+            :title="$t('riskPrivate.title')"
+            @click="toggleRiskPrivateSidePane"
+          ><Icon name="lock" :size="15" /></button>
           <button class="chat-btn-icon" @click="showTodos = !showTodos" :title="$t('chat.todoList')"><Icon name="list" :size="15" /></button>
           <button class="chat-btn-icon" @click="showSettings = true" v-if="session.sessionId" :title="$t('chat.sessionSettingsTitle')"><Icon name="settings" :size="15" /></button>
           <button class="chat-btn-icon" @click="chat.stop()" v-if="chat.processing" :title="$t('chat.stop')"><Icon name="square" :size="15" /></button>
@@ -966,13 +1025,16 @@ function handleAnswerIntent(requestId, answer) {
       </div>
     </div>
 
-    <!-- Risk 双人私聊只读观察窗口（P4.4，默认受隔离门禁保护关闭） -->
+    <!-- Risk 双人私聊只读观察侧窗：停靠于会话栏右侧（非遮罩弹窗，支持一键切入 Qt 无痕侧窗） -->
     <RiskPrivateViewModal
       v-if="showRiskPrivate && session.sessionId"
+      docked
       :session-id="session.sessionId"
       :run-id="activePrivateRunId"
       :members="activePrivateMembers"
+      :live-runs="chat.riskRuns"
       :private-isolation-ready="chat.riskPrivateIsolationReady"
+      @select-run="(rid) => { activePrivateRunId = rid }"
       @close="showRiskPrivate = false"
     />
 

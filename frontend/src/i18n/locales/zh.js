@@ -736,6 +736,9 @@ export default {
       maxPairs: '最大私聊配对数',
       privateExchanges: '每对最大往返次数',
       privateRetentionDays: '私聊记录保留（天）',
+      retentionImmediate: '结束即清',
+      retentionDays: '{d} 天',
+      resetDefaults: '恢复默认',
       supervisorAutonomy: '主管自主工作',
       supervisorAutonomyDesc: '允许主管收到私信后自主决定回复、调查或汇报',
       allowExpertDelegation: '允许委派专家',
@@ -1554,8 +1557,8 @@ export default {
 
   // ── RiskPrivateViewModal ──
   riskPrivate: {
-    openWindow: '在独立窗口中打开',
-    title: '私聊观察窗口',
+    openWindow: '在无痕侧窗中打开',
+    title: '私聊观察侧窗',
     readOnlyBadge: '只读隔离',
     refresh: '刷新私聊',
     grantFailed: '获取私聊只读凭证失败',

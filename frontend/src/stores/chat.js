@@ -232,6 +232,7 @@ export const useChatStore = defineStore('chat', () => {
     } else if (event === 'budget.updated') {
       _applyRiskUsage(run, d)
     } else if (event === 'run.finished') {
+      run.stopping = false
       run.state = String(d.state || 'completed')
       run.stopReason = String(d.stop_reason || '')
       if (d.completed_rounds != null) run.completedRounds = Number(d.completed_rounds) || 0
@@ -246,11 +247,12 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function stopRiskRun(runId) {
-    _stopped.value = true
-    _sendWithRetry({ type: 'stop', run_id: runId || '' })
+    if (!runId) return
     const run = riskRuns.value.find(r => r.runId === runId)
     if (run && ['starting', 'discussing', 'reviewing', 'finalizing', 'running'].includes(run.state)) {
+      if (run.stopping) return
       run.stopping = true
+      _sendWithRetry({ type: 'stop', run_id: runId })
       run.stopReason = run.stopReason || 'stopping'
     }
   }

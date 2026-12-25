@@ -346,9 +346,19 @@ watch([sessionId, runId], () => {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--bg-panel, #181c24);
-  color: var(--text-primary, #e6edf3);
+  background: var(--bg-secondary, #ffffff);
+  color: var(--text-primary, #0f1115);
+  border-left: 1px solid var(--border, rgba(128, 128, 128, 0.2));
   overflow: hidden;
+}
+
+:global(body[data-theme="dark"]) .rpvp-page {
+  --bg-secondary: #181c24;
+  --bg-tertiary: #232833;
+  --border: rgba(255, 255, 255, 0.14);
+  --text-primary: #e6edf3;
+  --text-secondary: #9aa4b2;
+  --text-muted: #8b949e;
 }
 
 .rpvp-head {
@@ -356,7 +366,7 @@ watch([sessionId, runId], () => {
   align-items: center;
   justify-content: space-between;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2));
 }
 
 .rpvp-head-left, .rpvp-head-right {
@@ -405,7 +415,7 @@ watch([sessionId, runId], () => {
 .rpvp-sidebar {
   width: 260px;
   flex-shrink: 0;
-  border-right: 1px solid var(--border-color, rgba(128, 128, 128, 0.18));
+  border-right: 1px solid var(--border, rgba(128, 128, 128, 0.18));
   overflow-y: auto;
   padding: 8px;
   display: flex;
@@ -469,8 +479,8 @@ watch([sessionId, runId], () => {
   max-width: 78%;
   padding: 8px 11px;
   border-radius: 10px;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
-  background: var(--bg-card, rgba(128, 128, 128, 0.08));
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--bg-tertiary, rgba(128, 128, 128, 0.08));
 }
 
 .rpvp-bubble-row.right .rpvp-bubble {
@@ -518,6 +528,26 @@ watch([sessionId, runId], () => {
   font-size: 11px;
   opacity: 0.65;
   padding: 7px 16px;
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.16));
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.16));
+}
+
+/* 停靠在 Cortex Qt 会话侧边栏（窄宽度 ~380-560px）时自动切为上下布局，保证气泡全宽可读 */
+@media (max-width: 640px) {
+  .rpvp-layout {
+    flex-direction: column;
+  }
+  .rpvp-sidebar {
+    width: 100%;
+    max-height: 132px;
+    border-right: none;
+    border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+    padding: 6px 10px;
+  }
+  .rpvp-chat {
+    padding: 10px 12px;
+  }
+  .rpvp-bubble {
+    max-width: 90%;
+  }
 }
 </style>

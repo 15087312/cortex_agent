@@ -20,7 +20,7 @@ const capabilities = reactive({
   deep_recall_isolated: false,
 })
 
-const form = reactive({
+const DEFAULT_SETTINGS = {
   // 1. 讨论策略
   round_policy: 'fixed',
   rounds: 4,
@@ -57,7 +57,22 @@ const form = reactive({
   max_model_calls: 48,
   max_total_tokens: 320000,
   retry_limit: 1,
+}
+
+const form = reactive({
+  ...DEFAULT_SETTINGS,
+  supervisor_ids: [],
 })
+
+const RETENTION_OPTIONS = [0, 1, 7, 30]
+
+function resetDefaults() {
+  for (const k of Object.keys(DEFAULT_SETTINGS)) {
+    form[k] = Array.isArray(DEFAULT_SETTINGS[k]) ? [...DEFAULT_SETTINGS[k]] : DEFAULT_SETTINGS[k]
+  }
+  saveError.value = ''
+  conflictWarning.value = false
+}
 
 const supervisorIdsText = computed({
   get: () => (Array.isArray(form.supervisor_ids) ? form.supervisor_ids.join(', ') : ''),
@@ -210,7 +225,7 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.rounds') }}</div><div class="d">{{ $t('settings.risk.roundsDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="12" v-model.number="form.rounds" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="20" v-model.number="form.rounds" /></div>
       </div>
       <div v-if="form.round_policy === 'adaptive'" class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.minRounds') }}</div></div>
@@ -218,19 +233,19 @@ onMounted(() => {
       </div>
       <div v-if="form.round_policy === 'adaptive'" class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.stagnationRounds') }}</div><div class="d">{{ $t('settings.risk.stagnationRoundsDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="6" v-model.number="form.stagnation_rounds" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="5" v-model.number="form.stagnation_rounds" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxSupervisors') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="8" v-model.number="form.max_supervisors" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="4" v-model.number="form.max_supervisors" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxParallel') }}</div><div class="d">{{ $t('settings.risk.maxParallelDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="8" v-model.number="form.max_parallel" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="4" v-model.number="form.max_parallel" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxExperts') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="12" v-model.number="form.max_experts" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="8" v-model.number="form.max_experts" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.supervisorIds') }}</div><div class="d">{{ $t('settings.risk.supervisorIdsDesc') }}</div></div>
@@ -243,15 +258,15 @@ onMounted(() => {
       <div class="risk-group-title">{{ $t('settings.risk.groups.recall') }}</div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.recallCandidates') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="200" v-model.number="form.recall_candidates" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="5" max="100" v-model.number="form.recall_candidates" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.recallItems') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="60" v-model.number="form.recall_items" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" :max="Math.min(30, form.recall_candidates || 30)" v-model.number="form.recall_items" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.memoryTokens') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="256" step="500" v-model.number="form.memory_tokens" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="512" max="24000" step="512" v-model.number="form.memory_tokens" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.recallThreshold') }}</div></div>
@@ -269,7 +284,7 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.recallTimeout') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="60" v-model.number="form.recall_timeout_s" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="2" max="30" v-model.number="form.recall_timeout_s" /></div>
       </div>
     </div>
 
@@ -281,11 +296,11 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.boardTokens') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="500" step="500" v-model.number="form.board_tokens" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="512" max="24000" step="512" v-model.number="form.board_tokens" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxPostsPerRound') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="200" v-model.number="form.max_posts_per_round" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="4" max="100" v-model.number="form.max_posts_per_round" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.privateEnabled') }}</div><div class="d">{{ $t('settings.risk.privateEnabledDesc') }}</div></div>
@@ -297,15 +312,26 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxPairs') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="32" v-model.number="form.max_pairs" :disabled="!form.private_enabled" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="20" v-model.number="form.max_pairs" :disabled="!form.private_enabled" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.privateExchanges') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="20" v-model.number="form.private_exchanges_per_pair" :disabled="!form.private_enabled" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="8" v-model.number="form.private_exchanges_per_pair" :disabled="!form.private_enabled" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.privateRetentionDays') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="90" v-model.number="form.private_retention_days" /></div>
+        <div class="setting-ctl">
+          <div class="seg" data-test="risk-retention-seg">
+            <button
+              v-for="d in RETENTION_OPTIONS"
+              :key="d"
+              type="button"
+              :data-test="'risk-retention-' + d"
+              :class="{ on: form.private_retention_days === d }"
+              @click="form.private_retention_days = d"
+            >{{ d === 0 ? $t('settings.risk.retentionImmediate') : $t('settings.risk.retentionDays', { d }) }}</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -326,11 +352,11 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxAutonomousTasks') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="20" v-model.number="form.max_autonomous_tasks_per_supervisor" :disabled="!form.supervisor_autonomy" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="10" v-model.number="form.max_autonomous_tasks_per_supervisor" :disabled="!form.supervisor_autonomy" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxAutonomyDepth') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="6" v-model.number="form.max_autonomy_depth" :disabled="!form.supervisor_autonomy" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="3" v-model.number="form.max_autonomy_depth" :disabled="!form.supervisor_autonomy" /></div>
       </div>
     </div>
 
@@ -339,23 +365,23 @@ onMounted(() => {
       <div class="risk-group-title">{{ $t('settings.risk.groups.resources') }}</div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxModelCalls') }}</div><div class="d">{{ $t('settings.risk.maxModelCallsDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="3" max="500" v-model.number="form.max_model_calls" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="4" max="200" v-model.number="form.max_model_calls" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxTotalTokens') }}</div></div>
-        <div class="setting-ctl"><input class="input w-140" type="number" min="1000" step="10000" v-model.number="form.max_total_tokens" /></div>
+        <div class="setting-ctl"><input class="input w-140" type="number" min="10000" max="2000000" step="10000" v-model.number="form.max_total_tokens" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.roundTimeout') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="10" max="1800" v-model.number="form.round_timeout_s" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="30" max="900" v-model.number="form.round_timeout_s" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.runTimeout') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="30" max="7200" v-model.number="form.run_timeout_s" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="60" max="3600" v-model.number="form.run_timeout_s" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.retryLimit') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="5" v-model.number="form.retry_limit" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="0" max="2" v-model.number="form.retry_limit" /></div>
       </div>
 
       <!-- 实时预算核算提示 -->
@@ -377,6 +403,7 @@ onMounted(() => {
     </div>
 
     <div class="risk-panel-footer">
+      <button type="button" class="btn btn-sm" data-test="risk-reset-btn" :disabled="loading || saving" @click="resetDefaults">{{ $t('settings.risk.resetDefaults') }}</button>
       <button type="button" class="btn btn-sm" :disabled="loading || saving" @click="loadConfig">{{ $t('common.refresh') }}</button>
       <button type="button" class="btn btn-sm btn-primary" data-test="risk-save-btn" :disabled="loading || saving" @click="saveConfig">
         {{ saving ? $t('common.saving') : $t('settings.risk.save') }}

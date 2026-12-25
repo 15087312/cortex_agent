@@ -60,7 +60,15 @@ def test_router_and_standalone_page_contract():
     assert "private_isolation_ready" in page_src
 
     qt_src = Path("frontend/main.py").read_text(encoding="utf-8")
+    assert "class RiskPrivateSidePane" in qt_src
     assert "class RiskPrivateWindow" in qt_src
+    assert "QSplitter" in qt_src
+    assert "open_risk_private_pane" in qt_src
+    assert "close_risk_private_panes" in qt_src
+    assert "_sync_splitter_sizes" in qt_src
+    assert "cortex:risk-private-close" in qt_src
     assert "setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)" in qt_src
     assert "WA_DeleteOnClose" in qt_src
     assert "deleteAllCookies" in qt_src
+    assert "acquire_screen_lease" in qt_src
+    assert "release_screen_lease" in qt_src

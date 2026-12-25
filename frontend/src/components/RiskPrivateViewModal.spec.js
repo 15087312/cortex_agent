@@ -125,4 +125,23 @@ describe('RiskPrivateViewModal', () => {
     expect(deleteMock).toHaveBeenCalledWith('s1', 'r1', 'th1')
     expect(wrapper.find('[data-testid="rpv-thread-th1"]').exists()).toBe(false)
   })
+
+  it('renders as non-blocking docked side pane in chat sidebar with run switcher', async () => {
+    const wrapper = mountModal({
+      docked: true,
+      liveRuns: [{ runId: 'r1' }, { runId: 'r2' }],
+    })
+    await flushPromises()
+
+    const root = wrapper.get('[data-testid="risk-private-modal"]')
+    expect(root.element.tagName).toBe('ASIDE')
+    expect(root.classes()).toContain('rpv-docked')
+    expect(root.classes()).not.toContain('rpv-backdrop')
+    expect(wrapper.find('[data-testid="rpv-run-bar"]').exists()).toBe(true)
+
+    const buttons = wrapper.findAll('[data-testid="rpv-run-bar"] button')
+    expect(buttons).toHaveLength(2)
+    await buttons[1].trigger('click')
+    expect(wrapper.emitted('select-run')?.[0]).toEqual(['r2'])
+  })
 })

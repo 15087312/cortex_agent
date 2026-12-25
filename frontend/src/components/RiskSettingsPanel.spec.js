@@ -132,4 +132,28 @@ describe('RiskSettingsPanel', () => {
     expect(w.find('[data-test="risk-conflict-banner"]').exists()).toBe(false)
     expect(w.find('[data-test="risk-config-version"]').text()).toBe('v5')
   })
+
+  it('保留天数采用 0/1/7/30 分段选择、输入上下限与后端契约对齐并支持恢复默认', async () => {
+    const w = mountPanel()
+    await flushPromises()
+
+    // 支持选择 0 天（运行结束即清理）并持久化提交
+    expect(w.find('[data-test="risk-retention-seg"]').exists()).toBe(true)
+    await w.find('[data-test="risk-retention-0"]').trigger('click')
+    await w.find('[data-test="risk-save-btn"]').trigger('click')
+    await flushPromises()
+    expect(mockUpdateRiskConfig.mock.calls[0][0].private_retention_days).toBe(0)
+
+    // 核对关键数值上限与后端 RiskSettingsModel 严格一致（rounds<=20, max_supervisors<=4, max_model_calls<=200）
+    const inputs = w.findAll('input[type="number"]')
+    const maxAttrs = inputs.map((el) => Number(el.attributes('max')))
+    expect(maxAttrs).toContain(20)
+    expect(maxAttrs).toContain(4)
+    expect(maxAttrs).toContain(200)
+    expect(maxAttrs).not.toContain(500)
+
+    // 点击恢复默认将 private_retention_days 还原为 7
+    await w.find('[data-test="risk-reset-btn"]').trigger('click')
+    expect(w.find('[data-test="risk-retention-7"]').classes()).toContain('on')
+  })
 })

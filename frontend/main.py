@@ -59,7 +59,10 @@ try:
 except (ImportError, OSError) as _exc:
     import logging as _logging; _logging.getLogger(__name__).debug("[<module>] 修复 Qt 插件路径跳过: %s", _exc)
 
-from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox, QSystemTrayIcon
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QMenu, QMessageBox, QSplitter, QSystemTrayIcon,
+    QVBoxLayout, QWidget,
+)
 from PyQt6.QtCore import QTimer, QUrl, QSettings, Qt, QRect, QLockFile
 from PyQt6.QtGui import (
     QAction, QKeySequence, QIcon, QPixmap, QPainter,
@@ -76,6 +79,7 @@ _server_thread = None
 _pet_proc = None
 _backend_proc = None
 _profile = None  # 持久化 WebEngine profile（命名 profile，非 off-the-record）
+_active_main_window = None  # 当前运行的 Cortex 主窗口（私聊侧窗优先停靠于其会话侧边栏）
 
 
 class _CortexWebPage(QWebEnginePage):
@@ -115,7 +119,12 @@ class _CortexWebPage(QWebEnginePage):
         if target.query or len(parts) != 4 or parts[:2] != ["", "risk-private"]:
             return
         try:
-            open_risk_private_window(trusted.toString(), unquote(parts[2]), unquote(parts[3]))
+            open_risk_private_window(
+                trusted.toString(),
+                unquote(parts[2]),
+                unquote(parts[3]),
+                host_window=getattr(self, "_host_window", None),
+            )
         except ValueError:
             return
 
@@ -143,6 +152,17 @@ class _CortexWebPage(QWebEnginePage):
                 import logging as _logging; _logging.getLogger(__name__).debug("[_on_permission_requested] 拒绝权限回调失败: %s", _exc)
 
     def javaScriptPrompt(self, securityOrigin, msg, defaultValue):
+        if msg == "cortex:risk-private-close":
+            expected = getattr(self, "_trusted_ui", None)
+            if expected is not None and all(
+                url.host() in self._LOCAL_HOSTS and url.port() == expected.port() and url.scheme() == expected.scheme()
+                for url in (securityOrigin, self.url())
+            ):
+                host = getattr(self, "_host_window", None)
+                if host is not None and hasattr(host, "close_risk_private_panes"):
+                    host.close_risk_private_panes()
+                return True, "closed"
+            return False, ""
         if msg != "cortex:credential":
             return super().javaScriptPrompt(securityOrigin, msg, defaultValue)
         import json
@@ -248,22 +268,46 @@ def build_risk_private_url(base_url: str, session_id: str, run_id: str) -> str:
     return f"{origin}/#/risk-private/{quote(sid, safe='')}/{quote(rid, safe='')}"
 
 
-class RiskPrivateWindow(QMainWindow):
-    """Risk 私聊独立顶层观察窗口：无痕 Profile、无磁盘缓存、关闭即清空页面与凭证。"""
+class RiskPrivateSidePane(QWidget):
+    """Risk 私聊会话侧边停靠无痕窗口（嵌入 MainWindow 右侧 QSplitter，不弹出独立顶层 Qt 窗口）。
 
-    def __init__(self, target_url: str, title: str = "Risk 私聊观察（只读）"):
-        super().__init__()
+    完整保留无痕隔离能力：独立 off-the-record Profile、NoCache、跨进程屏幕保护租约、
+    关窗触发页面撤销当前凭证 + 清理缓存与 Cookie + WA_DeleteOnClose 销毁。
+    """
+
+    def __init__(
+        self,
+        target_url: str,
+        *,
+        session_id: str = "",
+        run_id: str = "",
+        host_window=None,
+        parent=None,
+    ):
+        import uuid
+        super().__init__(parent)
         self._target_url = target_url
+        self.session_id = session_id
+        self.run_id = run_id
+        self._host_window = host_window
+        self._theme = "light"
+        self._screen_lease_id = f"qt_rpv_{uuid.uuid4().hex[:12]}"
+        self._lease_released = False
+        # 展示任何私聊内容之前先取得跨进程屏幕保护租约（暂停截图/OCR/桌宠/Skydive）
+        self._acquire_or_renew_screen_lease()
+        self._lease_timer = QTimer(self)
+        self._lease_timer.setInterval(10000)
+        self._lease_timer.timeout.connect(self._acquire_or_renew_screen_lease)
+        self._lease_timer.start()
+
+        self.setMinimumWidth(360)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
         # Qt 按创建顺序销毁子对象，浏览器及其页面必须先于 profile 析构。
         self.browser = QWebEngineView(self)
         self._ephemeral_profile = QWebEngineProfile(self)
         self._ephemeral_profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
         self._ephemeral_profile.setHttpCacheMaximumSize(0)
-        self.setWindowTitle(title)
-        self.setMinimumSize(760, 520)
-        self.resize(920, 640)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self._page = QWebEnginePage(self._ephemeral_profile, self.browser)
         self._closing = False
         self._ready_to_close = False
@@ -271,9 +315,50 @@ class RiskPrivateWindow(QMainWindow):
         self._close_timeout.setSingleShot(True)
         self._close_timeout.timeout.connect(self._finish_close)
         self._page.windowCloseRequested.connect(self._finish_close)
+        self._page.loadFinished.connect(lambda _ok: self._sync_theme_js())
         self.browser.setPage(self._page)
         self.browser.setUrl(QUrl(target_url))
-        self.setCentralWidget(self.browser)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.browser)
+
+    def apply_theme(self, theme: str) -> None:
+        normalized = "dark" if str(theme or "").strip().lower() == "dark" else "light"
+        self._theme = normalized
+        self._sync_theme_js()
+
+    def _sync_theme_js(self) -> None:
+        try:
+            self._page.runJavaScript(
+                f"if (document && document.body) document.body.setAttribute('data-theme', '{self._theme}');"
+            )
+        except RuntimeError:
+            pass
+
+    def _acquire_or_renew_screen_lease(self):
+        if self._lease_released:
+            return
+        try:
+            from infra.local_session import acquire_screen_lease
+            acquire_screen_lease(self._screen_lease_id, ttl_s=30.0, reason="qt_risk_private_side_pane")
+        except (ImportError, OSError, ValueError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).warning("[RiskPrivateSidePane] 屏幕保护租约续期失败: %s", _exc)
+
+    def _release_screen_lease(self):
+        if self._lease_released:
+            return
+        self._lease_released = True
+        try:
+            self._lease_timer.stop()
+        except RuntimeError:
+            pass
+        try:
+            from infra.local_session import release_screen_lease
+            release_screen_lease(self._screen_lease_id)
+        except (ImportError, OSError, ValueError):
+            pass
 
     def _clear_ephemeral_state(self):
         try:
@@ -288,6 +373,7 @@ class RiskPrivateWindow(QMainWindow):
                 store.deleteAllCookies()
         except (AttributeError, RuntimeError):
             pass
+        self._release_screen_lease()
 
     def _finish_close(self):
         self._close_timeout.stop()
@@ -296,7 +382,7 @@ class RiskPrivateWindow(QMainWindow):
 
     def closeEvent(self, event):
         if not self._ready_to_close:
-            # 原生关窗时让页面先撤销凭证。渲染进程卡住或离线也必须销毁无痕 profile。
+            # 关侧窗时让页面先撤销本窗只读凭证；即使渲染卡住也由 1s 超时兜底销毁。
             event.ignore()
             if not self._closing:
                 self._closing = True
@@ -309,12 +395,72 @@ class RiskPrivateWindow(QMainWindow):
             _risk_private_windows.remove(self)
         except ValueError:
             pass
+        if self._host_window is not None and hasattr(self._host_window, "_on_risk_private_pane_closed"):
+            try:
+                self._host_window._on_risk_private_pane_closed(self)
+            except RuntimeError:
+                pass
         event.accept()
 
 
-def open_risk_private_window(base_url: str, session_id: str, run_id: str) -> RiskPrivateWindow:
-    """打开一个隔离的顶层 PyQt Risk 私聊观察窗口。"""
+class RiskPrivateWindow(QMainWindow):
+    """独立模式回退包装（仅无 MainWindow 宿主时使用；Cortex Qt 桌面内默认停靠于会话侧边栏）。"""
+
+    def __init__(self, target_url: str, title: str = "Risk 私聊观察（只读）"):
+        super().__init__()
+        self._target_url = target_url
+        self.setWindowTitle(title)
+        self.setMinimumSize(760, 520)
+        self.resize(920, 640)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self._pane = RiskPrivateSidePane(target_url, parent=self)
+        self.browser = self._pane.browser
+        self._ephemeral_profile = self._pane._ephemeral_profile
+        self._page = self._pane._page
+        self._closing = False
+        self._ready_to_close = False
+        self._pane.destroyed.connect(self._on_pane_destroyed)
+        self.setCentralWidget(self._pane)
+
+    def _on_pane_destroyed(self):
+        self._ready_to_close = True
+        try:
+            self.close()
+        except RuntimeError:
+            pass
+
+    def closeEvent(self, event):
+        if not self._ready_to_close:
+            event.ignore()
+            if not self._closing:
+                self._closing = True
+                self.hide()
+                try:
+                    self._pane.close()
+                except RuntimeError:
+                    self._ready_to_close = True
+                    self.close()
+            return
+        try:
+            _risk_private_windows.remove(self)
+        except ValueError:
+            pass
+        event.accept()
+
+
+def open_risk_private_window(
+    base_url: str,
+    session_id: str,
+    run_id: str,
+    *,
+    host_window=None,
+):
+    """打开隔离的 Risk 私聊观察侧窗：在 Cortex Qt 内优先停靠于主窗口会话侧边栏（不弹出独立 Qt 窗口）。"""
     target_url = build_risk_private_url(base_url, session_id, run_id)
+    host = host_window if host_window is not None else _active_main_window
+    if host is not None and hasattr(host, "open_risk_private_pane"):
+        return host.open_risk_private_pane(target_url, session_id=session_id, run_id=run_id)
     win = RiskPrivateWindow(target_url)
     _risk_private_windows.append(win)
     win.show()
@@ -327,11 +473,14 @@ def open_risk_private_window(base_url: str, session_id: str, run_id: str) -> Ris
 
 class MainWindow(QMainWindow):
     def __init__(self, app, url="http://127.0.0.1:8765"):
+        global _active_main_window
         super().__init__()
         self._app = app
         self._url = url
         self._settings = QSettings("cortex", "cortex")
         self._dev_tools = None
+        self._risk_private_panes = []
+        _active_main_window = self
         self._setup_window()
         self._setup_browser()
         self._setup_menus()
@@ -498,7 +647,10 @@ class MainWindow(QMainWindow):
         menu.addAction(a)
 
     def _setup_browser(self):
-        self.browser = QWebEngineView()
+        self._splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setHandleWidth(2)
+        self.browser = QWebEngineView(self._splitter)
         # 无论 _profile 是否就绪，一律挂载 _CortexWebPage 确保本地麦克风权限信号被正确放行
         if _profile is not None:
             self.browser.setPage(_CortexWebPage(_profile, self.browser))
@@ -514,8 +666,90 @@ class MainWindow(QMainWindow):
         except (ImportError, RuntimeError) as _exc:
             import logging as _logging; _logging.getLogger(__name__).debug("[_setup_browser] 绑定 loadFinished 计时回调跳过: %s", _exc)
         self.browser.page()._trusted_ui = QUrl(self._url)
+        self.browser.page()._host_window = self
         self.browser.setUrl(QUrl(self._url))
-        self.setCentralWidget(self.browser)
+        self._splitter.addWidget(self.browser)
+        self.setCentralWidget(self._splitter)
+
+    def _sync_splitter_sizes(self) -> None:
+        try:
+            count = self._splitter.count()
+            if count <= 1:
+                self._splitter.setSizes([max(self.width(), 900)])
+                return
+            active = [p for p in self._risk_private_panes if not p._closing and p.isVisible()]
+            total_w = max(self.width(), 1080)
+            if not active:
+                self._splitter.setSizes([total_w] + [0] * (count - 1))
+                return
+            pane_w = max(400, min(520, int(total_w * 0.36)))
+            target = active[-1]
+            sizes = []
+            for idx in range(count):
+                w = self._splitter.widget(idx)
+                if w is self.browser:
+                    sizes.append(max(560, total_w - pane_w))
+                elif w is target:
+                    sizes.append(pane_w)
+                else:
+                    sizes.append(0)
+            self._splitter.setSizes(sizes)
+        except RuntimeError:
+            pass
+
+    def open_risk_private_pane(
+        self,
+        target_url: str,
+        *,
+        session_id: str = "",
+        run_id: str = "",
+    ) -> RiskPrivateSidePane:
+        """在主窗口会话栏右侧停靠打开无痕私聊观察侧窗（不另起独立 Qt 窗口）。"""
+        # 同 session + run 已在侧栏打开时直接复用并展示
+        for existing in list(self._risk_private_panes):
+            if existing.session_id == session_id and existing.run_id == run_id and not existing._closing:
+                existing.show()
+                self._sync_splitter_sizes()
+                return existing
+        # 切换查看另一轮私聊时先关闭旧侧窗，保持右侧停靠栏整洁且及时撤销旧凭证
+        for prev in list(self._risk_private_panes):
+            prev.close()
+        pane = RiskPrivateSidePane(
+            target_url,
+            session_id=session_id,
+            run_id=run_id,
+            host_window=self,
+            parent=self._splitter,
+        )
+        self._risk_private_panes.append(pane)
+        _risk_private_windows.append(pane)
+        self._splitter.addWidget(pane)
+        pane.show()
+        self._sync_splitter_sizes()
+        try:
+            self.browser.page().runJavaScript(
+                "document.body ? (document.body.getAttribute('data-theme') || 'light') : 'light'",
+                lambda t, p=pane: p.apply_theme(t) if p in self._risk_private_panes else None,
+            )
+        except RuntimeError:
+            pass
+        self.raise_()
+        self.activateWindow()
+        return pane
+
+    def _on_risk_private_pane_closed(self, pane) -> None:
+        try:
+            self._risk_private_panes.remove(pane)
+        except ValueError:
+            pass
+        self._sync_splitter_sizes()
+
+    def close_risk_private_panes(self) -> None:
+        for pane in list(self._risk_private_panes):
+            try:
+                pane.close()
+            except RuntimeError:
+                pass
 
     def _restore_geometry(self):
         geom = self._settings.value("window/geometry")
@@ -561,12 +795,17 @@ class MainWindow(QMainWindow):
             self._dev_tools.show()
 
     def _quit_app(self):
+        global _active_main_window
+        self.close_risk_private_panes()
+        if _active_main_window is self:
+            _active_main_window = None
         _stop_pet()
         _stop_server()
         _stop_backend()
         self._app.quit()
 
     def closeEvent(self, event):
+        self.close_risk_private_panes()
         self._settings.setValue("window/geometry", self.saveGeometry())
         self.browser.stop()
         self.hide()
