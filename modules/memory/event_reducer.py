@@ -255,6 +255,12 @@ class EventReducer:
             causal_nodes, causal_edges, feedback=feedback, allowed_ids=allowed_ids
         ) or {}
 
+        # 经验反馈同步反哺给当前 owner 挂载在对应因果节点上的事件效用分（区分确认 vs 反驳）
+        if has_feedback:
+            self._propagate_event_outcome_feedback(
+                feedback=feedback, owner_id=owner_id, session_id=session_id,
+            )
+
         if not events:
             return []
 
@@ -524,6 +530,46 @@ class EventReducer:
             )
             events.append(ev)
         return events
+
+    def _propagate_event_outcome_feedback(
+        self,
+        *,
+        feedback: dict,
+        owner_id: str,
+        session_id: str,
+    ) -> None:
+        """将因果节点确认/反驳反馈同步记录到同 owner 关联事件的 helpful/unhelpful 计数。"""
+        store = self._get_store()
+        if not (
+            hasattr(store, "list_events_by_causal_nodes")
+            and hasattr(store, "record_outcome")
+        ):
+            return
+        try:
+            confirmed = feedback.get("confirmed_nodes") or []
+            if confirmed:
+                evs = store.list_events_by_causal_nodes(
+                    confirmed, owner_ids=(owner_id,), limit=50,
+                )
+                if evs:
+                    store.record_outcome(
+                        [e.id for e in evs],
+                        helpful=True,
+                        task_id=f"reduce_confirm:{session_id}" if session_id else "",
+                    )
+            contradicted = feedback.get("contradicted_nodes") or []
+            if contradicted:
+                evs = store.list_events_by_causal_nodes(
+                    contradicted, owner_ids=(owner_id,), limit=50,
+                )
+                if evs:
+                    store.record_outcome(
+                        [e.id for e in evs],
+                        helpful=False,
+                        task_id=f"reduce_contradict:{session_id}" if session_id else "",
+                    )
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.debug("[EventReducer] 事件效用反馈同步跳过: %s", exc)
 
 # @link:block FnModulesMemoryEventReducerApplyExperienceFeedback_6f0ae4 = Structure
     def _apply_experience_feedback(self, graph, feedback: dict,

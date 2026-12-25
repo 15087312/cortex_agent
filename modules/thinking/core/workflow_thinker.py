@@ -589,6 +589,11 @@ class WorkflowThinker:
                         timeout=10,
                     )
             if events:
+                self._injected_event_ids = [
+                    str(getattr(ev, "id", "") or "").strip()
+                    for ev in events
+                    if str(getattr(ev, "id", "") or "").strip()
+                ]
                 parts = [
                     "【曾经发生的事】",
                     "（以下为曾经发生的事，是过去的历史事件记忆，仅供参考。"

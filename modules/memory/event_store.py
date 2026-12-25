@@ -46,11 +46,15 @@ class MemoryEvent:
     session_id: str = ""    # 关联会话
     embedding: Optional[List[float]] = None  # 向量（不持久化到 SQLite）
 
-    # ── 遗忘曲线 & 强化 ──
+    # ── 遗忘曲线 & 有界强化 ──
     type: str = "fact"           # emotion | thought | fact | strategy
     last_accessed: str = ""      # ISO 时间戳，初始等于 time
-    access_count: int = 0        # 被成功检索的次数
+    access_count: int = 0        # 兼容字段（随曝光递增，不直接无限加权）
     mention_count: int = 1       # 话题累计提及次数
+    exposure_count: int = 0      # 被检索曝光次数（与任务成功解耦，防止自我强化）
+    helpful_count: int = 0       # 经任务成功/反馈确认真实有帮助的次数
+    unhelpful_count: int = 0     # 被反驳或任务失败的负反馈次数
+    last_helpful_at: str = ""    # 最近一次确认有帮助的时间（用于刷新 recency）
 
     # ── 归属 & 因果 ──
     owner_id: str = "shared"                      # 记忆所属模型
@@ -80,6 +84,10 @@ class MemoryEvent:
             last_accessed=row.get("last_accessed", row.get("time", "")),
             access_count=row.get("access_count", 0),
             mention_count=row.get("mention_count", 1),
+            exposure_count=row.get("exposure_count", row.get("access_count", 0)),
+            helpful_count=row.get("helpful_count", 0),
+            unhelpful_count=row.get("unhelpful_count", 0),
+            last_helpful_at=row.get("last_helpful_at", ""),
             owner_id=row.get("owner_id", "shared"),
             causal_node_ids=json.loads(row.get("causal_node_ids", "[]")),
         )
@@ -111,6 +119,7 @@ class EventStore:
         self._faiss_index = None  # 延迟加载
         self._id_map: List[str] = []  # FAISS position → event_id
         self._id_to_pos: Dict[str, int] = {}  # event_id → FAISS position（O(1) 预过滤映射）
+        self._exposure_timestamps: Dict[str, float] = {}  # 曝光冷却窗口（防单会话刷分）
         self._embedding_dim: Optional[int] = None  # 初始化时为 None，实际维度由 EmbeddingEngine 决定
         self.logger = logger
 
@@ -202,6 +211,15 @@ class EventStore:
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ecn_node_id ON event_causal_nodes(node_id, event_id)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS event_outcome_log (
+                event_id    TEXT NOT NULL,
+                task_id     TEXT NOT NULL,
+                helpful     INTEGER NOT NULL,
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY (event_id, task_id)
+            )
+        """)
         conn.commit()
         self._backfill_causal_node_index(conn)
 
@@ -221,6 +239,15 @@ class EventStore:
             conn.execute("ALTER TABLE events ADD COLUMN causal_node_ids TEXT DEFAULT '[]'")
         if "owner_id" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN owner_id TEXT DEFAULT 'shared'")
+        if "exposure_count" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN exposure_count INTEGER DEFAULT 0")
+            conn.execute("UPDATE events SET exposure_count = COALESCE(access_count, 0) WHERE exposure_count = 0")
+        if "helpful_count" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN helpful_count INTEGER DEFAULT 0")
+        if "unhelpful_count" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN unhelpful_count INTEGER DEFAULT 0")
+        if "last_helpful_at" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN last_helpful_at TEXT DEFAULT ''")
         conn.commit()
 
     @staticmethod
@@ -303,8 +330,10 @@ class EventStore:
         conn.execute(
             """INSERT OR REPLACE INTO events
                (id, fact, thought, lesson, keywords, importance, time, session_id,
-                type, last_accessed, access_count, mention_count, owner_id, causal_node_ids)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                type, last_accessed, access_count, mention_count,
+                exposure_count, helpful_count, unhelpful_count, last_helpful_at,
+                owner_id, causal_node_ids)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.id,
                 event.fact,
@@ -318,6 +347,10 @@ class EventStore:
                 event.last_accessed,
                 event.access_count,
                 event.mention_count,
+                max(int(event.exposure_count or 0), int(event.access_count or 0)),
+                max(int(event.helpful_count or 0), 0),
+                max(int(event.unhelpful_count or 0), 0),
+                event.last_helpful_at or "",
                 event.owner_id,
                 json.dumps(event.causal_node_ids, ensure_ascii=False),
             ),
@@ -402,18 +435,85 @@ class EventStore:
 
 # @link:block FnModulesMemoryEventStoreTouchEvent_cfdc3c = Structure
     def touch_event(self, event_id: str) -> bool:
-        """标记事件被成功召回——更新 last_accessed 和递增 access_count"""
+        """兼容旧入口：更新 last_accessed 并递增 access_count / exposure_count。"""
         with self._write_lock:
             conn = self._get_conn()
             now = datetime.now(timezone.utc).isoformat()
             cur = conn.execute(
-                "UPDATE events SET last_accessed = ?, access_count = access_count + 1 WHERE id = ?",
+                "UPDATE events SET last_accessed = ?, access_count = access_count + 1, "
+                "exposure_count = exposure_count + 1 WHERE id = ?",
                 (now, event_id),
             )
             conn.commit()
             if cur.rowcount:
                 self.logger.debug(f"[EventStore] touch {event_id} at {now}")
             return cur.rowcount > 0
+
+    def record_exposure(self, event_id: str, *, cooldown_seconds: float = 0.0) -> bool:
+        """记录检索曝光（不重置 last_accessed / last_helpful_at，抑制热门记忆自我强化）。"""
+        import time as _time
+
+        eid = str(event_id or "").strip()
+        if not eid:
+            return False
+        with self._write_lock:
+            if cooldown_seconds > 0:
+                now_mono = _time.monotonic()
+                last_ts = self._exposure_timestamps.get(eid)
+                if last_ts is not None and (now_mono - last_ts) < cooldown_seconds:
+                    return False
+                if len(self._exposure_timestamps) >= 4096:
+                    self._exposure_timestamps.clear()
+                self._exposure_timestamps[eid] = now_mono
+            conn = self._get_conn()
+            cur = conn.execute(
+                "UPDATE events SET exposure_count = exposure_count + 1, "
+                "access_count = access_count + 1 WHERE id = ?",
+                (eid,),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def record_outcome(
+        self,
+        event_ids: Sequence[str],
+        *,
+        helpful: bool,
+        task_id: str = "",
+    ) -> int:
+        """记录任务级反馈（区分真实有帮助与被动曝光；带 task_id 幂等去重）。"""
+        unique_ids = list(dict.fromkeys(str(eid).strip() for eid in (event_ids or []) if str(eid).strip()))
+        if not unique_ids:
+            return 0
+        tid = str(task_id or "").strip()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated = 0
+        with self._write_lock:
+            conn = self._get_conn()
+            for eid in unique_ids:
+                if tid:
+                    ins = conn.execute(
+                        "INSERT OR IGNORE INTO event_outcome_log (event_id, task_id, helpful, recorded_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (eid, tid, 1 if helpful else 0, now_iso),
+                    )
+                    if ins.rowcount == 0:
+                        continue
+                if helpful:
+                    cur = conn.execute(
+                        "UPDATE events SET helpful_count = helpful_count + 1, "
+                        "last_helpful_at = ? WHERE id = ?",
+                        (now_iso, eid),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE events SET unhelpful_count = unhelpful_count + 1 WHERE id = ?",
+                        (eid,),
+                    )
+                if cur.rowcount:
+                    updated += 1
+            conn.commit()
+        return updated
 
 # @link:block FnModulesMemoryEventStoreIncrementMention_233487 = Structure
     def increment_mention(self, event_id: str) -> bool:
@@ -854,12 +954,14 @@ class EventStore:
     def clear_all(self):
         """清空所有数据（测试用）"""
         conn = self._get_conn()
+        conn.execute("DELETE FROM event_outcome_log")
         conn.execute("DELETE FROM event_causal_nodes")
         conn.execute("DELETE FROM events")
         conn.commit()
         self._faiss_index = None
         self._id_map = []
         self._id_to_pos = {}
+        self._exposure_timestamps.clear()
         if os.path.exists(self._faiss_index_path):
             os.remove(self._faiss_index_path)
         if os.path.exists(self._id_map_path):
