@@ -52,7 +52,12 @@ class ContinuousThinker:
             from config.settings import settings as _cfg
             role = resolve_active_large_role()
             return _cfg.get_model_params(role) or {}
-        except Exception:
+        except Exception as e:
+            logger.warning(
+                "[ChatLight] 解析激活角色 model_params 失败，回退默认参数: %s: %s",
+                type(e).__name__,
+                e,
+            )
             return {}
 
     # @link:block LightThink_Think = Retrieve · Think · Emit
@@ -121,7 +126,12 @@ class ContinuousThinker:
                     if _frag and _frag.content:
                         system_prompt += f"\n\n【环境感知】\n{_frag.content}"
                 except Exception as e:
-                    logger.debug(f"[ChatLight] 感知上下文收集失败: {e}")
+                    logger.warning(
+                        "[ChatLight] 感知上下文收集失败 (session=%s): %s: %s",
+                        str(session_id or "")[:8],
+                        type(e).__name__,
+                        e,
+                    )
 
                 # 3.7 联网搜索（可选）：纯对话模式按需搜索互联网，将结果注入模型上下文。
                 # 项目自带 web_search 工具（infra/tool_manager/tools/web_search.py），无需依赖模型 API 原生搜索。
@@ -153,7 +163,12 @@ class ContinuousThinker:
                                 "tier": "large",
                             })
                     except Exception as e:
-                        logger.debug(f"[ChatLight] 联网搜索失败（忽略，不影响回答）: {e}")
+                        logger.warning(
+                            "[ChatLight] 联网搜索失败，继续无搜索结果回答 (session=%s): %s: %s",
+                            str(session_id or "")[:8],
+                            type(e).__name__,
+                            e,
+                        )
 
                 # 3.8 用户显式选择的技能（可选）：会话页下拉选择 → 全文注入 system prompt。
                 # 这是唯一由用户手动触发的注入路径；自动关键词匹配已改为只发建议（见 multi_model_orchestrator）。
@@ -181,14 +196,21 @@ class ContinuousThinker:
 
                 # 4. Stream response
                 full_response = []
+                _token_drop_warned = False
 
 # @link:block FnModulesThinkingChatLightContinuousThinkerOnToken_131108 = Structure
                 def on_token(token: str):
+                    nonlocal _token_drop_warned
                     full_response.append(token)
                     try:
                         message_queue.put_nowait({"type": "message", "content": token})
-                    except asyncio.QueueFull as _swallowed_err:
-                        logger.debug(f"[on_token] ignored asyncio.QueueFull: {_swallowed_err}")
+                    except asyncio.QueueFull:
+                        if not _token_drop_warned:
+                            _token_drop_warned = True
+                            logger.warning(
+                                "[ChatLight] 流式 token 推送队列已满，本轮后续丢弃不再重复告警 (session=%s)",
+                                str(session_id or "")[:8],
+                            )
 
                 # 尊重激活的编排角色 model_params（temperature/max_tokens），与 agent 模式一致：
                 # 纯对话此前硬编码用全局 MODEL_MAX_TOKENS，编排页改的每角色参数从不生效。
@@ -203,7 +225,8 @@ class ContinuousThinker:
                 )
                 # 推送 deepseek 思考过程（reasoning_content）到前端思考区（走消息队列与回复同通道）
                 try:
-                    reasoning = (getattr(response.message, "reasoning_content", "") or "").strip()
+                    raw_reasoning = getattr(response.message, "reasoning_content", "")
+                    reasoning = raw_reasoning.strip() if isinstance(raw_reasoning, str) else ""
                     if reasoning:
                         message_queue.put_nowait({
                             "type": "thinking",
@@ -211,8 +234,13 @@ class ContinuousThinker:
                             "identity_name": "总指挥",
                             "tier": "large",
                         })
-                except Exception as _swallowed_err:
-                    logger.debug(f"[think] ignored Exception: {_swallowed_err}")
+                except (asyncio.QueueFull, RuntimeError) as _swallowed_err:
+                    logger.warning(
+                        "[ChatLight] 思考过程推送失败 (session=%s): %s: %s",
+                        str(session_id or "")[:8],
+                        type(_swallowed_err).__name__,
+                        _swallowed_err,
+                    )
                 # 5. Assistant 响应由调用方（_consume_turn）保存到 DB
                 #    此处不再写入，避免重复且无 id
                 assistant_content = response.message.content or "".join(full_response)
@@ -242,7 +270,11 @@ class ContinuousThinker:
             from modules.knowledge.service import get_knowledge_service
             return (get_knowledge_service().search_text(query) or "").strip()
         except Exception as e:
-            logger.debug(f"[ChatLight] 知识库召回失败（非致命）: {e}")
+            logger.warning(
+                "[ChatLight] 知识库召回失败（非致命）: %s: %s",
+                type(e).__name__,
+                e,
+            )
             return ""
 
     # @link:block LightThink_Retrieve = Guard · Retrieve
@@ -263,7 +295,12 @@ class ContinuousThinker:
                     if m.get("role") in ("user", "assistant") and m.get("content")
                 ]
             except (SQLAlchemyError, ImportError, OSError) as e:
-                logger.debug(f"[历史对话检查] 失败: {e}")
+                logger.warning(
+                    "[ChatLight] 历史对话检查失败，跳过事件记忆召回 (session=%s): %s: %s",
+                    str(session_id or "")[:8],
+                    type(e).__name__,
+                    e,
+                )
             if not prior_msgs:
                 return ""
 
@@ -285,7 +322,12 @@ class ContinuousThinker:
                     if deep_result.success and not deep_result.fallback:
                         parts.append(format_deep_recall_result(deep_result))
             except Exception as e:
-                logger.debug(f"Deep recall failed: {e}")
+                logger.warning(
+                    "[ChatLight] 深度记忆召回失败 (session=%s): %s: %s",
+                    str(session_id or "")[:8],
+                    type(e).__name__,
+                    e,
+                )
 
             # 浅层全局事件记忆（标注"曾经发生的事"，提示优先当前会话）
             try:
@@ -304,12 +346,22 @@ class ContinuousThinker:
                             lines.append(f"     经验: {ev.lesson}")
                     parts.append("\n".join(lines))
             except Exception as e:
-                logger.debug(f"Shallow recall failed: {e}")
+                logger.warning(
+                    "[ChatLight] 浅层事件记忆召回失败 (session=%s): %s: %s",
+                    str(session_id or "")[:8],
+                    type(e).__name__,
+                    e,
+                )
 
             return "\n\n".join(p for p in parts if p and p.strip())
 
         except Exception as e:
-            logger.debug(f"Memory recall failed: {e}")
+            logger.warning(
+                "[ChatLight] 事件记忆召回异常 (session=%s): %s: %s",
+                str(session_id or "")[:8],
+                type(e).__name__,
+                e,
+            )
             return ""
 
 # @link:block FnModulesThinkingChatLightContinuousThinkerExtractMemory_9f0acc = Structure
