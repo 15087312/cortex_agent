@@ -30,6 +30,8 @@ logger = setup_logger("context_preview")
 _MAX_CACHED_SESSIONS = 64
 _snapshots: Dict[str, Dict[str, Any]] = {}
 _lock = threading.Lock()
+_control_tools_warned = False
+_compression_fallback_warned = False
 
 _USER_PLACEHOLDER = (
     "【当前任务】\n"
@@ -46,7 +48,15 @@ def _resolve_control_tool_schema(name: str) -> Optional[Dict[str, Any]]:
         if isinstance(ctl, dict) and name in ctl and isinstance(ctl[name], dict):
             return ctl[name]
     except Exception as _exc:
-        logger.debug("[preview] 读取控制工具定义跳过: %s", _exc)
+        global _control_tools_warned
+        if not _control_tools_warned:
+            _control_tools_warned = True
+            logger.warning(
+                "[context_preview] 读取控制工具定义失败 (name=%s): %s: %s",
+                name,
+                type(_exc).__name__,
+                _exc,
+            )
     return None
 
 
@@ -232,7 +242,12 @@ def capture_context_snapshot(
         if hasattr(repo, "save_context_snapshot"):
             repo.save_context_snapshot(session_id, snap)
     except (SQLAlchemyError, ImportError, OSError) as e:
-        logger.debug(f"[context_preview] 持久化上下文快照跳过: {e}")
+        logger.warning(
+            "[context_preview] 持久化上下文快照失败 (session=%s): %s: %s",
+            str(session_id or "")[:8],
+            type(e).__name__,
+            e,
+        )
 
 
 # @link:block FnModulesThinkingContextPreviewClearSnapshot_0000002 = Structure
@@ -248,7 +263,12 @@ def clear_context_snapshot(session_id: str) -> None:
         if hasattr(repo, "delete_context_snapshot"):
             repo.delete_context_snapshot(session_id)
     except (SQLAlchemyError, ImportError, OSError) as e:
-        logger.debug(f"[context_preview] 清理持久化上下文快照跳过: {e}")
+        logger.warning(
+            "[context_preview] 清理持久化上下文快照失败 (session=%s): %s: %s",
+            str(session_id or "")[:8],
+            type(e).__name__,
+            e,
+        )
 
 
 def _snapshot(session_id: str) -> Dict[str, Any]:
@@ -269,7 +289,12 @@ def _snapshot(session_id: str) -> Dict[str, Any]:
                     _snapshots[session_id] = dict(persisted)
                 return dict(persisted)
     except (SQLAlchemyError, ImportError, OSError) as e:
-        logger.debug(f"[context_preview] 回源持久化快照失败: {e}")
+        logger.warning(
+            "[context_preview] 回源持久化快照失败 (session=%s): %s: %s",
+            str(session_id or "")[:8],
+            type(e).__name__,
+            e,
+        )
     return {}
 
 
@@ -282,7 +307,12 @@ def _current_chat_mode(snap: Dict[str, Any]) -> str:
         from config.settings import settings
         cfg_mode = str(getattr(settings, "CHAT_MODE", "agent") or "agent").strip().lower()
         return "chatonly" if cfg_mode == "chatonly" else "agent"
-    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+    except (ImportError, AttributeError) as e:
+        logger.warning(
+            "[context_preview] 读取 CHAT_MODE 失败，降级为 agent: %s: %s",
+            type(e).__name__,
+            e,
+        )
         return "agent"
 
 
@@ -293,7 +323,12 @@ def _assistant_name_enabled(chat_mode: str) -> bool:
     try:
         from config.settings import settings
         return bool(getattr(settings, "LLM_ASSISTANT_NAME_ENABLED", True))
-    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+    except (ImportError, AttributeError) as e:
+        logger.warning(
+            "[context_preview] 读取 LLM_ASSISTANT_NAME_ENABLED 失败，默认启用: %s: %s",
+            type(e).__name__,
+            e,
+        )
         return True
 
 
@@ -309,7 +344,12 @@ def _fallback_system_prompt(chat_mode: str = "") -> str:
         try:
             from modules.thinking.multi_model_orchestrator import resolve_active_large_role
             role = resolve_active_large_role() or "orchestrator"
-        except Exception:
+        except Exception as e:
+            logger.warning(
+                "[context_preview] 解析激活大角色失败，降级为 orchestrator: %s: %s",
+                type(e).__name__,
+                e,
+            )
             role = "orchestrator"
         from config.prompts.composer import PromptComposer, PromptRequest
         return PromptComposer().build_system(PromptRequest(
@@ -318,7 +358,11 @@ def _fallback_system_prompt(chat_mode: str = "") -> str:
             mode=str(getattr(settings, "effective_execution_mode", "edit") or "edit"),
         ))
     except Exception as e:
-        logger.debug(f"[context_preview] 兜底 system prompt 构建失败: {e}")
+        logger.warning(
+            "[context_preview] 兜底 system prompt 构建失败: %s: %s",
+            type(e).__name__,
+            e,
+        )
         return ""
 
 
@@ -327,7 +371,12 @@ def _resolve_window() -> int:
         from modules.thinking.api_stream import _resolve_context_window
 
         return int(_resolve_context_window("large") or 0)
-    except Exception:
+    except Exception as e:
+        logger.warning(
+            "[context_preview] 解析上下文窗口大小失败，回退默认口径: %s: %s",
+            type(e).__name__,
+            e,
+        )
         return 0
 
 
@@ -351,7 +400,12 @@ def _summary_and_rows(session_id: str, mode: str):
 
         state = get_session_repo().get_context_summary(session_id)
     except (SQLAlchemyError, ImportError, OSError) as e:
-        logger.debug(f"[context_preview] 读取滚动摘要失败 (非致命): {e}")
+        logger.warning(
+            "[context_preview] 读取滚动摘要失败 (非致命, session=%s): %s: %s",
+            str(session_id or "")[:8],
+            type(e).__name__,
+            e,
+        )
         state = None
     if state and str(state.get("summary") or "").strip():
         if state.get("summarized_until_created_at") or state.get("summarized_until_id"):
@@ -376,7 +430,15 @@ def _fallback_estimate_tokens(text: str) -> int:
     try:
         from modules.thinking.context.compression import get_compression_engine
         return max(1, int(get_compression_engine().estimate_tokens(text)))
-    except Exception:
+    except Exception as e:
+        global _compression_fallback_warned
+        if not _compression_fallback_warned:
+            _compression_fallback_warned = True
+            logger.warning(
+                "[context_preview] CompressionEngine 估算不可用，降级字符启发式: %s: %s",
+                type(e).__name__,
+                e,
+            )
         cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
         other = len(text) - cjk
         return max(1, int(cjk * 1.5 + other / 4))
@@ -393,7 +455,11 @@ def _count_entries_tokens(entries: List[Dict[str, Any]], tools_text: str) -> Tup
         tools_tokens = controller.count_tokens(tools_text) if tools_text else 0
         return int(msg_tokens), int(tools_tokens)
     except Exception as e:
-        logger.debug(f"[context_preview] ContextController 不可用，降级离线估算: {e}")
+        logger.warning(
+            "[context_preview] ContextController 不可用，降级离线估算: %s: %s",
+            type(e).__name__,
+            e,
+        )
         msg_tokens = 0
         for entry in entries:
             t = _fallback_estimate_tokens(str(entry.get("content") or ""))
@@ -416,7 +482,12 @@ def _compute_summarize_threshold(window: int, cfg: Dict[str, Any]) -> int:
         try:
             from config.settings import settings as _cfg
             trigger = int(getattr(_cfg, "CHAT_SUMMARY_TRIGGER_TOKENS", 0) or 0) or (window * 9 // 10)
-        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+        except (ImportError, TypeError, ValueError, AttributeError) as e:
+            logger.warning(
+                "[context_preview] 读取 CHAT_SUMMARY_TRIGGER_TOKENS 失败，使用默认 90%% 阈值: %s: %s",
+                type(e).__name__,
+                e,
+            )
             trigger = window * 9 // 10
     return min(window * 9 // 10, trigger) if trigger > 0 else window * 9 // 10
 
