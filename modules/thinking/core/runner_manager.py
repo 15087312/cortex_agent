@@ -127,7 +127,7 @@ class ModelRunnerManager:
                     )
                     return None
             except Exception as _swallowed_err:
-                logger.debug(f"[start_runner] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[ModelRunnerManager] 激活开关检查失败 (identity={identity_key}): {type(_swallowed_err).__name__}: {_swallowed_err}")
 
             # ── 多实例支持与原子占座：容量检查、序号分配与占位在同一把锁临界区内完成 ──
             _explicit_inst_id = (instance_id or "").strip()
@@ -222,14 +222,16 @@ class ModelRunnerManager:
                     from infra.workspace import get_current_workdir
 
                     _wd = get_current_workdir()
-                except Exception:
+                except Exception as _wd_err:
+                    logger.warning(f"[ModelRunnerManager] 读取当前工作区上下文失败: {type(_wd_err).__name__}: {_wd_err}")
                     _wd = ""
             if not _wd:
                 try:
                     from modules.thinking.core.delegation_port import resolve_workdir as _resolve_wd
 
                     _wd = _resolve_wd("", "")
-                except Exception:
+                except Exception as _wd_err:
+                    logger.warning(f"[ModelRunnerManager] 解析默认工作区失败: {type(_wd_err).__name__}: {_wd_err}")
                     _wd = ""
             runner.workdir = _wd
             if _wd:
@@ -262,7 +264,7 @@ class ModelRunnerManager:
                         _explicit_inst_id, session_id=self.session_id, limit=20,
                     )
                 except (SQLAlchemyError, ImportError, OSError) as _inst_err:
-                    logger.debug(f"[ModelRunnerManager] 连续实例状态/对话加载跳过: {_inst_err}")
+                    logger.warning(f"[ModelRunnerManager] 连续实例状态/对话加载失败 (instance={_explicit_inst_id}): {type(_inst_err).__name__}: {_inst_err}")
 
             # 断点续跑：从源委托加载已保存的 ReAct 断点记忆，让专家从中断处继续
             bb = getattr(self, "blackboard", None)
@@ -325,7 +327,7 @@ class ModelRunnerManager:
                     if hasattr(bb, "persist"):
                         bb.persist()
                 except Exception as e:
-                    logger.debug(f"[ModelRunnerManager] 委托节点记录失败 (非致命): {e}")
+                    logger.warning(f"[ModelRunnerManager] 委托节点记录失败 (非致命, probe={probe_id}): {type(e).__name__}: {e}")
 
             # 将占位替换为真实 runner 实例
             with self._lock:
@@ -343,7 +345,8 @@ class ModelRunnerManager:
                 from config.settings import settings as _settings
 
                 forced_skill_id = _settings.get_forced_skill()
-            except Exception:
+            except Exception as _forced_err:
+                logger.warning(f"[ModelRunnerManager] 强制技能读取失败: {type(_forced_err).__name__}: {_forced_err}")
                 forced_skill_id = ""
             if forced_skill_id:
                 effective_skill_id = forced_skill_id
@@ -369,7 +372,7 @@ class ModelRunnerManager:
                             f"[ModelRunnerManager] 技能不可用（不存在或已禁用），跳过注入: {effective_skill_id}"
                         )
                 except Exception as e:
-                    logger.debug(f"[ModelRunnerManager] 技能注入失败 (非致命): {e}")
+                    logger.warning(f"[ModelRunnerManager] 技能注入失败 (非致命, skill={effective_skill_id}): {type(e).__name__}: {e}")
 
             await runner.start(
                 task_description,
@@ -436,7 +439,7 @@ class ModelRunnerManager:
 
             get_model_factory().destroy(model_id)
         except Exception as e:
-            logger.debug(f"[ModelRunnerManager] 销毁实例失败: {e}")
+            logger.warning(f"[ModelRunnerManager] 销毁实例失败 (model={model_id}): {type(e).__name__}: {e}")
 
         logger.info(
             f"[ModelRunnerManager] 停止 runner: {model_id}, "
@@ -521,7 +524,7 @@ class ModelRunnerManager:
 
             load_external_identities()
         except Exception as e:
-            logger.debug(f"[ModelRunnerManager] 外部身份加载跳过: {e}")
+            logger.warning(f"[ModelRunnerManager] 外部身份加载失败，已跳过: {type(e).__name__}: {e}")
 
         self._running = True
         self._message_event.clear()
@@ -542,14 +545,16 @@ class ModelRunnerManager:
         try:
             await self._bus.unsubscribe(self._channel, self._on_runner_message)
         except Exception as e:
-            logger.debug(f"[ModelRunnerManager] 取消订阅失败 (非致命): {e}")
+            logger.warning(f"[ModelRunnerManager] 取消订阅失败 (非致命): {type(e).__name__}: {e}")
         if self._listen_task and not self._listen_task.done():
             self._listen_task.cancel()
             try:
                 await asyncio.wait_for(asyncio.shield(self._listen_task), timeout=2)
-            except (asyncio.CancelledError, asyncio.TimeoutError) as _swallowed_err:
-                logger.debug(
-                    f"[stop_listening] ignored (asyncio.CancelledError, asyncio.TimeoutError): {_swallowed_err}"
+            except asyncio.CancelledError:
+                pass
+            except asyncio.TimeoutError:
+                logger.warning(
+                    f"[ModelRunnerManager] 监听任务停止超时 (2s, session={(self.session_id or '')[:8]})"
                 )
         logger.info("[ModelRunnerManager] 停止监听 probe 命令")
 
@@ -569,8 +574,8 @@ class ModelRunnerManager:
             try:
                 try:
                     await asyncio.wait_for(self._message_event.wait(), timeout=1.0)
-                except asyncio.TimeoutError as _swallowed_err:
-                    logger.debug(f"[_listen_loop] ignored asyncio.TimeoutError: {_swallowed_err}")
+                except asyncio.TimeoutError:
+                    pass  # 正常 1s 心跳超时，继续轮询队列与孤儿检查
                 self._message_event.clear()
 
                 if self._running:
@@ -589,7 +594,7 @@ class ModelRunnerManager:
                             if _inspect.isawaitable(res):
                                 await res
                     except Exception as _bus_clean_err:
-                        logger.debug(f"[ModelRunnerManager] MessageBus 定期清理跳过: {_bus_clean_err}")
+                        logger.warning(f"[ModelRunnerManager] MessageBus 定期清理失败: {type(_bus_clean_err).__name__}: {_bus_clean_err}")
             except asyncio.CancelledError:
                 break
             except Exception as e:
