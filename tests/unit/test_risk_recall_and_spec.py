@@ -170,3 +170,45 @@ async def test_recall_token_budget_trimming():
     res = await recaller.recall_for_owner(owner_id="large::orchestrator", query="预算测试", round_no=1)
     assert len(res.items) == 1
     assert res.tokens_used <= 512
+
+
+def test_format_board_respects_board_tokens_pins_goal_and_keeps_latest_posts():
+    """证伪：board_tokens 裁剪必须置顶用户目标并保留最新轮次公帖，绝不能只留最早帖子而丢弃最新讨论。"""
+    from modules.thinking.risk.model_caller import _format_board
+
+    posts = [
+        {"public_seq": 1, "round_no": 0, "kind": "goal", "sender_name": "用户", "body": "PINNED_USER_GOAL"},
+    ]
+    for i in range(2, 18):
+        posts.append({
+            "public_seq": i,
+            "round_no": i // 3,
+            "kind": "report",
+            "sender_name": f"主管{i}",
+            "body": f"ROUND_POST_{i} " + ("细节说明" * 40),
+        })
+    out = _format_board(posts, max_tokens=512)
+    assert "PINNED_USER_GOAL" in out
+    assert "ROUND_POST_17" in out
+    assert "ROUND_POST_2" not in out
+    assert "board_tokens=512" in out
+
+
+def test_risk_config_api_reports_deep_recall_isolated_ready(tmp_path, monkeypatch):
+    """核对 /config/risk 默认返回 deep_recall_isolated=True 与有效 deep_recall 策略。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules.thinking.risk import api as risk_api
+    from modules.thinking.risk.config_store import RiskConfigStore
+
+    cfg_store = RiskConfigStore(path=tmp_path / "risk_settings.json")
+    monkeypatch.setattr(risk_api, "get_risk_config_store", lambda: cfg_store)
+    app = FastAPI()
+    app.include_router(risk_api.config_router)
+    client = TestClient(app)
+
+    res = client.get("/config/risk")
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["capabilities"]["deep_recall_isolated"] is True
+    assert data["effective_limits"]["deep_recall"] == "auto"

@@ -175,8 +175,8 @@ def capture_screen_bytes(max_width: int = 1280, region: tuple = None, *, fresh: 
     macOS 上 PIL ImageGrab 走 X11 会主动打印 "could not create image from display"（except 拦不住），
     因此 macOS 直接用 screencapture 命令，不再调 ImageGrab。
     """
-    from infra.local_session import entering_credentials
-    if not SCREENSHOT_ENABLED or entering_credentials():
+    from infra.local_session import screen_protected
+    if not SCREENSHOT_ENABLED or screen_protected():
         return None
 
     # 优先走 daemon（避免每次启动 screencapture 触发权限确认）
@@ -184,19 +184,19 @@ def capture_screen_bytes(max_width: int = 1280, region: tuple = None, *, fresh: 
     options = {"fresh": True} if fresh else {}
     daemon_bytes = get_frame_bytes(max_width=max_width, region=region, **options)
     if daemon_bytes is not None:
-        return None if entering_credentials() else daemon_bytes
+        return None if screen_protected() else daemon_bytes
 
     # daemon 不可用时尝试拉起一次（首次请求时懒启动），仍失败则本地截图
     ensure_daemon_running()
     from utils.screen_capture_daemon_client import get_frame_bytes as _get_frame
     daemon_bytes = _get_frame(max_width=max_width, region=region, **options)
     if daemon_bytes is not None:
-        return None if entering_credentials() else daemon_bytes
+        return None if screen_protected() else daemon_bytes
 
-    if entering_credentials():
+    if screen_protected():
         return None
     img = _grab_image(max_width, region)
-    if entering_credentials():
+    if screen_protected():
         return None
     if img is None:
         logger.warning(

@@ -382,7 +382,7 @@ async def _safe_think(
                 session_id, "assistant", error_text,
                 identity_name=_resolve_active_identity_name(),
             )
-        except (SQLAlchemyError, OSError) as _swallowed_err:
+        except (SQLAlchemyError, OSError, RuntimeError) as _swallowed_err:
             logger.debug(f"[_safe_think] ignored Exception: {_swallowed_err}")
         try:
             await system._emit(
@@ -610,7 +610,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                     _req_id = str(msg_data.get("client_request_id") or "")
                     _turn_mode = mode
 
-                    async def _run_turn():
+                    async def _run_turn(user_content=user_content, _turn_mode=_turn_mode, _req_id=_req_id):
                         try:
                             await _safe_think(
                                 system,
@@ -635,7 +635,13 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
             elif msg_type == "stop":
                 _stop_run_id = str(msg_data.get("run_id") or "")
                 if _stop_run_id:
-                    await system.stop(session_id, run_id=_stop_run_id)
+                    if not await system.stop(session_id, run_id=_stop_run_id):
+                        await connection_manager.send_json(session_id, _build_event(
+                            session_id=session_id, msg_type="ack", event="stop_ignored",
+                            content="已忽略过期的 Risk 停止请求", role="system",
+                            data={"run_id": _stop_run_id},
+                        ))
+                        continue
                 else:
                     await system.stop(session_id)
                 await connection_manager.send_json(
@@ -996,7 +1002,7 @@ async def close_session(session_id: str):
     if repo:
         try:
             repo.delete_session(session_id)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除会话失败 session={session_id}: {e}", exc_info=True)
@@ -1048,7 +1054,7 @@ async def update_session_title(session_id: str, body: dict = None):
     if repo:
         try:
             repo.set_session_title(session_id, title[:200])
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 设置标题失败 session={session_id}: {e}", exc_info=True)
@@ -1080,7 +1086,7 @@ async def delete_message(session_id: str, message_id: str):
     if repo:
         try:
             repo.delete_message(session_id, message_id, include_thoughts=True)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 删除消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
@@ -1117,7 +1123,7 @@ async def update_message(session_id: str, message_id: str, body: dict = None):
     if repo:
         try:
             repo.update_message(session_id, message_id, content)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             persisted = False
             persist_error = str(e)
             logger.warning(f"[SessionRepo] 更新消息失败 session={session_id} msg={message_id}: {e}", exc_info=True)
@@ -1165,11 +1171,11 @@ async def get_sessions():
                 exclude_ids=list(active_sessions),
                 min_idle_minutes=10,
             )
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             logger.debug(f"[SessionRepo] 清理空会话失败: {e}")
         try:
             db_sessions = repo.get_all_sessions(limit=50)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             logger.warning(f"[SessionRepo] 查询会话失败: {e}", exc_info=True)
             return {
                 "success": False,
@@ -1197,7 +1203,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
             exclude_roles=("thought",), include_delegation=True,
         )
         return {"success": True, "data": messages}
-    except (SQLAlchemyError, OSError) as e:
+    except (SQLAlchemyError, OSError, RuntimeError) as e:
         db_err = e
         logger.warning(f"[SessionRepo] 读取消息失败，尝试内存兜底: {e}", exc_info=True)
     if before_id:
@@ -1257,11 +1263,13 @@ async def stop_thinking(body: dict = None, session_id: str = ""):
     session_id = session_id or (body or {}).get("session_id", "")
     run_id = str((body or {}).get("run_id") or "")
     system = get_thinking_system()
+    if run_id:
+        stopped = bool(session_id and await system.stop(session_id, run_id=run_id))
+        return {"success": True, "data": {"cancelled": stopped, "message": (
+            "已发送停止信号" if stopped else "已忽略过期的 Risk 停止请求"
+        )}}
     if session_id:
-        if run_id:
-            await system.stop(session_id, run_id=run_id)
-        else:
-            await system.stop(session_id)
+        await system.stop(session_id)
     else:
         # 先在锁内快照 session_id 列表，释放锁后再逐个 stop（避免持非重入 asyncio.Lock 调 stop 死锁）
         async with system._lock:

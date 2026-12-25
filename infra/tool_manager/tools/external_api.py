@@ -118,6 +118,8 @@ def _safe_request(method: str, url: str, *, data=None, headers=None, timeout: in
 def http_get(url: str, headers: Optional[str] = None, timeout: Optional[int] = 30) -> Dict[str, Any]:
     """发送 HTTP GET 请求"""
     if not url: return {"error": "URL 不能为空"}
+    from infra.private_isolation import is_protected_private_url
+    if is_protected_private_url(url): return {"error": "[私聊隔离拦截] 禁止访问受保护私聊只读端点"}
     if _is_private_ip(url): return {"error": "禁止访问内部/私有网络地址（SSRF 防护）"}
     timeout = max(5, min(timeout or 30, 120))
     try:
@@ -144,6 +146,8 @@ def http_get(url: str, headers: Optional[str] = None, timeout: Optional[int] = 3
 def http_post(url: str, data: Optional[str] = None, headers: Optional[str] = None, timeout: Optional[int] = 30) -> Dict[str, Any]:
     """发送 HTTP POST 请求"""
     if not url: return {"error": "URL 不能为空"}
+    from infra.private_isolation import is_protected_private_url
+    if is_protected_private_url(url): return {"error": "[私聊隔离拦截] 禁止访问受保护私聊只读端点"}
     if _is_private_ip(url): return {"error": "禁止访问内部/私有网络地址（SSRF 防护）"}
     timeout = max(5, min(timeout or 30, 120))
     try:

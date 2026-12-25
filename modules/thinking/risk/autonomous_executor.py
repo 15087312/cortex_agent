@@ -9,11 +9,14 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import dataclass
 import re
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 from modules.thinking.risk.contracts import MemberSpec
+from modules.thinking.risk.budget import RiskBudgetTracker
 from utils.logger import setup_logger
 
 logger = setup_logger("risk_autonomous_executor")
@@ -42,10 +45,8 @@ READONLY_TOOL_ALLOWLIST: frozenset[str] = frozenset({
     "query_knowledge",
     "knowledge_search",
     "knowledge_list",
-    "search_memory",
     "memory_match",
     "event_query",
-    "deep_recall",
     "blackboard_history",
     "todo",
 })
@@ -161,44 +162,50 @@ def resolve_role_tool_allowlist(
     无论来源如何，永久剔除 `_ALWAYS_FORBIDDEN_TOOLS`；在只读模式下强制剔除 `_SIDE_EFFECT_TOOLS`
     且限定为 `base_allowlist` 的子集，防止任何角色配置在只读核查中越权放行副作用工具。
     """
-    base = base_allowlist if base_allowlist is not None else READONLY_TOOL_ALLOWLIST
-    is_readonly = str(check_kind or "").strip().lower() in (
-        "",
-        "readonly_check",
-        "readonly_self_check",
-    )
-
+    # check_kind 是模型提供的任务标签，不能提升权限。调用方也只能收窄只读集合。
+    base = READONLY_TOOL_ALLOWLIST
+    if base_allowlist is not None:
+        base = base.intersection(base_allowlist)
     candidate: Optional[frozenset[str]] = None
-    actor_tools = getattr(actor, "allowed_tools", ()) or ()
-    if actor_tools:
+    actor_tools = actor.allowed_tools
+    if actor_tools is not None:
         candidate = _normalize_tool_names(actor_tools)
     elif role_allowlists:
         for key in (actor.member_id, actor.role, actor.tier):
             if key and key in role_allowlists:
                 candidate = _normalize_tool_names(role_allowlists[key])
                 break
-    elif use_default_role_whitelists and actor.role:
+    if candidate is None and use_default_role_whitelists and actor.role:
         try:
             from infra.tool_policy import DEFAULT_TOOL_WHITELISTS
             raw_wl = DEFAULT_TOOL_WHITELISTS.get(actor.role)
             if raw_wl is not None and "*" not in raw_wl:
                 candidate = _normalize_tool_names(raw_wl)
         except ImportError as exc:
-            logger.debug("[risk_autonomous_executor] 加载默认工具白名单跳过: %s", exc)
+            logger.warning("[risk_autonomous_executor] 默认工具策略不可用: %s", exc)
+            return frozenset()
 
-    if candidate is None:
-        effective = set(base)
-    elif "*" in candidate:
-        effective = set(base)
-    elif is_readonly:
-        effective = set(candidate & base)
-    else:
-        effective = set(candidate)
+    if candidate is not None and "*" not in candidate:
+        base = base.intersection(candidate)
+    return base.difference(_ALWAYS_FORBIDDEN_TOOLS, _SIDE_EFFECT_TOOLS)
 
-    effective.difference_update(_ALWAYS_FORBIDDEN_TOOLS)
-    if is_readonly:
-        effective.difference_update(_SIDE_EFFECT_TOOLS)
-    return frozenset(effective)
+
+def _scope_params(name: str, params: Dict[str, Any], actor: MemberSpec, session_id: str) -> str:
+    """工具门控与真实执行共用服务端限定的参数。返回非空原因时拒绝执行。"""
+    if name == "todo":
+        if params.get("action", "list") != "list":
+            return "readonly_todo_list_only"
+        params.clear()
+        params["action"] = "list"
+    if name in ("todo", "blackboard_history"):
+        if not session_id.strip():
+            return "missing_session"
+        params["session_id"] = session_id
+    if name == "event_query":
+        if not actor.owner_id.strip():
+            return "missing_owner"
+        params["owner_id"] = actor.owner_id
+    return ""
 
 
 def make_tool_security_gate_check(
@@ -249,12 +256,7 @@ def authorize_autonomous_tool(
     if name in _ALWAYS_FORBIDDEN_TOOLS:
         return False, "delegation_or_control_tool_forbidden"
 
-    is_readonly = str(check_kind or "").strip().lower() in (
-        "",
-        "readonly_check",
-        "readonly_self_check",
-    )
-    if is_readonly and name in _SIDE_EFFECT_TOOLS:
+    if name in _SIDE_EFFECT_TOOLS:
         return False, "side_effect_tool_forbidden_in_readonly_mode"
 
     effective_allow = resolve_role_tool_allowlist(
@@ -296,6 +298,19 @@ def _format_observation(result: Dict[str, Any], max_chars: int = 2000) -> str:
     return text
 
 
+@dataclass(frozen=True)
+class AutonomousToolRunner:
+    """独立调用保留原有四参数接口，在 Risk 任务内由调用方提供逐步计费上下文。"""
+    run_metered: Callable[..., Awaitable[Dict[str, Any]]]
+
+    async def __call__(self, supervisor, objective, target_expert, check_kind):
+        return await self.run_metered(supervisor, objective, target_expert, check_kind)
+
+
+class AutonomousBudgetExhausted(RuntimeError):
+    pass
+
+
 def make_tool_enabled_autonomous_runner_fn(
     caller: Any,
     *,
@@ -318,7 +333,7 @@ def make_tool_enabled_autonomous_runner_fn(
     """
     exec_fn = tool_executor or _default_tool_executor
     effective_security_check = security_check
-    if effective_security_check is None and use_security_gate:
+    if effective_security_check is None and (use_security_gate or tool_executor is None):
         effective_security_check = make_tool_security_gate_check(session_id=session_id)
     base_allow = allowed_tools if allowed_tools is not None else READONLY_TOOL_ALLOWLIST
     step_cap = max(1, min(int(max_tool_steps or 3), 5))
@@ -328,6 +343,10 @@ def make_tool_enabled_autonomous_runner_fn(
         objective: str,
         target_expert: Optional[MemberSpec],
         check_kind: str,
+        *,
+        budget: Optional[RiskBudgetTracker] = None,
+        first_reservation: str = "",
+        cancel_event: Optional[asyncio.Event] = None,
     ) -> Dict[str, Any]:
         actor = target_expert if target_expert is not None else supervisor
         tier = actor.tier if actor.tier in ("large", "supervisor", "expert") else "supervisor"
@@ -374,8 +393,22 @@ def make_tool_enabled_autonomous_runner_fn(
                 parts.append("已达到工具调用步数上限，请立即输出 action=final 的最终结论 JSON。")
             user_prompt = "\n\n".join(parts)
 
-            raw, usage = await invoke_fn(tier, sys_prompt, user_prompt)
-            step_tok = _extract_tokens(usage)
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError()
+            rid = first_reservation if step == 0 else ""
+            if budget is not None and not rid:
+                estimate = max(1024, (len(sys_prompt) + len(user_prompt)) // 2 + 512)
+                ok, reason, rid = budget.reserve(category="autonomous", estimated_tokens=estimate)
+                if not ok:
+                    raise AutonomousBudgetExhausted(reason)
+                budget.mark_dispatched(rid)
+            step_tok = None
+            try:
+                raw, usage = await invoke_fn(tier, sys_prompt, user_prompt)
+                step_tok = _extract_tokens(usage)
+            finally:
+                if budget is not None:
+                    budget.settle(rid, actual_tokens=step_tok)
             if step_tok is not None:
                 total_tokens += step_tok
                 saw_tokens = True
@@ -405,7 +438,7 @@ def make_tool_enabled_autonomous_runner_fn(
 
             tool_name = str(parsed.get("tool") or "").strip()
             raw_params = parsed.get("params")
-            params = raw_params if isinstance(raw_params, dict) else {}
+            params = dict(raw_params) if isinstance(raw_params, dict) else {}
 
             allowed, reason_code = authorize_autonomous_tool(
                 tool_name,
@@ -415,6 +448,10 @@ def make_tool_enabled_autonomous_runner_fn(
                 role_allowlists=role_allowlists,
                 use_default_role_whitelists=use_default_role_whitelists,
             )
+            if allowed:
+                denial = _scope_params(tool_name, params, actor, session_id)
+                if denial:
+                    allowed, reason_code = False, denial
             if not allowed:
                 tool_trace.append({
                     "step": step + 1,
@@ -440,6 +477,8 @@ def make_tool_enabled_autonomous_runner_fn(
                     observations.append(f"[步骤{step + 1}] 工具 {tool_name} 被安全策略拦截（{sec_reason or 'security_denied'}）。")
                     continue
 
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError()
             try:
                 res = await exec_fn(tool_name, params, actor)
                 res_dict = res if isinstance(res, dict) else {"result": res}
@@ -471,4 +510,4 @@ def make_tool_enabled_autonomous_runner_fn(
             "tool_trace": tool_trace,
         }
 
-    return _run
+    return AutonomousToolRunner(_run)

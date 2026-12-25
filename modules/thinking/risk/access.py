@@ -65,6 +65,26 @@ class _GrantRecord:
     window_id: str
 
 
+def _lease_id_for_window(window_id: str) -> str:
+    return f"api_rpv_{window_id}"
+
+
+def _sync_acquire_screen_lease(window_id: str, ttl_s: float) -> None:
+    try:
+        from infra.local_session import acquire_screen_lease
+        acquire_screen_lease(_lease_id_for_window(window_id), ttl_s=min(60.0, max(15.0, float(ttl_s))))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
+def _sync_release_screen_lease(window_id: str) -> None:
+    try:
+        from infra.local_session import release_screen_lease
+        release_screen_lease(_lease_id_for_window(window_id))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
 class PrivateViewGrantStore:
     """管理用户独立私聊只读窗口的短期凭证（绑定 session_id + run_id + window_id）。"""
 
@@ -76,6 +96,11 @@ class PrivateViewGrantStore:
     @staticmethod
     def _hash(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def _release_unused_window_leases_locked(self, candidate_wids: set[str]) -> None:
+        still_active = {v.window_id for v in self._grants.values()}
+        for wid in candidate_wids - still_active:
+            _sync_release_screen_lease(wid)
 
     def issue(
         self,
@@ -98,6 +123,7 @@ class PrivateViewGrantStore:
         with self._lock:
             self._purge_locked()
             self._grants[rec.token_hash] = rec
+            _sync_acquire_screen_lease(wid, ttl_s=min(60.0, float(ttl)))
         return {
             "view_token": token,
             "session_id": session_id,
@@ -132,6 +158,7 @@ class PrivateViewGrantStore:
                 expected_wid = (window_id or "").strip() or "default"
                 if not hmac.compare_digest(rec.window_id, expected_wid):
                     return False
+            _sync_acquire_screen_lease(rec.window_id, ttl_s=60.0)
             return True
 
     def revoke_view(self, token: str, session_id: str, run_id: str, window_id: str) -> None:
@@ -140,6 +167,7 @@ class PrivateViewGrantStore:
             rec = self._grants.get(key)
             if rec and (rec.session_id, rec.run_id, rec.window_id) == (session_id, run_id, window_id):
                 del self._grants[key]
+                self._release_unused_window_leases_locked({rec.window_id})
 
     def revoke_run(self, session_id: str, run_id: str) -> int:
         with self._lock:
@@ -147,22 +175,37 @@ class PrivateViewGrantStore:
                 k for k, v in self._grants.items()
                 if v.session_id == session_id and v.run_id == run_id
             ]
+            removed_wids: set[str] = set()
             for k in keys:
-                self._grants.pop(k, None)
+                rec = self._grants.pop(k, None)
+                if rec is not None:
+                    removed_wids.add(rec.window_id)
+            if removed_wids:
+                self._release_unused_window_leases_locked(removed_wids)
             return len(keys)
 
     def revoke_session(self, session_id: str) -> int:
         with self._lock:
             keys = [k for k, v in self._grants.items() if v.session_id == session_id]
+            removed_wids: set[str] = set()
             for k in keys:
-                self._grants.pop(k, None)
+                rec = self._grants.pop(k, None)
+                if rec is not None:
+                    removed_wids.add(rec.window_id)
+            if removed_wids:
+                self._release_unused_window_leases_locked(removed_wids)
             return len(keys)
 
     def _purge_locked(self) -> None:
         now = time.time()
         expired = [k for k, v in self._grants.items() if v.expires_at <= now]
+        removed_wids: set[str] = set()
         for k in expired:
-            self._grants.pop(k, None)
+            rec = self._grants.pop(k, None)
+            if rec is not None:
+                removed_wids.add(rec.window_id)
+        if removed_wids:
+            self._release_unused_window_leases_locked(removed_wids)
 
 
 _grant_store: Optional[PrivateViewGrantStore] = None

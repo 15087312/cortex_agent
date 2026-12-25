@@ -87,6 +87,10 @@ async def web_fetch(
     if not url or not url.startswith(("http://", "https://")):
         return {"error": "URL 必须以 http:// 或 https:// 开头"}
 
+    from infra.private_isolation import is_protected_private_url
+    if is_protected_private_url(url):
+        return {"error": "[私聊隔离拦截] 禁止访问受保护私聊只读端点或路由"}
+
     # SEC: SSRF 防护 — 检查目标是否为内网地址（空主机名 fail-closed）
     parsed = urlparse(url)
     if not parsed.hostname or _is_private_ip(parsed.hostname):

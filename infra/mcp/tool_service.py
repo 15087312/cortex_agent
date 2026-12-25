@@ -58,12 +58,30 @@ class MCPToolService:
 
     # @link:block MCPToolService_execute_Emit = Emit
     def execute(self, request: ToolCallRequest) -> ToolCallResult:
-        from infra.local_session import entering_credentials
+        from infra.local_session import entering_credentials, has_active_screen_lease
         from infra.observability.otel_tracer import get_tracer
+        from infra.private_isolation import (
+            check_private_data_isolation,
+            is_tool_blocked_under_screen_protection,
+        )
 
         if entering_credentials():
             return ToolCallResult(success=False, result=None, error="正在录入密钥，暂停工具调用",
                                   tool_name=request.tool_name, source=request.source)
+
+        priv_ok, priv_reason = check_private_data_isolation(request.tool_name, request.params)
+        if not priv_ok:
+            return ToolCallResult(success=False, result=None, error=priv_reason,
+                                  tool_name=request.tool_name, source=request.source)
+
+        if has_active_screen_lease() and is_tool_blocked_under_screen_protection(request.tool_name):
+            return ToolCallResult(
+                success=False,
+                result=None,
+                error="私聊观察窗口屏幕保护期内已暂停屏幕/桌面/浏览器与命令类工具调用",
+                tool_name=request.tool_name,
+                source=request.source,
+            )
 
         with get_tracer().span(
             "gen_ai.execute_tool",

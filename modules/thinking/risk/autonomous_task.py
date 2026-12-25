@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 from modules.database.risk_repo import RiskRepository
 from modules.thinking.risk.access import can_delegate
+from modules.thinking.risk.autonomous_executor import AutonomousBudgetExhausted, AutonomousToolRunner
 from modules.thinking.risk.budget import RiskBudgetTracker
 from modules.thinking.risk.contracts import MemberSpec, RiskSettingsModel
 
@@ -146,7 +147,7 @@ async def execute_autonomous_task(
         max_autonomy_depth=settings.max_autonomy_depth,
     )
     if not reserved:
-        budget.settle(rsv_id, actual_tokens=0)
+        budget.refund(rsv_id)
         return AutonomousTaskResult(
             action_id=action_id,
             executed=False,
@@ -157,13 +158,22 @@ async def execute_autonomous_task(
     safe_objective = _sanitize_objective(objective, private_body_to_redact)
     budget.mark_dispatched(rsv_id)
     try:
-        out = await asyncio.wait_for(
-            runner_fn(supervisor, safe_objective, target_expert, check_kind),
-            timeout=max(0.1, rem),
-        )
+        args = (supervisor, safe_objective, target_expert, check_kind)
+        if isinstance(runner_fn, AutonomousToolRunner):
+            work = runner_fn.run_metered(
+                *args, budget=budget, first_reservation=rsv_id, cancel_event=cancel_event,
+            )
+        else:
+            work = runner_fn(*args)
+        out = await asyncio.wait_for(work, timeout=rem)
         out = out or {}
         tokens = out.get("tokens_used")
-        budget.settle(rsv_id, actual_tokens=tokens if isinstance(tokens, int) else None)
+        if not isinstance(runner_fn, AutonomousToolRunner):
+            budget.settle(rsv_id, actual_tokens=tokens if isinstance(tokens, int) else None)
+    except AutonomousBudgetExhausted as exc:
+        return AutonomousTaskResult(
+            action_id=action_id, executed=True, status="rejected", reason=str(exc),
+        )
     except asyncio.TimeoutError:
         budget.settle(rsv_id, actual_tokens=None)
         return AutonomousTaskResult(

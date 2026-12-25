@@ -440,6 +440,13 @@ def exec_command(command: str, timeout: Optional[int] = None, workdir: Optional[
     if not command or not command.strip():
         return {"error": "命令不能为空", "exit_code": -1}
 
+    # Risk 私聊存储与只读端点系统级硬隔离
+    from infra.private_isolation import check_command_private_isolation
+    priv_ok, priv_reason = check_command_private_isolation(command, workdir=workdir)
+    if not priv_ok:
+        logger.error(f"[安全拦截] {priv_reason}")
+        return {"error": priv_reason, "exit_code": -1, "blocked": True}
+
     # 极端危险命令 — 硬阻断，绝不执行
     extreme_block = _check_extreme_danger(command)
     if extreme_block:
@@ -525,6 +532,13 @@ def run_command(command: str, timeout: Optional[int] = None, workdir: Optional[s
     if not command or not command.strip():
         return {"error": "命令不能为空", "exit_code": -1}
 
+    # Risk 私聊存储与只读端点系统级硬隔离
+    from infra.private_isolation import check_command_private_isolation
+    priv_ok, priv_reason = check_command_private_isolation(command, workdir=workdir)
+    if not priv_ok:
+        logger.error(f"[安全拦截] run_command: {priv_reason}")
+        return {"error": priv_reason, "exit_code": -1, "blocked": True}
+
     # 白名单检查：提取命令名（第一个 token）
     try:
         cmd_parts = shlex.split(command)
@@ -575,6 +589,13 @@ def run_script(code: str, language: str = "python", timeout: Optional[int] = 30)
     """执行任意语言脚本 — 真机模式，无沙箱"""
     if not code or not code.strip():
         return {"error": "脚本代码不能为空"}
+
+    # Risk 私聊存储与只读端点系统级硬隔离
+    from infra.private_isolation import check_command_private_isolation
+    priv_ok, priv_reason = check_command_private_isolation(code)
+    if not priv_ok:
+        logger.error(f"[安全拦截] run_script: {priv_reason}")
+        return {"error": priv_reason, "exit_code": -1, "blocked": True}
 
     # 极端危险命令 — 硬阻断，防御性检查（security_gate 层也有检查）
     extreme_block = _check_extreme_danger(code)

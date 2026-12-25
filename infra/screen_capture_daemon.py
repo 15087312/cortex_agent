@@ -60,12 +60,12 @@ def _log(msg: str):
 
 
 def _guarded_capture():
-    """Discard an in-flight capture if credential entry began while waiting for the OS."""
-    from infra.local_session import entering_credentials
-    if entering_credentials():
+    """Discard an in-flight capture if credential entry or private-view screen protection began while waiting for the OS."""
+    from infra.local_session import screen_protected
+    if screen_protected():
         return None
     image = _screencapture_image()
-    return None if entering_credentials() else image
+    return None if screen_protected() else image
 
 
 # @link:block FnInfraScreenCaptureDaemonScreencaptureImage_eb383c = Structure
@@ -277,11 +277,28 @@ class ScreenCaptureDaemon:
             return {"id": req_id, "result": {"ok": True, "pid": os.getpid()}}
 
         if method == "frame":
-            from infra.local_session import entering_credentials
-            if entering_credentials():
-                return {"id": req_id, "error": {"code": -32001, "message": "正在录入敏感配置"}}
+            from infra.local_session import screen_protected
+            if screen_protected():
+                # 屏幕保护激活时立刻清空缓存帧，避免保护期前后的残帧被后续请求读回
+                with self._cv:
+                    self._cached_img = None
+                    self._cached_ts = 0.0
+                    enc_cache = getattr(self, "_encoded_cache", None)
+                    if enc_cache is not None:
+                        enc_cache.clear()
+                    self._encoded_cache_ts = 0.0
+                return {"id": req_id, "error": {"code": -32001, "message": "屏幕处于保护期（敏感录入或私聊观察中）"}}
             params = req.get("params") or {}
             img = self._get_frame_for_request(force_fresh=bool(params.get("fresh")))
+            if screen_protected():
+                with self._cv:
+                    self._cached_img = None
+                    self._cached_ts = 0.0
+                    enc_cache = getattr(self, "_encoded_cache", None)
+                    if enc_cache is not None:
+                        enc_cache.clear()
+                    self._encoded_cache_ts = 0.0
+                return {"id": req_id, "error": {"code": -32001, "message": "屏幕处于保护期（敏感录入或私聊观察中）"}}
             if img is None:
                 return {"id": req_id, "error": {"code": -32001, "message": "截图失败或权限未授予"}}
             try:

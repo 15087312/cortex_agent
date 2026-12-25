@@ -268,7 +268,8 @@ async def run_risk_session(
                 can_delegate_experts=sup.can_delegate_experts,
                 joined_seq=0,
             )
-        approved_experts = [m for m in spec.roster if m.tier == "expert"]
+        max_experts = max(0, int(cfg.max_experts))
+        approved_experts = [m for m in spec.roster if m.tier == "expert"][:max_experts]
         for exp in approved_experts:
             db.register_member(
                 run_id=spec.run_id,
@@ -309,12 +310,12 @@ async def run_risk_session(
                 "supervisors": [s.display_name for s in supervisors],
             })
 
-            # 默认记忆召回器：未显式传入时自动创建，确保真实聊天主路径具备 owner 级记忆召回
+            # 默认记忆召回器：未显式传入时自动创建，确保真实聊天主路径具备按 owner 隔离的深度召回能力
             active_recaller = recaller
             if active_recaller is None:
                 try:
                     from modules.thinking.risk.recall import RiskMemoryRecaller
-                    active_recaller = RiskMemoryRecaller(cfg, deep_recall_ok=False)
+                    active_recaller = RiskMemoryRecaller(cfg, deep_recall_ok=True)
                 except (ImportError, RuntimeError, ValueError, TypeError) as _rc_init_err:
                     logger.debug("[risk_engine] 默认记忆召回器初始化跳过: %s", _rc_init_err)
                     active_recaller = None
@@ -480,9 +481,15 @@ async def run_risk_session(
                     break
 
                 attempted_rounds = round_no
+                # 本轮可选/补充发帖计数（受 settings.max_posts_per_round 约束；必需主管报告与总指挥评审保留独立槽位）
+                extra_posts_this_round = 0
+                max_extra_posts = max(4, int(cfg.max_posts_per_round))
                 # 拉取阶段边界上的用户补充
                 while not active.interjections.empty():
                     item = active.interjections.get_nowait()
+                    if extra_posts_this_round >= max_extra_posts:
+                        continue
+                    extra_posts_this_round += 1
                     db.append_public_post(
                         run_id=spec.run_id,
                         round_no=round_no,
@@ -649,9 +656,12 @@ async def run_risk_session(
                                 target_expert_for_member=target_expert_map or None,
                             )
                             for _crep in _pt_out.commander_reports:
+                                if extra_posts_this_round >= max_extra_posts:
+                                    break
                                 _ckind = str(_crep.get("kind") or "")
                                 if _ckind == "scope_request":
                                     _rcode = str(_crep.get("reason_code") or "model_requested_scope")
+                                    extra_posts_this_round += 1
                                     db.append_public_post(
                                         run_id=spec.run_id,
                                         round_no=round_no,
@@ -661,6 +671,20 @@ async def run_risk_session(
                                         kind="report",
                                         body=f"[{_peer.display_name}] 请求扩大任务授权范围（原因代码：{_rcode}）。",
                                         request_id=f"dm_scope_r{round_no}_{uuid.uuid4().hex[:8]}",
+                                    )
+                                elif _ckind == "autonomous_report" and str(_crep.get("body") or "").strip():
+                                    extra_posts_this_round += 1
+                                    _sup_id = str(_crep.get("supervisor_id") or _peer.member_id)
+                                    _sup_obj = all_members_by_id.get(_sup_id) or _peer
+                                    db.append_public_post(
+                                        run_id=spec.run_id,
+                                        round_no=round_no,
+                                        sender_id=_sup_obj.member_id,
+                                        sender_name=_sup_obj.display_name,
+                                        sender_tier=_sup_obj.tier,
+                                        kind="evidence",
+                                        body=str(_crep.get("body") or "").strip(),
+                                        request_id=f"dm_auto_r{round_no}_{uuid.uuid4().hex[:8]}",
                                     )
                             await _emit("private.exchanged", round_no, {
                                 "thread_id": _pt_out.thread_id,

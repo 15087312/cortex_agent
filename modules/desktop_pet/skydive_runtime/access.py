@@ -8,10 +8,12 @@ class DiveError(Exception):
 
 def check_access(engine) -> None:
     """校验桌宠开关、工具白名单、屏幕理解工具与敏感凭据录入态。"""
-    from infra.local_session import entering_credentials
+    from infra.local_session import entering_credentials, has_active_screen_lease
 
     if entering_credentials():
         raise DiveError("正在录入敏感配置，请稍后再试")
+    if has_active_screen_lease():
+        raise DiveError("私聊观察窗口屏幕保护期内已暂停桌面操作，请关闭观察窗口后再试")
     from infra.tool_manager.tool_registry import ToolRegistry
 
     cfg = engine.config

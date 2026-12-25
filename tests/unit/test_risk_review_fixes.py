@@ -218,22 +218,29 @@ def test_private_isolation_defaults_off_and_window_id_bound(tmp_path, monkeypatc
     monkeypatch.setattr(risk_api, "get_risk_private_repo", lambda: priv)
     monkeypatch.setattr(risk_api, "get_private_view_grant_store", lambda: grants)
     monkeypatch.setattr(risk_api, "get_risk_config_store", lambda: cfg_store)
+    # P6.3 默认开启；同时支持环境变量显式应急关闭与非法值 fail-closed
     monkeypatch.delenv("RISK_PRIVATE_ISOLATION_VERIFIED", raising=False)
-
     app = FastAPI()
     app.include_router(risk_api.config_router)
     app.include_router(risk_api.risk_view_router)
     client = TestClient(app)
 
-    # 默认关闭
+    default_resp = client.get("/config/risk")
+    assert default_resp.json()["data"]["capabilities"]["private_isolation_ready"] is True
+    assert default_resp.json()["data"]["effective_limits"]["private_enabled"] is True
+
+    monkeypatch.setenv("RISK_PRIVATE_ISOLATION_VERIFIED", "false")
     cfg_resp = client.get("/config/risk")
     assert cfg_resp.json()["data"]["capabilities"]["private_isolation_ready"] is False
     assert cfg_resp.json()["data"]["effective_limits"]["private_enabled"] is False
     repo.create_run(session_id="ses_g", run_id="rrun_g")
     assert client.post("/risk-view/ses_g/rrun_g/grant").status_code == 403
 
-    # 开启隔离验证标记后校验 window_id 绑定与独立删除授权
-    monkeypatch.setenv("RISK_PRIVATE_ISOLATION_VERIFIED", "true")
+    monkeypatch.setenv("RISK_PRIVATE_ISOLATION_VERIFIED", "invalid_val")
+    assert client.post("/risk-view/ses_g/rrun_g/grant").status_code == 403
+
+    # 恢复默认开启（取消环境变量）后校验 window_id 绑定与独立删除授权
+    monkeypatch.delenv("RISK_PRIVATE_ISOLATION_VERIFIED", raising=False)
     th = priv.get_or_create_thread(
         session_id="ses_g", run_id="rrun_g", member_a="sup_1", member_b="sup_2", retention_days=0
     )

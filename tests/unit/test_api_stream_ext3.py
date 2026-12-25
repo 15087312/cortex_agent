@@ -360,7 +360,7 @@ async def test_think_cancelled_partial_append_error(monkeypatch):
     monkeypatch.setattr(mr_mod, "_runner_managers", {"s1": rm})
     monkeypatch.setattr(mr_mod, "_runner_managers_lock", threading.Lock())
 
-    async def append(session_id, role, content, tier=""):
+    async def append(session_id, role, content, tier="", identity_name=""):
         if role == "assistant":
             raise RuntimeError("save fail")
         return "uid"

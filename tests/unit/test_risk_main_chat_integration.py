@@ -274,3 +274,72 @@ async def test_risk_start_error_does_not_fallback_to_agent(tmp_path, monkeypatch
     assert out == ""
     agent_exec.assert_not_awaited()
     assert any(e.get("event") == "risk_start_failed" for e in events)
+
+
+def test_gateway_risk_ws_sse_replay_and_stale_stop(tmp_path, monkeypatch):
+    """在进程内走真实 ASGI 网关、两轮编排和 SQLite，模拟模型与外部依赖。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules.database import session_events
+    from modules.thinking.risk import model_caller
+
+    mgr = _make_temp_db(tmp_path, monkeypatch)
+    repo, sessions = RiskRepository(mgr), SessionRepository()
+    sessions._db = mgr
+    monkeypatch.setattr(session_events, "get_db_manager", lambda: mgr)
+    events = session_events.SessionEventRepository()
+    monkeypatch.setattr(session_events, "get_session_event_repo", lambda: events)
+    monkeypatch.setattr("modules.database.risk_repo.get_risk_repo", lambda: repo)
+    monkeypatch.setattr("modules.thinking.risk.engine.get_risk_repo", lambda: repo)
+    monkeypatch.setattr("modules.database.session_repo.get_session_repo", lambda: sessions)
+    monkeypatch.setattr("modules.thinking.projections.push_current", lambda sid: None)
+    monkeypatch.setattr("modules.thinking.pending_requests.broadcast", lambda sid: None)
+    monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_delivery", AsyncMock(return_value=True))
+    monkeypatch.setattr("modules.thinking.risk.recall.RiskMemoryRecaller._get_retriever",
+                        lambda _: SimpleNamespace(retrieve=AsyncMock(return_value=[])))
+    system = StreamThinkingSystem()
+    system._session_repo = sessions
+    system._orchestrator._validate_security = AsyncMock(return_value=(True, ""))
+    system._orchestrator._review_output = AsyncMock(side_effect=lambda text, *a, **kw: text)
+    monkeypatch.setattr(api_stream, "get_thinking_system", lambda: system)
+    monkeypatch.setattr(api_stream, "_ws_auth_ok", lambda ws: True)
+    monkeypatch.setattr(api_stream, "connection_manager", api_stream.ConnectionManager())
+    monkeypatch.setattr(api_stream, "_event_buffers", {})
+    monkeypatch.setattr(api_stream, "_cleanup_session_on_disconnect", MagicMock())
+    monkeypatch.setenv("CORTEX_MODE", "risk")
+    cfg = RiskSettingsModel(round_policy="fixed", rounds=2, private_enabled=False)
+    roster = (
+        MemberSpec("cmd", "cmd", "large::cmd", "large", "总指挥"),
+        MemberSpec("sup", "sup", "supervisor::sup", "supervisor", "主管"),
+    )
+    monkeypatch.setattr(model_caller, "get_risk_config_store", lambda: SimpleNamespace(get=lambda: (1, cfg)))
+    monkeypatch.setattr(model_caller, "build_roster_from_settings", lambda: roster)
+    calls = []
+    clients = {tier: _FakeModelClient(tier, calls) for tier in ("large", "supervisor")}
+    monkeypatch.setattr(RealRiskModelCaller, "_get_client", lambda _, tier: clients[tier])
+    app = FastAPI()
+    app.include_router(chat_gateway.router)
+    sid = "ses_asgi_risk"
+    url = "/stream/sse/" + sid
+    with TestClient(app) as client:
+        response = client.get(url, params={"question": "两轮讨论", "client_request_id": "req_asgi"})
+        assert response.status_code == 200
+        frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        first = next(f for f in frames if f.get("event") == "run.started")
+        final = next(f for f in frames if f.get("event") == "run.finished")
+        assert final["data"]["completed_rounds"] == 2
+        assert repo.get_run_by_client_request(sid, "req_asgi")["run_id"] == final["run_id"]
+        assert len(calls) == 6
+        replay = client.get(url, headers={"Last-Event-ID": str(first["_seq"])})
+        missed = [json.loads(line[6:]) for line in replay.text.splitlines() if line.startswith("data: ")]
+        assert all(event["_seq"] > first["_seq"] for event in missed)
+        assert any(f.get("event_id") == final["event_id"] and f.get("run_id") == final["run_id"] for f in missed)
+        with client.websocket_connect("/stream/ws/" + sid) as ws:
+            assert ws.receive_json()["event"] == "session_ready"
+            ws.send_json({"type": "stop", "run_id": "old_run"})
+            assert ws.receive_json()["event"] == "stop_ignored"
+            ws.send_json({"type": "input", "content": "两轮讨论", "client_request_id": "req_asgi"})
+            assert ws.receive_json()["event"] == "received"
+            retry = ws.receive_json()
+            assert retry["data"]["deduplicated"] and retry["run_id"] == final["run_id"]
+            assert len(calls) == 6

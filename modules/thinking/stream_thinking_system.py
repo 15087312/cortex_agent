@@ -70,7 +70,7 @@ class StreamThinkingSystem:
             try:
                 from modules.database.session_repo import get_session_repo
                 self._session_repo = get_session_repo()
-            except (SQLAlchemyError, ImportError, OSError) as e:
+            except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
                 logger.debug(f"[SessionRepo] 初始化失败 (非致命): {e}")
         return getattr(self, "_session_repo", None)
 
@@ -119,7 +119,7 @@ class StreamThinkingSystem:
         if repo:
             try:
                 repo.create_session(session_id)
-            except (SQLAlchemyError, OSError) as e:
+            except (SQLAlchemyError, OSError, RuntimeError) as e:
                 logger.debug(f"[SessionRepo] 创建会话记录失败: {e}")
 
         # SessionLifecycle 由 orchestrator 内部创建，无需提前创建
@@ -129,25 +129,20 @@ class StreamThinkingSystem:
         return None
 
 # @link:block FnModulesThinkingApiStreamStop_88e990 = Structure
-    async def stop(self, session_id: str = "", run_id: str = ""):
+    async def stop(self, session_id: str = "", run_id: str = "") -> bool:
+        if run_id and not session_id:
+            return False
         if session_id:
-            # 若携带 run_id，先按活跃 Risk 任务精确核对：旧 stop 不得误停新任务或普通 Agent
             try:
                 from modules.thinking.risk.rounds import get_active_risk_run_registry
-                reg = get_active_risk_run_registry()
-                active_risk = reg.get(session_id)
+                stopped = get_active_risk_run_registry().stop(session_id, run_id=run_id or None)
                 if run_id:
-                    if active_risk is None:
-                        logger.info(f"[stop] 忽略过期 run_id={run_id} 停止请求 (当前无活跃 Risk 任务)")
-                        return
-                    stopped = reg.stop(session_id, run_id=run_id)
-                    if not stopped:
-                        logger.info(f"[stop] 忽略过期 run_id={run_id} 停止请求 (current={active_risk.run_id})")
-                        return
-                elif active_risk is not None:
-                    reg.stop(session_id, run_id=None)
-            except Exception as _re:
-                logger.debug(f"[stop] Risk 停止检查跳过: {_re}")
+                    # 注册表已原子取消精确匹配的任务，不能再按 session 取消后来者。
+                    return stopped
+            except (ImportError, RuntimeError) as exc:
+                logger.warning("[stop] Risk 停止检查失败: %s", exc)
+                if run_id:
+                    return False
         async with self._lock:
             if session_id:
                 if session_id in self.sessions:
@@ -165,6 +160,7 @@ class StreamThinkingSystem:
                         logger.warning(f"[stop] 引导文本清理失败: {e}")
             else:
                 self._running = False
+        return True
 
 # @link:block FnModulesThinkingApiStreamAppendMessage_5b6b39 = Structure
     async def _append_message(self, session_id: str, role: str, content: str,
@@ -242,7 +238,7 @@ class StreamThinkingSystem:
         try:
             repo.save_message(session_id, "thought", content, tier=tier,
                               metadata=metadata or None)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             logger.debug(f"[SessionRepo] 保存思考步骤失败: {e}")
 
 # @link:block FnModulesThinkingApiStreamPersistProcess_e5a501 = Structure
@@ -265,7 +261,7 @@ class StreamThinkingSystem:
             repo.save_message(session_id, "process", flow_text or "",
                               tier="process",
                               metadata=metadata if metadata else None)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             logger.debug(f"[SessionRepo] 保存过程流失败: {e}")
 
 # @link:block FnModulesThinkingApiStreamCollectProcessSnapshot_ca3edf = Structure
@@ -533,7 +529,7 @@ class StreamThinkingSystem:
         busy_msg_id = ""
         try:
             busy_msg_id = await self._append_message(session_id, "user", user_input)
-        except (SQLAlchemyError, OSError) as _swallowed_err:
+        except (SQLAlchemyError, OSError, RuntimeError) as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
         interjected = False
         try:
@@ -698,7 +694,7 @@ class StreamThinkingSystem:
                 identity_name=formatted.get("data", {}).get("identity_name", ""),
                 entry_type=_inject_entry_type,
             )
-        except (SQLAlchemyError, OSError) as _swallowed_err:
+        except (SQLAlchemyError, OSError, RuntimeError) as _swallowed_err:
             logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
 
         await self._emit(
@@ -751,7 +747,7 @@ class StreamThinkingSystem:
                     session_id, "assistant", partial_response,
                     identity_name=_resolve_active_identity_name(),
                 )
-            except (SQLAlchemyError, OSError) as _swallowed_err:
+            except (SQLAlchemyError, OSError, RuntimeError) as _swallowed_err:
                 logger.warning(f"[scheduler_event_callback] ignored Exception: {_swallowed_err}", exc_info=True)
             await self._emit(
                 session_id,
@@ -882,7 +878,7 @@ class StreamThinkingSystem:
             from modules.database.session_repo import get_session_repo
             snap = get_session_graph_store().snapshot(session_id)
             get_session_repo().set_session_metadata(session_id, {"session_graph": snap})
-        except (SQLAlchemyError, ImportError, OSError) as _swallowed_err:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError) as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
         await self._set_processing(session_id, False)
 

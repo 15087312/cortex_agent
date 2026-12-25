@@ -268,7 +268,7 @@ class MemberSpec:
     display_name: str
     role: str = ""
     can_delegate_experts: bool = False
-    allowed_tools: tuple[str, ...] = ()
+    allowed_tools: Optional[tuple[str, ...]] = None  # None 继承角色，空元组明确禁用
 
 
 @dataclass(frozen=True)

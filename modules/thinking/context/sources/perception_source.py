@@ -9,6 +9,15 @@ class PerceptionSource:
 
 # @link:block FnModulesThinkingContextSourcesPerceptionSourceCollect_da2018 = Structure
     async def collect(self) -> ContextFragment:
+        from infra.local_session import screen_protected
+        if screen_protected():
+            return ContextFragment(
+                source="perception",
+                content="",
+                target_roles=(),
+                section_title="环境感知",
+                priority=5,
+            )
         # 经端口取用感知整合器，避免 thinking → perception 模块边
         from infra.ports import resolve
         integrator = resolve("perception.integrator")

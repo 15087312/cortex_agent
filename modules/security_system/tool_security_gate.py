@@ -238,6 +238,21 @@ class ToolSecurityGate:
 
         session_id: 关联审批请求到所属会话，前端断开时可批量拒绝（reject_session_reviews）。
         """
+        # ── Risk 私聊存储与只读端点系统级硬隔离（先于缓存与 nocheck，不可绕过）──
+        from infra.private_isolation import check_private_data_isolation
+        priv_ok, priv_reason = check_private_data_isolation(tool_name, tool_params)
+        if not priv_ok:
+            _emit_security_event("私聊隔离拦截", tool_name, caller_model_id, False, priv_reason)
+            try:
+                self._audit.log(
+                    event_type="tool_blocked", level="CRITICAL",
+                    content=tool_name, result=False,
+                    metadata={"caller_model_id": caller_model_id, "reason": priv_reason},
+                )
+            except (OSError, RuntimeError, ValueError) as _audit_err:
+                logger.warning(f"[安全门控] 私聊隔离审计写入失败: {_audit_err}", exc_info=True)
+            return False, priv_reason
+
         # 相同调用缓存：完全相同的 tool_name + params + 执行模式 + 工作区 跳过重复审批。
         # 关键：key 必须带会话与调用者，否则 A 会话批准过的危险调用会让 B 会话直接命中
         # 缓存跳过审批（跨会话 fail-open）。文件头「缓存仅当前会话有效」靠这里落实。
@@ -296,6 +311,21 @@ class ToolSecurityGate:
         session_id: str = "",
     ) -> Tuple[bool, str]:
         """审查工具调用请求（实际实现，不带缓存）"""
+        # ── Risk 私聊存储与只读端点硬隔离（先于工作区检查与 nocheck，绝不放行）──
+        from infra.private_isolation import check_private_data_isolation
+        priv_ok, priv_reason = check_private_data_isolation(tool_name, tool_params)
+        if not priv_ok:
+            _emit_security_event("私聊隔离拦截", tool_name, caller_model_id, False, priv_reason)
+            try:
+                self._audit.log(
+                    event_type="tool_blocked", level="CRITICAL",
+                    content=tool_name, result=False,
+                    metadata={"caller_model_id": caller_model_id, "reason": priv_reason},
+                )
+            except (OSError, RuntimeError, ValueError) as _audit_err:
+                logger.warning(f"[安全门控] 私聊隔离审计写入失败: {_audit_err}", exc_info=True)
+            return False, priv_reason
+
         # ── 工作区目录围栏（用户指定了工作区文件夹时生效；为空则不限制）──
         from infra.workspace import check_workspace_boundary
         ws_ok, ws_reason = check_workspace_boundary(tool_name, tool_params)

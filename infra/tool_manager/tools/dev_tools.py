@@ -71,12 +71,16 @@ def _js_definitions(source: str, name: Optional[str] = None) -> List[Dict[str, A
 
 # @link:block FnInfraToolManagerToolsDevToolsIterCodeFiles_636277 = Structure
 def _iter_code_files(search_root: Path, suffixes):
-    """遍历代码文件（跳过噪音目录），按 (created? no) 固定顺序返回。"""
+    """遍历代码文件（跳过噪音目录与受保护私聊目录），按固定顺序返回。"""
+    from infra.private_isolation import is_protected_private_path
+
     skip = {".git", "__pycache__", "node_modules", "dist", "build", ".venv", "venv"}
     for f in search_root.rglob("*"):
         if not f.is_file() or f.suffix.lower() not in suffixes:
             continue
         if any(part in skip for part in f.parts):
+            continue
+        if is_protected_private_path(f):
             continue
         yield f
 
@@ -126,6 +130,9 @@ def parse_ast(path: str, include_body: bool = False) -> Dict[str, Any]:
     if not p.is_absolute():
         try: p = Path(__file__).resolve().parents[3] / path
         except (OSError, ValueError): return {"error": f"路径无法解析: {path}"}
+    from infra.private_isolation import is_protected_private_path
+    if is_protected_private_path(p):
+        return {"error": "[私聊隔离拦截] 禁止访问受保护私聊存储或本机凭据"}
     if not p.exists(): return {"error": f"文件不存在: {path}"}
     try:
         with open(p, encoding="utf-8") as f: source = f.read()
@@ -170,6 +177,10 @@ def find_definition(name: str, path: Optional[str] = None,
                     extensions: Optional[List[str]] = None) -> Dict[str, Any]:
     if not name:
         return {"error": "名称不能为空"}
+    from infra.private_isolation import is_protected_private_path
+
+    if path and is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] 禁止检索受保护的私聊存储目录或本机凭据。"}
     search_root = Path(path).expanduser() if path else Path(__file__).resolve().parents[3]
     suffixes = _normalize_suffixes(extensions)
     results: List[Dict[str, Any]] = []
@@ -206,6 +217,10 @@ def find_references(name: str, path: Optional[str] = None,
                     limit: int = 30, extensions: Optional[List[str]] = None) -> Dict[str, Any]:
     if not name:
         return {"error": "名称不能为空"}
+    from infra.private_isolation import is_protected_private_path
+
+    if path and is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] 禁止检索受保护的私聊存储目录或本机凭据。"}
     search_root = Path(path).expanduser() if path else Path(__file__).resolve().parents[3]
     suffixes = _normalize_suffixes(extensions)
     try:
@@ -384,10 +399,20 @@ def list_dependencies(path: Optional[str] = None) -> Dict[str, Any]:
 # @link:block FnInfraToolManagerToolsDevToolsRunPytest_d1bf6d = Structure
 @ToolRegistry.register("run_pytest", description="运行 pytest 测试用例，返回测试结果报告。", params={"path": "可选，测试文件或目录路径", "verbose": "可选，是否详细输出（默认 True）", "args": "可选，额外参数"}, risk_level="MEDIUM", category="admin")
 def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[str] = None) -> Dict[str, Any]:
+    from infra.local_session import has_active_screen_lease
+    from infra.private_isolation import check_command_private_isolation, is_protected_private_path
+
+    if has_active_screen_lease():
+        return {"error": "[屏幕保护暂停] 私聊观察窗口打开期间暂停执行测试命令。"}
+    if path and is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] run_pytest 禁止访问受保护私聊存储或凭据。"}
     cmd = ["pytest"]
     if verbose: cmd.append("-v")
     if path: cmd.append(path)
     if args: cmd.extend(args.split())
+    ok_iso, iso_reason = check_command_private_isolation(" ".join(cmd))
+    if not ok_iso:
+        return {"error": iso_reason}
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         stdout = (r.stdout or "")[:MAX_OUTPUT]
@@ -446,6 +471,10 @@ def run_black(path: str, check: bool = True) -> Dict[str, Any]:
 @ToolRegistry.register("debug_code", description="单步调试 Python 代码：逐行执行并返回变量状态。", params={"code": "要调试的 Python 代码", "max_steps": "可选，最大步数（默认20）"}, risk_level="MEDIUM", category="admin")
 def debug_code(code: str, max_steps: int = 20) -> Dict[str, Any]:
     if not code: return {"error": "代码不能为空"}
+    from infra.private_isolation import check_command_private_isolation
+    priv_ok, priv_reason = check_command_private_isolation(code)
+    if not priv_ok:
+        return {"error": priv_reason}
     max_steps = min(max_steps, 50)
 
     # 注入跟踪器
@@ -592,12 +621,17 @@ def directory_tree(path: Optional[str] = None, max_depth: int = 1, include_hidde
         exclude.add("__pycache__")
 
     # 确定起始路径
+    from infra.private_isolation import is_protected_private_path
     if path:
+        if is_protected_private_path(path):
+            return {"error": "[私聊隔离拦截] 禁止枚举受保护私聊目录"}
         start = Path(path).expanduser()
         if not start.is_absolute():
             start = Path(__file__).resolve().parents[3] / path
     else:
         start = Path(__file__).resolve().parents[3]
+    if is_protected_private_path(start):
+        return {"error": "[私聊隔离拦截] 禁止枚举受保护私聊目录"}
 
     if not start.exists():
         return {"error": f"路径不存在: {start}"}
@@ -624,6 +658,8 @@ def directory_tree(path: Optional[str] = None, max_depth: int = 1, include_hidde
             if entry.name in exclude:
                 continue
             if not include_hidden and entry.name.startswith("."):
+                continue
+            if is_protected_private_path(entry):
                 continue
 
             is_last = i == len(entries) - 1
@@ -654,13 +690,21 @@ def directory_tree(path: Optional[str] = None, max_depth: int = 1, include_hidde
 )
 def list_directory(path: str, **kwargs) -> Dict[str, Any]:
     """列出目录内容"""
+    from infra.private_isolation import is_protected_private_path
+    if is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] 禁止列出受保护私聊目录"}
     target = Path(path).expanduser()
+    if is_protected_private_path(target):
+        return {"error": "[私聊隔离拦截] 禁止列出受保护私聊目录"}
     if not target.exists():
         return {"error": f"路径不存在: {target}"}
     if not target.is_dir():
         return {"error": f"不是目录: {target}"}
     try:
-        entries = sorted(target.iterdir(), key=lambda x: x.name.lower())
+        entries = [
+            e for e in sorted(target.iterdir(), key=lambda x: x.name.lower())
+            if not is_protected_private_path(e)
+        ]
     except PermissionError:
         return {"error": f"权限拒绝: {target}"}
     files = [e.name for e in entries if e.is_file()]
@@ -689,6 +733,9 @@ def _read_text_file(path: str, max_length: int = 0, start_line: int = 0,
                    end_line: int = 0, with_line_numbers: bool = False,
                    char_offset: int = 0, _defer_limit: bool = False, **kwargs) -> Dict[str, Any]:
     """读取文本文件内容（可按行切片、带行号）"""
+    from infra.private_isolation import is_protected_private_path
+    if is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] 不允许读取受保护私聊存储或本机通信凭据"}
     target = Path(path).expanduser()
     if not target.exists():
         return {"error": f"文件不存在: {target}"}
@@ -698,7 +745,7 @@ def _read_text_file(path: str, max_length: int = 0, start_line: int = 0,
     protected = [ROOT / ".ui-bridge"]
     if os.getenv("CORTEX_UI_KEY"):
         protected.append(Path(os.environ["CORTEX_UI_KEY"]).expanduser())
-    if any(target.resolve() == item.resolve() for item in protected):
+    if any(target.resolve() == item.resolve() for item in protected) or is_protected_private_path(target):
         return {"error": "不允许读取本机通信凭据"}
     if target.suffix.lower() in IMAGE_SUFFIXES:
         return {
@@ -768,6 +815,9 @@ def _read_text_file(path: str, max_length: int = 0, start_line: int = 0,
 async def _read_image_file(path: str, prompt: str = "",
                           max_length: int = 0, **kwargs) -> Dict[str, Any]:
     """读取图片 → 视觉模型 → 文字描述（异步，避免阻塞事件循环）"""
+    from infra.private_isolation import is_protected_private_path
+    if is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] 不允许读取受保护私聊目录中的文件"}
     target = Path(path).expanduser()
     if not target.exists():
         return {"error": f"文件不存在: {target}"}
@@ -971,13 +1021,24 @@ def _resolve_cwd(cwd: Optional[str]) -> Path:
     tags=["mutation", "frontend"],
 )
 def npm_run(script: str, cwd: Optional[str] = None, args: str = "") -> Dict[str, Any]:
+    from infra.local_session import has_active_screen_lease
+    from infra.private_isolation import check_command_private_isolation, is_protected_private_path
+
+    if has_active_screen_lease():
+        return {"error": "[屏幕保护暂停] 私聊观察窗口打开期间暂停执行 npm 脚本。"}
     if not script or not re.match(r"^[A-Za-z0-9_:.-]+$", script):
         return {"error": "script 名称不合法"}
+    resolved_cwd = _resolve_cwd(cwd)
+    if (cwd and is_protected_private_path(cwd)) or is_protected_private_path(resolved_cwd):
+        return {"error": "[私聊隔离拦截] npm_run 禁止在受保护私聊目录中执行。"}
     cmd = ["npm", "run", script]
     if args:
         cmd += ["--", *args.split()]
+    ok_iso, iso_reason = check_command_private_isolation(" ".join(cmd), workdir=str(resolved_cwd))
+    if not ok_iso:
+        return {"error": iso_reason}
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(_resolve_cwd(cwd)))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(resolved_cwd))
         stdout = (r.stdout or "")[:MAX_OUTPUT]
         stderr = (r.stderr or "")[:MAX_OUTPUT]
         return {"success": r.returncode == 0, "stdout": stdout, "stderr": stderr, "exit_code": r.returncode, "command": " ".join(cmd)}
@@ -1003,14 +1064,25 @@ def npm_run(script: str, cwd: Optional[str] = None, args: str = "") -> Dict[str,
     tags=["mutation", "frontend"],
 )
 def npm_install(package: str, cwd: Optional[str] = None, dev: bool = False) -> Dict[str, Any]:
+    from infra.local_session import has_active_screen_lease
+    from infra.private_isolation import check_command_private_isolation, is_protected_private_path
+
+    if has_active_screen_lease():
+        return {"error": "[屏幕保护暂停] 私聊观察窗口打开期间暂停安装 npm 依赖。"}
     if not package or not re.match(r"^(@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9.^~<>= -]+)?$", package):
         return {"error": f"包名不合法: {package}"}
+    resolved_cwd = _resolve_cwd(cwd)
+    if (cwd and is_protected_private_path(cwd)) or is_protected_private_path(resolved_cwd):
+        return {"error": "[私聊隔离拦截] npm_install 禁止在受保护私聊目录中执行。"}
     cmd = ["npm", "install"]
     if dev:
         cmd.append("--save-dev")
     cmd.append(package)
+    ok_iso, iso_reason = check_command_private_isolation(" ".join(cmd), workdir=str(resolved_cwd))
+    if not ok_iso:
+        return {"error": iso_reason}
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(_resolve_cwd(cwd)))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=str(resolved_cwd))
         return {
             "success": r.returncode == 0,
             "stdout": (r.stdout or "")[:MAX_OUTPUT],
@@ -1084,6 +1156,9 @@ def write_text_file(path: str, content: str = "", overwrite: bool = True,
     """写入文本文件 — 原子写 + 可选备份 + 大小上限"""
     if not path or not path.strip():
         return {"error": "path 不能为空"}
+    from infra.private_isolation import is_protected_private_path
+    if is_protected_private_path(path):
+        return {"error": "[私聊隔离拦截] 禁止向受保护私聊目录或本机凭据路径写入文件"}
     content = content or ""
     try:
         data_size = len(content.encode("utf-8"))

@@ -113,8 +113,12 @@ def browser_open(url: str, page_id: str = "default") -> Dict[str, Any]:
     from urllib.parse import urlparse
     from infra.tool_manager.tools.web_fetch import _is_private_ip
 
+    from infra.private_isolation import is_protected_private_url
+
     if not url or not str(url).startswith(("http://", "https://")):
         return {"error": "URL 必须以 http:// 或 https:// 开头（禁止 file:// 等本地协议）"}
+    if is_protected_private_url(url):
+        return {"error": "[私聊隔离拦截] 禁止浏览器自动化访问受保护私聊观察路由或端点"}
     parsed = urlparse(url)
     if not parsed.hostname or _is_private_ip(parsed.hostname):
         return {"error": f"禁止访问内网或本地地址（SSRF 防护）: {parsed.hostname or url}"}

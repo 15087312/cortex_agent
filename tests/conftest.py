@@ -67,6 +67,16 @@ def _disable_pet_memory_extraction(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_local_session_root(tmp_path, monkeypatch):
+    """隔离测试期间的 local_session.ROOT，防止屏幕保护租约或凭据标记污染真实 ~/.cortex。"""
+    try:
+        from infra import local_session as _ls
+        monkeypatch.setattr(_ls, "ROOT", tmp_path / ".cortex_session")
+    except (ImportError, AttributeError):
+        pass
+
+
+@pytest.fixture(autouse=True)
 def _reset_session_delegation_budgets():
     """每条测试前后重置会话级全局委托预算表，防止共用 session_id='s1' 互相污染。"""
     try:
@@ -462,7 +472,7 @@ def _stop_background_sources():
     """
     yield
     for mod, cls_name, stop_method in (
-        ("modules.perception.events.bus", "PerceptionEventBus", "shutdown"),
+        ("modules.shared.events", "PerceptionEventBus", "shutdown"),
     ):
         try:
             module = __import__(mod, fromlist=["x"])

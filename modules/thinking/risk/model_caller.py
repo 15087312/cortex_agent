@@ -70,26 +70,74 @@ def _extract_memory_section(board_posts: List[Dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
-def _format_board(board_posts: List[Dict[str, Any]], max_chars: int = 8000) -> str:
+def _format_board(
+    board_posts: List[Dict[str, Any]],
+    *,
+    max_tokens: Optional[int] = None,
+    max_chars: int = 8000,
+) -> str:
+    """按 board_tokens 预算拼装公共黑板：置顶用户目标 + 优先保留最新公帖，避免长任务截断最新轮次。"""
+    from modules.thinking.risk.recall import estimate_tokens
+
     public_posts = [p for p in (board_posts or []) if p.get("kind") != "memory"]
     if not public_posts:
         return "（公共黑板暂无记录）"
-    lines: List[str] = []
-    used = 0
-    for p in public_posts:
+
+    token_budget = int(max_tokens) if max_tokens and int(max_tokens) > 0 else max(256, max_chars // 2)
+
+    def _fmt(p: Dict[str, Any]) -> str:
         seq = p.get("public_seq", "?")
         rnd = p.get("round_no", 0)
         kind = p.get("kind", "post")
         sender = p.get("sender_name") or p.get("sender_id") or "未知"
         body = str(p.get("body", "")).strip()
         if not body:
+            return ""
+        return f"[#{seq} R{rnd} {kind}] {sender}: {body}"
+
+    pinned: List[str] = []
+    rest: List[str] = []
+    for p in public_posts:
+        line = _fmt(p)
+        if not line:
             continue
-        line = f"[#{seq} R{rnd} {kind}] {sender}: {body}"
-        if used + len(line) > max_chars and lines:
-            break
-        lines.append(line)
-        used += len(line)
-    return "\n".join(lines) if lines else "（公共黑板暂无记录）"
+        if p.get("kind") == "goal" and not pinned:
+            pinned.append(line)
+        else:
+            rest.append(line)
+
+    used = 0
+    kept_pinned: List[str] = []
+    for line in pinned:
+        cost = estimate_tokens(line)
+        if cost > token_budget:
+            line = line[: max(80, token_budget * 2)]
+            cost = estimate_tokens(line)
+        kept_pinned.append(line)
+        used += cost
+
+    # 倒序优先保留最新公帖，确保最新轮次与异议不丢失
+    kept_recent_rev: List[str] = []
+    omitted = 0
+    for line in reversed(rest):
+        cost = estimate_tokens(line)
+        if used + cost > token_budget:
+            if not kept_recent_rev and not kept_pinned:
+                trimmed = line[: max(80, token_budget * 2)]
+                kept_recent_rev.append(trimmed)
+                used += estimate_tokens(trimmed)
+            else:
+                omitted += 1
+            continue
+        kept_recent_rev.append(line)
+        used += cost
+
+    kept_recent = list(reversed(kept_recent_rev))
+    out_lines = list(kept_pinned)
+    if omitted > 0:
+        out_lines.append(f"…（已按 board_tokens={token_budget} 省略更早 {omitted} 条公帖，保留置顶目标与最新讨论）")
+    out_lines.extend(kept_recent)
+    return "\n".join(out_lines) if out_lines else "（公共黑板暂无记录）"
 
 
 def _looks_like_structured_or_private_payload(text: str) -> bool:
@@ -186,11 +234,11 @@ def _resolve_can_delegate_experts(role_key: str, raw_meta: Dict[str, Any]) -> bo
     return False
 
 
-def _extract_member_allowed_tools(raw_meta: Dict[str, Any]) -> Tuple[str, ...]:
+def _extract_member_allowed_tools(raw_meta: Dict[str, Any]) -> Optional[Tuple[str, ...]]:
     """从角色定义或自定义 Agent 配置提取显式工具白名单（冻结元组）。"""
-    raw = raw_meta.get("allowed_tools")
-    if raw is None:
-        raw = raw_meta.get("tool_whitelist")
+    if "allowed_tools" not in raw_meta and "tool_whitelist" not in raw_meta:
+        return None
+    raw = raw_meta.get("allowed_tools", raw_meta.get("tool_whitelist"))
     if isinstance(raw, str):
         items = [s.strip() for s in raw.split(",") if s.strip()]
         return tuple(dict.fromkeys(items))
@@ -391,7 +439,7 @@ class RealRiskModelCaller:
             '{"public_post":"本轮讨论 framing","next_question":"给主管的具体核查问题",'
             '"assigned_supervisors":["正式负责的主管 member_id"],"evidence_refs":[]}。'
         )
-        board_text = _format_board(board_posts)
+        board_text = _format_board(board_posts, max_tokens=spec.settings.board_tokens)
         ij_text = "\n".join(str(x.get("content", "")) for x in interjections if x.get("content"))
         mem_text = _extract_memory_section(board_posts)
         user_prompt = (
@@ -428,7 +476,7 @@ class RealRiskModelCaller:
             '"has_new_evidence":true,"private_requests":[{"to":"目标 member_id","body":"私聊协作内容"}]}。'
             "（若无需发起私聊，private_requests 留空数组 []。）"
         )
-        board_text = _format_board(board_posts)
+        board_text = _format_board(board_posts, max_tokens=spec.settings.board_tokens)
         mem_text = _extract_memory_section(board_posts)
         user_prompt = (
             f"第 {round_no} 轮核查问题：\n{question}\n\n"
@@ -460,7 +508,7 @@ class RealRiskModelCaller:
             f"- {r.get('member_id')}: {r.get('public_post')}" for r in reports
         ) or "（无有效报告）"
         miss_text = ", ".join(missing_members) if missing_members else "无"
-        board_text = _format_board(board_posts)
+        board_text = _format_board(board_posts, max_tokens=spec.settings.board_tokens)
         mem_text = _extract_memory_section(board_posts)
         user_prompt = (
             f"本轮问题：\n{question}\n\n主管报告：\n{rep_text}\n\n未回报成员：{miss_text}\n\n"
@@ -484,7 +532,7 @@ class RealRiskModelCaller:
             "向用户输出最终、完整、条理清晰的正式答复。"
             "可直接返回 JSON {\"draft_final\":\"最终答复\"} 或直接返回正文。"
         )
-        board_text = _format_board(board_posts, max_chars=12000)
+        board_text = _format_board(board_posts, max_tokens=spec.settings.board_tokens)
         user_prompt = (
             f"用户原始目标：\n{user_input}\n\n结束原因：{stop_reason}\n\n"
             f"公共黑板记录：\n{board_text}"

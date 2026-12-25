@@ -658,6 +658,11 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                     break
 
             elif msg_type == "stop":
+                if msg.get("run_id"):
+                    await _safe_ws_send(websocket, _envelope(
+                        session_id, "ack", "stop_ignored", data={"run_id": msg["run_id"]},
+                    ))
+                    continue
                 # 与 api_stream 一致：取消运行中的思考任务
                 if active_task and not active_task.done():
                     active_task.cancel()
@@ -887,6 +892,7 @@ async def sse_session_get(
     question: str = "",
     last_event_id: str = "",
     request: Request = None,  # type: ignore[assignment]
+    client_request_id: str = "",
 ):
     frozen_mode = _resolve_mode()
     if frozen_mode == "chatonly":
@@ -899,6 +905,8 @@ async def sse_session_get(
     extra: Dict[str, Any] = {}
     if frozen_mode == "risk":
         extra["mode"] = "risk"
+        if client_request_id:
+            extra["client_request_id"] = client_request_id
     if last_event_id or request is not None:
         return await api_stream.sse_session_get(
             session_id, question, last_event_id=last_event_id, request=request, **extra
@@ -1001,7 +1009,7 @@ async def batch_delete_sessions(body: dict = None):
             continue
         try:
             removed = repo.delete_session(sid)
-        except (SQLAlchemyError, OSError) as e:
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             # 落库失败却仍把 sid 计入 deleted，响应会谎报成功（§130-3 静默失败）
             logger.warning(f"[batch_delete_sessions] 删除会话失败 sid={sid}: {e}", exc_info=True)
             failed.append(sid)
@@ -1244,6 +1252,8 @@ async def acknowledge_frame(body: dict = None):
 async def stop_thinking(body: dict = None, session_id: str = ""):
     session_id = session_id or (body or {}).get("session_id", "")
     if _resolve_mode() == "chatonly":
+        if (body or {}).get("run_id"):
+            return {"success": True, "data": {"cancelled": False, "message": "已忽略过期的 Risk 停止请求"}}
         if session_id:
             task = _CHATONLY_TASKS.get(session_id)
             cancelled = bool(task is not None and not task.done())

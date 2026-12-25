@@ -91,6 +91,18 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                      or self.headers.get("Sec-Fetch-Site") != "same-origin"))):
                 self.send_error(403)
                 return
+        if path.startswith("/risk-view/"):
+            from infra.local_session import local_origin
+            origin = (self.headers.get("Origin") or "").strip()
+            fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if (
+                not peer
+                or peer[0] not in ("127.0.0.1", "::1")
+                or (origin and not local_origin(origin))
+                or fetch_site == "cross-site"
+            ):
+                self.send_error(403)
+                return
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length) if content_length else None
         # SSE 流式请求（桌宠对话等）必须逐 chunk 转发，不能 urlopen(timeout=3)+read() 缓冲
@@ -272,6 +284,32 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游连接失败: %s", _exc)
 
     def _proxy_normal(self, method, port, path, body):
+        if path.startswith("/risk-view/"):
+            # 私聊只读窗口专用代理通道：仅本机回环直连，不经系统 HTTP_PROXY、不跟随重定向、
+            # 不下发 Access-Control-Allow-Origin: *，强制 Cache-Control: no-store。
+            allowed_headers = {
+                "content-type", "origin", "sec-fetch-site", "x-api-key",
+                "x-risk-view-token", "x-risk-window-id", "x-risk-delete-confirm",
+                "x-trace-id", "x-request-seq", "x-forwarded-for",
+            }
+            headers = {k: v for k, v in self.headers.items() if k.lower() in allowed_headers}
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                response = conn.getresponse()
+                data = response.read()
+                self.send_response(response.status)
+                self.send_header("Content-Type", response.getheader("Content-Type") or "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (OSError, http.client.HTTPException):
+                self.send_error(502)
+            finally:
+                conn.close()
+            return
         if path == "/config/client-session" or path.startswith("/setup/sensitive/"):
             # Never send credentials through an environment proxy or follow a redirect.
             from infra.local_session import proxy_secret

@@ -32,6 +32,19 @@ DURABLE_TYPES = frozenset({
     "runner_failed",  # 子 runner 失败（status 帧的 runner_failed 事件），刷新后仍可见
 })
 
+# 只回放公开进度，私聊事件及未声明的字段不写入公共事件表。
+_RISK_PUBLIC_FIELDS = {
+    "run.started": ("target_rounds", "round_policy", "supervisors"),
+    "round.opened": ("question",),
+    "board.posted": ("post_id", "public_seq", "sender_id", "sender_name", "kind"),
+    "round.reviewed": ("completed_rounds", "continue", "missing_members"),
+    "budget.updated": ("max_model_calls", "max_total_tokens", "used_calls", "used_tokens",
+                       "settled_calls", "settled_tokens", "remaining_calls", "remaining_tokens"),
+    "run.finished": ("state", "stop_reason", "completed_rounds", "attempted_rounds",
+                     "final_message_id", "usage", "deduplicated"),
+}
+_RISK_META = ("run_id", "event_id", "round_no")
+
 _MAX_CONTENT_CHARS = 200000   # 单条事件正文上限（保留完整专家/模型输出）
 _MAX_DATA_CHARS = 500000      # data JSON 上限（避免长专家输出在刷新回放时被截断）
 _MAX_LIST_LIMIT = 2000        # 单次读取上限，避免一帧过大
@@ -174,17 +187,23 @@ class SessionEventRepository:
         """给 WS envelope 分配 seq，必要时落库，返回 seq（并写回 envelope['_seq']）。"""
         msg_type = str(envelope.get("type") or "")
         durable = (msg_type in DURABLE_TYPES) if persist is None else bool(persist)
+        if msg_type == "risk":
+            durable = persist is not False and envelope.get("event") in _RISK_PUBLIC_FIELDS
         seq = self._reserve_seq(session_id)
         envelope["_seq"] = seq
         if durable:
             try:
                 data = envelope.get("data")
+                if msg_type == "risk":
+                    fields = _RISK_PUBLIC_FIELDS[envelope["event"]]
+                    data = {k: data[k] for k in fields if isinstance(data, dict) and k in data}
+                    data["_risk_meta"] = {k: envelope[k] for k in _RISK_META if k in envelope}
                 persisted_seq = self.append(
                     session_id,
                     type=msg_type,
                     event=str(envelope.get("event") or ""),
                     role=str(envelope.get("role") or ""),
-                    content=envelope.get("content") or "",
+                    content="" if msg_type == "risk" else (envelope.get("content") or ""),
                     data=data if isinstance(data, dict) else {"value": data},
                     seq=seq,
                 )
@@ -222,13 +241,16 @@ class SessionEventRepository:
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=timezone.utc)
                     ts = dt.timestamp()
+                data = _loads(row.data_json)
+                meta = data.pop("_risk_meta", {}) if row.type == "risk" else {}
                 out.append({
+                    **{k: meta[k] for k in _RISK_META if k in meta},
                     "type": row.type,
                     "event": row.event,
                     "session_id": row.session_id,
                     "role": row.role or "",
                     "content": row.content or "",
-                    "data": _loads(row.data_json),
+                    "data": data,
                     "_seq": row.seq,
                     "timestamp": ts,
                 })

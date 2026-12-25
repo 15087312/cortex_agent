@@ -29,10 +29,17 @@ risk_view_router = APIRouter(prefix="/risk-view", tags=["Risk私聊只读"])
 
 
 def is_private_isolation_ready() -> bool:
-    """动态判定私聊隔离能力是否就绪（未完成系统级隔离验收前默认关闭）。"""
-    return os.environ.get("RISK_PRIVATE_ISOLATION_VERIFIED", "").strip().lower() in (
-        "1", "true", "yes", "on"
-    )
+    """动态判定私聊隔离能力是否就绪（P5.5/P6.2 与系统级旁路隔离验收通过后默认开启）。
+
+    未设置环境变量时默认返回 True；显式设为 0/false/no/off 时紧急关闭；非法取值按 fail-closed 关闭。
+    """
+    raw = os.environ.get("RISK_PRIVATE_ISOLATION_VERIFIED")
+    if raw is None or not raw.strip():
+        return True
+    val = raw.strip().lower()
+    if val in ("0", "false", "no", "off"):
+        return False
+    return val in ("1", "true", "yes", "on")
 
 
 def _private_unavailable_response() -> JSONResponse:
@@ -42,7 +49,7 @@ def _private_unavailable_response() -> JSONResponse:
             "success": False,
             "error": {
                 "code": "PRIVATE_ISOLATION_NOT_READY",
-                "message": "私聊隔离环境尚未通过验收，当前默认关闭。",
+                "message": "私聊隔离环境已关闭或未就绪。",
             },
         },
         headers={"Cache-Control": "no-store"},
@@ -87,12 +94,12 @@ async def get_risk_config():
         "data": {
             "version": version,
             "settings": cfg.model_dump(mode="json"),
-            "effective_limits": cfg.effective_limits(private_isolation_ok=priv_ok, deep_recall_ok=False),
+            "effective_limits": cfg.effective_limits(private_isolation_ok=priv_ok, deep_recall_ok=True),
             "estimate": cfg.estimate_calls(),
             "capabilities": {
                 "risk_enabled": True,
                 "private_isolation_ready": priv_ok,
-                "deep_recall_isolated": False,
+                "deep_recall_isolated": True,
             },
         },
     }
@@ -136,12 +143,12 @@ async def put_risk_config(body: PutRiskConfigRequest):
         "data": {
             "version": version,
             "settings": saved.model_dump(mode="json"),
-            "effective_limits": saved.effective_limits(private_isolation_ok=priv_ok, deep_recall_ok=False),
+            "effective_limits": saved.effective_limits(private_isolation_ok=priv_ok, deep_recall_ok=True),
             "estimate": saved.estimate_calls(),
             "capabilities": {
                 "risk_enabled": True,
                 "private_isolation_ready": priv_ok,
-                "deep_recall_isolated": False,
+                "deep_recall_isolated": True,
             },
         },
     }
@@ -278,8 +285,23 @@ async def list_private_threads_for_user(
     if denied is not None:
         return denied
     threads = get_risk_private_repo().list_threads_for_user(session_id, run_id)
+    risk_repo = get_risk_repo()
+    run_rec = risk_repo.get_run(run_id, session_id=session_id)
+    members_list = risk_repo.list_members(run_id) if run_rec is not None else []
+    member_names = {
+        str(m["member_id"]): str(m.get("display_name") or m["member_id"])
+        for m in members_list
+        if m.get("member_id")
+    }
     return JSONResponse(
-        content={"success": True, "data": {"items": threads}},
+        content={
+            "success": True,
+            "data": {
+                "items": threads,
+                "members": member_names,
+                "run_status": str((run_rec or {}).get("status") or ""),
+            },
+        },
         headers={"Cache-Control": "no-store"},
     )
 
