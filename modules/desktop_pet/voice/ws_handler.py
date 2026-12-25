@@ -61,9 +61,9 @@ class VoiceWebSocketHandler:
                 if not self._running or loop.is_closed():
                     return
                 try:
-                    payload = json.dumps(data, ensure_ascii=False)
+                    payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
                     loop.call_soon_threadsafe(_enqueue, payload)
-                except RuntimeError:
+                except (RuntimeError, TypeError, ValueError):
                     pass
 
             async def _sender():
@@ -84,10 +84,18 @@ class VoiceWebSocketHandler:
                             break
 
                         if "bytes" in message and message["bytes"]:
+                            raw_bytes = message["bytes"]
+                            if len(raw_bytes) > 2 * 1024 * 1024:
+                                logger.warning("忽略超长 WS 音频帧 (%d bytes)", len(raw_bytes))
+                                continue
                             # VAD/Whisper/声纹属于 CPU 密集同步操作，放到线程池避免阻塞 FastAPI 主事件循环
-                            await asyncio.to_thread(pipeline.feed_audio, message["bytes"])
+                            await asyncio.to_thread(pipeline.feed_audio, raw_bytes)
                         elif "text" in message and message["text"]:
-                            await self._handle_text(message["text"])
+                            raw_text = message["text"]
+                            if len(raw_text) > 16 * 1024:
+                                logger.warning("忽略超长 WS 文本控制消息 (%d chars)", len(raw_text))
+                                continue
+                            await self._handle_text(raw_text)
 
                     except WebSocketDisconnect:
                         break

@@ -338,21 +338,24 @@ def _synth_kokoro(text: str) -> Optional[str]:
         # 需要强制分句时用 PET_TTS_KOKORO_SPLIT=1（旧变量 NO_SPLIT=1 仍然兼容）。
         split = os.environ.get("PET_TTS_KOKORO_SPLIT") == "1" and os.environ.get("PET_TTS_KOKORO_NO_SPLIT") != "1"
         phrases = _split_for_kokoro(normalized) if split else [(normalized, 0.0)]
+        import math
         try:
-            speed = float(os.environ.get("PET_TTS_KOKORO_SPEED", "0.95"))
+            raw_speed = float(os.environ.get("PET_TTS_KOKORO_SPEED", "0.95"))
+            speed = max(0.25, min(4.0, raw_speed)) if math.isfinite(raw_speed) else 0.95
         except ValueError:
             speed = 0.95
-        for phrase, pause in phrases:
-            for _gs, _ps, audio in pipeline(
-                phrase, voice=pack,
-                speed=speed,
-            ):
-                if audio is None:
-                    continue
-                chunks.append(audio)
-            if pause and chunks:
-                # 标点后的可控停顿（开源社区通用的 Kokoro 中文断句方案）
-                chunks.append(torch.zeros(int(24000 * pause), dtype=chunks[-1].dtype, device=chunks[-1].device))
+        with _TTS_LOCK:
+            for phrase, pause in phrases:
+                for _gs, _ps, audio in pipeline(
+                    phrase, voice=pack,
+                    speed=speed,
+                ):
+                    if audio is None:
+                        continue
+                    chunks.append(audio)
+                if pause and chunks:
+                    # 标点后的可控停顿（开源社区通用的 Kokoro 中文断句方案）
+                    chunks.append(torch.zeros(int(24000 * pause), dtype=chunks[-1].dtype, device=chunks[-1].device))
         if not chunks:
             return None
         wav = torch.cat(chunks).detach().cpu().numpy()
@@ -375,11 +378,12 @@ def _synth_piper(text: str) -> Optional[str]:
         return None
     path = _new_wav_path()
     try:
-        with wave.open(str(path), "wb") as wf:
-            voice.synthesize_wav(text, wf)
+        with _TTS_LOCK:
+            with wave.open(str(path), "wb") as wf:
+                voice.synthesize_wav(text, wf)
         if path.stat().st_size > 1024 and wav_is_audible(path):
             return str(path)
-    except (OSError, ValueError, TypeError, KeyError) as e:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, wave.Error) as e:
         logger.warning(f"Piper 合成失败: {e}")
     try:
         path.unlink()

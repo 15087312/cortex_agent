@@ -47,35 +47,46 @@ class BackendMicListener:
         is_tts_playing: Optional[Callable[[], bool]] = None,
         tts_cooldown_s: float = 0.4,
     ):
+        import math
+
+        def _finite_float(val, default: float, min_val: float, max_val: Optional[float] = None) -> float:
+            if isinstance(val, bool) or val is None:
+                return default
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return default
+            if not math.isfinite(num):
+                return default
+            num = max(min_val, num)
+            if max_val is not None:
+                num = min(max_val, num)
+            return num
+
         self._on_utterance = on_utterance
         self._on_speech_start = on_speech_start
         self._is_tts_playing = is_tts_playing
-        self._tts_cooldown_s = max(0.0, float(tts_cooldown_s))
+        self._tts_cooldown_s = _finite_float(tts_cooldown_s, 0.4, 0.0, 30.0)
         self._tts_ended_at = 0.0
         self._was_tts_playing = False
-        self._sample_rate = int(sample_rate)
-        self._frame = int(self._sample_rate * self.FRAME_MS / 1000)
+        self._sample_rate = max(1000, int(sample_rate))
+        self._frame = max(1, int(self._sample_rate * self.FRAME_MS / 1000))
         self._language = language
         self._input_device = input_device
 
         try:
             from config.settings import settings
-            self._energy_threshold = float(
-                energy_threshold if energy_threshold is not None
-                else getattr(settings, "PERCEPTION_VOICE_ENERGY_THRESHOLD", 300) or 300
-            )
-            self._silence_duration = float(
-                silence_duration if silence_duration is not None
-                else getattr(settings, "PERCEPTION_VOICE_SILENCE_DURATION", 0.8) or 0.8
-            )
-            self._max_utterance = float(
-                max_utterance_seconds if max_utterance_seconds is not None
-                else getattr(settings, "PERCEPTION_VOICE_MAX_DURATION", 60) or 60
-            )
+            raw_energy = energy_threshold if energy_threshold is not None else getattr(settings, "PERCEPTION_VOICE_ENERGY_THRESHOLD", 300)
+            raw_silence = silence_duration if silence_duration is not None else getattr(settings, "PERCEPTION_VOICE_SILENCE_DURATION", 0.8)
+            raw_max_utt = max_utterance_seconds if max_utterance_seconds is not None else getattr(settings, "PERCEPTION_VOICE_MAX_DURATION", 60)
         except (ImportError, TypeError, ValueError, KeyError, AttributeError):
-            self._energy_threshold = float(energy_threshold or 300)
-            self._silence_duration = float(silence_duration or 0.8)
-            self._max_utterance = float(max_utterance_seconds or 60)
+            raw_energy = energy_threshold
+            raw_silence = silence_duration
+            raw_max_utt = max_utterance_seconds
+
+        self._energy_threshold = _finite_float(raw_energy, 300.0, 1.0, 32768.0)
+        self._silence_duration = _finite_float(raw_silence, 0.8, 0.05, 30.0)
+        self._max_utterance = _finite_float(raw_max_utt, 60.0, 1.0, 300.0)
 
         self._running = False
         self._stop_event = threading.Event()
@@ -248,7 +259,10 @@ class BackendMicListener:
     def _rms(self, data: bytes) -> float:
         try:
             import numpy as np
-            arr = np.frombuffer(data, dtype=np.int16)
+            aligned_len = len(data) & ~1
+            if aligned_len <= 0:
+                return 0.0
+            arr = np.frombuffer(data[:aligned_len], dtype=np.int16)
             if arr.size == 0:
                 return 0.0
             return float(np.sqrt(np.mean(arr.astype(np.float64) ** 2)))
@@ -348,7 +362,7 @@ class BackendMicListener:
                     speaking = True
                     voice_run = 0
                     voiced_frames = 0
-                    started_at = time.time()
+                    started_at = time.monotonic()
                     last_voice_at = started_at
                     utterance = list(preroll)
                     preroll = []
@@ -360,7 +374,7 @@ class BackendMicListener:
             utterance.append(data)
             if voice:
                 voiced_frames += 1
-            now = time.time()
+            now = time.monotonic()
             if voice:
                 last_voice_at = now
             silence = now - last_voice_at

@@ -85,10 +85,19 @@ def _normalize_audio_url(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     text = value.strip()
-    if text.startswith(("http://", "https://", "/audio/")):
+    if text.startswith(("http://", "https://")):
         return text
+    if text.startswith("/audio/"):
+        rel = text[len("/audio/"):]
+        base = os.path.basename(rel.replace("\\", "/"))
+        if not base or base in (".", ".."):
+            return ""
+        return "/audio/" + base
     if text.startswith("/") or text.lower().endswith((".wav", ".mp3", ".ogg", ".m4a")):
-        return "/audio/" + os.path.basename(text)
+        base = os.path.basename(text.replace("\\", "/"))
+        if not base or base in (".", ".."):
+            return ""
+        return "/audio/" + base
     return text
 
 
@@ -149,7 +158,7 @@ class RealtimeVoicePipeline:
         vad_threshold: float = 0.5,
         silence_duration: float = 0.8,
     ):
-        self._sample_rate = sample_rate
+        self._sample_rate = max(1, int(sample_rate))
         self._language = language
 
         self._turn_manager = TurnManager(
@@ -157,9 +166,9 @@ class RealtimeVoicePipeline:
             on_state_change=self._on_state_change,
             on_interrupt=self._on_interrupt,
         )
-        self._vad = SileroVAD(threshold=vad_threshold, sample_rate=sample_rate)
+        self._vad = SileroVAD(threshold=vad_threshold, sample_rate=self._sample_rate)
         self._asr = StreamingASR(
-            sample_rate=sample_rate,
+            sample_rate=self._sample_rate,
             language=language,
             on_partial=self._on_partial,
             on_final=self._on_final,
@@ -259,10 +268,18 @@ class RealtimeVoicePipeline:
                     need_reset = True
                 else:
                     need_reset = False
-                if len(self._utterance_pcm) + len(pcm_chunk) > max_pcm_bytes:
-                    excess = len(self._utterance_pcm) + len(pcm_chunk) - max_pcm_bytes
+                aligned_chunk = pcm_chunk[: len(pcm_chunk) & ~1]
+                if len(aligned_chunk) > max_pcm_bytes:
+                    keep = max_pcm_bytes & ~1
+                    aligned_chunk = aligned_chunk[-keep:] if keep > 0 else b""
+                    self._utterance_pcm.clear()
+                elif len(self._utterance_pcm) + len(aligned_chunk) > max_pcm_bytes:
+                    excess = len(self._utterance_pcm) + len(aligned_chunk) - max_pcm_bytes
+                    if excess & 1:
+                        excess += 1
                     del self._utterance_pcm[:excess]
-                self._utterance_pcm.extend(pcm_chunk)
+                if aligned_chunk:
+                    self._utterance_pcm.extend(aligned_chunk)
             if need_reset:
                 # 仅在非 Skydive 思考态或由声纹确认后再触发 Skydive 打断，避免环境噪音/旁人误杀在途规划
                 self._turn_manager.on_speech_start()
@@ -438,8 +455,14 @@ class RealtimeVoicePipeline:
             self._turn_manager.reset()
             return
 
+        import math
+
         speaker = vp_result.get("speaker")
-        similarity = float(vp_result.get("similarity") or 0.0)
+        try:
+            raw_sim = float(vp_result.get("similarity") or 0.0)
+            similarity = raw_sim if math.isfinite(raw_sim) else 0.0
+        except (TypeError, ValueError, OverflowError):
+            similarity = 0.0
         is_owner = vp_result.get("is_owner") is True
         speaker_role = vp_result.get("role") or ("owner" if is_owner else "member")
         with _active_lock:

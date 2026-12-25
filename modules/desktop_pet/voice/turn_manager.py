@@ -51,6 +51,8 @@ class TurnManager:
         self._lock = threading.Lock()
         self._speech_start_time = 0.0
         self._last_speech_time = 0.0
+        self._last_speech_wall_recorded = 0.0
+        self._last_speech_mono = 0.0
         self._state_entered_at = time.monotonic()
         self._thinking_timeout_s = 30.0
         self._speaking_timeout_s = 60.0
@@ -80,11 +82,14 @@ class TurnManager:
     def on_speech_start(self):
         """VAD 检测到语音开始（含 THINKING/SPEAKING 看门狗超时自恢复）。"""
         now_m = time.monotonic()
+        now_w = time.time()
         with self._lock:
             current = self._state
             elapsed_in_state = now_m - self._state_entered_at
-            self._speech_start_time = now_m
-            self._last_speech_time = now_m
+            self._speech_start_time = now_w
+            self._last_speech_time = now_w
+            self._last_speech_wall_recorded = now_w
+            self._last_speech_mono = now_m
 
         if current == VoiceState.THINKING and elapsed_in_state >= self._thinking_timeout_s:
             logger.warning("TurnManager THINKING 超时 (%.1fs)，自动复位", elapsed_in_state)
@@ -105,8 +110,12 @@ class TurnManager:
 # @link:block FnModulesDesktopPetVoiceTurnManagerOnSpeechChunk_b47b30 = Structure
     def on_speech_chunk(self):
         """持续收到语音 chunk（更新最后语音时间）"""
+        now_m = time.monotonic()
+        now_w = time.time()
         with self._lock:
-            self._last_speech_time = time.monotonic()
+            self._last_speech_time = now_w
+            self._last_speech_wall_recorded = now_w
+            self._last_speech_mono = now_m
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerCheckSilence_2a9426 = Structure
     def check_silence(self) -> bool:
@@ -117,7 +126,10 @@ class TurnManager:
         with self._lock:
             if self._state != VoiceState.LISTENING:
                 return False
-            elapsed = time.monotonic() - self._last_speech_time
+            if self._last_speech_time == self._last_speech_wall_recorded and self._last_speech_mono > 0.0:
+                elapsed = time.monotonic() - self._last_speech_mono
+            else:
+                elapsed = time.time() - self._last_speech_time
         return elapsed >= self._silence_duration
 
 # @link:block FnModulesDesktopPetVoiceTurnManagerOnThinkingStart_9edb20 = Structure
@@ -143,6 +155,8 @@ class TurnManager:
             old = self._state
             self._speech_start_time = 0.0
             self._last_speech_time = 0.0
+            self._last_speech_wall_recorded = 0.0
+            self._last_speech_mono = 0.0
             self._state = VoiceState.IDLE
             self._state_entered_at = time.monotonic()
             if old != VoiceState.IDLE:

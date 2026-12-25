@@ -90,12 +90,14 @@ def load_whisper(preferred: Optional[str] = None):
 # @link:block FnModulesDesktopPetVoiceAsrPcmToWav_6b414d = Structure
 def pcm_to_wav(pcm_data: bytes, sample_rate: int = 16000) -> bytes:
     """16bit mono PCM → WAV 字节"""
+    sr = max(1, int(sample_rate))
+    aligned = pcm_data[: len(pcm_data) & ~1]
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm_data)
+        wf.setframerate(sr)
+        wf.writeframes(aligned)
     return buf.getvalue()
 
 
@@ -131,15 +133,16 @@ def transcribe_pcm(
     """PCM(16bit mono) → 文本；本地模式优先使用低延迟 SenseVoice-Small int8，未就绪自动回落 Whisper。"""
     if not pcm_data:
         return None
-    wav_data = pcm_to_wav(pcm_data, sample_rate)
     try:
+        sr = max(1, int(sample_rate))
         from config.settings import settings
         backend = getattr(settings, "PERCEPTION_VOICE_BACKEND", "local")
         lang = language or getattr(settings, "PERCEPTION_VOICE_LANGUAGE", "zh") or "zh"
         size = model_size or getattr(settings, "PERCEPTION_VOICE_MODEL", "base")
         if backend == "api":
             from infra.data_process.core.speech_recognizer import transcribe_with_api
-            text = transcribe_with_api(wav_data, lang, sample_rate)
+            wav_data = pcm_to_wav(pcm_data, sr)
+            text = transcribe_with_api(wav_data, lang, sr)
             return (text or "").strip() or None
         # 优先尝试移植自 MiniSkydive 的低延迟本地 SenseVoice-Small int8（~20-40ms）
         try:
@@ -147,7 +150,7 @@ def transcribe_pcm(
 
             sv = get_sensevoice_asr()
             if sv.is_available():
-                sv_text = sv.transcribe_pcm(pcm_data, sample_rate=sample_rate)
+                sv_text = sv.transcribe_pcm(pcm_data, sample_rate=sr)
                 if sv_text:
                     return sv_text
         except Exception as sv_err:
@@ -155,6 +158,7 @@ def transcribe_pcm(
         model = load_whisper(size)
         if model is None:
             return None
+        wav_data = pcm_to_wav(pcm_data, sr)
         import tempfile
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             f.write(wav_data)

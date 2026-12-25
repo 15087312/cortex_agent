@@ -62,33 +62,53 @@ def resolve_sensevoice_dir(configured: str = "") -> Path:
     return candidates[0] if configured else default_sensevoice_dir()
 
 
+def _is_nonempty_file(p: Path) -> bool:
+    try:
+        return p.is_file() and p.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def has_sensevoice_model(configured: str = "") -> bool:
     d = resolve_sensevoice_dir(configured)
-    return (d / "model.int8.onnx").is_file() and (d / "tokens.txt").is_file()
+    return _is_nonempty_file(d / "model.int8.onnx") and _is_nonempty_file(d / "tokens.txt")
 
 
 def ensure_sensevoice_model(model_dir: Optional[Path] = None, *, timeout_s: float = 20.0) -> Path:
     """按需从镜像下载 `model.int8.onnx` 与 `tokens.txt`（原子落盘，失败清理半截文件）。"""
+    import math
+
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not math.isfinite(float(timeout_s)) or float(timeout_s) <= 0:
+        timeout_s = 20.0
+    else:
+        timeout_s = float(timeout_s)
     target = model_dir or resolve_sensevoice_dir()
     target.mkdir(parents=True, exist_ok=True)
-    missing = [f for f in _SENSEVOICE_FILES if not (target / f).is_file() or (target / f).stat().st_size == 0]
+    missing = [f for f in _SENSEVOICE_FILES if not _is_nonempty_file(target / f)]
     if not missing:
         return target
+    max_file_bytes = 512 * 1024 * 1024  # 512 MiB 上限，防恶意/异常响应耗尽磁盘
     for fname in missing:
         dst = target / fname
-        tmp = target / f".{fname}.part"
+        tmp = target / f".{fname}.{os.getpid()}.{threading.get_ident()}.part"
         last_err: Optional[Exception] = None
         for base in _SENSEVOICE_MIRRORS:
             url = f"{base}/{fname}"
             try:
                 logger.info(f"[SenseVoice] 正在下载 {fname} -> {dst}")
                 req = urllib.request.Request(url, headers={"User-Agent": "Cortex-Skydive/2.2"})
+                written = 0
                 with urllib.request.urlopen(req, timeout=timeout_s) as resp, tmp.open("wb") as out:
                     while True:
                         chunk = resp.read(256 * 1024)
                         if not chunk:
                             break
+                        written += len(chunk)
+                        if written > max_file_bytes:
+                            raise ValueError(f"{fname} 下载超过上限 {max_file_bytes} bytes")
                         out.write(chunk)
+                if written <= 0:
+                    raise ValueError(f"{fname} 下载内容为空")
                 tmp.replace(dst)
                 last_err = None
                 break
@@ -167,11 +187,12 @@ class LocalSenseVoiceASR:
             return None
         import numpy as np
 
+        sr = max(1, int(sample_rate))
         rec = self._ensure_loaded()
         samples = np.frombuffer(pcm[: len(pcm) - (len(pcm) % 2)], dtype=np.int16).astype(np.float32) / 32768.0
         with self._lock:
             stream = rec.create_stream()
-            stream.accept_waveform(sample_rate, samples)
+            stream.accept_waveform(sr, samples)
             rec.decode_stream(stream)
             text = str(getattr(stream.result, "text", "") or "").strip()
             return text or None
