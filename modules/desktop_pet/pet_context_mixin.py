@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import sqlite3
 import os
 import time
@@ -233,13 +234,20 @@ class PetContextMixin:
         if not isinstance(pending, list):
             pending = []
             self._pet_pending_thinking_frames = pending
+        raw_score = getattr(dec, "score", 0.0)
+        try:
+            score_val = float(raw_score or 0.0)
+            if not math.isfinite(score_val):
+                score_val = 0.0
+        except (TypeError, ValueError):
+            score_val = 0.0
         pending.append(
             {
                 "dataurl": dataurl,
                 "ts": ts,
                 "app": str(win[0] or "") if len(win) >= 1 else "",
                 "title": str(win[1] or "") if len(win) >= 2 else "",
-                "score": round(float(dec.score or 0.0), 3),
+                "score": round(score_val, 3),
             }
         )
         if len(pending) > self._PET_MAX_THINKING_FRAMES:
@@ -353,8 +361,13 @@ class PetContextMixin:
         history = []
         try:
             from modules.desktop_pet.store import PetStore
-            limit = int(cfg.get("max_history") or 8)
-            for m in PetStore.get_instance().get_history(limit=max(1, limit), include_sources=["chat", "skydive"]):
+            raw_limit = cfg.get("max_history")
+            try:
+                limit = int(8 if (raw_limit is None or isinstance(raw_limit, bool)) else raw_limit)
+            except (TypeError, ValueError):
+                limit = 8
+            limit = max(1, min(200, limit))
+            for m in PetStore.get_instance().get_history(limit=limit, include_sources=["chat", "skydive"]):
                 role = m.get("role")
                 content = m.get("content")
                 if role in ("user", "assistant") and content:
@@ -485,7 +498,15 @@ class PetContextMixin:
             spoken = visible if (user_turn or auto_speak) else ""
         reply_text = (visible or reply).strip()
         prev = getattr(self, "last_reply", None)
-        if not (isinstance(prev, dict) and str(prev.get("text") or "").strip() == reply_text and (time.time() - float(prev.get("time") or 0)) < 5.0):
+        prev_recent_same = False
+        if isinstance(prev, dict) and str(prev.get("text") or "").strip() == reply_text:
+            try:
+                prev_ts = float(prev.get("time") or 0.0)
+                if math.isfinite(prev_ts) and (time.time() - prev_ts) < 5.0:
+                    prev_recent_same = True
+            except (TypeError, ValueError):
+                prev_recent_same = False
+        if not prev_recent_same:
             self.last_reply = {"time": time.time(), "text": reply_text}
         tts_text = clean_for_tts(spoken)
 
@@ -515,6 +536,9 @@ class PetContextMixin:
                     player.play_async(path)
                 if path and notify_tts_ready:
                     notify_tts_ready(path)
+                elif not path and notify_tts_finished:
+                    # 合成返回空路径时也要通知状态机回 IDLE，避免实时语音卡死在 SPEAKING/THINKING
+                    notify_tts_finished()
             except Exception as e:
                 logger.warning(f"[Pet] TTS 失败，用户听不到回复: {e}", exc_info=True)
                 if notify_tts_finished:

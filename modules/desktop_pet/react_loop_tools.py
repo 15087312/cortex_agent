@@ -185,7 +185,9 @@ class CustomLoopToolsMixin:
                 new_prompt = base + marker + "\n".join(growth_lines)
             else:
                 new_prompt = cur_prompt.rstrip() + marker + line
-            store.update_persona(pid, {"prompt": new_prompt})
+            updated = store.update_persona(pid, {"prompt": new_prompt})
+            if updated is None:
+                return "[evolve_self 结果] 失败：人设更新失败（可能已被删除或并发冲突）"
             logger.info(f"[Pet] 桌宠自主追加人设 (persona_id={pid}): {content}")
             return f"[evolve_self 结果] 已安全追加到当前人设【自主成长与习惯】（下一轮立即生效）：{content}"
 
@@ -203,8 +205,9 @@ class CustomLoopToolsMixin:
         if text in existing:
             return f"[evolve_self 结果] 记忆本中已存在相同记录：{text}"
         saved = sm.add_fact(pid, kind, text)
-        logger.info(f"[Pet] 桌宠自主写入 Skydive 记忆 (id={saved.get('id')}, kind={kind}): {text}")
-        return f"[evolve_self 结果] 已记入桌宠 Skydive 记忆本（id={saved.get('id')}，kind={kind}，前端记忆页可见）：{text}"
+        saved_id = saved.get("id") if isinstance(saved, dict) else None
+        logger.info(f"[Pet] 桌宠自主写入 Skydive 记忆 (id={saved_id}, kind={kind}): {text}")
+        return f"[evolve_self 结果] 已记入桌宠 Skydive 记忆本（id={saved_id}，kind={kind}，前端记忆页可见）：{text}"
 
 # @link:block FnModulesDesktopPetReactLoopHandleSleepTool_5bc45c = Structure
     def _handle_sleep_tool(self, params: Optional[Dict]) -> str:
@@ -216,16 +219,23 @@ class CustomLoopToolsMixin:
                 "参数说明：{\"seconds\": \"额外增加的休眠秒数（0~3600），叠加在基础思考间隔之上\"}。"
                 "请把 seconds 补进 params 再调用。"
             )
+        raw_sec = params["seconds"]
+        if isinstance(raw_sec, bool):
+            return f"[sleep 结果] 失败：seconds 必须是数字（收到 {raw_sec!r}）"
         try:
-            sec = float(params["seconds"])
+            sec = float(raw_sec)
         except (TypeError, ValueError):
-            return f"[sleep 结果] 失败：seconds 必须是数字（收到 {params['seconds']!r}）"
+            return f"[sleep 结果] 失败：seconds 必须是数字（收到 {raw_sec!r}）"
         if not math.isfinite(sec):
-            return f"[sleep 结果] 失败：seconds 必须为有限数字（收到 {params['seconds']!r}）"
+            return f"[sleep 结果] 失败：seconds 必须为有限数字（收到 {raw_sec!r}）"
         if sec < 0:
             sec = 0.0
         sec = min(sec, self.MAX_EXTRA_SLEEP_SECONDS)
-        current = max(0.0, float(getattr(self, "_extra_sleep", 0.0) or 0.0))
+        try:
+            cur_raw = float(getattr(self, "_extra_sleep", 0.0) or 0.0)
+            current = max(0.0, cur_raw) if math.isfinite(cur_raw) else 0.0
+        except (TypeError, ValueError):
+            current = 0.0
         self._extra_sleep = min(current + sec, self.MAX_EXTRA_SLEEP_SECONDS)
         reason = str(params.get("reason") or "").strip()
         reason_part = f"（原因：{reason}）" if reason else ""
@@ -251,7 +261,8 @@ class CustomLoopToolsMixin:
             ttl_ms = 0
         else:
             try:
-                ttl_val = int(round(float(raw_ttl)))
+                f_ttl = float(raw_ttl)
+                ttl_val = int(round(f_ttl)) if math.isfinite(f_ttl) else 8000
             except (TypeError, ValueError, OverflowError):
                 ttl_val = 8000
             ttl_ms = 0 if ttl_val <= 0 else max(1000, min(60000, ttl_val))

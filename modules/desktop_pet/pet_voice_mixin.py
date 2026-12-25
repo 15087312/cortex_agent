@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import os
+import subprocess
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -14,6 +16,9 @@ from config.settings import settings
 from utils.logger import setup_logger
 
 logger = setup_logger("pet_engine")
+
+_MAX_PENDING_VOICE = 32
+_MAX_VOICE_TEXT_CHARS = 4000
 
 
 class PetVoiceMixin:
@@ -66,7 +71,7 @@ class PetVoiceMixin:
         speaker_role: str = "owner",
     ) -> None:
         """接收一段转写文字：入缓冲，短防抖合句后自动发送（线程安全）"""
-        text = (text or "").strip()
+        text = (text or "").strip()[:_MAX_VOICE_TEXT_CHARS]
         if not text or not self._running:
             return
         if not owner_verified or (speaker_role and speaker_role != "owner"):
@@ -87,6 +92,9 @@ class PetVoiceMixin:
                 self._loop_async = loop
             except RuntimeError:
                 self._pending_voice.append(text)
+                if len(self._pending_voice) > _MAX_PENDING_VOICE:
+                    del self._pending_voice[:-_MAX_PENDING_VOICE]
+                self._pending_voice_owner_verified = bool(owner_verified)
                 return
         try:
             loop.call_soon_threadsafe(self._queue_utterance, text, owner_verified)
@@ -96,13 +104,23 @@ class PetVoiceMixin:
 # @link:block FnModulesDesktopPetPetEngineQueueUtterance_69f805 = Structure
     def _queue_utterance(self, text: str, owner_verified: bool = True) -> None:
         self._pending_voice.append(text)
+        if len(self._pending_voice) > _MAX_PENDING_VOICE:
+            del self._pending_voice[:-_MAX_PENDING_VOICE]
         self._pending_voice_owner_verified = bool(owner_verified)
         self._reschedule_wake()
 
 # @link:block FnModulesDesktopPetPetEngineCooldownSeconds_aaacfd = Structure
     def _cooldown_seconds(self) -> float:
+        raw = self.config.get("min_think_interval")
+        if raw is None:
+            return 0.0
+        if isinstance(raw, bool):
+            return 5.0
         try:
-            return max(0.0, float(self.config.get("min_think_interval") or 0))
+            val = float(raw)
+            if not math.isfinite(val):
+                return 5.0
+            return max(0.0, min(3600.0, val))
         except (TypeError, ValueError):
             return 5.0
 
@@ -406,7 +424,7 @@ class PetVoiceMixin:
                     self._last_rejected_reason = "owner_not_verified"
                     logger.info("[Pet] 已配置主人声纹，丢弃未携带 owner_verified=True 的语音事件")
                     return
-            clean = text.strip()
+            clean = text.strip()[:_MAX_VOICE_TEXT_CHARS]
             if await self._try_route_voice_to_skydive(clean, owner_verified=(owner_verified is not False)):
                 return
             self._last_voice_dispatch = {
@@ -454,13 +472,14 @@ class _AudioPlayer:
 
 # @link:block FnModulesDesktopPetPetEnginePlayAsync_d23267 = Structure
     def play_async(self, path: str) -> None:
-        if not path or not os.path.exists(path):
+        if not path or not isinstance(path, str) or not os.path.isfile(path):
             return
+        abs_path = os.path.abspath(path)
         self.stop()
         with self._lock:
             self._gen += 1
             gen = self._gen
-        self._thread = threading.Thread(target=self._play, args=(path, gen), name="pet-tts-play", daemon=True)
+        self._thread = threading.Thread(target=self._play, args=(abs_path, gen), name="pet-tts-play", daemon=True)
         self._thread.start()
 
 # @link:block FnModulesDesktopPetPetEnginePlay_c1dc59 = Structure
@@ -470,16 +489,19 @@ class _AudioPlayer:
             if os.name == "nt":
                 os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
                 return
-            import subprocess
             proc = subprocess.Popen(
                 ["afplay", path],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
+            stale = False
             with self._lock:
                 if gen and gen != self._gen:
-                    proc.terminate()
-                    return
-                self._proc = proc
+                    stale = True
+                else:
+                    self._proc = proc
+            if stale:
+                self._terminate_and_reap(proc)
+                return
             proc.wait()
         except Exception as e:
             logger.warning(f"[Pet] 播放失败: {e}")
@@ -488,19 +510,27 @@ class _AudioPlayer:
                 if self._proc is proc:
                     self._proc = None
 
+    @staticmethod
+    def _terminate_and_reap(proc) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=0.5)
+            except (subprocess.TimeoutExpired, OSError, TimeoutError, ValueError, RuntimeError):
+                proc.kill()
+                try:
+                    proc.wait(timeout=0.5)
+                except (subprocess.TimeoutExpired, OSError, TimeoutError, ValueError, RuntimeError):
+                    pass
+        except Exception as e:
+            logger.debug(f"[Pet] 停止播放失败: {e}")
+
 # @link:block FnModulesDesktopPetPetEngineStop_ebdf68 = Structure
     def stop(self) -> None:
         with self._lock:
             self._gen += 1
             proc = self._proc
             self._proc = None
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=0.5)
-                except (OSError, TimeoutError, ValueError, RuntimeError):
-                    proc.kill()
-                    proc.wait(timeout=0.5)
-            except Exception as e:
-                logger.debug(f"[Pet] 停止播放失败: {e}")
+        self._terminate_and_reap(proc)
