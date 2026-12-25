@@ -74,7 +74,7 @@ class RunnerContextPromptMixin:
                 if hasattr(bb, "persist"):
                     bb.persist()
         except Exception as e:
-            logger.debug(f"[ModelRunner] 断点快照保存失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 断点快照保存失败 (非致命): {type(e).__name__}: {e}")
 
     def _clear_resume_context(self) -> None:
         """清空本轮已完成任务的消息级断点快照（按 delegation_id 隔离清理，不误删其他委托断点）。"""
@@ -94,7 +94,7 @@ class RunnerContextPromptMixin:
                     if hasattr(bb, "persist"):
                         bb.persist()
         except Exception as e:
-            logger.debug(f"[ModelRunner] 断点快照清理失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 断点快照清理失败 (非致命): {type(e).__name__}: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerMaybeSummarizeContext_eceb28 = Structure
     async def _maybe_summarize_context(self, messages: list, user_prompt: str) -> bool:
@@ -141,11 +141,8 @@ class RunnerContextPromptMixin:
                 trigger = int(_trigger_cfg) if _trigger_cfg else window * 9 // 10
             threshold = min(window * 9 // 10, trigger) if trigger > 0 else window * 9 // 10
             # 同步当前上下文占用到 thinker，供前端展示真实占用（含工具历史，非仅初始 prompt）
-            try:
-                if self._thinker is not None:
-                    self._thinker._context_tokens = estimated  # type: ignore[union-attr]
-            except (AttributeError, KeyError, IndexError, TypeError, ValueError) as _swallowed_err:
-                logger.debug(f"[_maybe_summarize_context] ignored Exception: {_swallowed_err}")
+            if self._thinker is not None:
+                self._thinker._context_tokens = estimated  # type: ignore[union-attr]
             if estimated <= threshold:
                 return False
             logger.info(
@@ -243,7 +240,7 @@ class RunnerContextPromptMixin:
             )
             return True
         except Exception as e:
-            logger.debug(f"[ModelRunner] 上下文总结检查失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 上下文总结检查失败 (非致命): {type(e).__name__}: {e}", exc_info=True)
             return False
 
 # @link:block FnModulesThinkingCoreModelRunnerTrimMessagesToBudget_6a5910 = Structure
@@ -268,7 +265,7 @@ class RunnerContextPromptMixin:
             messages[:] = ([base] if base is not None else []) + trimmed_body
             logger.info(f"[ModelRunner] 摘要失败，已按预算兜底裁剪: {len(rows)} → {len(trimmed_body)} 条")
         except Exception as e:
-            logger.debug(f"[ModelRunner] 兜底裁剪失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 兜底裁剪失败 (非致命): {type(e).__name__}: {e}", exc_info=True)
 
 # @link:block FnModulesThinkingCoreModelRunnerSummarize_68ad10 = Structure
     async def _summarize(self, messages: list, previous_summary: str = "") -> str:
@@ -339,7 +336,7 @@ class RunnerContextPromptMixin:
             if bb is not None and hasattr(bb, "persist"):
                 bb.persist()
         except Exception as e:
-            logger.debug(f"[ModelRunner] 上下文总结记录失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 上下文总结记录失败 (非致命): {type(e).__name__}: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerPersistContextSummary_3ca8d7 = Structure
     def _persist_context_summary(self, summary: str, until_id: str,
@@ -371,7 +368,7 @@ class RunnerContextPromptMixin:
                 self._loaded_context_summary_until_id = until_id
                 self._loaded_context_summary_until_created_at = until_created_at
         except Exception as e:
-            logger.debug(f"[ModelRunner] 滚动摘要持久化失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 滚动摘要持久化失败 (非致命): {type(e).__name__}: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerVisibleToolWhitelist_d1c71f = Structure
     def _visible_tool_whitelist(self) -> List[str]:
@@ -461,7 +458,7 @@ class RunnerContextPromptMixin:
                                 skill_id = _fskill.id
                                 logger.info(f"[ModelRunner] 强制技能动态注入: {_forced}")
                 except Exception as _swallowed_err:
-                    logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
+                    logger.warning(f"[ModelRunner] 强制技能动态注入失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}")
 
             # 非原生 tool chat 才把对话历史塞进 system prompt；原生 tool chat 由
             # _generate_with_tools 构造真正的 messages 多轮结构。
@@ -488,7 +485,7 @@ class RunnerContextPromptMixin:
                 if inner:
                     conscience_guidance = inner
             except Exception as _swallowed_err:
-                logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[ModelRunner] 良知引导读取失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}")
             result = composer.build_system(PromptRequest(
                 tier=self.tier,
                 role=self.identity.role,
@@ -520,13 +517,17 @@ class RunnerContextPromptMixin:
                         "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
                     )
             except Exception as _swallowed_err:
-                logger.debug(f"[_build_system_prompt_for_mode] ignored Exception: {_swallowed_err}")
+                logger.warning(f"[ModelRunner] 系统提示词非核心工具列表构建失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}")
 
             extra_context = ""
             try:
                 from modules.thinking.core import model_runner as _mr
-                extra_context = _mr._session_extra_context.get(self.session_id, "")
-            except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+                _ctx_map = getattr(_mr, "_session_extra_context", None)
+                _sid = getattr(self, "session_id", None)
+                if _sid is not None and callable(getattr(_ctx_map, "get", None)):
+                    extra_context = _ctx_map.get(_sid, "") or ""
+            except (ImportError, TypeError) as _ctx_err:
+                logger.warning(f"[ModelRunner] 会话附加上下文读取失败: {type(_ctx_err).__name__}: {_ctx_err}")
                 extra_context = ""
             if extra_context:
                 extra_context = extra_context.rstrip() + "\n\n---\n\n"
@@ -538,8 +539,9 @@ class RunnerContextPromptMixin:
             fallback_mode = ""
             try:
                 fallback_mode = str(getattr(_cfg, "effective_execution_mode", "") or "")
-            except (TypeError, ValueError, KeyError, AttributeError):
-                fallback_mode = ""
+            except (AttributeError, TypeError, ValueError) as _mode_err:
+                logger.warning(f"[ModelRunner] 回退执行模式读取失败，保守启用 plan 只读约束: {type(_mode_err).__name__}: {_mode_err}")
+                fallback_mode = "plan"
             safety_fallback = self._build_fallback_safety_prompt(mode=fallback_mode)
             personality = getattr(getattr(self, "identity", None), "personality", "") or ""
             return f"{safety_fallback}\n\n{personality}" if personality else safety_fallback
@@ -551,8 +553,9 @@ class RunnerContextPromptMixin:
             try:
                 from config.settings import settings as _cfg
                 effective_mode = str(getattr(_cfg, "effective_execution_mode", "") or "").strip().lower()
-            except (ImportError, TypeError, ValueError, KeyError, AttributeError):
-                effective_mode = ""
+            except (ImportError, AttributeError, TypeError, ValueError) as _mode_err:
+                logger.warning(f"[ModelRunner] 保底安全提示词读取执行模式失败，保守启用 plan 只读约束: {type(_mode_err).__name__}: {_mode_err}")
+                effective_mode = "plan"
 
         parts: List[str] = []
         yaml_loaded = False
@@ -617,12 +620,9 @@ class RunnerContextPromptMixin:
         parts.append(f"【对话对象】{user_name}")
 
         # 用户语言：大模型答复语言跟随用户界面语言设置
-        try:
-            _lang = str(getattr(_cfg, "USER_LANGUAGE", "zh") or "zh").strip().lower()
-            _lang_label = "中文" if _lang.startswith("zh") else "英文"
-            parts.append(f"【用户语言】请始终使用{_lang_label}回复用户（除非用户明确要求换语言）。")
-        except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
-            logger.debug(f"[ModelRunner] 用户语言上下文构建失败 (非致命): {e}")
+        _lang = str(getattr(_cfg, "USER_LANGUAGE", "zh") or "zh").strip().lower()
+        _lang_label = "中文" if _lang.startswith("zh") else "英文"
+        parts.append(f"【用户语言】请始终使用{_lang_label}回复用户（除非用户明确要求换语言）。")
 
         # 距上次用户对话时长
         try:
@@ -644,7 +644,7 @@ class RunnerContextPromptMixin:
             else:
                 parts.append(f"【上次对话】这是与{user_name}的首次对话")
         except Exception as e:
-            logger.debug(f"[ModelRunner] 时间上下文构建失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 时间上下文构建失败 (非致命): {type(e).__name__}: {e}")
 
         return "\n".join(parts)
 
@@ -659,7 +659,7 @@ class RunnerContextPromptMixin:
             if "knowledge_search" not in self._visible_tool_whitelist():
                 return ""
         except Exception as e:
-            logger.debug(f"[ModelRunner] 知识库指引跳过: {e}")
+            logger.warning(f"[ModelRunner] 知识库指引构建失败，已跳过: {type(e).__name__}: {e}")
             return ""
 
         return (
@@ -718,7 +718,7 @@ class RunnerContextPromptMixin:
                     "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
                 )
         except Exception as e:
-            logger.debug(f"[ModelRunner] 非核心工具列表构建失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 工具约束非核心工具列表构建失败 (非致命): {type(e).__name__}: {e}")
 
         return (
             "【工具调用硬性规则】\n"
@@ -792,7 +792,8 @@ class RunnerContextPromptMixin:
                     or getattr(d, "target_tier", "") in ("supervisor", "expert")
                     for d in _delegs.values()
                 )
-            except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+            except (AttributeError, TypeError, ValueError) as _deleg_err:
+                logger.warning(f"[ModelRunner] 委托状态检测失败，保守启用委托控制工具: {type(_deleg_err).__name__}: {_deleg_err}")
                 _has_delegations = True
         try:
             from infra.security_gate import get_ai_narrowed_tools as _get_narrowed
@@ -804,7 +805,8 @@ class RunnerContextPromptMixin:
                 ) is not None
                 or getattr(self, "_narrowed_tools", None) is not None
             )
-        except Exception:
+        except Exception as _narrow_err:
+            logger.warning(f"[ModelRunner] 自限状态检测失败，保守视为已自限: {type(_narrow_err).__name__}: {_narrow_err}")
             _is_narrowed = True
         control_tool_names = perm_ctrl.get_control_tools(
             tier=self.tier,
@@ -860,7 +862,7 @@ class RunnerContextPromptMixin:
                                 f"(tier_enable_image={tier_img_enabled}, mode={image_mode})"
                             )
             except Exception as _img_err:
-                logger.debug(f"[ModelRunner] 跨层图片继承跳过 (非致命): {_img_err}")
+                logger.warning(f"[ModelRunner] 跨层图片继承失败，已跳过 (非致命): {type(_img_err).__name__}: {_img_err}")
 
         # 原生 tool chat：构造真正的多轮 messages，而不是把全部历史塞进一个 user 文本。
         # large 用 DB 结构化历史；supervisor/expert 保留原有格式化对话上下文（其 prompt 已含【对话记录】）。
@@ -942,7 +944,7 @@ class RunnerContextPromptMixin:
                     turn=0,
                 )
             except Exception as e:
-                logger.debug(f"[ModelRunner] 上下文快照记录失败 (非致命): {e}")
+                logger.warning(f"[ModelRunner] 上下文快照记录失败 (非致命): {type(e).__name__}: {e}")
 
         # 追踪完整上下文大小：与 context_preview 共用同一套工具 schema 序列化与 token 计数口径，
         # 确保前端容量条 contextPressure 与上下文预览 total_tokens 一致。
@@ -962,7 +964,12 @@ class RunnerContextPromptMixin:
                 total_tokens = int(_ctrl.count_messages_tokens(_msg_dicts))
                 if _tools_schema_text:
                     total_tokens += int(_ctrl.count_tokens(_tools_schema_text))
-            except Exception:
+            except Exception as _tok_err:
+                if not getattr(self, "_token_counter_warned", False):
+                    self._token_counter_warned = True
+                    logger.warning(f"[ModelRunner] 精确 token 计数失败，回退估算引擎: {type(_tok_err).__name__}: {_tok_err}")
+                else:
+                    logger.debug(f"[ModelRunner] 精确 token 计数失败，回退估算引擎: {type(_tok_err).__name__}: {_tok_err}")
                 from modules.thinking.context.compression import get_compression_engine
                 engine = get_compression_engine()
                 full_context = "\n\n".join(str(getattr(m, "content", "") or "") for m in messages)
@@ -972,7 +979,7 @@ class RunnerContextPromptMixin:
             if self._thinker is not None:
                 self._thinker._context_tokens = total_tokens  # type: ignore[union-attr]
         except Exception as e:
-            logger.debug(f"[ModelRunner] 上下文 token 估算失败 (非致命): {e}")
+            logger.warning(f"[ModelRunner] 上下文 token 估算失败 (非致命): {type(e).__name__}: {e}")
 
         # ── 唯一的 L3 工具循环：ReAct 工作流子图 ──
         # 旧的内联 `for turn` 实现已删除：两套并存只会带来行为漂移与双倍维护。
@@ -1020,8 +1027,11 @@ class RunnerContextPromptMixin:
         try:
             from modules.thinking.communication.interface import get_message_bus_port
             bus = get_message_bus_port()
+            if bus is None:
+                return []
             # 接收本模型的消息（非阻塞）——按 session 隔离地址读，避免串台
             raw = await bus.receive(self._get_bus_addr())
+            self._msg_check_failed = False
             if not raw:
                 return []
             messages = raw if isinstance(raw, list) else [raw]
@@ -1034,7 +1044,11 @@ class RunnerContextPromptMixin:
                 for m in messages
             ]
         except Exception as e:
-            logger.debug(f"[ModelRunner] 消息检查失败: {e}")
+            if not getattr(self, "_msg_check_failed", False):
+                self._msg_check_failed = True
+                logger.warning(f"[ModelRunner] 消息检查失败: {type(e).__name__}: {e}")
+            else:
+                logger.debug(f"[ModelRunner] 消息检查持续失败: {type(e).__name__}: {e}")
             return []
 
 # @link:block FnModulesThinkingCoreModelRunnerConsumeGuidance_7089e6 = Structure
