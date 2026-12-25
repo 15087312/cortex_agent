@@ -383,7 +383,7 @@ def _synth_piper(text: str) -> Optional[str]:
                 voice.synthesize_wav(text, wf)
         if path.stat().st_size > 1024 and wav_is_audible(path):
             return str(path)
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, wave.Error) as e:
+    except (OSError, RuntimeError, ValueError, wave.Error) as e:
         logger.warning(f"Piper 合成失败: {e}")
     try:
         path.unlink()

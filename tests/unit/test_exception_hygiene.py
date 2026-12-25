@@ -21,10 +21,10 @@ _BUG_EXC = frozenset({"AttributeError", "TypeError", "KeyError"})
 _IO_RT_EXC = frozenset({"OSError", "RuntimeError"})
 
 # 真实宽泛 except 总数棘轮上限（含裸 except、Exception/BaseException、元组内 Exception/BaseException 与大杂烩元组）
-BROAD_EXCEPT_RATCHET_MAX = 1204
+BROAD_EXCEPT_RATCHET_MAX = 1195
 
-# 大杂烩元组棘轮上限（当前仅剩未触碰脏文件 frontend/main.py 中的 10 处，零新增）
-GRAB_BAG_TUPLE_RATCHET_MAX = 10
+# 大杂烩元组棘轮上限（全库已清零，零容忍）
+GRAB_BAG_TUPLE_RATCHET_MAX = 0
 
 
 def _exc_name(node: ast.AST) -> str:

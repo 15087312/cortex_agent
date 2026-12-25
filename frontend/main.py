@@ -32,7 +32,7 @@ except ImportError as _exc:
 try:
     from infra.watchdog import enable as _enable_orphan_watchdog, bind_backend as _bind_backend
     _enable_orphan_watchdog()
-except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
+except (ImportError, OSError, RuntimeError) as e:
     print(f"[WARN] 孤儿看门狗启用失败: {e}", file=_sys.stderr)
 
 # ── 打包版（PyInstaller）运行时数据路径 ──
@@ -611,7 +611,7 @@ def _backend_base():
     try:
         from utils.port_discovery import read_backend_port
         return f"http://127.0.0.1:{read_backend_port()}"
-    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+    except (ImportError, OSError, ValueError):
         return "http://127.0.0.1:8080"
 
 
@@ -620,7 +620,7 @@ def _local_auth_headers(base: dict) -> dict:
     try:
         from pet_bridge import _local_auth_headers as _pet_auth_headers
         return _pet_auth_headers(base)
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+    except (ImportError, OSError, ValueError):
         return dict(base)
 
 
@@ -764,7 +764,7 @@ def _pid_looks_like_backend(pid: int) -> bool:
         )
         cmd = (chk.stdout or "").lower()
         return any(k in cmd for k in ("uvicorn", "api.main", "cortex"))
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+    except Exception:
         return True
 
 
@@ -790,7 +790,7 @@ def _frontend_healthy(port=8765, timeout=1.0):
                 return False
             data = json.loads(resp.read().decode("utf-8"))
             return isinstance(data, dict) and "port" in data
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         return False
 
 
@@ -880,7 +880,7 @@ def _ensure_backend(port=8080):
         try:
             from utils.port_discovery import save_backend_port
             save_backend_port(port)
-        except (ImportError, OSError, ValueError, TypeError, RuntimeError) as e:
+        except (ImportError, OSError, ValueError) as e:
             print(f"[..] 后端端口落盘失败，前端可能连错端口: {e}", file=sys.stderr)
         if getattr(sys, "frozen", False):
             _backend_thread = threading.Thread(
@@ -965,7 +965,7 @@ def main():
     try:
         import multiprocessing as _mp
         print(f"[MAIN] pid={os.getpid()} ppid={os.getppid()} proc={_mp.current_process().name} argv={sys.argv}", flush=True)
-    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as _e:
+    except (ImportError, OSError, RuntimeError) as _e:
         print(f"[MAIN] pid={os.getpid()} ppid={os.getppid()} (mp err {_e})", flush=True)
 
     # 未捕获异常打印（定位"自动退出"根因）
@@ -1002,7 +1002,7 @@ def main():
     try:
         from infra.watchdog import bind_backend as _bind_backend
         _bind_backend(fail_after=30)
-    except (ImportError, RuntimeError, AttributeError, TypeError, ValueError) as e:
+    except (ImportError, OSError, RuntimeError) as e:
         print(f"[WARN] 后端锚定失败，前端进程可能无法随后端退出: {e}", file=sys.stderr)
 
     frontend_port = 8765
@@ -1103,7 +1103,7 @@ def main():
             if _cfg.get("DESKTOP_PET_ENABLED") is False:
                 print("[..] 桌宠已关闭（遵循上次设置），不自动启动", flush=True)
                 return
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             if attempt < 30:
                 QTimer.singleShot(2000, _create_pet_later)
                 return
@@ -1126,7 +1126,7 @@ def main():
                     print(f"[OK] 桌宠已启动（独立进程 pid={d.get('pid')}，后端监管）", flush=True)
             else:
                 print(f"[..] 桌宠启动被拒绝: {(data.get('error') if isinstance(data, dict) else None) or 'unknown'}")
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, TypeError, KeyError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             if attempt < 30:
                 QTimer.singleShot(2000, _create_pet_later)
             else:
