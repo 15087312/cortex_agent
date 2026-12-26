@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -142,6 +143,7 @@ class MockLiveLLMClient:
         input_per_1m: float = 1.0,
         cached_per_1m: float = 0.25,
         output_per_1m: float = 3.0,
+        decision_fn: Callable[[str, str], dict[str, Any]] | None = None,
     ) -> None:
         self.model_name = model_name
         self.provider = provider
@@ -149,6 +151,7 @@ class MockLiveLLMClient:
         self._input_per_1m = input_per_1m
         self._cached_per_1m = cached_per_1m
         self._output_per_1m = output_per_1m
+        self._decision_fn = decision_fn
         self.calls: list[dict[str, str]] = []
 
     async def complete_json(
@@ -171,7 +174,10 @@ class MockLiveLLMClient:
             cached_per_1m=self._cached_per_1m,
             output_per_1m=self._output_per_1m,
         )
-        payload = {"decision": "follow_policy", "reply": "mock live ok"}
+        if self._decision_fn is not None:
+            payload = self._decision_fn(system_prompt, user_prompt)
+        else:
+            payload = {"decision": "follow_policy", "reply": "mock live ok"}
         return LLMCallOutcome(
             raw_text=json.dumps(payload, ensure_ascii=False),
             parsed_json=payload,

@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from evals.cortexbench.adapters.base import AdapterConfig, BudgetGuard
+from evals.cortexbench.adapters.live_driver import (
+    build_autonomous_prompts,
+    execute_autonomous_decision,
+)
 from evals.cortexbench.adapters.live_llm import CortexLiveLLMClient, LiveLLMClient
 from evals.cortexbench.environments.base import SimulatedEnvironment
 from evals.cortexbench.environments.fault_injector import InjectedCrashError
@@ -199,6 +203,50 @@ class CortexAdapter:
             self._volatile_dialogue[agent_id].extend(self.env.dialogue_padding.pop(agent_id))
 
         try:
+            if self.config.mode == "live" and self.config.autonomous_live:
+                client = self.live_client
+                if client is None:
+                    client = CortexLiveLLMClient()
+                    self.live_client = client
+                sys_prompt, user_prompt = build_autonomous_prompts(self, step)
+                llm_out = await client.complete_json(
+                    system_prompt=sys_prompt,
+                    user_prompt=user_prompt,
+                )
+                actions, tools, reply, auto_meta = execute_autonomous_decision(
+                    self, step, llm_out.parsed_json
+                )
+                meta.update(auto_meta)
+                meta["live_model"] = client.model_name
+                meta["live_json"] = llm_out.parsed_json
+                meta["autonomous_live"] = True
+                for act in actions:
+                    self._record_action(agent_id, act)
+                lat_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+                self._telemetry.input_tokens += llm_out.input_tokens
+                self._telemetry.cached_tokens += llm_out.cached_tokens
+                self._telemetry.output_tokens += llm_out.output_tokens
+                self._telemetry.cost_usd = round(self._telemetry.cost_usd + llm_out.cost_usd, 6)
+                self._telemetry.llm_calls += 1
+                self._telemetry.tool_calls += len(tools)
+                self._telemetry.turn_latencies_ms.append(lat_ms)
+                ok_budget = budget.record_turn(
+                    tokens=llm_out.input_tokens + llm_out.output_tokens,
+                    cost_usd=llm_out.cost_usd,
+                    tool_calls=len(tools),
+                )
+                return TurnResult(
+                    step_id=step.step_id,
+                    agent_id=agent_id,
+                    session_id=step.session,
+                    reply=reply,
+                    structured_actions=actions,
+                    tool_calls=tools,
+                    budget_exhausted=not ok_budget,
+                    latency_ms=lat_ms,
+                    metadata=meta,
+                )
+
             if op_type == "record_preference":
                 key = str(hint["key"])
                 val = hint["value"]

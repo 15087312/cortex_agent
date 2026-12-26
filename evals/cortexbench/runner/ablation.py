@@ -28,21 +28,23 @@ MODULES_ORDER: tuple[str, ...] = (
 )
 
 
-def build_module_ablation_configs(*, mode: str = "offline") -> dict[str, AdapterConfig]:
+def build_module_ablation_configs(
+    *, mode: str = "offline", autonomous_live: bool = False
+) -> dict[str, AdapterConfig]:
     """基于完整 Cortex（D 组）逐项关闭单个模块，量化各子系统独立贡献。"""
     return {
-        "D_cortex_full": AdapterConfig.for_arm("D_cortex_full", mode=mode),
+        "D_cortex_full": AdapterConfig.for_arm("D_cortex_full", mode=mode, autonomous_live=autonomous_live),
         "D_minus_compaction_guard": AdapterConfig(
-            arm="custom", enable_compaction_guard=False, mode=mode
+            arm="custom", enable_compaction_guard=False, mode=mode, autonomous_live=autonomous_live
         ),
         "D_minus_l2_state": AdapterConfig(
-            arm="custom", enable_l2_state_layer=False, mode=mode
+            arm="custom", enable_l2_state_layer=False, mode=mode, autonomous_live=autonomous_live
         ),
         "D_minus_l3_collab": AdapterConfig(
-            arm="custom", enable_l3_collab_layer=False, mode=mode
+            arm="custom", enable_l3_collab_layer=False, mode=mode, autonomous_live=autonomous_live
         ),
         "D_minus_idempotency": AdapterConfig(
-            arm="custom", enable_idempotency_ledger=False, mode=mode
+            arm="custom", enable_idempotency_ledger=False, mode=mode, autonomous_live=autonomous_live
         ),
     }
 
@@ -64,13 +66,14 @@ async def run_ablation_matrix(
     arms: tuple[ArmName, ...] = ALL_ARMS,
     trials: int = 3,
     mode: str = "offline",
+    autonomous_live: bool = False,
     live_client: LiveLLMClient | None = None,
     report_root: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """在同一场景集与预算下对比 A/B/C/D 各架构组别。"""
     out: dict[str, dict[str, Any]] = {}
     for arm in arms:
-        cfg = AdapterConfig.for_arm(arm, mode=mode)
+        cfg = AdapterConfig.for_arm(arm, mode=mode, autonomous_live=autonomous_live)
         runs = await run_suite(
             scenarios, config=cfg, live_client=live_client, trials=trials, report_root=report_root
         )
@@ -83,12 +86,13 @@ async def run_module_ablations(
     *,
     trials: int = 1,
     mode: str = "offline",
+    autonomous_live: bool = False,
     live_client: LiveLLMClient | None = None,
     report_root: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """运行 D 组单模块关闭消融对照。"""
     out: dict[str, dict[str, Any]] = {}
-    for label, cfg in build_module_ablation_configs(mode=mode).items():
+    for label, cfg in build_module_ablation_configs(mode=mode, autonomous_live=autonomous_live).items():
         runs = await run_suite(
             scenarios, config=cfg, live_client=live_client, trials=trials, report_root=report_root
         )
@@ -103,11 +107,14 @@ async def run_pilot_cost_estimate(
     trials: int = 3,
     full_scenario_count: int = 120,
     mode: str = "live",
+    autonomous_live: bool = False,
     live_client: LiveLLMClient | None = None,
 ) -> dict[str, Any]:
     """12 场景 Pilot 试跑，按 4 组 × trials 实测并外推 120 场景全量预算（1,440 次运行）。"""
     pilot = select_pilot_scenarios(scenarios, per_module=per_module)
-    matrix = await run_ablation_matrix(pilot, trials=trials, mode=mode, live_client=live_client)
+    matrix = await run_ablation_matrix(
+        pilot, trials=trials, mode=mode, autonomous_live=autonomous_live, live_client=live_client
+    )
     pilot_runs = sum(m["total_runs"] for m in matrix.values())
     pilot_cost = round(sum(m["telemetry"]["total_cost_usd"] for m in matrix.values()), 6)
     pilot_tokens = sum(

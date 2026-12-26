@@ -31,9 +31,12 @@ class AdapterConfig:
     enable_causal_retrieval: bool = True
     enable_idempotency_ledger: bool = True
     mode: str = "offline"
+    autonomous_live: bool = False
 
     @classmethod
-    def for_arm(cls, arm: ArmName, *, mode: str = "offline") -> AdapterConfig:
+    def for_arm(
+        cls, arm: ArmName, *, mode: str = "offline", autonomous_live: bool = False
+    ) -> AdapterConfig:
         if arm == "A_single_ephemeral":
             return cls(
                 arm=arm,
@@ -45,6 +48,7 @@ class AdapterConfig:
                 enable_causal_retrieval=False,
                 enable_idempotency_ledger=False,
                 mode=mode,
+                autonomous_live=autonomous_live,
             )
         if arm == "B_single_memory":
             return cls(
@@ -57,6 +61,7 @@ class AdapterConfig:
                 enable_causal_retrieval=True,
                 enable_idempotency_ledger=True,
                 mode=mode,
+                autonomous_live=autonomous_live,
             )
         if arm == "C_multi_ephemeral":
             return cls(
@@ -69,8 +74,9 @@ class AdapterConfig:
                 enable_causal_retrieval=False,
                 enable_idempotency_ledger=False,
                 mode=mode,
+                autonomous_live=autonomous_live,
             )
-        return cls(arm=arm, mode=mode)
+        return cls(arm=arm, mode=mode, autonomous_live=autonomous_live)
 
 
 class BudgetGuard:
