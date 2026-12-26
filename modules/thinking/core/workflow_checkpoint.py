@@ -84,6 +84,7 @@ class WorkflowCheckpointManager:
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self._db_path = self.base_dir / "checkpoints.db"
         self._lock = threading.Lock()
+        self._resume_secret_cache: Optional[str] = None
         self.max_memory_cache = max(1, int(max_memory_cache))
         self._memory_cache: "OrderedDict[str, WorkflowCheckpoint]" = OrderedDict()
         self._init_db()
@@ -313,6 +314,51 @@ class WorkflowCheckpointManager:
             logger.info(f"[Checkpoint] 已事务持久化检查点: {checkpoint_id} (status={status.value})")
         return cp
 
+    @property
+    def resume_secret(self) -> str:
+        """获取或生成检查点 HMAC 恢复签名密钥（优先环境变量 CORTEX_CHECKPOINT_SECRET，否则持久化至 0o600 文件）。"""
+        env_secret = os.environ.get("CORTEX_CHECKPOINT_SECRET", "").strip()
+        if env_secret:
+            return env_secret
+        with self._lock:
+            if self._resume_secret_cache:
+                return self._resume_secret_cache
+            secret_path = self.base_dir / ".checkpoint_secret"
+            try:
+                if secret_path.exists():
+                    val = secret_path.read_text(encoding="utf-8").strip()
+                    if val:
+                        self._resume_secret_cache = val
+                        return val
+            except OSError:
+                pass
+            val = os.urandom(32).hex()
+            try:
+                fd = os.open(str(secret_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(val)
+            except OSError as exc:
+                logger.warning("[Checkpoint] 无法持久化 .checkpoint_secret，使用进程内临时密钥: %s", exc)
+            self._resume_secret_cache = val
+            return val
+
+    def sign_resume(
+        self,
+        checkpoint_id: str,
+        waiting_delegation_id: str,
+        payload: Any,
+    ) -> Tuple[str, str]:
+        """为恢复载荷计算 (payload_hash, hmac_signature)。"""
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        sig = self.compute_resume_signature(
+            checkpoint_id,
+            waiting_delegation_id,
+            payload_hash,
+            self.resume_secret,
+        )
+        return payload_hash, sig
+
 # @link:block FnModulesThinkingCoreWorkflowCheckpointComputeResumeSignature_64f537 = Structure
     @staticmethod
     def compute_resume_signature(
@@ -412,8 +458,26 @@ class WorkflowCheckpointManager:
                 # 任何提前返回或异常都没有提交，关闭连接释放写锁并回滚。
                 conn.close()
 
+    def relinquish_runner(self, checkpoint_id: str, expected_revision: int) -> bool:
+        """原协程中断后交还本进程领取的控制节点，已落盘的结果留给下次重投。"""
+        with self._lock:
+            conn = self._connect()
+            try:
+                changed = conn.execute(
+                    """UPDATE workflow_checkpoints
+                       SET state_json=json_set(state_json,'$.claim_pid',0),revision=revision+1,updated_at=?
+                       WHERE checkpoint_id=? AND revision=? AND status='active' AND node_id='control'
+                         AND json_extract(state_json,'$.claim_pid')=?""",
+                    (time.time(), checkpoint_id, expected_revision, os.getpid()),
+                ).rowcount
+                if changed:
+                    self._memory_cache.pop(checkpoint_id, None)
+                return changed == 1
+            finally:
+                conn.close()
+
     def reclaim_runner(self, checkpoint_id: str, expected_revision: int) -> WorkflowCheckpoint | None:
-        """仅接管已退出进程在提交结果后遗留的控制节点。与原领取者、其他接管者互斥。"""
+        """接管已退出进程或已交还的控制节点。与原领取者、其他接管者互斥。"""
         from infra.runtime_sqlite import owner_alive
 
         cp = self.get_checkpoint(checkpoint_id, strict=True)

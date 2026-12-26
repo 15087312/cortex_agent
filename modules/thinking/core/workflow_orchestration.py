@@ -88,9 +88,30 @@ class DelegationWorkflowOrchestrator:
             "source_model_id": source_model_id,
             "completed_at": time.time(),
         }
+        target_cp_id = checkpoint_id
+        if not target_cp_id:
+            matches = [
+                c for c in self.checkpoint_mgr.list_suspended()
+                if c.waiting_delegation_id == delegation_id
+            ]
+            if len(matches) == 1:
+                target_cp_id = matches[0].checkpoint_id
+        sig_kwargs: Dict[str, Any] = {}
+        if target_cp_id:
+            payload_hash, sig = self.checkpoint_mgr.sign_resume(
+                target_cp_id, delegation_id, delegation_payload,
+            )
+            sig_kwargs = {
+                "signature": sig,
+                "secret": self.checkpoint_mgr.resume_secret,
+                "expected_payload_hash": payload_hash,
+            }
         cp = self.checkpoint_mgr.resume(
             waiting_delegation_id=delegation_id,
-            delegation_result=delegation_payload, checkpoint_id=checkpoint_id, expected_revision=expected_revision,
+            delegation_result=delegation_payload,
+            checkpoint_id=checkpoint_id,
+            expected_revision=expected_revision,
+            **sig_kwargs,
         )
         if cp:
             logger.info(
@@ -1078,6 +1099,27 @@ def recover_delegation_pipeline(
     runner._recovery = cp
     runner.start()
     return runner
+
+
+def reconcile_suspended_checkpoints(
+    checkpoint_mgr: Optional[WorkflowCheckpointManager] = None,
+) -> List[WorkflowCheckpoint]:
+    """启动期对账挂起检查点：调用 list_suspended() 发现遗留断点并恢复已中断的接力管线。"""
+    mgr = checkpoint_mgr or get_checkpoint_manager()
+    suspended = mgr.list_suspended()
+    if not suspended:
+        return []
+    logger.info("[Orchestrator] 启动期发现 %d 个挂起检查点待对账", len(suspended))
+    for cp in suspended:
+        if cp.node_id == "delegate_pipeline":
+            pid = str(cp.state.get("pipeline_id") or "")
+            root_id = str(cp.state.get("root_task_id") or "")
+            if pid and root_id:
+                try:
+                    recover_delegation_pipeline(cp.session_id, cp.model_id, pid, root_id, mgr)
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                    logger.warning("[Orchestrator] 恢复接力管线 %s 失败: %s", pid, exc)
+    return suspended
 
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationStartDelegationPipeline_136c4c = Structure

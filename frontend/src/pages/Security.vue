@@ -6,12 +6,15 @@ import { useConfirm } from '@/composables/useDialog.js'
 import { formatTime } from '@/utils/format.js'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
+import Modal from '@/components/Modal.vue'
 
 const { t } = useI18n()
 const toast = useToastStore()
 const confirm = useConfirm()
 const state = ref({})
 const logs = ref([])
+const loading = ref(true)
+const selectedLog = ref(null)
 const labels = { L0: 'level0', L1: 'level1', L2: 'level2', L3: 'level3', L4: 'level4' }
 const levelOrder = ['L0', 'L1', 'L2', 'L3', 'L4']
 
@@ -24,7 +27,7 @@ async function loadData() {
     const [sr, ar] = await Promise.all([endpoints.securityStatus().catch(() => null), endpoints.securityAudit(50).catch(() => null)])
     state.value = sr?.data?.state || {}
     logs.value = ar?.data?.logs || []
-  } catch {}
+  } catch {} finally { loading.value = false }
 }
 async function handleToggle(lv, en, e) {
   if (!en) {
@@ -78,14 +81,26 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
         <div class="card-header">{{ $t('security.auditLogs') }}</div>
         <table class="data-table" v-if="logs.length > 0">
           <thead><tr><th>{{ $t('common.time') }}</th><th>{{ $t('common.action') }}</th><th>{{ $t('security.content') }}</th><th>{{ $t('security.result') }}</th></tr></thead>
-          <tbody><tr v-for="l in logs" :key="l.id || l.timestamp">
+          <tbody><tr v-for="l in logs" :key="l.id || l.timestamp" style="cursor:pointer" @click="selectedLog = l">
             <td>{{ formatTime(l.timestamp || l.time) }}</td>
             <td>{{ actionOf(l) }}</td>
             <td><span class="mem-content-ellipsis">{{ contentOf(l) }}</span></td>
             <td><span class="badge" :class="passed(l) ? 'badge-green' : 'badge-red'">{{ passed(l) ? $t('security.passed') : $t('security.blocked') }}</span></td>
           </tr></tbody>
         </table>
+        <div v-else-if="loading" class="empty-state security-empty"><p class="empty-text">{{ $t('common.loading') }}</p></div>
         <div v-else class="empty-state security-empty"><p class="empty-text">{{ $t('security.auditLogsEmpty') }}</p></div>
+        <Modal v-if="selectedLog" :title="$t('security.auditLogs')" @close="selectedLog = null">
+          <div style="font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow:auto">
+            <div><strong>{{ $t('common.time') }}:</strong> {{ formatTime(selectedLog.timestamp || selectedLog.time) }}</div>
+            <div><strong>{{ $t('common.action') }}:</strong> {{ actionOf(selectedLog) }}</div>
+            <div><strong>{{ $t('security.result') }}:</strong> {{ passed(selectedLog) ? $t('security.passed') : $t('security.blocked') }}</div>
+            <pre style="margin-top:10px;padding:10px;border-radius:var(--radius-sm);background:var(--bg-tertiary);white-space:pre-wrap;word-break:break-word">{{ selectedLog.content || selectedLog.message || selectedLog.input || selectedLog.content_preview || JSON.stringify(selectedLog, null, 2) }}</pre>
+          </div>
+          <template #actions>
+            <button class="btn" @click="selectedLog = null">{{ $t('common.close') }}</button>
+          </template>
+        </Modal>
       </div>
     </div>
   </div>

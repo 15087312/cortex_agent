@@ -198,3 +198,133 @@ def test_serialized_caller_keeps_operation_and_permission_scope_across_model_swi
     assert svc.execute(changed).metadata["idempotent_replay"]
     assert svc.execute(request(_caller_context={**ctx, "project_id": "other"})).success
     assert svc.executor.execute.call_count == 2
+
+
+@pytest.mark.parametrize("payload", [
+    {"success": False, "error": "timeout", "ack_ref": "unconfirmed"},
+    {"ok": False},
+    {"status": "error", "message": "skill_id 和 name 不能为空"},
+    {"status": "failed"},
+    '{"error":"invalid response"}',
+    json.dumps({"output": "z" * 6000, "success": False}),
+])
+def test_business_error_is_not_a_successful_receipt(payload, monkeypatch):
+    from infra.tool_manager.tool_registry import ToolRegistry
+
+    function = Mock(return_value=payload)
+    monkeypatch.setattr(ToolRegistry, "get_func", staticmethod(lambda name: function))
+    monkeypatch.setattr("infra.mcp.combined_provider.tool_result_budget", lambda: 100)
+    svc = service()
+    svc.executor = CombinedToolExecutor(SimpleNamespace())
+    first = svc.execute(request())
+    assert not first.success and first.metadata["operation_status"] == "unknown"
+    saved = svc.operations.get(first.metadata["operation_id"])
+    assert saved.ack_ref == "" and saved.status == "unknown"
+    assert not svc.execute(request()).success
+    function.assert_called_once()
+
+
+def test_mcp_multiblock_business_error_is_unknown_and_strips_ack_ref():
+    resp = {
+        "isError": False,
+        "content": [
+            {"type": "text", "text": json.dumps({"success": False, "error": "rate_limited", "ack_ref": "unconfirmed"})},
+            {"type": "text", "text": "please retry later"},
+        ],
+    }
+    manager = SimpleNamespace(
+        get_tool=lambda name: SimpleNamespace(input_schema={}),
+        call_tool=AsyncMock(return_value=resp),
+    )
+    svc = service()
+    svc.executor = CombinedToolExecutor(manager)
+    first = svc.execute(request())
+    assert not first.success and first.metadata["operation_status"] == "unknown"
+    saved = svc.operations.get(first.metadata["operation_id"])
+    assert saved.status == "unknown" and saved.ack_ref == ""
+    replay = svc.execute(request())
+    assert not replay.success and manager.call_tool.await_count == 1
+
+
+async def test_policy_version_changes_record_in_receipt_and_invalidate_gate_cache(monkeypatch):
+    from config.settings import settings
+    from infra.mcp.tool_service import ControllerToolPermission
+    from infra.tool_manager.tool_registry import ToolRegistry
+    from modules.security_system.tool_permission_controller import ToolPermissionController
+    from modules.security_system.tool_security_gate import ToolSecurityGate
+
+    ctrl = ToolPermissionController()
+    fake_disabled = set()
+    fake_role_tools = {}
+    monkeypatch.setattr(ToolRegistry, "_disabled_tools", fake_disabled)
+    monkeypatch.setattr(settings, "_load_personas_yaml", lambda: {"role_tools": fake_role_tools})
+
+    v1 = ctrl.policy_version
+    assert len(v1) == 16
+
+    fake_disabled.add("dangerous_tool")
+    v2 = ctrl.policy_version
+    assert v2 != v1
+
+    fake_role_tools["expert_a"] = {"whitelist": ["read"], "blacklist": ["exec_command"]}
+    v3 = ctrl.policy_version
+    assert v3 not in (v1, v2)
+
+    # 回执记录真实非空 policy_version
+    svc = service()
+    svc.permission = ControllerToolPermission()
+    monkeypatch.setattr("modules.security_system.tool_permission_controller.get_tool_permission_controller", lambda: ctrl)
+    monkeypatch.setattr(ctrl, "check_execution_permission", lambda *a, **kw: (True, ""))
+    res = svc.execute(request())
+    assert res.success
+    rec = svc.operations.get(res.metadata["operation_id"])
+    assert rec.policy_version == v3
+
+    # 策略变更必须在 300s TTL 内让 ToolSecurityGate._check_cache 失效重检
+    gate = ToolSecurityGate()
+    calls = {"n": 0}
+
+    async def fake_check_impl(*a, **kw):
+        calls["n"] += 1
+        return True, "ok"
+
+    monkeypatch.setattr(gate, "_check_impl", fake_check_impl)
+    assert (await gate.check("deliver", {"x": 1}, caller_tier="large", caller_model_id="m", session_id="s1"))[0] is True
+    assert calls["n"] == 1
+    assert (await gate.check("deliver", {"x": 1}, caller_tier="large", caller_model_id="m", session_id="s1"))[0] is True
+    assert calls["n"] == 1  # 同策略命中缓存
+    fake_role_tools["large_primary"] = {"whitelist": [], "blacklist": ["deliver"]}
+    assert (await gate.check("deliver", {"x": 1}, caller_tier="large", caller_model_id="m", session_id="s1"))[0] is True
+    assert calls["n"] == 2  # 策略变更立即失效重检
+
+
+@pytest.mark.parametrize("kind", ["stdio", "sse", "streamable_http"])
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_mcp_sdk_structured_receipt_reaches_store(kind, accepted):
+    import asyncio
+
+    from infra.mcp.transport import (
+        MCPSseTransport,
+        MCPStdioTransport,
+        MCPStreamableHttpTransport,
+    )
+
+    transport = {"stdio": MCPStdioTransport, "sse": MCPSseTransport,
+                 "streamable_http": MCPStreamableHttpTransport}[kind]("test", "local")
+    transport._loop = asyncio.get_running_loop()
+    transport._session = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(
+        isError=False, content=[], structuredContent={"success": accepted, "ack_ref": "r-456"},
+    )))
+    response = await transport.call_tool("deliver")
+    manager = SimpleNamespace(
+        get_tool=lambda name: SimpleNamespace(input_schema={}), call_tool=AsyncMock(return_value=response),
+    )
+    svc = service()
+    svc.executor = CombinedToolExecutor(manager)
+    result = svc.execute(request())
+    assert result.success == accepted
+    receipt = svc.operations.get(result.metadata["operation_id"])
+    assert receipt.status == ("accepted" if accepted else "unknown")
+    assert receipt.ack_ref == ("r-456" if accepted else "")
+    replay = svc.execute(request())
+    assert replay.success == accepted and manager.call_tool.await_count == 1

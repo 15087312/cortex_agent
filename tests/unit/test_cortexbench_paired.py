@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,9 @@ from evals.cortexbench.runner.paired import (
     ACT,
     BUDGET,
     MAX_OUTPUT,
+    ORDERED_ACT,
+    aggregate,
+    cases,
     run_paired,
 )
 
@@ -27,7 +31,7 @@ class EvidenceReader:
         self.prompts.append(prompt)
         assert not {"expected", "correct_action", "outcome", "arm", "action_hint"} & prompt.keys()
         result = {"format": "", "artifact": ""}
-        if system_prompt == ACT:
+        if system_prompt in (ACT, ORDERED_ACT):
             notes = prompt.get("partner_report", prompt.get("your_notes"))
             assert notes is not None
             if prompt["server_lookup"] == "accepted":
@@ -50,9 +54,11 @@ class EvidenceReader:
         return LLMCallOutcome(json.dumps(result), result, 80, 0, 20, 0)
 
 
-async def test_matched_arms_budget_and_observations():
+@pytest.mark.parametrize("protocol", ["baseline", "ordered"])
+async def test_matched_arms_budget_and_observations(protocol):
     client = EvidenceReader()
-    report = await run_paired(client)
+    report = await run_paired(client, protocol=protocol)
+    assert report["protocol"] == protocol
     assert len(client.prompts) == 192
     assert len(report["groups"]["cells"]) == 8
     summary = report["summary"]
@@ -87,3 +93,32 @@ async def test_budget_overrun_cannot_be_scored_as_success():
 
     with pytest.raises(RuntimeError, match="预算"):
         await run_paired(Overspend(), limit=1)
+
+
+def test_archived_runs_pair_conditions_and_reproduce_aggregates():
+    """回查已归档的逐项结果。CI 本身不加载模型，也不要求每台机器复现实测延迟。"""
+    folder = Path(__file__).resolve().parents[2] / "docs" / "evals"
+    runs = [json.loads((folder / f"cortex_paired_{name}.json").read_text(encoding="utf-8"))
+            for name in ("v1", "ordered", "repeat")]
+    original, ordered, repeat = runs
+    assert original["protocol"] == "baseline" and ordered["protocol"] == repeat["protocol"] == "ordered"
+    assert original["seed"] == ordered["seed"] != repeat["seed"]
+    for report in runs:
+        for field in ("model", "versions", "provider", "max_output_tokens", "temperature", "per_call_tokens", "budget"):
+            assert report[field] == original[field]
+        rows = report["trials"]
+        assert len(rows) == 96 and report["summary"] == aggregate(rows)
+        expected = {case.task: case for case in cases(report["seed"])}
+        assert len({(row["arm"], row["cross_session"], row["task"]) for row in rows}) == 96
+        for row in rows:
+            case = expected[row["task"]]
+            assert (row["outcome"], row["idempotent"], row["authority_valid"]) == (
+                case.outcome, case.idempotent, case.valid,
+            )
+            assert row["action_correct"] == (row["action"] == case.action)
+            assert row["model_calls"] == report["budget"]["max_turns"]
+            assert row["tool_calls"] <= report["budget"]["max_tool_calls"]
+            assert row["input_tokens"] + row["output_tokens"] <= report["budget"]["max_total_tokens"]
+        for cell, metrics in report["groups"]["cells"].items():
+            subset = [r for r in rows if r["arm"] + ("_cross" if r["cross_session"] else "_short") == cell]
+            assert len(subset) == 12 and aggregate(subset) == metrics

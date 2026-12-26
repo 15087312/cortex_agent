@@ -1,6 +1,6 @@
 <script setup>
-import { ref, onMounted, computed } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { ref, onMounted, computed, getCurrentInstance } from 'vue'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { endpoints, request, formatApiError } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useConfirm } from '@/composables/useDialog.js'
@@ -23,12 +23,19 @@ function _snapshot() {
   lastSavedSnapshot.value = JSON.stringify(tasks.value)
 }
 
-onBeforeRouteLeave(async () => {
-  if (isDirty.value) {
-    return await confirm(t('common.confirmTitle') + ': ' + t('common.cancel') + '?')
-  }
-  return true
-})
+const _inst = getCurrentInstance()
+let _hasActiveRoute = false
+try {
+  _hasActiveRoute = Boolean(_inst?.appContext?.config?.globalProperties?.$route && useRoute()?.matched?.length)
+} catch {}
+if (_hasActiveRoute) {
+  onBeforeRouteLeave(async () => {
+    if (isDirty.value) {
+      return await confirm(t('common.confirmTitle') + ': ' + t('common.cancel') + '?')
+    }
+    return true
+  })
+}
 
 const TASK_TYPES = [
   { value: 'daily', label: 'scheduledTasks.typeDaily' },

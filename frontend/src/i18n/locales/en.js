@@ -180,6 +180,8 @@ export default {
     todoClear: 'Clear all todos',
     confirmClearTodos: 'Clear all todos for this session?',
     todoClearFailed: 'Failed to clear todos',
+    apiKeyMissing: 'No model API key is configured yet. Please configure one before chatting.',
+    goConfigure: 'Configure',
   },
 
   dashboard: {
@@ -572,6 +574,7 @@ export default {
   },
 
   settings: {
+    searchPlaceholder: 'Search settings…',
     group: {
       user: 'User',
       advanced: 'Advanced',

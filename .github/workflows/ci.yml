@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -53,12 +54,18 @@ jobs:
           if-no-files-found: warn
 
       - name: Cortex memory and recovery regressions
+        shell: bash
         env:
           HF_HUB_OFFLINE: "1"
           EMBEDDING_BACKGROUND_WORKER: "False"
         run: |
           python -m pytest -q -p no:cacheprovider \
-            tests/unit/test_cortexbench_paired.py tests/unit/test_memory_{lifecycle,states,collab}.py \
+            tests/unit/test_cortexbench_paired.py tests/unit/test_memory_{lifecycle,states,collab,threshold_extract}.py \
+            tests/unit/test_{context_summary_injection_fixes,session_repo_ext,event_query,depth_recall_scheduler}.py \
+            tests/unit/test_{p0_memory_access_control,p1_dedup_and_conflicts,p1_cross_session_collaboration}.py \
+            tests/unit/test_{p1_filtered_recall,causal_graph_ops_ext,m4_resilience_sse_checkpoint}.py \
+            tests/unit/test_{blackboard_repo_ext,cognition_blackboard_ext}.py \
+            tests/unit/test_session_{events,projections}{,_ext}.py \
             tests/unit/test_cortex_{event_journal,checkpoint,durable_queue,operation_receipts,root_budget,recovery_matrix}.py
 
       # unit / integration 分两个进程跑：合并在同一进程会因非 daemon 线程在退出时挂住

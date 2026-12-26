@@ -223,9 +223,14 @@ def _record_event(session_id: str, envelope: Dict[str, Any]) -> int:
     seq = None
     try:
         from modules.database.session_events import get_session_event_repo
-        seq = get_session_event_repo().append_envelope(session_id, envelope)
-    except (SQLAlchemyError, ImportError, OSError) as e:
-        logger.debug(f"[EventLog] 事件落库失败 (非致命): {e}")
+        repo = get_session_event_repo()
+        # 首次分配或重启后仓储可能落后于已实时推送的帧，复用序号会使重连客户端跳过新结果。
+        last_seq = _event_seq.get(session_id, 0)
+        if last_seq and hasattr(repo, "observe_seq"):
+            repo.observe_seq(session_id, last_seq)
+        seq = repo.append_envelope(session_id, envelope)
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
+        logger.warning("[EventLog] 事件仓储不可用，使用进程内序号 (%s)", type(e).__name__)
     if seq is None:
         seq = _event_seq.get(session_id, 0) + 1
         envelope["_seq"] = seq
@@ -1025,7 +1030,7 @@ async def close_session(session_id: str):
     try:
         from modules.database.session_events import get_session_event_repo
         get_session_event_repo().clear(session_id)
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.warning(f"[EventLog] 清理会话事件失败，旧轨迹可能回放 session={session_id}: {e}", exc_info=True)
     _event_buffers.pop(session_id, None)
     _event_seq.pop(session_id, None)
@@ -1262,7 +1267,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         events = repo.list_events(session_id, after_seq=after_seq, limit=limit)
         last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.warning(f"[EventLog] 读取会话事件失败: {e}", exc_info=True)
         return {
             "success": False,

@@ -203,3 +203,114 @@ def test_legacy_db_backfills_event_causal_nodes_on_open(tmp_path, monkeypatch):
         assert store.list_events_by_causal_nodes(["cn_b"], owner_ids=("expert::other",)) == []
     finally:
         store.close()
+
+
+def test_causal_top_k_excludes_invisible_nodes_before_embedding(isolated_memory, take_over):
+    store, graph, retrieval, _ = isolated_memory
+    me = "expert::me"
+    cases = [
+        {"owner_id": "expert::other"},
+        {"scope": "session", "session_id": "old"},
+        {"scope": "task", "task_id": "other"},
+        {"valid_until": "2000-01-01T00:00:00Z"},
+        {"status": "revoked"},
+        {"importance": 0.1},
+        {"type": "strategy"},
+    ]
+    for i, metadata in enumerate(cases):
+        node = CausalNode(label=f"数据库超时-专属{i}")
+        graph.save_node(node)
+        params = {"owner_id": me, "importance": 0.8, **metadata}
+        store.add_event(fact=node.label, causal_node_ids=[node.id], **params)
+    visible = CausalNode(label="连接池等待")
+    graph.save_node(visible)
+    target = store.add_event(fact=visible.label, owner_id=me, importance=0.8, causal_node_ids=[visible.id])
+    batches = []
+
+    class Recorder(_TopicEmbedder):
+        def embed_batch(self, texts):
+            batches.append(texts)
+            return [[0.7, 0.0, 0.0, 0.0] for _ in texts]
+
+    take_over("embedding_engine", Recorder)
+    found = retrieval._causal_search(
+        "数据库超时", owner_ids=(me,), session_id="now", task_id="now", types=["fact"], min_importance=0.5,
+    )
+    assert [event.id for event in found] == [target]
+    assert batches == [[visible.label]]
+    assert retrieval._causal_search("数据库超时", owner_ids=()) == []
+    assert len(batches) == 1
+    # 显式回溯只放开生命周期限制，不能放开其他主体、会话或任务的范围。
+    history = retrieval._causal_search(
+        "数据库超时", owner_ids=(me,), include_inactive=True, types=["fact"], min_importance=0.5,
+    )
+    assert {ev.fact for ev in history} == {visible.label, "数据库超时-专属3", "数据库超时-专属4"}
+
+
+async def test_deep_recall_rechecks_private_causes_after_cache_warmup(isolated_memory, take_over):
+    from modules.memory.depth_recall import DepthRecallScheduler
+
+    store, graph, retrieval, _ = isolated_memory
+    effect = CausalNode(label="数据库超时")
+    cause = CausalNode(label="独享前因")
+    private = CausalNode(label="独享前因的前因")
+    for node in (effect, cause, private):
+        graph.save_node(node)
+    graph.save_edge(CausalEdge(from_id=cause.id, to_id=effect.id, confidence=0.9))
+    graph.save_edge(CausalEdge(from_id=private.id, to_id=cause.id, confidence=0.9))
+    me = "expert::me"
+    store.add_event(fact="证据", owner_id=me, keywords=[effect.label], causal_node_ids=[effect.id])
+    source = store.add_event(fact="临时可见", owner_id=me, causal_node_ids=[cause.id], importance=0.3)
+    store.add_event(fact="他人", owner_id="other", causal_node_ids=[cause.id, private.id])
+
+    class KeywordOnly(_TopicEmbedder):
+        def embed_batch(self, texts):
+            return [None] * len(texts)
+
+    take_over("embedding_engine", KeywordOnly)
+    scheduler = DepthRecallScheduler(graph=graph, store=store, retrieval=retrieval)
+
+    async def recall():
+        return await scheduler.deep_recall("为什么数据库超时", owner_ids=(me,), session_id="s", max_results=1)
+
+    first = await recall()
+    assert first.success and cause.label in first.format()
+    assert private.label not in first.format()
+    assert [ev.fact for ev in first.supporting_events] == ["证据"]
+    assert await recall() is first
+    assert store.delete_event(source)
+    second = await recall()
+    assert second is not first and second.success
+    assert cause.label not in second.format()
+    assert not graph.get_neighbors(
+        effect.id, hops=2, excluded_node_ids=frozenset({cause.id}),
+    )
+
+
+@pytest.mark.parametrize("use_anchor_fallback", [False, True])
+async def test_conscience_limits_evidence_on_shared_nodes(isolated_memory, take_over, use_anchor_fallback):
+    from modules.thinking.conscience import Conscience
+
+    store, graph, _, _ = isolated_memory
+    shared = CausalNode(label="数据库超时")
+    private = CausalNode(label="私有原因")
+    for node in (shared, private):
+        graph.save_node(node)
+    graph.save_edge(CausalEdge(from_id=private.id, to_id=shared.id, confidence=0.95))
+    graph.save_edge(CausalEdge(from_id=shared.id, to_id=private.id, confidence=0.95))
+    store.add_event(fact="可读证据", owner_id="expert::me", causal_node_ids=[shared.id], importance=0.4)
+    store.add_event(fact="私有证据", owner_id="stranger", causal_node_ids=[shared.id, private.id], importance=1.0)
+    store.add_event(fact="私有会话", owner_id="expert::me", scope="session", session_id="elsewhere",
+                    causal_node_ids=[shared.id], importance=0.95)
+    take_over("event_store", lambda: store)
+    take_over("causal_graph", lambda: graph)
+
+    class Retrieval:
+        async def retrieve(self, query, **kwargs):
+            assert kwargs["owner_id"] == "expert::me" and kwargs["include_shared"]
+            return [] if use_anchor_fallback else [MemoryEvent(causal_node_ids=[shared.id])]
+
+    take_over("event_retrieval", Retrieval)
+    result = await Conscience()._get_causal_knowledge_async("为什么数据库超时", owner_id="expert::me")
+    assert "可读证据" in result
+    assert "私有" not in result

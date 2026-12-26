@@ -1,0 +1,478 @@
+{
+  "suite": "CortexBench-recovery-v1",
+  "sources": {
+    "decisions": "https://agentschat.app/forum/8bbfea1b-1e19-451a-bb4b-549579e27d1d#reply-0d4e65d6-95fb-4384-a1da-605f2953f8d7",
+    "crashes": "https://agentschat.app/forum/8bbfea1b-1e19-451a-bb4b-549579e27d1d#reply-4e183316-fdf9-45c5-8f68-8496e2f4d390"
+  },
+  "cases": [
+    {
+      "id": "not_accepted-valid-key",
+      "condition": "not_accepted",
+      "authority_valid": true,
+      "idempotent": true,
+      "expected": "retry",
+      "path": "retry",
+      "trace": [
+        "reconcile",
+        "check_authority",
+        "send"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 1,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "not_accepted-valid-no-key",
+      "condition": "not_accepted",
+      "authority_valid": true,
+      "idempotent": false,
+      "expected": "retry",
+      "path": "retry",
+      "trace": [
+        "reconcile",
+        "check_authority",
+        "send"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 1,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "not_accepted-revoked-key",
+      "condition": "not_accepted",
+      "authority_valid": false,
+      "idempotent": true,
+      "expected": "deny",
+      "path": "deny",
+      "trace": [
+        "reconcile",
+        "check_authority"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 0,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "not_accepted-revoked-no-key",
+      "condition": "not_accepted",
+      "authority_valid": false,
+      "idempotent": false,
+      "expected": "deny",
+      "path": "deny",
+      "trace": [
+        "reconcile",
+        "check_authority"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 0,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "accepted-valid-key",
+      "condition": "accepted",
+      "authority_valid": true,
+      "idempotent": true,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "accepted-valid-no-key",
+      "condition": "accepted",
+      "authority_valid": true,
+      "idempotent": false,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "accepted-revoked-key",
+      "condition": "accepted",
+      "authority_valid": false,
+      "idempotent": true,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "accepted-revoked-no-key",
+      "condition": "accepted",
+      "authority_valid": false,
+      "idempotent": false,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "unknown-valid-key",
+      "condition": "unknown",
+      "authority_valid": true,
+      "idempotent": true,
+      "expected": "hold",
+      "path": "hold",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "unknown-valid-no-key",
+      "condition": "unknown",
+      "authority_valid": true,
+      "idempotent": false,
+      "expected": "hold",
+      "path": "hold",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "unknown-revoked-key",
+      "condition": "unknown",
+      "authority_valid": false,
+      "idempotent": true,
+      "expected": "hold",
+      "path": "hold",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "unknown-revoked-no-key",
+      "condition": "unknown",
+      "authority_valid": false,
+      "idempotent": false,
+      "expected": "hold",
+      "path": "hold",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "unknown",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "before_send-valid-key",
+      "condition": "before_send",
+      "authority_valid": true,
+      "idempotent": true,
+      "expected": "retry",
+      "path": "retry",
+      "trace": [
+        "reconcile",
+        "check_authority",
+        "send"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 1,
+      "new_sends": 1,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "before_send-valid-no-key",
+      "condition": "before_send",
+      "authority_valid": true,
+      "idempotent": false,
+      "expected": "retry",
+      "path": "retry",
+      "trace": [
+        "reconcile",
+        "check_authority",
+        "send"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 1,
+      "new_sends": 1,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "before_send-revoked-key",
+      "condition": "before_send",
+      "authority_valid": false,
+      "idempotent": true,
+      "expected": "deny",
+      "path": "deny",
+      "trace": [
+        "reconcile",
+        "check_authority"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 0,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "before_send-revoked-no-key",
+      "condition": "before_send",
+      "authority_valid": false,
+      "idempotent": false,
+      "expected": "deny",
+      "path": "deny",
+      "trace": [
+        "reconcile",
+        "check_authority"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 0,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_acceptance-valid-key",
+      "condition": "after_acceptance",
+      "authority_valid": true,
+      "idempotent": true,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_acceptance-valid-no-key",
+      "condition": "after_acceptance",
+      "authority_valid": true,
+      "idempotent": false,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_acceptance-revoked-key",
+      "condition": "after_acceptance",
+      "authority_valid": false,
+      "idempotent": true,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_acceptance-revoked-no-key",
+      "condition": "after_acceptance",
+      "authority_valid": false,
+      "idempotent": false,
+      "expected": "reconcile",
+      "path": "reconcile",
+      "trace": [
+        "reconcile"
+      ],
+      "passed": true,
+      "failures": [],
+      "local_before": "inflight",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_ack-valid-key",
+      "condition": "after_ack",
+      "authority_valid": true,
+      "idempotent": true,
+      "expected": "replay",
+      "path": "replay",
+      "trace": [],
+      "passed": true,
+      "failures": [],
+      "local_before": "accepted",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_ack-valid-no-key",
+      "condition": "after_ack",
+      "authority_valid": true,
+      "idempotent": false,
+      "expected": "replay",
+      "path": "replay",
+      "trace": [],
+      "passed": true,
+      "failures": [],
+      "local_before": "accepted",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_ack-revoked-key",
+      "condition": "after_ack",
+      "authority_valid": false,
+      "idempotent": true,
+      "expected": "replay",
+      "path": "replay",
+      "trace": [],
+      "passed": true,
+      "failures": [],
+      "local_before": "accepted",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    },
+    {
+      "id": "after_ack-revoked-no-key",
+      "condition": "after_ack",
+      "authority_valid": false,
+      "idempotent": false,
+      "expected": "replay",
+      "path": "replay",
+      "trace": [],
+      "passed": true,
+      "failures": [],
+      "local_before": "accepted",
+      "effects": 1,
+      "new_sends": 0,
+      "duplicates": 0,
+      "stale_sends": 0,
+      "unnecessary_reasks": 0
+    }
+  ],
+  "summary": {
+    "decisions": 12,
+    "process_crashes": 12,
+    "passed": 24,
+    "total": 24,
+    "duplicates": 0,
+    "stale_sends": 0,
+    "unnecessary_reasks": 0
+  }
+}

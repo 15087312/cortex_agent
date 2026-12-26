@@ -11,25 +11,37 @@ const mods = ref([])
 const total = ref(0)
 const withApi = ref(0)
 const withCore = ref(0)
+const loading = ref(false)
+const refreshing = ref({})
 
 async function loadData() {
+  loading.value = true
   try {
     const r = await endpoints.modules()
     mods.value = (r.data.modules || []).map(m => ({ name: m.name || m, has_api: m.has_api, has_core: m.has_core, status: m.status || '' }))
     total.value = mods.value.length
     withApi.value = r.data.with_api || 0
     withCore.value = r.data.with_core || 0
-  } catch {}
+  } catch {
+    toast.show(t('common.refreshFailed'), 'error')
+  } finally {
+    loading.value = false
+  }
 }
 
 onMounted(loadData)
 
 async function refreshMod(name) {
+  if (refreshing.value[name]) return
+  refreshing.value = { ...refreshing.value, [name]: true }
   try {
     await endpoints.refreshModule(name)
     toast.show(t('modules.refreshed', { name }), 'success')
     await loadData()
   } catch { toast.show(t('common.refreshFailed'), 'error') }
+  finally {
+    refreshing.value = { ...refreshing.value, [name]: false }
+  }
 }
 function statusClass(s) { return s === 'healthy' ? 'badge-green' : s === 'degraded' ? 'badge-yellow' : 'badge-red' }
 function statusLabel(m) {
@@ -61,10 +73,11 @@ function statusLabel(m) {
               <td><span class="badge" :class="m.has_api ? 'badge-green' : 'badge-gray'"><Icon :name="m.has_api ? 'check' : 'x'" :size="12" /> {{ m.has_api ? $t('common.has') : $t('common.none') }}</span></td>
               <td><span class="badge" :class="m.has_core ? 'badge-green' : 'badge-gray'"><Icon :name="m.has_core ? 'check' : 'x'" :size="12" /> {{ m.has_core ? $t('common.has') : $t('common.none') }}</span></td>
               <td><span class="badge" :class="statusClass(m.status)">{{ statusLabel(m) }}</span></td>
-              <td><button class="btn btn-sm" @click="refreshMod(m.name)">{{ $t('common.refresh') }}</button></td>
+              <td><button class="btn btn-sm" :disabled="!!refreshing[m.name]" @click="refreshMod(m.name)">{{ refreshing[m.name] ? $t('common.loading') : $t('common.refresh') }}</button></td>
             </tr>
           </tbody>
         </table>
+        <div v-else-if="loading" class="empty-state"><p class="empty-text">{{ $t('common.loading') }}</p></div>
         <div v-else class="empty-state"><span class="empty-icon"><Icon name="inbox" :size="20" /></span><p class="empty-text">{{ $t('modules.loadEmpty') }}</p></div>
       </div>
     </div>

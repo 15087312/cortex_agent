@@ -1404,3 +1404,17 @@ it('点击停止生成保留已流式输出的正文，且右侧面板互斥打�
   expect(w.vm.showContext).toBe(false)
   w.unmount()
 })
+
+it('未配置 API Key 时显示对话页引导横幅', async () => {
+  const { useSensitiveSetupStore } = await import('@/stores/sensitiveSetup.js')
+  const pinia = createTestPinia()
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  const w = mount(Chat, { global: { plugins: [pinia, router] } })
+  await router.isReady()
+  await flushPromises()
+  const setupStore = useSensitiveSetupStore(pinia)
+  setupStore.status = { requires_setup: true }
+  await w.vm.$nextTick()
+  expect(w.find('[data-testid="chat-setup-banner"]').exists()).toBe(true)
+  w.unmount()
+})

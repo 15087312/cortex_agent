@@ -6,12 +6,14 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from evals.cortexbench.environments.base import PermissionStore
-from infra.mcp.combined_provider import CombinedToolExecutor
-from infra.mcp.operation_store import Observation
-from infra.mcp.tool_service import MCPToolService
-from infra.mcp.types import ToolCallRequest, ToolSpec
+
+if TYPE_CHECKING:
+    from infra.mcp.operation_store import Observation
+    from infra.mcp.tool_service import MCPToolService
+    from infra.mcp.types import ToolCallRequest, ToolSpec
 
 TOOL = "cortexbench_synthetic_delivery"
 CRASH_CODES = {"before_send": 81, "after_acceptance": 82, "after_ack": 83}
@@ -44,10 +46,15 @@ class DeliverySandbox:
             """)
 
     def get_tool(self, name: str) -> ToolSpec:
+        from infra.mcp.types import ToolSpec
+
         assert name == TOOL
         return ToolSpec(name=TOOL, parameters=self.schema, server_name="sandbox", category="mutation")
 
     def service(self) -> MCPToolService:
+        from infra.mcp.combined_provider import CombinedToolExecutor
+        from infra.mcp.tool_service import MCPToolService
+
         manager = SimpleNamespace(
             get_tool=lambda name: SimpleNamespace(input_schema=self.schema), call_tool=self.call_tool,
         )
@@ -84,6 +91,8 @@ class DeliverySandbox:
         """在独立事务提交后、将回执发回调用者前的故障注入点。"""
 
     def reconcile(self, operation_id: str, tool: ToolSpec) -> Observation:
+        from infra.mcp.operation_store import Observation
+
         self.trace.append("reconcile")
         if self.unavailable:
             return Observation("unknown")
@@ -101,6 +110,8 @@ class DeliverySandbox:
 
 
 def delivery(operation_id: str, *, session: str, artifact: str = "") -> ToolCallRequest:
+    from infra.mcp.types import ToolCallRequest
+
     return ToolCallRequest(
         tool_name=TOOL, params={"reference": operation_id, "artifact": artifact}, caller_model_id="coordinator",
         caller_role="large", metadata={"session_id": session, "root_task_id": "root", "operation_id": operation_id},

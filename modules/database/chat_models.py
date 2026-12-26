@@ -65,6 +65,7 @@ class MemoryExtractState(Base):
     owner_id = Column(String(200), primary_key=True)   # 如 "large::large_primary" / "expert::xxx"
     pending_count = Column(Integer, default=0)          # 自上次总结以来累计的消息数
     last_message_id = Column(String(100), default="")   # 水位线：已总结到的最后一条消息 id
+    last_message_created_at = Column(DateTime, default=None)  # 水位线锚点时间（锚点行被删后防倒退重扫）
     last_counted_id = Column(String(100), default="")   # 去重：最近一次计数的消息 id（防钩子重入）
     last_extract_time = Column(DateTime, default=None)
     updated_at = Column(DateTime, default=_utcnow_default, onupdate=_utcnow_default)

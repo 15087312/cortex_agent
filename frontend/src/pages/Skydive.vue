@@ -2,9 +2,13 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { endpoints, request, getApiKey } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
+import { useConfirm } from '@/composables/useDialog.js'
 import Icon from '@/components/Icon.vue'
 
 const toast = useToastStore()
+const confirm = useConfirm()
+const loading = ref(true)
+const showRawApproval = ref(false)
 
 const statusData = ref({ active: false, loop_running: false, session: null, task_plan: null, audit: [] })
 const goalInput = ref('')
@@ -29,6 +33,16 @@ const taskPlan = computed(() => statusData.value?.task_plan || null)
 const lastMessage = computed(() => statusData.value?.last_message || null)
 const paused = computed(() => Boolean(session.value?.paused))
 const pendingAction = computed(() => session.value?.pending_approval || null)
+const sanitizedPendingAction = computed(() => {
+  const raw = pendingAction.value
+  if (!raw || typeof raw !== 'object') return null
+  const out = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (/token|secret|key/i.test(k)) continue
+    out[k] = v
+  }
+  return out
+})
 const auditList = computed(() => statusData.value?.audit || [])
 const stepCount = computed(() => {
   const s = session.value
@@ -217,6 +231,7 @@ async function togglePause() {
 }
 
 async function stopSession() {
+  if (!(await confirm('确定停止当前桌面操作会话？', '停止确认'))) return
   busy.value = true
   try {
     await endpoints.skydiveStop('manual_stop')
@@ -230,6 +245,7 @@ async function stopSession() {
 }
 
 async function resetContext() {
+  if (!(await confirm('确定重置桌面操作模型上下文？未完成的步骤上下文将被清空。', '重置确认'))) return
   busy.value = true
   try {
     await endpoints.skydiveResetContext()
@@ -401,11 +417,21 @@ async function connectSkydiveWs() {
   }
 }
 
+let _pollTick = 0
 onMounted(async () => {
-  await Promise.all([refresh(), checkPermissions()])
+  try {
+    await Promise.all([refresh(), checkPermissions()])
+  } finally {
+    loading.value = false
+  }
   if (_unmounted) return
   connectSkydiveWs()
-  _pollTimer = setInterval(refresh, 2000)
+  _pollTimer = setInterval(() => {
+    _pollTick++
+    // WS 已连接时降频为每 16s 保底同步，断连时保持 2s 轮询
+    if (wsConnected.value && _pollTick % 8 !== 0) return
+    refresh()
+  }, 2000)
 })
 
 onUnmounted(() => {
@@ -560,7 +586,26 @@ onUnmounted(() => {
       <div v-if="pendingAction" class="card dash-mt skydive-approval">
         <div class="card-header">待确认动作</div>
         <div class="skydive-approval-body">
-          <pre class="skydive-pre">{{ JSON.stringify(pendingAction, null, 2) }}</pre>
+          <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px;margin-bottom:10px">
+            <template v-if="pendingAction.action || pendingAction.kind">
+              <span style="color:var(--text-muted)">动作类型</span>
+              <strong>{{ pendingAction.action || pendingAction.kind }}</strong>
+            </template>
+            <template v-if="pendingAction.target || pendingAction.app">
+              <span style="color:var(--text-muted)">目标</span>
+              <span>{{ pendingAction.target || pendingAction.app }}</span>
+            </template>
+            <template v-if="pendingAction.reason || pendingAction.summary || pendingAction.detail || pendingAction.message">
+              <span style="color:var(--text-muted)">说明</span>
+              <span style="white-space:pre-wrap">{{ pendingAction.reason || pendingAction.summary || pendingAction.detail || pendingAction.message }}</span>
+            </template>
+          </div>
+          <div style="margin-bottom:8px">
+            <button type="button" class="btn btn-sm" @click="showRawApproval = !showRawApproval">
+              {{ showRawApproval ? '收起原始参数' : '查看原始参数（已脱敏）' }}
+            </button>
+          </div>
+          <pre v-if="showRawApproval" class="skydive-pre">{{ JSON.stringify(sanitizedPendingAction, null, 2) }}</pre>
           <div class="skydive-approval-actions">
             <button class="btn btn-primary btn-sm" :disabled="busy" @click="approvePending">批准执行</button>
             <button class="btn btn-sm" :disabled="busy" @click="pauseOnly('cancel_approval')">暂停并取消</button>

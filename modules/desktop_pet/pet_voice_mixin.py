@@ -242,8 +242,10 @@ class PetVoiceMixin:
                     reflector=reflector,
                     auto_execute_default=auto_exec,
                     enable_initial_plan=True,
+                    async_initial_plan=True,
+                    enable_speculative_partial=True,
                     enable_cycle_detection=True,
-                    cursor_click_anim_s=0.18,
+                    cursor_click_anim_s=0.06,
                 )
                 orch.start(auto_run_goal=True, auto_execute=auto_exec)
             except Exception:

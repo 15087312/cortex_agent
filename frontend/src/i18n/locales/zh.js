@@ -181,6 +181,8 @@ export default {
     todoClear: '清空全部待办',
     confirmClearTodos: '确定清空当前会话的全部待办吗？',
     todoClearFailed: '清空待办失败',
+    apiKeyMissing: '尚未配置模型 API Key，暂时无法正常发起对话',
+    goConfigure: '前往配置',
   },
   dashboard: {
     title: '仪表盘',
@@ -568,6 +570,7 @@ export default {
       transcribeFailed: '语音识别失败',
     },
   settings: {
+    searchPlaceholder: '搜索设置…',
     group: {
       user: '用户',
       advanced: '高级',

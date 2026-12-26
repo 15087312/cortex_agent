@@ -11,7 +11,7 @@ from infra.runtime_sqlite import owner_alive
 from utils.logger import setup_logger
 
 from .operation_store import (
-    Observation, OperationReconciler, OperationStore, Receipt, needs_receipt, operation_identity,
+    Observation, OperationReconciler, OperationStore, Receipt, needs_receipt, operation_identity, receipt_fields,
 )
 from .ports import ToolEventSinkPort, ToolExecutorPort, ToolPermissionPort, ToolProviderPort
 from .types import ToolCallRequest, ToolCallResult, ToolSpec
@@ -255,9 +255,13 @@ class MCPToolService:
 
         if receipt:
             # 一般异常、超时与 success=False 均不能证明服务端从未受理。
-            observed = Observation("accepted", str((result.metadata or {}).get("ack_ref") or "")) if (
-                result.success
-            ) else Observation("unknown")
+            # 传输成功只能证明返回了响应。内置工具也可能用 JSON 报告业务失败。
+            fields = receipt_fields(result.result)
+            extra = result.metadata or {}
+            if result.success is True and not (fields.get("operation_failed") or extra.get("operation_failed")):
+                observed = Observation("accepted", str(extra.get("ack_ref") or fields.get("ack_ref") or ""))
+            else:
+                observed = Observation("unknown")
             try:
                 committed = self.operations.record(receipt, observed)
             except (sqlite3.Error, OSError):

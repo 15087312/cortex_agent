@@ -10,7 +10,7 @@ def _utcnow():
     """naive UTC now（替代弃用的 datetime.utcnow）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)
 from typing import List, Optional, Dict, Any
-from sqlalchemy import desc, and_, or_
+from sqlalchemy import and_, case, desc, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from modules.database.connection import get_db_manager
@@ -54,35 +54,49 @@ class SessionRepository:
                                    limit: int = 1000) -> List[Dict[str, Any]]:
         """跨会话读取某 owner 的新增消息（按 metadata.identity_name 归属）。
 
-        用于"按 owner 累计到阈值"的全局计数与总结。identity_name 存在
-        chat_messages.metadata_json 里（落库时写入），故需要逐行解析 metadata。
-        水位线用 (created_at, id) 定位锚点行，再取其后的行——不用 id 字典序（随机 hex 不可靠）。
+        在 SQLite 中先过滤身份和水位线，再取最早的一页。畸形元数据不参与匹配。
         """
-        import json as _json
+        if not owner_id.strip():
+            return []
         with self._session() as s:
-            rows = s.query(ChatMessage).order_by(
-                ChatMessage.created_at, ChatMessage.id
-            ).all()
-            # 定位水位线锚点在有序列表中的位置（用 rowid 顺序，避免随机 hex id 字典序比较）
-            start = 0
+            metadata = case(
+                (func.json_valid(ChatMessage.metadata_json) == 1, ChatMessage.metadata_json),
+                else_="{}",
+            )
+            query = s.query(ChatMessage).filter(func.json_extract(metadata, "$.identity_name") == owner_id)
             if after_message_id:
-                for i, r in enumerate(rows):
-                    if r.id == after_message_id:
-                        start = i + 1
-                        break
-            out = []
-            for r in rows[start:]:
-                try:
-                    meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
-                except Exception:
-                    meta = {}
-                ident = str(meta.get("identity_name") or "")
-                if ident != owner_id:
-                    continue
-                out.append({**self._message_dict(r), "session_id": r.session_id})
-                if 0 < limit <= len(out):
-                    break
-            return out
+                anchor = query.filter(ChatMessage.id == after_message_id).first()
+                if anchor:
+                    query = query.filter(or_(
+                        ChatMessage.created_at > anchor.created_at,
+                        and_(ChatMessage.created_at == anchor.created_at, ChatMessage.id > after_message_id),
+                    ))
+                else:
+                    state_row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
+                    if (
+                        state_row
+                        and (state_row.last_message_id or "") == after_message_id
+                        and state_row.last_message_created_at is not None
+                    ):
+                        query = query.filter(or_(
+                            ChatMessage.created_at > state_row.last_message_created_at,
+                            and_(
+                                ChatMessage.created_at == state_row.last_message_created_at,
+                                ChatMessage.id > after_message_id,
+                            ),
+                        ))
+            query = query.order_by(ChatMessage.created_at, ChatMessage.id)
+            if limit > 0:
+                query = query.limit(limit)
+            return [{**self._message_dict(r), "session_id": r.session_id} for r in query]
+
+    def pending_memory_owners(self, threshold: int) -> list[str]:
+        """不扫描聊天正文，只读取达到阈值的身份。"""
+        with self._session() as s:
+            rows = s.query(MemoryExtractState.owner_id).filter(
+                MemoryExtractState.pending_count >= threshold
+            ).order_by(MemoryExtractState.owner_id)
+            return [owner for owner, in rows if owner]
 
 # @link:block FnModulesDatabaseSessionRepoGetMemoryExtractState_cd7863 = Structure
     def get_memory_extract_state(self, owner_id: str) -> Dict[str, Any]:
@@ -91,11 +105,13 @@ class SessionRepository:
             row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
             if not row:
                 return {"owner_id": owner_id, "pending_count": 0,
-                        "last_message_id": "", "last_counted_id": "", "last_extract_time": None}
+                        "last_message_id": "", "last_message_created_at": None,
+                        "last_counted_id": "", "last_extract_time": None}
             return {
                 "owner_id": row.owner_id,
                 "pending_count": int(row.pending_count or 0),
                 "last_message_id": row.last_message_id or "",
+                "last_message_created_at": row.last_message_created_at,
                 "last_counted_id": row.last_counted_id or "",
                 "last_extract_time": row.last_extract_time,
             }
@@ -109,6 +125,7 @@ class SessionRepository:
         last_message_id 由 reset_memory_extract_count 在总结后推进。
         """
         with self._session() as s:
+            s.connection().exec_driver_sql("BEGIN IMMEDIATE")
             row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
             if not row:
                 row = MemoryExtractState(owner_id=owner_id, pending_count=0)
@@ -125,17 +142,23 @@ class SessionRepository:
 
 # @link:block FnModulesDatabaseSessionRepoResetMemoryExtractCount_a6f787 = Structure
     def reset_memory_extract_count(self, owner_id: str, last_message_id: str = "",
-                                   *, processed: int | None = None) -> None:
-        """总结完成后清零计数（可同时推进水位线）。"""
+                                   *, processed: int | None = None, expected_anchor: str | None = None) -> bool:
+        """提交已处理的消息页，拒绝迟到的重复提交，保留提炼期间新增的计数。"""
         with self._session() as s:
+            s.connection().exec_driver_sql("BEGIN IMMEDIATE")
             row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
-            if not row:
-                return
+            if not row or (expected_anchor is not None and (row.last_message_id or "") != expected_anchor):
+                return False
             row.pending_count = 0 if processed is None else max(0, (row.pending_count or 0) - processed)
             if last_message_id:
+                anchor_ts = s.query(ChatMessage.created_at).filter(ChatMessage.id == last_message_id).scalar()
                 row.last_message_id = last_message_id
+                row.last_message_created_at = (
+                    anchor_ts if anchor_ts is not None else (row.last_message_created_at or _utcnow())
+                )
             row.last_extract_time = _utcnow()
             row.updated_at = _utcnow()
+            return True
 
     # ── 会话 ──
 
@@ -272,11 +295,13 @@ class SessionRepository:
         if not content or not content.strip():
             return ""
         import json as _json
+        is_dialog = (role or "").lower() not in ("thought", "process", "mental")
         with self._session() as s:
             msg = ChatMessage(
                 session_id=session_id,
                 role=role,
-                content=content[:50000],  # 截断过长内容
+                # 对话是分块摘要的唯一原文来源。仅内部过程轨迹保留长度上限。
+                content=content if is_dialog else content[:50000],
                 round_num=round_num,
                 tier=tier,
                 metadata_json=_json.dumps(metadata or {}, ensure_ascii=False),
@@ -286,7 +311,7 @@ class SessionRepository:
             # 更新会话消息计数和标题（思考/过程轨迹不计入消息数）
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
-                if (role or "").lower() not in ("thought", "process", "mental"):
+                if is_dialog:
                     session_row.message_count += 1
                 session_row.last_active = _utcnow()
                 if role == "user" and not session_row.title:
@@ -391,9 +416,10 @@ class SessionRepository:
             ).first()
             if not msg:
                 return False
-            msg.content = content[:50000]
+            is_dialog = (msg.role or "").lower() not in ("thought", "process", "mental")
+            msg.content = content if is_dialog else content[:50000]
             # 对话内容被编辑 → 已有摘要可能包含旧文本，必须失效重建
-            if (msg.role or "").lower() not in ("thought", "process", "mental"):
+            if is_dialog:
                 self._clear_context_summary_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:

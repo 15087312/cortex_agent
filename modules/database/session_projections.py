@@ -118,7 +118,7 @@ class ProjectionRepository:
                 return repo.bump_seq_at_least(session_id, target)
             seq = repo.next_seq(session_id)
             return max(seq, target)
-        except (SQLAlchemyError, ImportError, OSError) as e:
+        except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
             logger.debug(f"[Projection] 申请 seq 失败，退回时间戳: {e}")
             import time
             return max(target, int(time.time() * 1000))
@@ -162,7 +162,10 @@ class ProjectionRepository:
                 return int(s.query(SessionProjection).filter(
                     SessionProjection.session_id == session_id
                 ).delete(synchronize_session=False) or 0)
-        except (SQLAlchemyError, OSError, ValueError, TypeError) as e:
+        except (TypeError, ValueError) as e:
+            logger.warning("[Projection] 清理返回值无效 session=%s (%s)", session_id, type(e).__name__)
+            return 0
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             logger.warning(f"[Projection] 清理投影失败，旧快照可能复活 session={session_id}: {e}", exc_info=True)
             return 0
 
@@ -173,7 +176,7 @@ def _next_seq(session_id: str) -> int:
     try:
         from modules.database.session_events import get_session_event_repo
         return get_session_event_repo().next_seq(session_id)
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.debug(f"[Projection] 申请 seq 失败，退回时间戳: {e}")
         import time
         return int(time.time() * 1000)

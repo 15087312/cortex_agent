@@ -142,13 +142,10 @@ class Conscience:
     def _get_causal_knowledge(self, user_input: str, owner_id: str = "large_primary") -> str:
         """同步版本：从因果图中提取与当前输入相关的经验知识（供同步调用与兼容旧单测）。"""
         try:
-            from modules.memory.causal_graph import CausalGraph
-            from modules.memory.causal_tree import CausalTree
-
-            graph = CausalGraph.get_instance()
-            tree = CausalTree(graph)
+            if not str(owner_id or "").strip():
+                return "（暂无相关因果经验）"
             node_ids = self._get_node_ids_from_events(user_input, owner_id=owner_id)
-            return self._format_causal_knowledge(graph, tree, node_ids, user_input)
+            return self._format_causal_knowledge(node_ids, user_input, owner_id)
         except Exception as e:
             logger.warning(f"[Conscience] 因果知识提取失败: {e}", exc_info=True)
             return "（暂无相关因果经验）"
@@ -156,18 +153,28 @@ class Conscience:
     async def _get_causal_knowledge_async(self, user_input: str, owner_id: str = "large_primary") -> str:
         """纯异步版本：在主事件循环内安全提取因果经验，避免 10s 自死锁。"""
         try:
-            from modules.memory.causal_graph import CausalGraph
-            from modules.memory.causal_tree import CausalTree
-
-            graph = CausalGraph.get_instance()
-            tree = CausalTree(graph)
+            if not str(owner_id or "").strip():
+                return "（暂无相关因果经验）"
             node_ids = await self._get_node_ids_from_events_async(user_input, owner_id=owner_id)
-            return self._format_causal_knowledge(graph, tree, node_ids, user_input)
+            return self._format_causal_knowledge(node_ids, user_input, owner_id)
         except Exception as e:
             logger.warning(f"[Conscience] 因果知识提取失败: {e}", exc_info=True)
             return "（暂无相关因果经验）"
 
-    def _format_causal_knowledge(self, graph, tree, node_ids: List[str], user_input: str) -> str:
+    def _format_causal_knowledge(self, node_ids: List[str], user_input: str, owner_id: str) -> str:
+        from modules.memory.causal_graph import CausalGraph
+        from modules.memory.causal_tree import CausalTree
+        from modules.memory.event_store import EventStore
+
+        # 共享概念可能同时关联不同主体的私有证据，展开和关键词回退均沿用事件召回的授权。
+        resolved = self._resolve_conscience_owners(owner_id)
+        owners = [resolved] if isinstance(resolved, str) else list(resolved)
+        if "shared" not in owners:
+            owners.append("shared")
+        graph = CausalGraph.get_instance()
+        store = EventStore.get_instance()
+        excluded = store.excluded_causal_node_ids(owner_ids=owners)
+        tree = CausalTree(graph, store=store, owner_ids=owners, excluded_node_ids=excluded)
         parts = []
         seen_labels = set()
 
@@ -193,7 +200,7 @@ class Conscience:
 
         # Step 3: 如果事件关联不到节点，回退到关键词锚点匹配
         if not parts:
-            anchors = graph.find_anchor_nodes(user_input, top_k=3)
+            anchors = graph.find_anchor_nodes(user_input, top_k=3, excluded_node_ids=excluded)
             for node, score in anchors[:2]:
                 et = tree.expand_node(node.id)
                 parts.append(f"【{et.node.label}】(置信度 {et.confidence:.0%})")

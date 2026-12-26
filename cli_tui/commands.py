@@ -55,7 +55,7 @@ register("/tools", ["/t"], "切换工具调用面板", "tools")
 register("/debug", ["/d"], "切换调试面板", "debug")
 register("/thinking", ["/th"], "切换思考过程显示", "thinking")
 register("/stop", ["/pause"], "停止当前思考处理", "stop")
-register("/mode", ["/m"], "切换执行模式 (/mode plan/edit/yolo)", "mode")
+register("/mode", ["/m"], "切换执行模式 (/mode plan/edit/yolo/control)", "mode")
 register("/config", ["/cfg"], "查看或修改配置 (用法: /config 或 /config KEY VALUE)", "config")
 register("/memory", ["/mem"], "查看事件记忆状态 (事件数/向量数)", "memory")
 

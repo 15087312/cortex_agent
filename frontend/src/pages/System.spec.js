@@ -35,7 +35,7 @@ describe('System 页面', () => {
     expect(text).toContain('1.2.3')
     expect(text).toContain('CortexAgent')
     expect(text).toContain('sqlite')
-    expect(text).toContain('healthy')
+    expect(text).toContain('健康')
   })
 
   it('单端点失败不影响整体渲染', async () => {

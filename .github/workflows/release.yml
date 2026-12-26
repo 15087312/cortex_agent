@@ -12,7 +12,14 @@ permissions:
   issues: write
 
 jobs:
+  # 发布前强制执行完整 CI 门禁（后端测试 + 覆盖率 + 前端测试）；任一失败阻断构建与发版。
+  ci-gate:
+    name: CI Quality Gate
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
   build:
+    needs: [ci-gate]
     strategy:
       fail-fast: false
       matrix:

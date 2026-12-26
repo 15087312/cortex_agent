@@ -624,8 +624,14 @@ class EventRetrieval:
             graph = self._get_graph()
             store = self._get_store()
 
-            # 找锚点节点
-            anchors = graph.find_anchor_nodes(query, top_k=3)
+            # 关键词、向量和图扩散都必须先缩小候选集，再做 Top-K。
+            if not callable(getattr(store, "excluded_causal_node_ids", None)):
+                return []
+            excluded = store.excluded_causal_node_ids(
+                owner_ids=owner_ids, types=types, min_importance=min_importance,
+                include_inactive=include_inactive, session_id=session_id, task_id=task_id,
+            )
+            anchors = graph.find_anchor_nodes(query, top_k=3, excluded_node_ids=excluded)
             if not anchors:
                 return []
 
@@ -633,7 +639,7 @@ class EventRetrieval:
             node_ids = set()
             for node, score in anchors:
                 node_ids.add(node.id)
-                neighbors = graph.get_neighbors(node.id, hops=1)
+                neighbors = graph.get_neighbors(node.id, hops=1, excluded_node_ids=excluded)
                 for n, _, _ in neighbors:
                     node_ids.add(n.id)
 

@@ -11,6 +11,8 @@
 替代 GlobalContextPool 的通信角色（数据存储角色保留）。
 """
 import json
+import math
+import os
 import time
 import uuid
 import asyncio
@@ -22,13 +24,14 @@ from dataclasses import dataclass, field
 from collections import defaultdict, deque
 
 from infra.runtime_sqlite import runtime_path
-from modules.thinking.communication.durable_queue import DurableQueue
+from modules.thinking.communication.durable_queue import BusBackpressureError, DurableQueue
 from utils.logger import setup_logger
 
 logger = setup_logger("message_bus")
 
 # 配置
 MAX_QUEUE_SIZE = 1000
+DEFAULT_MAX_DURABLE_PENDING = 10_000
 DEFAULT_TTL = 300  # 5 分钟
 
 
@@ -116,11 +119,19 @@ class ModelMessageBus:
 
 # @link:block FnModulesThinkingCommunicationMessageBusInit_cd8d86 = Structure
     def __init__(self, db_path: str | Path | None = None, *, lease_seconds: float = 30.0,
-                 max_attempts: int = 5, retry_delay: float = 1.0):
+                 max_attempts: int = 5, retry_delay: float = 1.0,
+                 max_durable_pending: int | None = None):
         self.db_path = runtime_path(db_path)
         self.lease_seconds = max(0.01, float(lease_seconds))
         self._max_attempts = max_attempts
         self._retry_delay = max(0.0, float(retry_delay))
+        if max_durable_pending is None:
+            raw_limit = os.environ.get("CORTEX_BUS_MAX_PENDING", "").strip()
+            try:
+                max_durable_pending = max(0, int(raw_limit)) if raw_limit else DEFAULT_MAX_DURABLE_PENDING
+            except ValueError:
+                max_durable_pending = DEFAULT_MAX_DURABLE_PENDING
+        self._max_durable_pending = max(0, int(max_durable_pending))
         self._durable: DurableQueue | None = None
         # 消息队列: recipient_id → deque[Message]
         self._queues: Dict[str, deque] = defaultdict(lambda: deque(maxlen=MAX_QUEUE_SIZE))
@@ -131,7 +142,7 @@ class ModelMessageBus:
         # 广播历史 (最近 200 条)
         self._broadcast_history: deque = deque(maxlen=200)
         # 统计
-        self._stats = {"sent": 0, "received": 0, "expired": 0, "broadcasts": 0}
+        self._stats = {"sent": 0, "received": 0, "expired": 0, "broadcasts": 0, "dropped": 0}
         # S6: 事件发射器 (per-session，供 WebSocket 流使用) - session_id → emitter
         self._event_emitters: Dict[str, Optional[Callable[[Dict[str, Any]], None]]] = {}
 
@@ -239,7 +250,12 @@ class ModelMessageBus:
 
     def _queue(self) -> DurableQueue:
         if self._durable is None:
-            self._durable = DurableQueue(self.db_path, self.lease_seconds, self._max_attempts)
+            self._durable = DurableQueue(
+                self.db_path,
+                self.lease_seconds,
+                self._max_attempts,
+                max_pending=self._max_durable_pending,
+            )
         return self._durable
 
     def _counts(self, recipient: str | None = None) -> dict[str, int]:
@@ -276,12 +292,21 @@ class ModelMessageBus:
                 body = {**message.to_dict(), "content": message.content, "ttl": message.ttl}
                 # 持久消息不沿用聊天的五分钟 TTL，仅接受派发方显式指定的工作期限。
                 ttl = message.content.get("ttl_seconds") if isinstance(message.content, dict) else None
-                expires = message.timestamp + float(ttl) if ttl else None
+                expires = message.timestamp + float(ttl) if ttl is not None else None
+                if expires is not None and (isinstance(ttl, bool) or not math.isfinite(expires)):
+                    raise ValueError("委托期限无效")
                 msg_id, inserted = self._queue().enqueue(body, key, expires, message.acknowledges)
                 if not inserted:
                     return msg_id
             else:
-                self._queues[message.recipient].append(message)
+                q = self._queues[message.recipient]
+                if q.maxlen is not None and len(q) >= q.maxlen:
+                    self._stats["dropped"] += 1
+                    logger.warning(
+                        f"[消息总线] 轻量队列已满，淘汰最旧消息 recipient={message.recipient} "
+                        f"maxlen={q.maxlen} dropped={self._stats['dropped']}"
+                    )
+                q.append(message)
             self._stats["sent"] += 1
 
         logger.debug(
@@ -318,7 +343,10 @@ class ModelMessageBus:
                     correlation_id=message.correlation_id,
                     metadata=message.metadata,
                 )
-                self._queues[recipient].append(msg_copy)
+                q = self._queues[recipient]
+                if q.maxlen is not None and len(q) >= q.maxlen:
+                    self._stats["dropped"] += 1
+                q.append(msg_copy)
 
             self._broadcast_history.append(message)
             self._stats["broadcasts"] += 1

@@ -207,7 +207,8 @@ async def test_sse_last_event_id_replay_and_disconnect_cancel(monkeypatch):
         async def start(self, sid):
             return None
 
-    async def _slow_think(system, sid, q, callback=None):
+    async def _slow_think(system, sid, q, callback=None, *, mode=None, client_request_id=""):
+        assert mode == "agent" and client_request_id == "resume-1"
         try:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
@@ -221,7 +222,9 @@ async def test_sse_last_event_id_replay_and_disconnect_cancel(monkeypatch):
 
     monkeypatch.setattr(stream, "get_thinking_system", lambda: _FakeSystem())
     monkeypatch.setattr(stream, "_safe_think", _slow_think)
-    frames = [e async for e in stream._stream_sse("s-disc", "hello", request=_DisconnectedReq())]
+    frames = [e async for e in stream._stream_sse(
+        "s-disc", "hello", request=_DisconnectedReq(), mode="agent", client_request_id="resume-1",
+    )]
     await asyncio.sleep(0.05)
     assert frames == []
     assert cancelled["flag"] is True

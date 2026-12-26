@@ -371,6 +371,51 @@ class ToolPermissionController:
             ]
         return prioritized
 
+    # ── 策略版本指纹（供执行缓存失效与回执审计绑定）────────────────────
+
+    @property
+    def policy_version(self) -> str:
+        """返回当前工具权限策略的 16 位 SHA-256 指纹（涵盖禁用工具、角色覆盖与 AI 自限集合）。"""
+        import hashlib
+        import json
+
+        disabled: List[str] = []
+        try:
+            from infra.tool_manager.tool_registry import ToolRegistry
+            disabled = sorted(str(t) for t in getattr(ToolRegistry, "_disabled_tools", ()))
+        except (ImportError, AttributeError, TypeError):
+            disabled = []
+
+        role_tools: Dict[str, Any] = {}
+        try:
+            from config.settings import settings
+            raw_yaml = settings._load_personas_yaml() if hasattr(settings, "_load_personas_yaml") else {}
+            rt = raw_yaml.get("role_tools", {}) if isinstance(raw_yaml, dict) else {}
+            if isinstance(rt, dict):
+                role_tools = {
+                    str(k): {
+                        "whitelist": sorted(str(x) for x in (v.get("whitelist") or [])),
+                        "blacklist": sorted(str(x) for x in (v.get("blacklist") or [])),
+                    }
+                    for k, v in rt.items()
+                    if isinstance(v, dict)
+                }
+        except (ImportError, AttributeError, OSError, TypeError, ValueError):
+            role_tools = {}
+
+        with _AI_NARROWED_LOCK:
+            narrowed = {
+                str(k): sorted(str(x) for x in v)
+                for k, v in _AI_NARROWED.items()
+            }
+
+        payload = json.dumps(
+            {"disabled": disabled, "role_tools": role_tools, "narrowed": narrowed},
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
     # ── 执行权限检查（角色类别权限）────────────────────────────────────
 
     # @link:block PermCheck = Guard · Retrieve

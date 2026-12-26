@@ -126,6 +126,14 @@ class SessionEventRepository:
             self._next[session_id] = assigned + 1
             return assigned
 
+    def observe_seq(self, session_id: str, last_seq: int) -> None:
+        """仓储恢复时对齐内存里已发送的帧，不消耗新序号。"""
+        with self._lock:
+            nxt = self._next.get(session_id)
+            if nxt is None:
+                nxt = self._max_seq(session_id) + 1
+            self._next[session_id] = max(nxt, last_seq + 1)
+
 # @link:block FnModulesDatabaseSessionEventsAppend_ee92fa = Structure
     def append(
         self,
@@ -211,8 +219,10 @@ class SessionEventRepository:
                     seq = persisted_seq
                     envelope["_seq"] = seq
             except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
-                # 落库失败不影响实时推送（刷新后少了这一条，但不阻塞对话）
-                logger.warning(f"[SessionEvent] 事件落库失败 (刷新回放会缺该帧): {e}")
+                logger.warning("[SessionEvent] 帧格式无效，无法回放 seq=%s (%s)", seq, type(e).__name__)
+            except (SQLAlchemyError, OSError, RuntimeError) as e:
+                # 保留已分配的序号，便于重新连接时识别缺失的回放帧。
+                logger.warning("[SessionEvent] 事件仅实时推送，未落库 seq=%s (%s)", seq, type(e).__name__)
         return seq
 
 # @link:block FnModulesDatabaseSessionEventsLastSeq_d8a45b = Structure
@@ -266,7 +276,10 @@ class SessionEventRepository:
                 return int(s.query(SessionEvent).filter(
                     SessionEvent.session_id == session_id
                 ).delete(synchronize_session=False) or 0)
-        except (SQLAlchemyError, OSError, ValueError, TypeError) as e:
+        except (TypeError, ValueError) as e:
+            logger.warning("[SessionEvent] 清理返回值无效 session=%s (%s)", session_id, type(e).__name__)
+            return 0
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
             # 返回 0 与"本来就没事件"无法区分：会话重建后会回放旧工具卡片
             logger.warning(f"[SessionEvent] 清理事件失败，旧事件可能被回放 session={session_id}: {e}", exc_info=True)
             return 0

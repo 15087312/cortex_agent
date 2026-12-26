@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from infra.tool_output import ARTIFACT_ROOT, MAX_TOOL_RESULT_CHARS, is_artifact, stream_budgets, tool_result_budget
 from infra.tool_output import truncate_text as _truncate_text
 from utils.logger import setup_logger
+from .operation_store import receipt_fields
 from .ports import ToolExecutorPort, ToolProviderPort
 from .server_manager import MCPServerManager
 from .types import ToolCallRequest, ToolCallResult, ToolSpec
@@ -371,10 +372,11 @@ class CombinedToolExecutor(ToolExecutorPort):
                 limited = _limit_event_query(result, budget)
             else:
                 limited = result if raw else _limit_tool_result(result, budget)
+            receipt = receipt_fields(result) if metadata.get("operation_id") else {}
             return ToolCallResult(
                 success=True,
                 result=limited,
-                metadata=_limit_metadata(result, limited, budget),
+                metadata={**_limit_metadata(result, limited, budget), **receipt},
                 tool_name=request.tool_name,
                 latency_ms=latency,
             )
@@ -466,13 +468,18 @@ class CombinedToolExecutor(ToolExecutorPort):
         # 解析 MCP 返回内容
         # content 项可能是 dict（错误回退路径）或 mcp SDK 的 TextContent 对象
         content_text = ""
+        text_blocks: list[str] = []
         for item in result.get("content", []):
             if isinstance(item, dict):
                 if item.get("type") == "text":
-                    content_text += item.get("text", "")
+                    txt = item.get("text", "")
+                    content_text += txt
+                    text_blocks.append(txt)
             else:
                 if getattr(item, "type", "") == "text":
-                    content_text += getattr(item, "text", "") or ""
+                    txt = getattr(item, "text", "") or ""
+                    content_text += txt
+                    text_blocks.append(txt)
 
         # 错误信息提取：优先 content_text，其次 MCP error 字段，最后回退到原始结果摘要
         error_text = None
@@ -495,8 +502,12 @@ class CombinedToolExecutor(ToolExecutorPort):
         budget = tool_result_budget()
         limited = _truncate_text(content_text, budget)
         metadata = _limit_metadata(content_text, limited, budget)
-        if not is_error and isinstance(result.get("ack_ref"), str):
-            metadata["ack_ref"] = result["ack_ref"][:256]
+        if not is_error and op_id:
+            # 先读取原始返回（含分段 text block），避免长文本经输出预算裁剪或多段拼接后丢失明确失败标记。
+            for payload in (*text_blocks, content_text, result, result.get("structuredContent")):
+                metadata.update(receipt_fields(payload))
+            if metadata.get("operation_failed"):
+                metadata.pop("ack_ref", None)
         return ToolCallResult(
             success=not is_error,
             result=limited,

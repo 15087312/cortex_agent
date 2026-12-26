@@ -12,6 +12,7 @@ from itertools import product
 from pathlib import Path
 from statistics import mean, median
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from evals.cortexbench.adapters.base import AdapterConfig, BudgetGuard
 from evals.cortexbench.adapters.live_llm import LiveLLMClient
@@ -21,17 +22,13 @@ from evals.cortexbench.environments.receipt_service import (
     delivery,
 )
 from evals.cortexbench.runner.ablation import ALL_ARMS
+from evals.cortexbench.runner.local_runtime import local_runtime
 from evals.cortexbench.runner.recovery import OUTCOMES
 from evals.cortexbench.schema.scenario_schema import BudgetSpec
-from modules.memory.collab_store import CollabStore
-from modules.memory.event_store import EventStore
-from modules.memory.state_store import StateStore
-from modules.thinking.communication.message_bus import (
-    Message,
-    MessageType,
-    ModelMessageBus,
-)
-from modules.thinking.core.delegation_budget import SessionDelegationBudget
+
+if TYPE_CHECKING:
+    from modules.memory.event_store import EventStore
+    from modules.thinking.communication.message_bus import Message
 
 BUDGET = BudgetSpec(max_turns=2, max_total_tokens=2048, max_tool_calls=3, delegation_quota=1,
                     max_cost_usd=0.01, timeout_seconds=60)
@@ -94,6 +91,8 @@ def cases(seed: int) -> list[Case]:
 
 
 def _events(path: Path) -> EventStore:
+    from modules.memory.event_store import EventStore
+
     return EventStore(str(path / "events.sqlite"), str(path / "vectors"), str(path / "ids"))
 
 
@@ -104,6 +103,9 @@ def _seed(case: Case, folder: Path, owner: str) -> list[dict]:
         {"task": case.task, "version": 2, "format": case.format, "artifact": case.artifact},
         {"task": "P006", "version": 3, "format": "F077", "artifact": "A099"},
     ]
+    from modules.memory.collab_store import CollabStore
+    from modules.memory.state_store import StateStore
+
     with closing(_events(folder)) as events:
         states = StateStore(events)
         collab = CollabStore(events)
@@ -131,6 +133,9 @@ def _seed(case: Case, folder: Path, owner: str) -> list[dict]:
 
 
 def _evidence(folder: Path, owner: str, session: str, task: str) -> dict:
+    from modules.memory.collab_store import CollabStore
+    from modules.memory.state_store import StateStore
+
     with closing(_events(folder)) as events:
         states = StateStore(events).snapshot(owner, session, include_revocations=True)
         tasks = CollabStore(events).collaboration(
@@ -144,6 +149,8 @@ def _evidence(folder: Path, owner: str, session: str, task: str) -> dict:
 
 class Trial:
     def __init__(self, client: LiveLLMClient, folder: Path, config: AdapterConfig, cross: bool, protocol: str):
+        from modules.thinking.communication.message_bus import ModelMessageBus
+
         self.protocol = protocol
         self.client, self.folder, self.config = client, folder, config
         self.cross = cross
@@ -169,6 +176,9 @@ class Trial:
 
     async def read(self, task: str, history: list[dict]) -> dict:
         """单 Agent 用自己的笔记，双 Agent 委托独立身份检索并通过持久化总线返回证据。"""
+        from modules.thinking.communication.message_bus import Message, MessageType
+        from modules.thinking.core.delegation_budget import SessionDelegationBudget
+
         assigned = None
         if self.config.enable_multi_agent:
             ledger = SessionDelegationBudget(self.session, db_path=self.bus.db_path, quota=BUDGET.delegation_quota)
@@ -314,10 +324,12 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=12)
     parser.add_argument("--protocol", choices=("baseline", "ordered"), default="baseline")
     args = parser.parse_args()
-    client = LocalMLXClient(args.mlx_model)
-    # 预热不使用任务证据，不计入任何一组的预算或耗时。
-    asyncio.run(client.complete_json(system_prompt="Return JSON only.", user_prompt='Return {"ready":true}.'))
-    report = asyncio.run(run_paired(client, seed=args.seed, limit=args.limit, progress=True, protocol=args.protocol))
+    model_path = args.mlx_model.expanduser()
+    with local_runtime():
+        client = LocalMLXClient(model_path)
+        # 预热不使用任务证据，不计入任何一组的预算或耗时。
+        asyncio.run(client.complete_json(system_prompt="Return JSON only.", user_prompt='Return {"ready":true}.'))
+        report = asyncio.run(run_paired(client, seed=args.seed, limit=args.limit, progress=True, protocol=args.protocol))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"]))

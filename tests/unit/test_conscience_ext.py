@@ -175,7 +175,9 @@ def test_get_node_ids_from_events(monkeypatch):
     from modules.memory.event_store import MemoryEvent
 
     class FakeRetrieval:
-        async def retrieve(self, query, max_results=10, threshold=0.0, owner_id=""):
+        async def retrieve(self, query, max_results=10, threshold=0.0, owner_id="", include_shared=False):
+            assert "large_primary" in owner_id
+            assert include_shared is True
             return [
                 MemoryEvent(fact="a", causal_node_ids=["n1", "n2"]),
                 MemoryEvent(fact="b", causal_node_ids=["n1"]),
@@ -196,7 +198,7 @@ def test_get_node_ids_from_events_empty(monkeypatch):
     from modules.memory.event_retrieval import EventRetrieval
 
     class FakeRetrieval:
-        async def retrieve(self, **kw):
+        async def retrieve(self, query, **kw):
             return []
 
     monkeypatch.setattr(EventRetrieval, "get_instance", staticmethod(lambda: FakeRetrieval()))

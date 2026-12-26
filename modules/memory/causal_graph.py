@@ -241,7 +241,7 @@ class CausalGraph:
             self._metrics["node_count"] = row[0] if row else 0
             row = conn.execute("SELECT COUNT(*) FROM edges").fetchone()
             self._metrics["edge_count"] = row[0] if row else 0
-        except (sqlite3.Error, OSError) as e:
+        except (sqlite3.Error, OSError, RuntimeError) as e:
             # 指标重算失败会让 get_metrics() 返回陈旧值，属静默失真，按 §130-5 至少告警
             logger.warning(f"[因果图] 指标重算失败: {e}")
 
@@ -524,6 +524,7 @@ class CausalGraph:
         self, node_id: str, hops: int = 1,
         relation_filter: Optional[str] = None,
         min_confidence: float = 0.0,
+        *, excluded_node_ids: frozenset[str] = frozenset(),
     ) -> List[Tuple[CausalNode, CausalEdge, int]]:
         """获取指定节点的邻域节点
 
@@ -532,7 +533,9 @@ class CausalGraph:
         """
         _start = time.time()
         conn = self._get_conn()
-        visited: set = set()
+        if node_id in excluded_node_ids:
+            return []
+        visited: set = set(excluded_node_ids)
         results: List[Tuple[CausalNode, CausalEdge, int]] = []
         current: List[Tuple[str, int]] = [(node_id, 0)]
         visited.add(node_id)
@@ -617,7 +620,9 @@ class CausalGraph:
         return [CausalNode.from_dict(dict(r)) for r in rows]
 
 # @link:block FnModulesMemoryCausalGraphFindAnchorNodes_21acc6 = Structure
-    def find_anchor_nodes(self, query: str, top_k: int = 5) -> List[Tuple[CausalNode, float]]:
+    def find_anchor_nodes(
+        self, query: str, top_k: int = 5, *, excluded_node_ids: frozenset[str] = frozenset(),
+    ) -> List[Tuple[CausalNode, float]]:
         """根据关键词和语义相似度找到锚点节点（用于深度回忆入口定位）
 
         融合策略：
@@ -649,10 +654,16 @@ class CausalGraph:
 
         scored: Dict[str, Tuple[CausalNode, float]] = {}
         conn = self._get_conn()
+        # 同一候选集约束关键词归一化和向量化，私有标签不能送给嵌入模型或占用 Top-K。
+        candidate_sql = "SELECT * FROM nodes WHERE 1"
+        params: tuple = ()
+        if excluded_node_ids:
+            candidate_sql += " AND id NOT IN (SELECT value FROM json_each(?))"
+            params = (json.dumps(list(excluded_node_ids)),)
         for kw in split_keywords:
             rows = conn.execute(
-                "SELECT * FROM nodes WHERE label LIKE ? OR keywords LIKE ?",
-                (f"%{kw}%", f"%{kw}%"),
+                candidate_sql + " AND (label LIKE ? OR keywords LIKE ?)",
+                (*params, f"%{kw}%", f"%{kw}%"),
             ).fetchall()
             for r in rows:
                 node = CausalNode.from_dict(dict(r))
@@ -660,41 +671,33 @@ class CausalGraph:
                     scored[node.id] = (node, 0.0)
                 scored[node.id] = (node, scored[node.id][1] + 1.0)
 
-        # ── 2. 语义相似度（新增）──
+        # ── 2. 仅对可见节点批量向量化 ──
         semantic_scores: Dict[str, float] = {}
-        try:
-            from modules.memory.embedding import get_embedding_engine
-            embedder = get_embedding_engine()
-
-            # 获取所有节点（用于批量向量化）
-            all_rows = conn.execute("SELECT * FROM nodes").fetchall()
-            if all_rows:
-                # 构建节点文本列表
-                node_texts = []
-                for r in all_rows:
-                    node = CausalNode.from_dict(dict(r))
-                    node_texts.append(f"{node.label} {' '.join(node.keywords)} {node.description}".strip())
-
-                # 批量向量化
+        candidates = [CausalNode.from_dict(dict(r)) for r in conn.execute(candidate_sql, params)]
+        if candidates:
+            node_texts = [f"{n.label} {' '.join(n.keywords)} {n.description}".strip() for n in candidates]
+            try:
+                from modules.memory.embedding import get_embedding_engine
+                embedder = get_embedding_engine()
                 query_vec = embedder.embed(query)
                 node_vecs = embedder.embed_batch(node_texts)
-
-                if query_vec and node_vecs:
+            except Exception as exc:  # noqa: BLE001 - 可替换的嵌入引擎无统一异常基类
+                # 可替换嵌入引擎的异常类型不固定。仅降级模型调用，不能绕过上面的 SQL 过滤。
+                logger.warning("[因果图] 嵌入服务不可用，使用关键词匹配 (%s)", type(exc).__name__)
+            else:
+                if query_vec is not None and node_vecs is not None:
                     import numpy as np
-                    query_arr = np.array(query_vec, dtype=np.float32)
-                    for i, vec in enumerate(node_vecs):
+                    query_arr = np.asarray(query_vec, dtype=np.float32)
+                    for node, vec in zip(candidates, node_vecs):
                         if vec is None:
                             continue
-                        node = CausalNode.from_dict(dict(all_rows[i]))
-                        node_arr = np.array(vec, dtype=np.float32)
-                        # 余弦相似度
+                        node_arr = np.asarray(vec, dtype=np.float32)
+                        if node_arr.shape != query_arr.shape or query_arr.ndim != 1:
+                            continue
                         sim = float(np.dot(query_arr, node_arr))
-                        semantic_scores[node.id] = sim
-                        # 合并到 scored
-                        if node.id not in scored:
-                            scored[node.id] = (node, 0.0)
-        except (sqlite3.Error, ImportError, OSError) as e:
-            logger.debug(f"[CausalGraph] 语义相似度计算失败，降级到关键词匹配: {e}")
+                        if np.isfinite(sim):
+                            semantic_scores[node.id] = sim
+                            scored.setdefault(node.id, (node, 0.0))
 
         # ── 3. 加权融合 ──
         # 语义分用绝对值（不再除以 max 归一化）——归一化会让"矮子里拔将军"：

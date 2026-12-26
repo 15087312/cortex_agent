@@ -41,6 +41,27 @@ def max_pipeline_role_repeats() -> int:
     return _env_positive_int("CORTEX_MAX_PIPELINE_ROLE_REPEATS", 2)
 
 
+def max_task_tokens() -> int:
+    """单根任务累计 Token 上限（默认 0 表示不限制，支持 CORTEX_MAX_TASK_TOKENS 覆写）。"""
+    raw = os.environ.get("CORTEX_MAX_TASK_TOKENS", "").strip()
+    if not raw:
+        return 0
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
+def max_task_cost_usd() -> float:
+    """单根任务累计 USD 成本上限（默认 0.0 表示不限制，支持 CORTEX_MAX_TASK_COST_USD 覆写）。"""
+    raw = os.environ.get("CORTEX_MAX_TASK_COST_USD", "").strip()
+    if not raw:
+        return 0.0
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return 0.0
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS delegation_limits (
@@ -53,19 +74,38 @@ CREATE TABLE IF NOT EXISTS delegation_charges (
     units INTEGER NOT NULL CHECK(units>=0), rework INTEGER NOT NULL,
     probe_id TEXT UNIQUE, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_resource_usage (
+    root_task_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    updated_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS charges_by_root ON delegation_charges(root_task_id);
 CREATE INDEX IF NOT EXISTS charges_by_session ON delegation_charges(session_id);
+CREATE INDEX IF NOT EXISTS resource_by_session ON task_resource_usage(session_id);
 """
 
 
 class SessionDelegationBudget(RuntimeStore):
-    """同一事务内校验会话总量、根任务总量和返工深度。清缓存不清账。"""
+    """同一事务内校验会话总量、根任务总量、返工深度与累计 Token/成本。清缓存不清账。"""
 
     def __init__(
-        self, session_id: str = "", *, db_path: str | Path | None = None, quota: int | None = None,
+        self,
+        session_id: str = "",
+        *,
+        db_path: str | Path | None = None,
+        quota: int | None = None,
+        max_tokens: int | None = None,
+        max_cost_usd: float | None = None,
     ) -> None:
         self.session_id = str(session_id or "").strip()
         self._quota = quota
+        self._max_tokens = max(0, int(max_tokens)) if max_tokens is not None else None
+        self._max_cost_usd = max(0.0, float(max_cost_usd)) if max_cost_usd is not None else None
         super().__init__(db_path, _SCHEMA)
 
     def _root(self, origin_task_id: str) -> str:
@@ -94,6 +134,74 @@ class SessionDelegationBudget(RuntimeStore):
             "SELECT COALESCE(SUM(units),0) FROM delegation_charges WHERE session_id=?", (self.session_id,),
         ).fetchone()[0])
 
+    def _resource_limits(self) -> tuple[int, float]:
+        tok_limit = self._max_tokens if self._max_tokens is not None else max_task_tokens()
+        cost_limit = self._max_cost_usd if self._max_cost_usd is not None else max_task_cost_usd()
+        return tok_limit, cost_limit
+
+    def _resource_usage(self, conn: sqlite3.Connection, root: str) -> dict[str, Any]:
+        row = conn.execute(
+            """SELECT prompt_tokens, completion_tokens, cached_tokens, total_tokens, cost_usd
+               FROM task_resource_usage WHERE root_task_id=?""",
+            (root,),
+        ).fetchone()
+        if not row:
+            return {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "cached_tokens": 0,
+                "total_tokens": 0,
+                "cost_usd": 0.0,
+            }
+        return {
+            "prompt_tokens": int(row[0]),
+            "completion_tokens": int(row[1]),
+            "cached_tokens": int(row[2]),
+            "total_tokens": int(row[3]),
+            "cost_usd": float(row[4]),
+        }
+
+    def record_usage(
+        self,
+        origin_task_id: str = "",
+        *,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cached_tokens: int = 0,
+        total_tokens: int | None = None,
+        cost_usd: float = 0.0,
+    ) -> dict[str, Any]:
+        """原子累加任务级 Token 与 USD 成本，跨进程与重启持久生效。"""
+        root = self._root(origin_task_id)
+        p_tok = max(0, int(prompt_tokens))
+        c_tok = max(0, int(completion_tokens))
+        cached_tok = max(0, int(cached_tokens))
+        t_tok = max(0, int(total_tokens)) if total_tokens is not None else (p_tok + c_tok)
+        cost = max(0.0, float(cost_usd))
+        now = time.time()
+        with self.connect(write=True) as conn:
+            conn.execute(
+                """INSERT INTO task_resource_usage (
+                       root_task_id, session_id, prompt_tokens, completion_tokens,
+                       cached_tokens, total_tokens, cost_usd, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(root_task_id) DO UPDATE SET
+                       prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+                       completion_tokens = completion_tokens + excluded.completion_tokens,
+                       cached_tokens = cached_tokens + excluded.cached_tokens,
+                       total_tokens = total_tokens + excluded.total_tokens,
+                       cost_usd = cost_usd + excluded.cost_usd,
+                       updated_at = excluded.updated_at""",
+                (root, self.session_id, p_tok, c_tok, cached_tok, t_tok, cost, now),
+            )
+            return self._resource_usage(conn, root)
+
+    def resource_snapshot(self, origin_task_id: str = "") -> dict[str, Any]:
+        tok_limit, cost_limit = self._resource_limits()
+        with self.connect() as conn:
+            res = self._resource_usage(conn, self._root(origin_task_id))
+        return {**res, "max_tokens": tok_limit, "max_cost_usd": cost_limit}
+
     def _check(self, conn: sqlite3.Connection, root: str, rework: bool, n: int) -> str:
         total, _, _ = self._limits()
         current = self._session_total(conn)
@@ -104,6 +212,13 @@ class SessionDelegationBudget(RuntimeStore):
             return f"根任务 {root} 委托次数已达上限（当前 {usage['consumed']}/{usage['quota']}）"
         if rework and usage["rework_count"] + n > usage["max_rework"]:
             return f"任务 {root} 返工/续跑深度已达上限（当前 {usage['rework_count']}/{usage['max_rework']}）"
+        tok_limit, cost_limit = self._resource_limits()
+        if tok_limit > 0 or cost_limit > 0.0:
+            res = self._resource_usage(conn, root)
+            if tok_limit > 0 and res["total_tokens"] >= tok_limit:
+                return f"根任务 {root} Token 预算已耗尽（当前 {res['total_tokens']}/{tok_limit}）"
+            if cost_limit > 0.0 and res["cost_usd"] >= cost_limit:
+                return f"根任务 {root} 成本预算已耗尽（当前 ${res['cost_usd']:.4f}/${cost_limit:.4f}）"
         return ""
 
     def can_consume(

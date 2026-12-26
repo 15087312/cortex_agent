@@ -19,6 +19,12 @@ from utils.logger import setup_logger
 logger = setup_logger("mcp_transport")
 
 
+def _structured_result(result: Any) -> Dict[str, Any]:
+    """保留 SDK 的结构化结果，让执行器能核对业务状态和回执编号。"""
+    payload = getattr(result, "structuredContent", None)
+    return {"structuredContent": payload} if isinstance(payload, dict) else {}
+
+
 @dataclass
 class MCPToolDef:
     """MCP server 返回的工具定义"""
@@ -286,6 +292,7 @@ class MCPStdioTransport:
             return {
                 "isError": getattr(result, "isError", False),
                 "content": getattr(result, "content", []),
+                **_structured_result(result),
             }
         except (asyncio.TimeoutError, concurrent.futures.TimeoutError):
             logger.error(f"[MCP] call_tool 超时 {self.server_name}/{tool_name}")
@@ -516,6 +523,7 @@ class MCPSseTransport:
             return {
                 "isError": getattr(result, "isError", False),
                 "content": getattr(result, "content", []),
+                **_structured_result(result),
             }
         except (asyncio.TimeoutError, concurrent.futures.TimeoutError):
             logger.error(f"[MCP-SSE] call_tool 超时 {self.server_name}/{tool_name}")
@@ -753,6 +761,7 @@ class MCPStreamableHttpTransport:
         def _format_result(result) -> Dict[str, Any]:
             return {
                 "isError": getattr(result, "isError", False),
+                **_structured_result(result),
                 "content": [
                     {"type": getattr(c, "type", "text"), "text": getattr(c, "text", str(c))}
                     for c in (getattr(result, "content", None) or [])

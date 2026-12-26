@@ -554,8 +554,9 @@ class ModelRunner(
                     if self._thinker:
                         self._thinker._running = False
                     logger.info(f"[ModelRunner] {self.model_id} 思考循环被取消")
-                    # 保存已有的部分输出
-                    await self._save_partial_result()
+                    # 续跑中的协程意外中断时，不能将部分结果当成任务终态。
+                    if not (owned_checkpoint and self._running and task_id):
+                        await self._save_partial_result()
                     return
                 except Exception as e:
                     logger.error(f"[ModelRunner] {self.model_id} 思考循环异常: {e}")
@@ -649,9 +650,12 @@ class ModelRunner(
                     break
                 if wakeup is None:
                     # 超时也须赢得同一版本的领取，否则会与已完成的执行者重复回传。
+                    timeout_msg = "等待委托结果超时"
+                    _ph, _sig = cp_manager.sign_resume(owned_checkpoint.checkpoint_id, waiting_id, timeout_msg)
                     owned_checkpoint = cp_manager.resume(
-                        waiting_id, "等待委托结果超时", checkpoint_id=owned_checkpoint.checkpoint_id,
+                        waiting_id, timeout_msg, checkpoint_id=owned_checkpoint.checkpoint_id,
                         expected_revision=owned_checkpoint.revision,
+                        signature=_sig, secret=cp_manager.resume_secret, expected_payload_hash=_ph,
                     )
                     if owned_checkpoint is None:
                         was_cancelled = True
@@ -675,10 +679,13 @@ class ModelRunner(
 
                 # 只有领取成功者可以继续生成、发送回执或清理检查点。
                 try:
+                    _w_str = str(wakeup)
+                    _ph, _sig = cp_manager.sign_resume(owned_checkpoint.checkpoint_id, waiting_id, _w_str)
                     owned_checkpoint = cp_manager.resume(
-                        waiting_id, str(wakeup), checkpoint_id=owned_checkpoint.checkpoint_id,
+                        waiting_id, _w_str, checkpoint_id=owned_checkpoint.checkpoint_id,
                         expected_revision=owned_checkpoint.revision,
                         pending_delegations=getattr(self._thinker, "_pending_delegations", {}) or {},
+                        signature=_sig, secret=cp_manager.resume_secret, expected_payload_hash=_ph,
                     )
                 except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
                     logger.error("[ModelRunner] 检查点领取失败，保留挂起版本: %s", exc)
@@ -700,6 +707,8 @@ class ModelRunner(
             raise
         finally:
             # 无论正常退出、异常还是 CancelledError，都唤醒等待协程并释放 MessageBus 订阅
+            # stop() 会预先置 _running=False。执行协程失去租约时只交还领取权，不删除任务。
+            interrupted = was_cancelled and self._running and bool(getattr(self, "_task_id", ""))
             self._running = False
             self._signal_wakeup()
             try:
@@ -712,8 +721,11 @@ class ModelRunner(
             self._wakeup_loop = None
 
             if cp_manager is not None and owned_checkpoint is not None and can_release:
-                cp_manager.delete_checkpoint(owned_checkpoint.checkpoint_id,
-                                             expected_revision=owned_checkpoint.revision)
+                if interrupted:
+                    cp_manager.relinquish_runner(owned_checkpoint.checkpoint_id, owned_checkpoint.revision)
+                else:
+                    cp_manager.delete_checkpoint(owned_checkpoint.checkpoint_id,
+                                                 expected_revision=owned_checkpoint.revision)
 
             # @link:block RunnerLoop_Emit = Emit
             if not was_cancelled:

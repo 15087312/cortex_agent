@@ -61,6 +61,11 @@ class StreamThinkingSystem:
         from modules.thinking.multi_model_orchestrator import MultiModelOrchestrator
         self._orchestrator = MultiModelOrchestrator()
         self._session_repo = None  # 延迟初始化
+        try:
+            from modules.thinking.core.workflow_orchestration import reconcile_suspended_checkpoints
+            reconcile_suspended_checkpoints()
+        except Exception as exc:
+            logger.debug("[StreamThinkingSystem] 启动期挂起检查点对账跳过: %s", exc)
 
 # @link:block FnModulesThinkingApiStreamGetSessionRepo_f959ad = Structure
     def _get_session_repo(self):

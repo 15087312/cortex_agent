@@ -80,3 +80,37 @@ def test_process_exit_after_claim_can_be_recovered_once(tmp_path):
     assert not other.reclaim_runner(cp.checkpoint_id, claimed.revision)
     assert not other.reclaim_runner(cp.checkpoint_id, recovered.revision)
     assert not other.delete_checkpoint(cp.checkpoint_id, expected_revision=claimed.revision)
+
+
+def test_orchestrator_hmac_signature_and_reconcile_suspended(tmp_path):
+    from modules.thinking.core.workflow_orchestration import (
+        DelegationWorkflowOrchestrator,
+        reconcile_suspended_checkpoints,
+    )
+
+    mgr = WorkflowCheckpointManager(tmp_path)
+    orch = DelegationWorkflowOrchestrator(checkpoint_mgr=mgr)
+    cp = orch.suspend_for_delegation("s1", "m1", "control", {"task_id": "t1"}, "d_hmac", "expert", "review")
+
+    # 篡改签名必须被 resume 拒绝
+    ph, sig = mgr.sign_resume(cp.checkpoint_id, "d_hmac", {"result": "ok"})
+    assert mgr.resume(
+        "d_hmac",
+        {"result": "ok"},
+        checkpoint_id=cp.checkpoint_id,
+        expected_revision=cp.revision,
+        signature="0" * len(sig),
+        secret=mgr.resume_secret,
+        expected_payload_hash=ph,
+    ) is None
+
+    # reconcile_suspended_checkpoints 主动通过 list_suspended 发现挂起项
+    found = reconcile_suspended_checkpoints(mgr)
+    assert [c.checkpoint_id for c in found] == [cp.checkpoint_id]
+
+    # resume_from_delegation 自动使用 HMAC 密钥签名并成功恢复
+    resumed = orch.resume_from_delegation("d_hmac", "approved result", source_model_id="exp_1")
+    assert resumed is not None
+    assert resumed.status == CheckpointStatus.ACTIVE
+    assert resumed.state["last_delegation_result"]["result"] == "approved result"
+    assert (tmp_path / ".checkpoint_secret").exists()

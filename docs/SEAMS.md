@@ -7,9 +7,9 @@
 import/调用关系算出来的，不是人写的。它按「今天能不能真的接管」分三档：
 
 - 端口 73 个（业务 55 / 门面 18）：有人经端口取用 73 个，**死端口 0 个**
-- 候选缝隙 187 处：单例访问器 67 处，端口优先访问器 81 处，端口包装的对象 37 处，import 期快照 3 处
-- ✅ 已可接管（端口在用、无人硬 import）：**123 处**
-- ❌ 还没有端口、又被别的文件硬 import：**13 处**
+- 候选缝隙 189 处：单例访问器 67 处，端口优先访问器 83 处，端口包装的对象 37 处，import 期快照 3 处
+- ✅ 已可接管（端口在用、无人硬 import）：**124 处**
+- ❌ 还没有端口、又被别的文件硬 import：**12 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**3 处**
 - 只在类型标注里点名、行为不绕过的：2 处（见文末附表）
 
@@ -22,7 +22,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `blackboard_query` | 业务 | `_blackboard_query` | （对象）`modules.database.blackboard_repo:query_observations` | `infra/tool_manager/tools/blackboard_history.py` | 在用 |
 | `causal_graph` | 业务 | `_causal_graph` | （对象）`modules.memory.causal_graph:CausalGraph`, （对象）`modules.memory.causal_graph:CausalGraph._builtin_instance` | `infra/tool_manager/tools/causal_graph_edit.py`, `infra/tool_manager/tools/memory_manage.py`, `modules/memory/causal_graph.py` | 在用 |
 | `cdp_scanner` | 业务 | `_cdp_scanner` | `infra.data_process.core.cdp_scanner:_default_cdp_scanner` | `infra/data_process/core/cdp_scanner.py` | 在用 |
-| `collab_store` | 业务 | `_collab_store` | （对象）`modules.memory.collab_store:default_collab_store` | `infra/tool_manager/tools/memory_manage.py`, `modules/thinking/context/structured_memory.py` | 在用 |
+| `collab_store` | 业务 | `_collab_store` | （对象）`modules.memory.collab_store:default_collab_store` | `infra/tool_manager/tools/collab_query.py`, `infra/tool_manager/tools/memory_manage.py`, `modules/thinking/context/structured_memory.py` | 在用 |
 | `compression_engine` | 业务 | `_compression_engine` | `modules.thinking.context.compression:_default_compression_engine` | `modules/thinking/context/compression.py` | 在用 |
 | `conscience` | 业务 | `_conscience` | `modules.thinking.conscience:_default_conscience` | `modules/thinking/conscience.py` | 在用 |
 | `context_controller` | 业务 | `_context_controller` | `modules.thinking.context.controller:_default_context_controller` | `modules/thinking/context/controller.py` | 在用 |
@@ -65,7 +65,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `state_store` | 业务 | `_state_store` | （对象）`modules.memory.state_store:default_state_store` | `infra/tool_manager/tools/memory_manage.py`, `modules/thinking/context/structured_memory.py` | 在用 |
 | `task_manager` | 业务 | `_task_manager` | `modules.thinking.scheduled_tasks:_default_task_manager` | `modules/thinking/scheduled_tasks.py` | 在用 |
 | `thinking_system` | 业务 | `_thinking_system` | `modules.thinking.api_stream:_default_thinking_system` | `modules/thinking/api_stream.py` | 在用 |
-| `tool_permission_controller` | 业务 | `_tool_permission_controller` | `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | `modules/security_system/tool_permission_controller.py` | 在用 |
+| `tool_permission_controller` | 业务 | `_tool_permission_controller` | `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | `infra/mcp/tool_service.py`, `modules/security_system/tool_permission_controller.py` | 在用 |
 | `tool_security_gate` | 业务 | `_tool_security_gate` | `modules.security_system.tool_security_gate:get_tool_security_gate` | `infra/tool_manager/api.py` | 在用 |
 | `tts_output_dir` | 业务 | `_tts_output_dir` | `modules.output_system.tts:_default_tts_output_dir` | `modules/output_system/tts.py` | 在用 |
 | `turn_images` | 业务 | `_turn_images` | （对象）`modules.thinking.turn_images:clear_turn_images`, （对象）`modules.thinking.turn_images:get_turn_images` | `infra/model/base_model.py`, `infra/model/large_model_client.py` | 在用 |
@@ -135,7 +135,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.mcp.factory:_default_server_manager` | 访问器 | `mcp_server_manager` | — | — |
 | `infra.mcp.factory:get_mcp_tool_service` | 端口访问器 | `mcp_tool_service` | 3 | — |
 | `infra.mcp.factory:get_server_manager` | 端口访问器 | `mcp_server_manager` | 2 | — |
-| `infra.memory_scope:resolve_memory_access` | 端口访问器 | `security.memory_access_policy` | 7 | — |
+| `infra.memory_scope:resolve_memory_access` | 端口访问器 | `security.memory_access_policy` | 8 | — |
 | `infra.model.base_model:consume_turn_images_for_tier` | 端口访问器 | `turn_images` | 2 | — |
 | `infra.security_gate:get_control_tools` | 端口访问器 | `thinking.control_tools` | 3 | — |
 | `infra.security_gate:get_identities` | 端口访问器 | `security.identities` | 1 | — |
@@ -196,14 +196,14 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.memory.event_retrieval:_default_event_retrieval` | 端口包装 | `event_retrieval` | — | — |
 | `modules.memory.event_retrieval:get_event_retrieval` | 端口访问器 | `event_retrieval` | 3 | — |
 | `modules.memory.event_store:EventStore._builtin_instance` | 端口包装 | `event_store` | — | — |
-| `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 13 | — |
+| `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 14 | — |
 | `modules.memory.state_store:default_state_store` | 端口包装 | `state_store` | — | — |
 | `modules.output_system.tts:_default_tts_output_dir` | 访问器 | `tts_output_dir` | — | — |
 | `modules.output_system.tts:get_tts_output_dir` | 端口访问器 | `tts_output_dir` | 1 | — |
 | `modules.security_system.api:_default_security_api` | 访问器 | `security_api` | — | — |
 | `modules.security_system.api:get_security_api` | 端口访问器 | `security_api` | 2 | — |
 
-（本表列前 80 行，共 123 处。）
+（本表列前 80 行，共 124 处。）
 
 ## ❌ 二、还没有端口的特权核心
 
@@ -217,17 +217,16 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.database.risk_private_repo:get_risk_private_repo` | `modules/database/risk_private_repo.py` | `api/main.py`, `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py` |
 | `modules.database.risk_repo:get_risk_repo` | `modules/database/risk_repo.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py`, `modules/thinking/stream_thinking_system.py` |
 | `infra.observability.otel_tracer:get_tracer` | `infra/observability/otel_tracer.py` | `api/routers/system.py`, `infra/mcp/tool_service.py`, `infra/model/large_model_client.py` |
+| `modules.thinking.core.workflow_checkpoint:get_checkpoint_manager` | `modules/thinking/core/workflow_checkpoint.py` | `modules/thinking/core/model_runner.py`, `modules/thinking/core/runner_wakeup.py`, `modules/thinking/core/workflow_orchestration.py` |
 | `modules.thinking.risk.rounds:get_active_risk_run_registry` | `modules/thinking/risk/rounds.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/engine.py`, `modules/thinking/stream_thinking_system.py` |
 | `infra.voiceprint_gate:get_dropped_segments_count` | `infra/voiceprint_gate.py` | `modules/desktop_pet/api.py`, `modules/desktop_pet/pet_voice_mixin.py` |
 | `modules.memory.event_reducer:get_memory_model_client` | `modules/memory/event_reducer.py` | `modules/memory/threshold_extract.py`, `modules/thinking/chat_light/continuous_thinker.py` |
 | `modules.thinking.conscience:get_mental_model_client` | `modules/thinking/conscience.py` | `modules/thinking/adapters.py`, `modules/thinking/chat_light/continuous_thinker.py` |
-| `modules.thinking.core.workflow_checkpoint:get_checkpoint_manager` | `modules/thinking/core/workflow_checkpoint.py` | `modules/thinking/core/model_runner.py`, `modules/thinking/core/workflow_orchestration.py` |
 | `modules.thinking.risk.access:get_private_view_grant_store` | `modules/thinking/risk/access.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py` |
 | `modules.thinking.risk.config_store:get_risk_config_store` | `modules/thinking/risk/config_store.py` | `modules/thinking/risk/api.py`, `modules/thinking/risk/model_caller.py` |
-| `infra.tool_manager.guard_utils:get_write_idempotency_guard` | `infra/tool_manager/guard_utils.py` | `infra/mcp/tool_service.py` |
 | `modules.desktop_pet.voice.sensevoice_asr:get_sensevoice_asr` | `modules/desktop_pet/voice/sensevoice_asr.py` | `modules/desktop_pet/voice/asr.py` |
 
-（本表列前 60 行，共 13 处；完整数据用 `--json` 取。）
+（本表列前 60 行，共 12 处；完整数据用 `--json` 取。）
 
 ## ⚠️ 三、有端口、但代码绕过它的（只接了一半）
 
@@ -268,7 +267,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 （本表列前 60 行，共 2 处。）
 
-其余 48 处不进表：没有硬 import 的读者，
+其余 50 处不进表：没有硬 import 的读者，
 也没有「在用的端口」——要么是模块内部自己的封装，要么端口注册了却没人经端口取。
 口径限制见生成器 docstring：端口名要写成字面量；第三方、局部同名遮蔽等
 解析不出来源的引用不算读者。

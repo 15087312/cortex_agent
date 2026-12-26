@@ -1,5 +1,7 @@
 """工具、MCP 与模型共用的正文预算。元数据和换行转义不占正文额度。"""
 
+from __future__ import annotations
+
 from pathlib import Path
 
 MAX_TOOL_RESULT_CHARS = 4096

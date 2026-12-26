@@ -328,12 +328,15 @@ class REPL(Screen):
         parsed = self.ws.parse_event(event)
         if parsed and ml:
             if parsed["kind"] == "dialog":
-                # 流式增量：直接追加到消息列表（不走去重）
-                if parsed.get("entry_type") == "streaming_delta":
-                    ml.write(parsed.get("content", ""))
+                entry_type = str(parsed.get("entry_type") or "").lower()
+                # 流式增量：仅更新思考状态提示，避免 RichLog 逐块换行刷屏与最终回复重复打印
+                if entry_type == "streaming_delta":
+                    self.state.thinking_hint = "✍️ 正在生成回复…"
                 else:
                     self.state.add_dialog_entry(parsed)
-                    ml.add_dialog_entry(parsed)
+                    is_thought = entry_type in ("thinking", "thought", "reasoning")
+                    if not is_thought or self.state.show_thinking:
+                        ml.add_dialog_entry(parsed)
             elif parsed["kind"] == "tool":
                 self.state.add_tool_call(parsed)
             elif parsed["kind"] == "reflection":
@@ -545,10 +548,12 @@ class REPL(Screen):
 
         self.notify(f"重试请求... (attempt {self.state.retry_count + 1})", timeout=1)
         self.state.retry_count += 1
+        preserved_retry = self.state.retry_count
 
-        # 重新发送最后的输入
+        # 重新发送最后的输入（保留 retry_count，避免 reset_for_new_input 立刻清零）
         inp = self.query_one(PromptInput)
         inp.text = self.state.last_user_input
+        self._preserving_retry_count = preserved_retry
         # 触发提交
         self.on_prompt_input_submitted(PromptInput.Submitted(self.state.last_user_input))
 
@@ -820,7 +825,11 @@ class REPL(Screen):
     @work(exclusive=True)
     async def _process_user_input(self, text: str):
         self.state.processing = True
+        preserved_retry = getattr(self, "_preserving_retry_count", None)
+        self._preserving_retry_count = None
         self.state.reset_for_new_input()
+        if preserved_retry is not None:
+            self.state.retry_count = preserved_retry
         ml = self._ml
         if ml:
             ml.reset_for_new_input()

@@ -1,13 +1,22 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { endpoints } from '@/api.js'
+import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
 
+const { t } = useI18n()
 const info = ref({})
 const think = ref({})
 const db = ref({})
 const health = ref({})
 const att = ref({})
+const loading = ref(true)
+
+function localizedStatus(s) {
+  if (s === 'healthy') return t('system.healthy')
+  if (s === 'degraded') return t('dashboard.degraded')
+  return s || '-'
+}
 
 async function loadData() {
   try {
@@ -17,7 +26,7 @@ async function loadData() {
       endpoints.get('/attention/status').catch(()=>null),
     ])
     info.value = ir?.data || {}; think.value = tr?.data || {}; db.value = dr?.data || {}; health.value = hr?.data || {}; att.value = ar?.data || {}
-  } catch {}
+  } catch {} finally { loading.value = false }
 }
 function badgeClass(v) { return v ? 'badge-green' : 'badge-red' }
 function attBadge(s) { return s === 'healthy' ? 'badge-green' : s ? 'badge-red' : 'badge-gray' }
@@ -38,13 +47,13 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
         <div class="stat-card"><div class="stat-icon stat-icon-blue"><Icon name="monitor" :size="18" /></div><div class="stat-value stat-value-lg">{{ info.name || $t('app.name') }}</div><div class="stat-label">{{ $t('system.system') }}</div></div>
         <div class="stat-card"><div class="stat-icon stat-icon-yellow"><Icon name="tag" :size="18" /></div><div class="stat-value">{{ info.version || '-' }}</div><div class="stat-label">{{ $t('system.version') }}</div></div>
         <div class="stat-card"><div class="stat-icon" :style="health.status==='healthy' ? 'background:rgba(63,185,80,.15);color:#3fb950' : 'background:rgba(248,81,73,.15);color:#f85149'"><Icon :name="health.status==='healthy' ? 'check' : 'alert'" :size="18" /></div><div class="stat-value">{{ health.status==='healthy' ? $t('system.healthy') : health.status || '-' }}</div><div class="stat-label">{{ $t('common.status') }}</div></div>
-        <div class="stat-card"><div class="stat-icon stat-icon-purple"><Icon name="brain" :size="18" /></div><div class="stat-value">{{ think.status || '-' }}</div><div class="stat-label">{{ $t('system.thinking') }}</div></div>
+        <div class="stat-card"><div class="stat-icon stat-icon-purple"><Icon name="brain" :size="18" /></div><div class="stat-value">{{ loading ? '…' : localizedStatus(think.status) }}</div><div class="stat-label">{{ $t('system.thinking') }}</div></div>
       </div>
 
       <div class="dash-grid-2">
         <div class="card"><div class="card-header"><Icon name="brain" :size="15" /> {{ $t('system.thinkingModule') }}</div>
           <div class="system-info">
-            <div class="system-info-row"><span class="info-label">{{ $t('common.status') }}</span><span class="info-value"><span class="badge" :class="think.status==='healthy' ? 'badge-green' : 'badge-yellow'">{{ think.status || '-' }}</span></span></div>
+            <div class="system-info-row"><span class="info-label">{{ $t('common.status') }}</span><span class="info-value"><span class="badge" :class="think.status==='healthy' ? 'badge-green' : 'badge-yellow'">{{ localizedStatus(think.status) }}</span></span></div>
             <div class="system-info-row"><span class="info-label">{{ $t('system.bigModel') }}</span><span class="info-value"><span class="badge" :class="badgeClass(think.models?.big)">{{ think.models?.big ? $t('common.available') : $t('common.unavailable') }}</span></span></div>
             <div class="system-info-row"><span class="info-label">{{ $t('system.mediumModel') }}</span><span class="info-value"><span class="badge" :class="badgeClass(think.models?.medium)">{{ think.models?.medium ? $t('common.available') : $t('common.unavailable') }}</span></span></div>
             <div class="system-info-row"><span class="info-label">{{ $t('system.smallModel') }}</span><span class="info-value"><span class="badge" :class="badgeClass(think.models?.small)">{{ think.models?.small ? $t('common.available') : $t('common.unavailable') }}</span></span></div>
@@ -52,7 +61,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
         </div>
         <div class="card"><div class="card-header"><Icon name="database" :size="15" /> {{ $t('system.database') }}</div>
           <div class="system-info">
-            <div class="system-info-row"><span class="info-label">{{ $t('common.type') }}</span><span class="info-value">{{ db.type || 'sqlite' }}</span></div>
+            <div class="system-info-row"><span class="info-label">{{ $t('common.type') }}</span><span class="info-value">{{ db.type || '-' }}</span></div>
             <div class="system-info-row"><span class="info-label">{{ $t('system.dbTables') }}</span><span class="info-value">{{ (db.tables || []).length }}</span></div>
             <div class="system-info-row"><span class="info-label">{{ $t('system.cacheHits') }}</span><span class="info-value">{{ db.cache?.hits || 0 }}</span></div>
           </div>
@@ -62,7 +71,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
           <div v-else class="system-info"><div class="system-info-row" v-for="(s, n) in health.checks" :key="n"><span class="info-label">{{ n }}</span><span class="info-value"><span class="badge" :class="s === 'ok' ? 'badge-green' : 'badge-red'">{{ s }}</span></span></div></div>
         </div>
         <div class="card"><div class="card-header"><Icon name="eye" :size="15" /> {{ $t('system.attention') }}</div>
-          <div class="system-info"><div class="system-info-row"><span class="info-label">{{ $t('common.status') }}</span><span class="info-value"><span class="badge" :class="attBadge(att.status)">{{ att.status || '-' }}</span></span></div></div>
+          <div class="system-info"><div class="system-info-row"><span class="info-label">{{ $t('common.status') }}</span><span class="info-value"><span class="badge" :class="attBadge(att.status)">{{ localizedStatus(att.status) }}</span></span></div></div>
         </div>
       </div>
     </div>

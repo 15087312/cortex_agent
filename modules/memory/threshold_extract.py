@@ -6,11 +6,11 @@
 - 每条带身份的消息落库后调用 record_message() 累加；某 owner 达到阈值
   （MEMORY_EXTRACT_THRESHOLD，前端可配）时由调用方安排异步 check_and_extract()。
 - check_and_extract() 只取该 owner 水位线之后的新增消息做一次总结，owner_id 固定为它，
-  总结后清零计数并推进水位线，避免重复。
+  总结成功后仅扣除此页的计数，以原水位线为条件提交新水位线。
 """
 import asyncio
 import logging
-from typing import Any, List
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ async def check_and_extract(session_id: str) -> int:
     threshold = get_threshold()
     done = 0
     try:
-        for owner_id in _list_owners(repo):
+        for owner_id in repo.pending_memory_owners(threshold):
             if owner_id in _in_flight_owners:
                 continue
             state = repo.get_memory_extract_state(owner_id)
@@ -80,31 +80,32 @@ async def check_and_extract(session_id: str) -> int:
                 owner_id, after_message_id=state.get("last_message_id", ""), limit=threshold * 2
             )
             if not msgs:
+                repo.reset_memory_extract_count(
+                    owner_id,
+                    processed=int(state.get("pending_count", 0)),
+                    expected_anchor=state.get("last_message_id", ""),
+                )
                 continue
             parts = []
+            refs = []
             for m in msgs:
                 role = m.get("role", "")
                 content = str(m.get("content", "") or "")
                 if content.strip():
-                    parts.append(f"{role}: {content}")
+                    refs.append({"message_id": str(m.get("id") or ""),
+                                 "session_id": str(m.get("session_id") or session_id),
+                                 "time": str(m.get("created_at") or "")})
+                    parts.append(f"[消息 {len(refs)}] {role}: {content}")
             text = "\n".join(parts)
-            if len(text.strip()) < 50:
-                last_id = msgs[-1].get("id", "") if msgs else ""
-                repo.reset_memory_extract_count(owner_id, last_message_id=last_id, processed=len(msgs))
-                continue
             _in_flight_owners.add(owner_id)
             try:
-                refs = [
-                    {"message_id": str(m["id"]), "session_id": str(m.get("session_id") or session_id),
-                     "time": str(m.get("created_at") or "")}
-                    for m in msgs if m.get("id") and str(m.get("content") or "").strip()
-                ]
-                ok = await _summarize(session_id, text, owner_id, source_refs=refs)
+                ok = not text or await _summarize(session_id, text, owner_id, source_refs=refs)
             finally:
                 _in_flight_owners.discard(owner_id)
-            if ok:
-                last_id = msgs[-1].get("id", "") if msgs else ""
-                repo.reset_memory_extract_count(owner_id, last_message_id=last_id, processed=len(msgs))
+            if ok and repo.reset_memory_extract_count(
+                owner_id, last_message_id=msgs[-1]["id"], processed=len(msgs),
+                expected_anchor=state.get("last_message_id", ""),
+            ):
                 done += 1
                 logger.info(
                     f"[事件记忆] owner={owner_id} 达阈值({threshold})，总结 {len(msgs)} 条消息完成"
@@ -115,44 +116,28 @@ async def check_and_extract(session_id: str) -> int:
     return done
 
 
-# @link:block FnModulesMemoryThresholdExtractListOwners_655966 = Structure
-def _list_owners(repo: Any) -> List[str]:
-    """列出所有 metadata.identity_name 非空的 owner（去重）。"""
-    import json as _json
-    from modules.database.chat_models import ChatMessage
-    owners = set()
-    try:
-        with repo._session() as s:
-            rows = s.query(ChatMessage).all()
-            # 必须在 session 内读取字段（session 关闭后 ORM 对象 detached）
-            for r in rows:
-                try:
-                    meta = _json.loads(r.metadata_json or "{}") if r.metadata_json else {}
-                except Exception:
-                    meta = {}
-                ident = str(meta.get("identity_name") or "")
-                if ident:
-                    owners.add(ident)
-    except Exception as e:
-        logger.debug(f"[threshold_extract] owner 扫描失败: {e}")
-    return sorted(owners)
-
-
 def _normalize_extracted_owner(raw_owner: str) -> str:
-    """将消息 metadata.identity_name 规范化为 `{tier}::{model_id}`（未知自定义名保留原值）。"""
+    """将消息 metadata.identity_name 规范化为 `{tier}::{model_id}`（未知或有歧义的自定义名保留原值）。"""
     cleaned = str(raw_owner or "").strip()
     if not cleaned or "::" in cleaned or cleaned.startswith("pet:"):
         return cleaned
     from infra import ports
     from infra.memory_scope import build_canonical_owner_id, normalize_caller_tier
 
+    identities: dict = {}
     provider = ports.resolve("security.identities")
-    if provider is None or not hasattr(provider, "get_identities"):
-        return cleaned
-    try:
-        identities = provider.get_identities() or {}
-    except (AttributeError, TypeError, ValueError, RuntimeError):
-        return cleaned
+    if provider is not None and hasattr(provider, "get_identities"):
+        try:
+            identities = provider.get_identities() or {}
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            identities = {}
+    else:
+        try:
+            from infra.security_gate import get_identities
+            identities = get_identities() or {}
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
+            identities = {}
+
     for tpl_key, tpl in identities.items():
         if not isinstance(tpl, dict):
             continue
@@ -164,6 +149,25 @@ def _normalize_extracted_owner(raw_owner: str) -> str:
             canon = build_canonical_owner_id(tier, mid)
             if canon:
                 return canon
+
+    # 回退查询持久化 AgentInstanceRecord（仅在 display_name 唯一对应单个 owner_id 时归一化，避免重名串台）
+    try:
+        from modules.database.chat_models import AgentInstanceRecord
+        from modules.database.session_repo import get_session_repo
+
+        repo = get_session_repo()
+        if repo is not None and hasattr(repo, "_session"):
+            with repo._session() as s:
+                rows = (
+                    s.query(AgentInstanceRecord.owner_id)
+                    .filter(AgentInstanceRecord.display_name == cleaned)
+                    .all()
+                )
+                distinct_owners = {str(r[0] or "").strip() for r in rows if str(r[0] or "").strip()}
+                if len(distinct_owners) == 1:
+                    return next(iter(distinct_owners))
+    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        pass
     return cleaned
 
 
@@ -206,9 +210,9 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str, *,
         if model_client is None:
             return False
         await reducer.reduce(session_id, conversation_text, owner_id=canonical_owner, source_refs=source_refs)
-        if getattr(reducer, "last_llm_failed", False):
+        if getattr(reducer, "last_llm_failed", False) or getattr(reducer, "last_write_failed", False):
             logger.warning(
-                f"[threshold_extract] owner={owner_id} LLM 调用失败/超时，保留 pending_count 与水位线等待重试"
+                f"[threshold_extract] owner={owner_id} 提取或持久化未完成，保留 pending_count 与水位线等待重试"
             )
             return False
         # 仅当 reduce 真正完成 LLM 调用且无异常时（即使本批对话无值得记忆的新事件），才推进水位。

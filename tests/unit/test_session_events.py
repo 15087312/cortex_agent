@@ -284,3 +284,24 @@ def test_record_event_falls_back_when_repo_fails(monkeypatch):
     assert api_stream._record_event("s1", env) == 1
     assert env["_seq"] == 1
     assert api_stream._record_event("s1", _envelope()) == 2
+
+
+def test_recovered_event_repo_does_not_reuse_live_sequence_numbers(repo, monkeypatch):
+    import modules.thinking.api_stream as stream
+
+    monkeypatch.setattr(stream, "_event_buffers", {})
+    monkeypatch.setattr(stream, "_event_seq", {})
+    monkeypatch.setattr(se, "get_session_event_repo", lambda: repo)
+    assert stream._record_event("s1", _envelope()) == 1
+
+    def unavailable():
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(se, "get_session_event_repo", unavailable)
+    assert stream._record_event("s1", _envelope()) == 2
+    assert stream._record_event("s1", _envelope()) == 3
+    fresh = se.SessionEventRepository()
+    monkeypatch.setattr(se, "get_session_event_repo", lambda: fresh)
+    assert stream._record_event("s1", _envelope(event="tool_result")) == 4
+    assert [event["_seq"] for event in fresh.list_events("s1", after_seq=3)] == [4]
+    assert stream._record_event("s2", _envelope()) == 1

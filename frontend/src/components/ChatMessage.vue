@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { parseMarkdownSegments } from '@/utils/markdown.js'
 import { sanitizeHtml } from '@/utils/sanitize.js'
 import CodeBlock from '@/components/CodeBlock.vue'
@@ -79,7 +79,24 @@ function startTyping() {
   step()
 }
 
+// ── 图片附件大图预览 Lightbox ──
+const lightboxSrc = ref('')
+function openLightbox(src) {
+  if (!src) return
+  lightboxSrc.value = src
+}
+function closeLightbox() {
+  lightboxSrc.value = ''
+}
+function onLightboxKeydown(e) {
+  if (e.key === 'Escape' && lightboxSrc.value) {
+    e.stopPropagation()
+    closeLightbox()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onLightboxKeydown))
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onLightboxKeydown)
   if (typeTimer) clearTimeout(typeTimer)
 })
 
@@ -202,7 +219,14 @@ function onIntentEnter(e) {
           <!-- 用户消息：纯文本与附件 -->
           <div v-if="isUser">
             <div v-if="(message.images && message.images.length) || (message.files && message.files.length)" class="user-attachments">
-              <img v-for="(src, i) in (message.images || [])" :key="'img-' + i" :src="src" class="user-attachment-img" />
+              <img
+                v-for="(src, i) in (message.images || [])"
+                :key="'img-' + i"
+                :src="src"
+                class="user-attachment-img"
+                style="cursor:zoom-in"
+                @click="openLightbox(src)"
+              />
               <span v-for="(fname, fi) in (message.files || [])" :key="'file-' + fi" class="chat-attachment-file" style="border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-tertiary)">
                 <Icon name="file" :size="12" /> {{ fname }}
               </span>
@@ -235,6 +259,26 @@ function onIntentEnter(e) {
         </div>
       </div>
     </template>
+  </div>
+  <div
+    v-if="lightboxSrc"
+    class="modal-overlay"
+    data-testid="image-lightbox"
+    style="z-index:calc(var(--z-modal) + 20);cursor:zoom-out"
+    @click.self="closeLightbox"
+  >
+    <img
+      :src="lightboxSrc"
+      style="max-width:92vw;max-height:92vh;object-fit:contain;border-radius:var(--radius);box-shadow:var(--shadow-xl);cursor:default"
+    />
+    <button
+      type="button"
+      class="btn btn-sm"
+      style="position:fixed;top:18px;right:18px"
+      @click="closeLightbox"
+    >
+      <Icon name="x" :size="16" />
+    </button>
   </div>
 </template>
 

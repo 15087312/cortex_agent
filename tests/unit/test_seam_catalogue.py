@@ -1494,9 +1494,10 @@ JUDGED_BYPASS = {
     "modules.thinking.core.workflow_checkpoint:get_checkpoint_manager": {
         "files": {
             "modules/thinking/core/model_runner.py",
+            "modules/thinking/core/runner_wakeup.py",
             "modules/thinking/core/workflow_orchestration.py",
         },
-        "why": "思考循环与工作流管线挂起/唤醒时直接读写检查点单例，属于内核内部状态，"
+        "why": "思考循环、并行结果确认和工作流管线挂起/唤醒时直接读写检查点单例，属于内核内部状态，"
                "目前不对外提供可接管端口",
     },
     "infra.observability.otel_tracer:get_tracer": {
@@ -1513,10 +1514,6 @@ JUDGED_BYPASS = {
             "modules/desktop_pet/pet_voice_mixin.py",
         },
         "why": "桌宠状态接口与语音混入只读查询声纹门控丢弃计数（纯监控计数），不走可替换业务端口",
-    },
-    "infra.tool_manager.guard_utils:get_write_idempotency_guard": {
-        "files": {"infra/mcp/tool_service.py"},
-        "why": "工具写幂等守卫属于 infra 层内部安全基础设施，由 tool_service 直接持有",
     },
     "modules.management.api_log_store:ApiLogStore": {
         "files": {"api/main.py"},
@@ -1547,11 +1544,12 @@ JUDGED_BYPASS = {
     },
     "modules.database.risk_private_repo:get_risk_private_repo": {
         "files": {
+            "api/main.py",
             "modules/thinking/chat_gateway.py",
             "modules/thinking/risk/api.py",
             "modules/thinking/risk/engine.py",
         },
-        "why": "Risk Mode 隐私隔离线程仓储，涉及独立加密/授权边界，刻意不开放插件替换",
+        "why": "Risk Mode 隐私隔离线程仓储及 API 生命周期内的过期清理，涉及独立加密/授权边界，刻意不开放插件替换",
     },
     "modules.thinking.risk.access:get_private_view_grant_store": {
         "files": {

@@ -128,13 +128,13 @@ def test_build_todos_non_list_payload_is_normalized(monkeypatch):
 
 
 def test_record_token_usage_tolerates_read_failure(db, pushed, monkeypatch):
-    """读旧值失败（DB 抖动）→ 从 0 开始计，本轮用量不丢"""
+    """读不到累计值时只返回本轮用量，不能清空其他 Agent 的记录。"""
     class _BoomRepo:
         def get(self, sid, key):
             raise RuntimeError("read fail")
 
         def upsert(self, sid, key, value, seq=None):
-            return {"key": key, "value": value, "seq": 1}
+            pytest.fail("读取失败后不能用局部计数覆盖历史投影")
 
     monkeypatch.setattr(sp, "get_projection_repo", lambda: _BoomRepo())
     value = projections.record_token_usage("s1", "large", {"prompt_tokens": 3, "completion_tokens": 2})

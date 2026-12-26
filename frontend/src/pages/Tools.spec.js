@@ -203,4 +203,33 @@ describe('Tools 页面', () => {
     expect(w.find('.data-table').exists()).toBe(true)
     expect(w.text()).toContain('exec')
   })
+
+  it('切换工具重置 jsonText、校验必填参数并渲染参数说明', async () => {
+    let called = 0
+    routeFetch([
+      {
+        match: '/tools/info/exec',
+        data: { data: { spec: { params: { command: { type: 'string', required: true, description: '要执行的命令' } } } } },
+      },
+      {
+        match: '/tools/info/calc',
+        data: { data: { spec: { params: {} } } },
+      },
+      { match: '/tools/call', data: () => { called++; return { data: { ok: true } } } },
+      { match: '/tools/events?limit=20', data: { data: { events: [] } } },
+      { match: '/tools', data: { data: { tools: { exec: {}, calc: {} } } } },
+    ])
+    const w = mountPage()
+    await new Promise((r) => setTimeout(r, 30))
+    await w.vm.handleSelect('exec')
+    await w.vm.$nextTick()
+    expect(w.text()).toContain('要执行的命令')
+    // 必填项为空时阻止提交
+    await w.vm.handleCall()
+    expect(called).toBe(0)
+    // 改写 jsonText 后切换工具必须重置为 '{}'
+    w.vm.jsonText = '{"stale":1}'
+    await w.vm.handleSelect('calc')
+    expect(w.vm.jsonText).toBe('{}')
+  })
 })

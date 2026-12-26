@@ -160,13 +160,14 @@ def test_save_message_skips_empty(repo):
     assert repo.save_message("s1", "user", None) == ""
 
 
-def test_save_message_truncates_and_titles(repo):
+def test_save_message_preserves_dialogue_and_limits_title(repo):
     repo.create_session("s1")
-    long = "长" * 60000
+    long = "长" * 60000 + "。撤销邮件权限，偏好改为中文。"
     mid = repo.save_message("s1", "user", long)
     assert mid
     msgs = repo.get_messages("s1")
-    assert len(msgs[0]["content"]) == 50000
+    assert msgs[0]["content"] == long
+    assert repo.get_messages_after("s1")[0]["content"] == long
     assert len(repo.get_all_sessions()[0]["title"]) == 200
 
 
@@ -295,9 +296,10 @@ def test_update_message(repo):
     repo.create_session("s1")
     assert repo.update_message("s1", "x", "") is False  # 空内容
     mid = repo.save_message("s1", "user", "旧")
-    assert repo.update_message("s1", mid, "新内容" * 20000) is True
+    updated = "新内容" * 20000 + "。撤销旧授权。"
+    assert repo.update_message("s1", mid, updated) is True
     msgs = repo.get_messages("s1")
-    assert len(msgs[0]["content"]) == 50000
+    assert msgs[0]["content"] == updated
     assert repo.update_message("s1", "missing", "x") is False
 
 
@@ -515,3 +517,38 @@ def test_summary_commit_requires_complete_unchanged_prefix_and_matching_base(rep
     assert repo.save_context_summary("s", "撤销权限，改用中文", expected_base=(answer_id, "撤销权限"), **more)
     assert repo.get_context_summary("s")["summarized_until_id"] == later
     assert not repo.save_context_summary("s", "旧窗口迟到", covered=covered, **params)
+
+
+async def test_rolling_summary_real_db_preserves_60k_tail_and_resumes_after_anchor(repo, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from infra.model.base_model import ChatMessage, ChatResponse
+    from modules.thinking.context import dialog_memory
+    from modules.thinking.core.model_runner import ModelRunner
+
+    repo.create_session("s1")
+    text = "一段无关资料。" * 9000 + "撤销发布权限。偏好改为中文。"
+    first = repo.save_message("s1", "user", text)
+    recent = repo.save_message("s1", "user", "新的问题")
+    monkeypatch.setattr(sr, "get_session_repo", lambda: repo)
+    monkeypatch.setattr(dialog_memory, "context_config", lambda: {"mode": "ratio", "ratio": 0.5})
+    monkeypatch.setattr(ModelRunner, "context_window_size", property(lambda self: 2048))
+    runner = ModelRunner.__new__(ModelRunner)
+    runner.tier, runner.model_id, runner.session_id = "large", "primary", "s1"
+    runner._thinker = runner.blackboard = None
+    runner._activity_clock = MagicMock()
+    # 模型每轮都漏掉关键条款，确定性核验需在最终落库前补齐。
+    client = SimpleNamespace(max_tokens=128, chat=AsyncMock(return_value=ChatResponse(
+        ChatMessage("assistant", "资料已整理"), finish_reason="stop",
+    )))
+    runner.instance = SimpleNamespace(client=client)
+    messages = [ChatMessage("system", "系统"), *runner._load_structured_history()]
+    assert await runner._maybe_summarize_context(messages, "新的问题")
+    assert client.chat.await_count > 1
+    assert any("偏好改为中文" in call.kwargs["messages"][0].content for call in client.chat.await_args_list)
+    saved = repo.get_context_summary("s1")
+    assert saved["summarized_until_id"] == first
+    assert "撤销发布权限" in saved["summary"] and "偏好改为中文" in saved["summary"]
+    assert [msg.db_id for msg in runner._load_structured_history()] == [recent]
+    assert runner._loaded_context_summary == saved["summary"]

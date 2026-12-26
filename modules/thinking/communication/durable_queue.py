@@ -30,25 +30,56 @@ CREATE INDEX IF NOT EXISTS durable_ready ON durable_messages(recipient,status,av
 """
 _READY = """status IN ('ready','inflight') AND available_at<=?
     AND attempts<max_attempts AND (expires_at IS NULL OR expires_at>?)"""
+_LEASE = """msg_id=? AND token=? AND status='inflight' AND available_at>?
+    AND (expires_at IS NULL OR expires_at>?)"""
+
+
+class BusBackpressureError(RuntimeError):
+    """可靠队列积压达到高水位上限，拒绝新消息以避免静默丢弃。"""
 
 
 class DurableQueue(RuntimeStore):
-    def __init__(self, path: str | Path, lease_seconds: float, max_attempts: int):
+    def __init__(self, path: str | Path, lease_seconds: float, max_attempts: int, *, max_pending: int = 0):
         super().__init__(path, _SCHEMA)
         self.lease_seconds = max(0.01, float(lease_seconds))
         self.max_attempts = max(1, int(max_attempts))
+        self.max_pending = max(0, int(max_pending))
 
     def enqueue(self, body: dict[str, Any], key: str, expires_at: float | None,
                 acknowledges: tuple[str, str] | None = None) -> tuple[str, bool]:
-        now = time.time()
         encoded = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         with self.connect(write=True) as conn:
+            now = time.time()
+            existing = conn.execute(
+                "SELECT msg_id FROM durable_messages WHERE recipient=? AND dedup_key=?",
+                (body["recipient"], key),
+            ).fetchone()
+            if existing is not None:
+                if acknowledges:
+                    updated = conn.execute(
+                        "UPDATE durable_messages SET status='acked',body='',token='',updated_at=? "
+                        f"WHERE {_LEASE}",
+                        (now, *acknowledges, now, now),
+                    )
+                    if updated.rowcount != 1:
+                        raise ValueError("委托领取已失效")
+                return existing["msg_id"], False
+            if self.max_pending > 0:
+                pending = int(conn.execute(
+                    "SELECT count(*) FROM durable_messages WHERE recipient=? AND status IN ('ready','inflight') "
+                    "AND (expires_at IS NULL OR expires_at>?)",
+                    (body["recipient"], now),
+                ).fetchone()[0])
+                if pending >= self.max_pending:
+                    raise BusBackpressureError(
+                        f"接收者 {body['recipient']} 可靠队列积压已达上限 ({pending}/{self.max_pending})"
+                    )
             if acknowledges:
                 # 写出最终结果与确认原委托必须同成同败。丢失租约的旧执行者不能回传。
                 updated = conn.execute(
                     "UPDATE durable_messages SET status='acked',body='',token='',updated_at=? "
-                    "WHERE msg_id=? AND token=? AND status='inflight' AND available_at>?",
-                    (now, *acknowledges, now),
+                    f"WHERE {_LEASE}",
+                    (now, *acknowledges, now, now),
                 )
                 if updated.rowcount != 1:
                     raise ValueError("委托领取已失效")
@@ -75,8 +106,9 @@ class DurableQueue(RuntimeStore):
             if not peek:
                 conn.execute(
                     """UPDATE durable_messages SET status='dead',token='',updated_at=?
-                       WHERE recipient=? AND status IN ('ready','inflight') AND available_at<=?
-                         AND (attempts>=max_attempts OR expires_at<=?)""", (now, recipient, now, now),
+                       WHERE recipient=? AND status IN ('ready','inflight')
+                         AND ((available_at<=? AND attempts>=max_attempts) OR expires_at<=?)""",
+                    (now, recipient, now, now),
                 )
             # 过滤发生在领取和增加尝试次数之前，避免旧任务的结果耗尽当前任务的重投次数。
             match = ""
@@ -109,12 +141,12 @@ class DurableQueue(RuntimeStore):
         with self.connect(write=True) as conn:
             now = time.time()
             cur = conn.execute(
-                """UPDATE durable_messages SET status=CASE WHEN ? THEN 'acked'
+                f"""UPDATE durable_messages SET status=CASE WHEN ? THEN 'acked'
                      WHEN attempts>=max_attempts THEN 'dead' ELSE 'ready' END,
                      body=CASE WHEN ? THEN '' ELSE body END, token='', available_at=?, updated_at=?
-                   WHERE msg_id=? AND token=? AND status='inflight' AND available_at>?""",
+                   WHERE {_LEASE}""",
                 (retry_after is None, retry_after is None, now + max(0.0, retry_after or 0.0), now,
-                 msg_id, token, now),
+                 msg_id, token, now, now),
             )
             return cur.rowcount == 1
 
@@ -122,9 +154,8 @@ class DurableQueue(RuntimeStore):
         with self.connect(write=True) as conn:
             now = time.time()
             return conn.execute(
-                """UPDATE durable_messages SET available_at=?,updated_at=? WHERE msg_id=? AND token=?
-                   AND status='inflight' AND available_at>?""",
-                (now + self.lease_seconds, now, msg_id, token, now),
+                f"UPDATE durable_messages SET available_at=?,updated_at=? WHERE {_LEASE}",
+                (now + self.lease_seconds, now, msg_id, token, now, now),
             ).rowcount == 1
 
     def ready_counts(self, recipient: str | None = None) -> dict[str, int]:

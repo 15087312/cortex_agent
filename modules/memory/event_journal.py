@@ -32,8 +32,14 @@ def migrate_journal(conn: sqlite3.Connection) -> None:
     if "event_time" not in columns:
         conn.execute("UPDATE events SET event_time=COALESCE(time,'')")
         conn.execute("""
-            UPDATE events SET source_message_id=COALESCE(json_extract(source_refs,'$[0].message_id'),'')
-            WHERE json_valid(source_refs) AND source_refs!='[]'
+            UPDATE events SET source_message_id=(
+                SELECT CASE WHEN count(DISTINCT message_id)=1 THEN min(message_id) ELSE '' END
+                FROM (
+                    SELECT CASE WHEN j.type='object' THEN NULLIF(json_extract(j.value,'$.message_id'),'') END AS message_id
+                    FROM json_each(CASE WHEN json_valid(source_refs) THEN source_refs ELSE '[]' END) j
+                )
+            )
+            WHERE source_refs!='[]'
         """)
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_states'").fetchone():
             for row in conn.execute("SELECT * FROM memory_states"):
@@ -74,10 +80,48 @@ def migrate_journal(conn: sqlite3.Connection) -> None:
                 CASE WHEN json_valid(e.conflict_with) THEN e.conflict_with ELSE '[]' END
             ) j WHERE j.type='text'
         """)
+    has_mentions = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_mentions'"
+    ).fetchone() is not None
+    if not has_mentions and "event_time" in columns:
+        # 兼容从 f0c836a9（已含 event_time 列、尚未建 event_mentions 表）升级的存量库：
+        # 修正旧逻辑将多来源事件的 source_message_id 误设为首条消息 ID 的问题。
+        conn.execute("DROP TRIGGER IF EXISTS immutable_event")
+        conn.execute("""
+            UPDATE events SET source_message_id=''
+            WHERE version=0 AND source_message_id!='' AND source_refs!='[]'
+              AND (
+                  SELECT count(DISTINCT message_id)
+                  FROM (
+                      SELECT CASE WHEN j.type='object' THEN NULLIF(json_extract(j.value,'$.message_id'),'') END AS message_id
+                      FROM json_each(CASE WHEN json_valid(source_refs) THEN source_refs ELSE '[]' END) j
+                  )
+              ) != 1
+        """)
+    # 首次来源随原始事件冻结。后续提及独立追加，视图保留最近 50 份额外引用并按时间正序输出。
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS event_mentions (
+            seq INTEGER PRIMARY KEY, event_id TEXT NOT NULL, source_key TEXT NOT NULL,
+            source_ref TEXT NOT NULL, UNIQUE(event_id,source_key)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mention_recent ON event_mentions(event_id,seq)")
+    view = {row[1] for row in conn.execute("PRAGMA table_info(memory_events)")}
+    view_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='view' AND name='memory_events'"
+    ).fetchone()
+    view_sql = (view_sql_row[0] or "") if view_sql_row else ""
+    if view and ("mention_refs" not in view or "ORDER BY seq ASC" not in view_sql):
+        conn.execute("DROP VIEW memory_events")
     conn.execute("""
         CREATE VIEW IF NOT EXISTS memory_events AS
           SELECT e.*, COALESCE(r.status,e.status) AS live_status,
-                 COALESCE(r.successor_id,e.superseded_by) AS successor_id
+                 COALESCE(r.successor_id,e.superseded_by) AS successor_id,
+                 (SELECT json_group_array(json(source_ref)) FROM (
+                     SELECT source_ref FROM (
+                         SELECT seq, source_ref FROM event_mentions m WHERE m.event_id=e.id ORDER BY seq DESC LIMIT 50
+                     ) ORDER BY seq ASC
+                 )) AS mention_refs
           FROM events e LEFT JOIN event_retirements r ON e.id=r.event_id
           WHERE NOT EXISTS (SELECT 1 FROM event_removals d WHERE d.event_id=e.id)
     """)
@@ -87,6 +131,10 @@ def migrate_journal(conn: sqlite3.Connection) -> None:
             owner_id,scope,CASE WHEN scope='session' THEN session_id ELSE '' END,
             substr(event_type,1,instr(event_type,'.')-1),state_key,version
         ) WHERE version>0
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS immutable_sources BEFORE UPDATE OF source_refs ON events
+        BEGIN SELECT RAISE(ABORT, 'immutable event sources'); END
     """)
     conn.execute("""
         CREATE TRIGGER IF NOT EXISTS immutable_event BEFORE UPDATE OF

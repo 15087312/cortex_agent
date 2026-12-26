@@ -693,13 +693,13 @@ class MainWindow(QMainWindow):
         a = QAction("Zoom In", self)
         a.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomIn))
         a.triggered.connect(lambda: self.browser.setZoomFactor(
-            self.browser.zoomFactor() + 0.1))
+            min(5.0, self.browser.zoomFactor() + 0.1)))
         vm.addAction(a)
 
         a = QAction("Zoom Out", self)
         a.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomOut))
         a.triggered.connect(lambda: self.browser.setZoomFactor(
-            self.browser.zoomFactor() - 0.1))
+            max(0.25, self.browser.zoomFactor() - 0.1)))
         vm.addAction(a)
 
         a = QAction("Actual Size", self)
@@ -713,6 +713,12 @@ class MainWindow(QMainWindow):
         a.setShortcut(QKeySequence("Ctrl+Alt+I"))
         a.triggered.connect(self._toggle_dev_tools)
         vm.addAction(a)
+
+        # ── Window Menu ───────────────────────────────
+        wm = mb.addMenu("&Window")
+        a = QAction("Show Main Window", self)
+        a.triggered.connect(self._restore_from_tray)
+        wm.addAction(a)
 
         # ── Window Menu ───────────────────────────────
         wm = mb.addMenu("&Window")

@@ -120,7 +120,11 @@ def compute_idempotency_key(
 
 
 class WriteIdempotencyGuard:
-    """线程安全 TTL 写工具幂等防重缓存（含 in-flight 并发合并，防止竞态重复执行）。"""
+    """线程安全 TTL 写工具幂等防重缓存（含 in-flight 并发合并，防止竞态重复执行）。
+
+    注：当前生产持久回执去重已迁移至 `infra.mcp.operation_store.OperationStore`；
+    本类保留供历史内存防重测试与轻量工具使用。
+    """
 
     # @link:block FnInfraToolManagerGuardUtilsWriteIdempotencyGuardInit_41a103 = Structure
     def __init__(self, ttl_seconds: int = 300, max_entries: int = 2048) -> None:

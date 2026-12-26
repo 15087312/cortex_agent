@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { endpoints } from '@/api.js'
+import { endpoints, formatApiError } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
 import { formatTime } from '@/utils/format.js'
 import { useI18n } from 'vue-i18n'
@@ -17,6 +17,9 @@ const selected = ref(null)
 const toolInfo = ref(null)
 const toolResult = ref(null)
 const infoLoading = ref(false)
+const executing = ref(false)
+const loading = ref(false)
+let _selectSeq = 0
 
 // 简单参数表单（primitive），复杂参数用 JSON
 const formFields = ref([])
@@ -24,6 +27,7 @@ const formValues = ref({})
 const showJson = ref(false)
 
 async function loadData() {
+  loading.value = true
   try {
     const [tr, er] = await Promise.all([endpoints.tools().catch(() => null), endpoints.toolEvents(20).catch(() => null)])
     const rawTools = tr?.data?.tools || {}
@@ -32,7 +36,11 @@ async function loadData() {
       : Object.keys(rawTools).map(n => ({ name: n, description: (rawTools[n] && typeof rawTools[n] === 'object' && rawTools[n].description) || '' }))
     bySource.value = tr?.data?.by_source ? Object.keys(tr.data.by_source).length : 0
     events.value = er?.data?.events || []
-  } catch {}
+  } catch (e) {
+    toast.show(formatApiError(e, t('common.failed')), 'error')
+  } finally {
+    loading.value = false
+  }
 }
 
 const filteredTools = computed(() => {
@@ -42,24 +50,27 @@ const filteredTools = computed(() => {
 })
 
 async function handleSelect(name) {
+  const seq = ++_selectSeq
   selected.value = name
   toolInfo.value = null
   toolResult.value = null
   formFields.value = []
   formValues.value = {}
+  jsonText.value = '{}'
   showJson.value = false
   infoLoading.value = true
   try {
     const r = await endpoints.toolInfo(name)
+    if (seq !== _selectSeq) return
     toolInfo.value = r.data || r
     // 尽力解析参数定义：spec.params / params / parameters（对象或数组）
     const spec = toolInfo.value?.spec || toolInfo.value?.tool || {}
     const rawParams = spec.params || spec.parameters || toolInfo.value?.params || {}
     formFields.value = buildFields(rawParams)
   } catch {
-    toolInfo.value = null
+    if (seq === _selectSeq) toolInfo.value = null
   } finally {
-    infoLoading.value = false
+    if (seq === _selectSeq) infoLoading.value = false
   }
 }
 
@@ -89,11 +100,27 @@ function buildParamsFromForm() {
 }
 
 async function handleCall() {
+  if (executing.value || !selected.value) return
   let params = {}
+  if (showJson.value) {
+    try { params = JSON.parse(jsonText.value) } catch { toast.show(t('tools.paramError'), 'error'); return }
+  } else {
+    const missing = formFields.value.filter(f => f.required && (formValues.value[f.key] === '' || formValues.value[f.key] === null || formValues.value[f.key] === undefined))
+    if (missing.length) {
+      toast.show(t('tools.paramError') + ': ' + missing.map(f => f.key).join(', '), 'error')
+      return
+    }
+    params = buildParamsFromForm()
+  }
+  executing.value = true
   try {
-    params = showJson.value ? JSON.parse(jsonText.value) : buildParamsFromForm()
-  } catch { toast.show(t('tools.paramError'), 'error'); return }
-  try { const r = await endpoints.callTool(selected.value, params); toolResult.value = JSON.stringify(r.data, null, 2) } catch (e) { toolResult.value = t('tools.errorPrefix') + (e.body?.error?.message || e.status) }
+    const r = await endpoints.callTool(selected.value, params)
+    toolResult.value = JSON.stringify(r.data, null, 2)
+  } catch (e) {
+    toolResult.value = t('tools.errorPrefix') + formatApiError(e, t('common.failed'))
+  } finally {
+    executing.value = false
+  }
 }
 
 const jsonText = ref('{}')
@@ -119,8 +146,12 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
       <div class="dash-grid">
         <div class="card card-scroll">
           <div class="card-header">{{ $t('tools.list') }} ({{ tools.length }})</div>
-          <div class="tool-search"><input class="input w-full" v-model="query" :placeholder="$t('tools.searchPlaceholder')" /></div>
-          <div v-if="filteredTools.length === 0" class="empty-state tool-empty"><p class="empty-text">{{ $t('tools.emptyList') }}</p></div>
+          <div class="tool-search" style="display:flex;align-items:center;gap:4px">
+            <input class="input w-full" v-model="query" :placeholder="$t('tools.searchPlaceholder')" />
+            <button v-if="query" type="button" class="btn btn-sm" @click="query = ''" :title="$t('common.reset')"><Icon name="x" :size="12" /></button>
+          </div>
+          <div v-if="loading && filteredTools.length === 0" class="empty-state tool-empty"><p class="empty-text">{{ $t('common.loading') }}</p></div>
+          <div v-else-if="filteredTools.length === 0" class="empty-state tool-empty"><p class="empty-text">{{ $t('tools.emptyList') }}</p></div>
           <div v-else v-for="t in filteredTools" :key="t.name" class="tool-item" :class="{ selected: selected === t.name }" @click="handleSelect(t.name)">
             <div class="tool-name">{{ t.name }}</div>
             <div v-if="t.description" class="tool-desc">{{ t.description }}</div>
@@ -142,17 +173,18 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 
               <!-- 参数表单（简单参数） -->
               <div v-if="formFields.length && !showJson" class="tool-form-mt">
-                <div v-for="f in formFields" :key="f.key" class="tool-param-row">
+                <div v-for="f in formFields" :key="f.key" class="tool-param-row" style="flex-wrap:wrap">
                   <span class="detail-label">{{ f.key }}<template v-if="f.required"> *</template></span>
                   <input v-if="f.type === 'number'" class="input w-full max-w-240" type="number" v-model="formValues[f.key]" />
                   <label v-else-if="f.type === 'boolean'" class="toggle-switch tool-toggle"><input type="checkbox" v-model="formValues[f.key]" /><span class="toggle-slider"></span></label>
                   <input v-else class="input w-full max-w-240" v-model="formValues[f.key]" />
+                  <span v-if="f.description" style="width:100%;font-size:11px;color:var(--text-muted);margin-top:2px">{{ f.description }}</span>
                 </div>
               </div>
               <!-- JSON 参数（复杂/无 schema） -->
               <textarea v-else class="input tool-json-textarea" v-model="jsonText" placeholder='{"param": "value"}'></textarea>
 
-              <div class="tool-exec-btn"><button class="btn btn-sm" @click="handleCall"><Icon name="play" :size="14" /> {{ $t('tools.execute') }}</button></div>
+              <div class="tool-exec-btn"><button class="btn btn-sm" :disabled="executing" @click="handleCall"><Icon name="play" :size="14" /> {{ executing ? $t('common.loading') : $t('tools.execute') }}</button></div>
               <pre v-if="toolResult" class="json-output">{{ toolResult }}</pre>
             </template>
           </div>

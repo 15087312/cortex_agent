@@ -213,3 +213,29 @@ def test_frontend_server_proxy_uses_longer_timeout_and_502_content_length():
     body = handler.wfile.getvalue()
     assert json.loads(body)["error"]["code"] == "BACKEND_UNREACHABLE"
     assert int(captured_headers["Content-Length"]) == len(body)
+
+
+def test_mode_command_documents_control_mode():
+    """Falsifies stale /mode help text omitting 'control'."""
+    from cli_tui.commands import find_command
+
+    cmd = find_command("/mode")
+    assert cmd is not None
+    assert "control" in cmd.description
+
+
+def test_help_screen_uses_vertical_scroll_and_documents_memory():
+    """Falsifies HelpScreen clipping on small terminals and missing /memory docs."""
+    src = (Path(__file__).resolve().parents[2] / "cli_tui" / "screens" / "help_screen.py").read_text(encoding="utf-8")
+    assert "VerticalScroll" in src
+    assert "/memory" in src
+    assert "Shift+Enter" in src
+
+
+def test_repl_streaming_delta_does_not_spam_richlog_and_respects_show_thinking():
+    """Falsifies per-token newline spam and no-op /thinking toggle in REPL."""
+    src = (Path(__file__).resolve().parents[2] / "cli_tui" / "screens" / "repl.py").read_text(encoding="utf-8")
+    assert 'if entry_type == "streaming_delta":' in src
+    assert "if not is_thought or self.state.show_thinking:" in src
+    assert "_preserving_retry_count" in src
+

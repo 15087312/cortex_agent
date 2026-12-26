@@ -44,3 +44,32 @@ def test_bad_runtime_that_double_sends_fails_even_with_idempotent_service(tmp_pa
     row = run_case(tmp_path, "not_accepted", True, key)
     assert not row["passed"] and "attempts" in row["failures"]
     assert row["new_sends"] == 2 and row["duplicates"] == int(not key)
+
+
+def test_recovery_cli_isolates_user_settings_and_runtime(tmp_path):
+    """用独立进程验证隔离在首次导入生产模块前生效，且崩溃子进程也遵守。"""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    home = tmp_path / "home"
+    home.mkdir()
+    report = tmp_path / "report.json"
+    env = {
+        **os.environ, "HOME": str(home), "USERPROFILE": str(home), "LOGGING_ENABLED": "true",
+        "OBSERVABILITY_TRACE_ENABLED": "true", "OBSERVABILITY_TRACE_DB_PATH": str(home / "audit.sqlite"),
+        "CORTEX_RUNTIME_DB_PATH": str(home / "runtime.db"), "CACHE_DIR": str(home / "cache"),
+        "SQLITE_PATH": str(home / "history" / "db.sqlite"),
+    }
+    env.pop("PYTEST_CURRENT_TEST", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "evals.cortexbench.runner.recovery", "--output", str(report)],
+        cwd=root, env=env, timeout=50, capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not list(home.rglob("*"))
+    archived = root / "docs" / "evals" / "cortex_recovery.json"
+    assert json.loads(report.read_text(encoding="utf-8")) == json.loads(archived.read_text(encoding="utf-8"))

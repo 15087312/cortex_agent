@@ -340,13 +340,15 @@ class ToolSecurityGate:
                 except Exception:
                     bb_blocked = True
         try:
-            from modules.security_system.tool_permission_controller import _AI_NARROWED
+            from modules.security_system.tool_permission_controller import _AI_NARROWED, get_tool_permission_controller
             narrowed_sig = sorted(_AI_NARROWED.get(caller_role or caller_tier, set()) or []) if isinstance(_AI_NARROWED, dict) else []
+            policy_ver = str(getattr(get_tool_permission_controller(), "policy_version", "") or "")
         except Exception:
             narrowed_sig = []
+            policy_ver = ""
         cache_key = (
             f"{self._execution_mode}|{ws_dir}|{session_id}|{caller_model_id}|{caller_role}|{caller_tier}"
-            f"|bb={int(bb_blocked)}|nr={','.join(narrowed_sig)}"
+            f"|bb={int(bb_blocked)}|pv={policy_ver}|nr={','.join(narrowed_sig)}"
             f"|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
         )
         cached_entry = self._check_cache.get(cache_key)

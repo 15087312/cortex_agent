@@ -279,7 +279,10 @@ def main():
 
     # ── 模式 1: 连接已有后端 ──
     if args.api_url:
-        if args.no_tui:
+        if getattr(args, "qt", False) is True:
+            print(f"🚀 Qt 模式：连接已有后端 {args.api_url}...")
+            _launch_qt(args, args.api_url, backend_proc=None, cleanup=lambda *_: sys.exit(0))
+        elif args.no_tui:
             print(f"连接到: {args.api_url}  (Ctrl+C 退出)")
             try:
                 while True:

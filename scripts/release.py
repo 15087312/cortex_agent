@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -57,6 +58,50 @@ def bump(current: str, kind: str) -> str:
     return ".".join(str(x) for x in parts[:3])
 
 
+def _check_release_gate() -> tuple[bool, str]:
+    """发版前检查：工作区必须干净；若安装 gh CLI 则校验当前提交 CI 已全绿。"""
+    status = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status.returncode != 0:
+        return False, "无法读取 git status"
+    dirty = [
+        line for line in (status.stdout or "").splitlines()
+        if line.strip() and not line.endswith(("VERSION", "frontend/package.json"))
+    ]
+    if dirty:
+        return False, f"工作区存在 {len(dirty)} 处未提交改动，请先提交或清理后再打 tag（或显式传 --skip-checks）"
+    head_res = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    head = (head_res.stdout or "").strip()
+    if head and shutil.which("gh"):
+        gh = subprocess.run(
+            ["gh", "run", "list", "--workflow", "ci.yml", "--commit", head, "--json", "status,conclusion"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if gh.returncode != 0:
+            return False, f"无法通过 gh 查询提交 {head[:7]} 的 CI 状态，请先确认 gh 已登录（或显式传 --skip-checks）"
+        try:
+            runs = json.loads(gh.stdout or "[]")
+        except ValueError:
+            runs = []
+        if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs):
+            return False, f"当前提交 {head[:7]} 尚未获得绿灯 CI（ci.yml），已阻断发版（release.yml 同样会强制执行 CI 门禁）"
+    return True, ""
+
+
 # @link:block FnScriptsReleaseMain_6fbc1c = Structure
 def main() -> int:
     ap = argparse.ArgumentParser(description="统一升级版本号并打 tag")
@@ -64,7 +109,14 @@ def main() -> int:
                     help="版本号 或 major/minor/patch（默认 patch）")
     ap.add_argument("--tag", action="store_true", help="创建 git tag v<版本>")
     ap.add_argument("--push", action="store_true", help="推送 tag 到 origin（隐含 --tag）")
+    ap.add_argument("--skip-checks", action="store_true", help="跳过本地工作区干净与 CI 绿灯前置校验")
     args = ap.parse_args()
+
+    if (args.push or args.tag) and not args.skip_checks:
+        ok, reason = _check_release_gate()
+        if not ok:
+            print(f"[ERR] {reason}")
+            return 1
 
     current = read_version()
     target = args.version_or_kind or "patch"

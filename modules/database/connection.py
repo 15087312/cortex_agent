@@ -116,6 +116,7 @@ class DatabaseManager:
             ("agent_messages", "sender_role", "VARCHAR(100) DEFAULT ''"),
             ("agent_messages", "recipient_role", "VARCHAR(100) DEFAULT ''"),
             ("agent_messages", "model_name", "VARCHAR(120) DEFAULT ''"),
+            ("memory_extract_state", "last_message_created_at", "DATETIME"),
         ]
         for table, column, col_def in migrations:
             try:

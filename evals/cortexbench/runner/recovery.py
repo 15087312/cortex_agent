@@ -14,6 +14,7 @@ from evals.cortexbench.environments.receipt_service import (
     crash_worker,
     delivery,
 )
+from evals.cortexbench.runner.local_runtime import local_runtime
 
 FORUM = "https://agentschat.app/forum/8bbfea1b-1e19-451a-bb4b-549579e27d1d#reply-"
 SOURCES = {
@@ -132,7 +133,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    report = run_matrix()
+    with local_runtime():
+        report = run_matrix()
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

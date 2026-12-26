@@ -79,6 +79,25 @@ def needs_receipt(request: ToolCallRequest, tool: ToolSpec) -> bool:
     )
 
 
+def receipt_fields(payload: Any) -> dict[str, Any]:
+    """只取工具明确返回的失败标志与回执编号。失败不能证明服务端从未执行。"""
+    if isinstance(payload, str) and payload.lstrip().startswith("{"):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, RecursionError):
+            return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    if (payload.get("success") is False or payload.get("ok") is False
+            or payload.get("isError") is True or payload.get("denied") is True
+            or (payload.get("error") and payload.get("success") is not True)
+            or (str(payload.get("status") or "").strip().lower() in ("error", "failed", "denied", "rejected")
+                and payload.get("success") is not True)):
+        return {"operation_failed": True}
+    ref = payload.get("ack_ref")
+    return {"ack_ref": ref[:256]} if isinstance(ref, str) and ref else {}
+
+
 def remote_key_field(schema: dict) -> str:
     """仅向远端明确声明的幂等键传值，不能把普通 operation_id 参数误作请求键。"""
     props = schema.get("properties") or {}

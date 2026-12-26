@@ -215,4 +215,14 @@ describe('主管/专家输出气泡', () => {
     expect(wrapper.find('.code-block').exists()).toBe(true)
     expect(wrapper.text()).toContain('const a = 1')
   })
+
+  it('点击用户图片附件打开大图预览 Lightbox，按 Esc 关闭', async () => {
+    const wrapper = mountMsg({ role: 'user', content: '看图', images: ['data:image/png;base64,AA=='] })
+    await wrapper.find('.user-attachment-img').trigger('click')
+    expect(wrapper.find('[data-testid="image-lightbox"]').exists()).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="image-lightbox"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

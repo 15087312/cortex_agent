@@ -11,8 +11,10 @@ DepthRecall — 深度回忆调度模块
   - 浅层召回置信度低于阈值
   - 当前任务为决策/分析类
 """
+import hashlib
 import json
 import re
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple, TypedDict
@@ -259,6 +261,11 @@ class DepthRecallScheduler:
         effective_owners = self._normalize_owner_scope(owner_id, owner_ids, allow_global)
         if effective_owners is not None and not effective_owners:
             return self._fallback(query, max_results, "empty_owner_scope")
+        if not callable(getattr(self._store, "excluded_causal_node_ids", None)):
+            return self._fallback(query, max_results, "unsupported_causal_scope")
+        excluded = self._store.excluded_causal_node_ids(
+            owner_ids=effective_owners, session_id=session_id, task_id=task_id,
+        )
         scope_sig = "global" if effective_owners is None else "|".join(sorted(effective_owners))
         logger.info(f"[DepthRecall] query='{query}' depth={depth_level} scope={scope_sig}")
 
@@ -267,6 +274,10 @@ class DepthRecallScheduler:
         if effective_owners is not None or session_id or task_id or max_results != 10 or task_type:
             signature = json.dumps([effective_owners, session_id, task_id, max_results, task_type], ensure_ascii=False)
             cache_key += f":scope={signature}"
+        if excluded:
+            # 一个节点失去最后一条授权证据时，热缓存里的结论和共享因子也随之失效。
+            graph_scope = hashlib.sha256(json.dumps(sorted(excluded)).encode()).hexdigest()
+            cache_key += f":graph={graph_scope}"
         if cache_key in self._hot_cache:
             result, ts = self._hot_cache[cache_key]
             event_ids = [ev.id for ev in result.supporting_events + result.counter_examples]
@@ -281,7 +292,7 @@ class DepthRecallScheduler:
         hops = 2 if depth_level >= 2 else 1
 
         # Step 1: 因果图定位（限流：最多 _get_max_anchors() 个锚点）
-        anchors = self._graph.find_anchor_nodes(query, top_k=_get_max_anchors())
+        anchors = self._graph.find_anchor_nodes(query, top_k=_get_max_anchors(), excluded_node_ids=excluded)
         if not anchors:
             logger.info("[DepthRecall] 未找到锚点节点，回退到浅层检索")
             return self._fallback(query, max_results, "no_anchor_nodes")
@@ -305,38 +316,40 @@ class DepthRecallScheduler:
         if intent == "trace":
             neighbor_nodes = self._graph.get_predecessors(
                 result.anchor.id, min_confidence,
-            )[:_get_max_neighbors()]
+            )
         elif intent == "predict":
             neighbor_nodes = self._graph.get_successors(
                 result.anchor.id, min_confidence,
-            )[:_get_max_neighbors()]
+            )
         else:
             neighbors = self._graph.get_neighbors(
-                result.anchor.id, hops=hops, min_confidence=min_confidence,
+                result.anchor.id, hops=hops, min_confidence=min_confidence, excluded_node_ids=excluded,
             )
-            neighbor_nodes = [n for n, _, _ in neighbors][:_get_max_neighbors()]
+            neighbor_nodes = [n for n, _, _ in neighbors]
 
+        neighbor_nodes = [n for n in neighbor_nodes if n.id not in excluded][:_get_max_neighbors()]
         all_anchor_ids = [result.anchor.id] + [n.id for n in neighbor_nodes]
 
         # Step 2: 因果树下钻（限流：最大深度 _get_max_tree_depth()）
+        tree = CausalTree(self._graph, store=self._store, excluded_node_ids=excluded) if excluded else self._tree
         chains: List[CausalChain] = []
         if intent == "trace":
             for nid in all_anchor_ids:
-                chains.extend(self._tree.trace_up(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
+                chains.extend(tree.trace_up(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
         elif intent == "predict":
             for nid in all_anchor_ids:
-                chains.extend(self._tree.trace_down(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
+                chains.extend(tree.trace_down(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
         elif intent == "generalize":
             for nid in all_anchor_ids:
-                chains.extend(self._tree.trace_up(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
-                chains.extend(self._tree.trace_down(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
-            result.shared_factors = self._tree.compare_lateral(
+                chains.extend(tree.trace_up(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
+                chains.extend(tree.trace_down(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
+            result.shared_factors = tree.compare_lateral(
                 all_anchor_ids, max_depth=_get_max_tree_depth(), min_confidence=min_confidence,
             )
         else:
             for nid in all_anchor_ids:
-                chains.extend(self._tree.trace_up(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
-                chains.extend(self._tree.trace_down(nid, max_depth=5, min_confidence=min_confidence))
+                chains.extend(tree.trace_up(nid, max_depth=_get_max_tree_depth(), min_confidence=min_confidence))
+                chains.extend(tree.trace_down(nid, max_depth=5, min_confidence=min_confidence))
 
         chains.sort(key=lambda c: c.confidence, reverse=True)
 
@@ -398,7 +411,10 @@ class DepthRecallScheduler:
         self._incremental_update(
             result,
             involved_node_ids,
-            skip_cross_owner_linking=bool(allow_global),
+            # 多主体或会话/任务查询不能把窄范围节点反向挂到更广的记忆上。
+            skip_cross_owner_linking=(
+                effective_owners is None or len(effective_owners) != 1 or bool(session_id or task_id)
+            ),
         )
 
         # 缓存（带容量上限）
@@ -625,7 +641,8 @@ class DepthRecallScheduler:
         try:
             neighbors = self._graph.get_neighbors(node_id, hops=depth)
             return any(n.id in target for n, _, _ in neighbors)
-        except Exception:
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            logger.debug("[DepthRecall] 无法确认节点关联 (%s)", type(exc).__name__)
             return False
 
 # @link:block FnModulesMemoryDepthRecallTimeDecay_a13eb5 = Structure

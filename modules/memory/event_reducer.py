@@ -148,7 +148,7 @@ MEMORY_REDUCE_SYSTEM_PROMPT = """你是记忆分析与收纳专家，负责把�
 # LLM 提示词：将一段对话提炼为结构化记忆事件 + 因果关系
 REDUCE_PROMPT_TEMPLATE = """你是一个记忆分析专家。请分析以下对话，提炼出记忆事件和因果关系。
 
-请以 JSON 对象格式输出，包含两个字段：
+请以 JSON 对象格式输出，包含以下字段：
 
 1. events: 记忆事件数组（1-3 个），每个事件包含：
    - fact: 发生了什么（客观描述，20-80 字）
@@ -157,6 +157,7 @@ REDUCE_PROMPT_TEMPLATE = """你是一个记忆分析专家。请分析以下对�
    - keywords: 关键词列表（2-6 个，用于检索匹配）
    - importance: 重要性（critical / high / medium / low / trivial）
    - type: 事件类型（emotion | thought | fact | strategy）
+   - source_index: 直接支持该事件的 [消息 N] 序号 N（正整数）。无法唯一定位时用 null，禁止自行生成消息 ID、会话 ID 和时间。
 
 2. causal_nodes: 因果节点数组（从对话中识别的概念/事件/原因/结果）
    - label: 节点名称（简短，2-10 字，如"性能问题""需求变更"）
@@ -202,6 +203,8 @@ class EventReducer:
             graph: CausalGraph 实例（依赖注入，桌宠按人设隔离用）
             max_tokens: 单次记忆提炼的最大输出 token（推理型模型建议 8192）
         """
+        self.last_llm_failed = False
+        self.last_write_failed = False
         self._model_client = model_client
         self._store = store
         self._embedder = embedder
@@ -238,11 +241,12 @@ class EventReducer:
             model_name: 底层 LLM 模型名（便于跨模型追溯）
             task_id: 任务/委托归属 ID
         """
+        self.last_llm_failed = self.last_write_failed = False
         owner_id = owner_id or "large::large_primary"
         logger.info(f"[EventReducer] 分析会话 {session_id} ({len(conversation_text)} 字)")
 
-        # 检测是否有值得提炼的内容（少于 50 字跳过）
-        if len(conversation_text.strip()) < 50:
+        # 已定位到消息的提炼页可能只有一句简短的撤销指令，不能按长度丢弃。
+        if not conversation_text.strip() or (not source_refs and len(conversation_text.strip()) < 50):
             logger.debug("[EventReducer] 对话太短，跳过")
             return []
 
@@ -253,7 +257,10 @@ class EventReducer:
             if isinstance(n, dict) and n.get("id")
         ]
 
-        result = await self._call_llm(conversation_text, existing_nodes)
+        if source_refs:
+            result = await self._call_llm(conversation_text, existing_nodes, source_refs=source_refs)
+        else:
+            result = await self._call_llm(conversation_text, existing_nodes)
         events = result.get("events", [])
         causal_nodes = result.get("causal_nodes", [])
         causal_edges = result.get("causal_edges", [])
@@ -291,12 +298,18 @@ class EventReducer:
         resolved_role_id = str(role_id or "").strip()
 
         for ev in events:
-            ev.session_id = session_id
-            if source_refs:
+            if source_refs and len(ev.source_refs) == 1:
+                ref = ev.source_refs[0]
+                ev.source_message_id = ref.get("message_id", "")
+                ev.event_time = ref.get("time", "")
+                ev.session_id = ref.get("session_id") or session_id
+            elif source_refs:
+                # 旧客户端或含糊的多消息证据只列出可能来源，不能伪造单一出处。
                 ev.source_refs = list(source_refs)
-                ev.source_message_id = source_refs[-1].get("message_id", "")
-                ev.event_time = source_refs[-1].get("time", "")
-                ev.session_id = source_refs[-1].get("session_id") or session_id
+                sessions = {ref.get("session_id") or session_id for ref in source_refs}
+                ev.session_id = next(iter(sessions)) if len(sessions) == 1 else ""
+            else:
+                ev.session_id = session_id
             ev.owner_id = owner_id  # 标记所属规范标识
             ev.role_id = resolved_role_id or ev.role_id
             ev.instance_id = resolved_instance_id or ev.instance_id
@@ -427,14 +440,15 @@ class EventReducer:
 
             if decision.action == "merge" and decision.target_event_id:
                 try:
-                    try:
-                        store.increment_mention(decision.target_event_id, source_ref=src_ref)
-                    except TypeError:
-                        store.increment_mention(decision.target_event_id)
-                    logger.debug(
-                        f"[EventReducer] 去重合并({decision.reason})，mention_count+1: {decision.target_event_id}"
-                    )
+                    if not ev.source_message_id and len(ev.source_refs) > 1:
+                        merged = store.increment_mention(decision.target_event_id, source_refs=ev.source_refs)
+                    else:
+                        merged = store.increment_mention(decision.target_event_id, source_ref=src_ref)
+                    if merged is False:
+                        failed += 1
+                    logger.debug(f"[EventReducer] 去重合并({decision.reason}): {decision.target_event_id}")
                 except Exception as e:
+                    failed += 1
                     logger.warning(f"[EventReducer] mention 累加失败: {e}")
                 continue
 
@@ -466,6 +480,7 @@ class EventReducer:
             saved.append(ev)
             logger.info(f"[EventReducer] 保存事件 {ev_id}: {ev.fact[:50]}... (重要性={ev.importance})")
 
+        self.last_write_failed = failed > 0
         if rejected or failed:
             logger.info(
                 f"[EventReducer] 本批 {len(events)} 条：落盘 {len(saved)}，"
@@ -547,7 +562,8 @@ class EventReducer:
         ]
 
 # @link:block FnModulesMemoryEventReducerCallLlm_f6bda1 = Structure
-    async def _call_llm(self, conversation_text: str, existing_nodes: Optional[List[dict]] = None) -> dict:
+    async def _call_llm(self, conversation_text: str, existing_nodes: Optional[List[dict]] = None, *,
+                        source_refs: Optional[List[Dict[str, str]]] = None) -> dict:
         """调用 LLM 生成事件、因果关系，以及对已有经验的确认/反驳。"""
         self.last_llm_failed = False
         if not self._model_client:
@@ -572,7 +588,7 @@ class EventReducer:
                 temperature=0.3,
                 system_prompt=MEMORY_REDUCE_SYSTEM_PROMPT,
             )
-            return self._parse_response(response)
+            return self._parse_response(response, source_refs=source_refs)
         except Exception as e:
             self.last_llm_failed = True
             logger.warning(f"[EventReducer] LLM 调用失败: {e}", exc_info=True)
@@ -582,7 +598,7 @@ class EventReducer:
                 self._model_client.enable_thinking = orig_thinking
 
 # @link:block FnModulesMemoryEventReducerParseResponse_b0b796 = Structure
-    def _parse_response(self, text: str) -> dict:
+    def _parse_response(self, text: str, *, source_refs: Optional[List[Dict[str, str]]] = None) -> dict:
         """解析 LLM 返回的 JSON（包含 events + causal_nodes + causal_edges）"""
         # 清理可能的 markdown 包裹
         text = text.strip()
@@ -604,17 +620,24 @@ class EventReducer:
                     data = json.loads(text[start:end+1])
                 except json.JSONDecodeError:
                     logger.warning("[EventReducer] JSON 解析失败")
+                    self.last_llm_failed = True
                     return self._empty_result()
             else:
+                self.last_llm_failed = True
                 return self._empty_result()
 
         # 兼容旧格式（纯数组）
         if isinstance(data, list):
             result = self._empty_result()
-            result["events"] = self._parse_events_list(data)
+            result["events"] = self._parse_events_list(data, source_refs=source_refs)
             return result
 
-        events = self._parse_events_list(data.get("events", []))
+        if not isinstance(data, dict) or not isinstance(data.get("events", []), list):
+            self.last_llm_failed = True
+            return self._empty_result()
+        if source_refs and "events" not in data:
+            self.last_llm_failed = True
+        events = self._parse_events_list(data.get("events", []), source_refs=source_refs)
         causal_nodes = data.get("causal_nodes", [])
         causal_edges = data.get("causal_edges", [])
 
@@ -636,11 +659,14 @@ class EventReducer:
         return result
 
 # @link:block FnModulesMemoryEventReducerParseEventsList_1660d5 = Structure
-    def _parse_events_list(self, items: list) -> List[MemoryEvent]:
+    def _parse_events_list(self, items: list, *,
+                           source_refs: Optional[List[Dict[str, str]]] = None) -> List[MemoryEvent]:
         """解析事件列表"""
         events = []
         for item in items:
-            if not isinstance(item, dict) or not item.get("fact"):
+            if not isinstance(item, dict) or not isinstance(item.get("fact"), str) or not item["fact"].strip():
+                if source_refs:
+                    self.last_llm_failed = True
                 continue
             t = str(item.get("type", "fact")).strip().lower()
             if t not in ("emotion", "thought", "fact", "strategy"):
@@ -653,6 +679,12 @@ class EventReducer:
                 importance=_parse_importance(item.get("importance", "medium")),
                 type=t,
             )
+            index = item.get("source_index")
+            if source_refs:
+                if type(index) is int and 1 <= index <= len(source_refs):
+                    ev.source_refs = [source_refs[index - 1]]
+                else:
+                    ev.source_refs = list(source_refs)
             events.append(ev)
         return events
 

@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from evals.cortexbench.adapters.base import AdapterConfig, BudgetGuard
 from evals.cortexbench.adapters.live_driver import (
@@ -24,12 +24,14 @@ from evals.cortexbench.schema.scenario_schema import (
     TelemetrySnapshot,
     TurnResult,
 )
-from infra.mcp.operation_store import Observation, OperationStore
-from modules.memory.collab_store import CollabStore
-from modules.memory.event_store import EventStore, MemoryEvent
-from modules.memory.state_store import StateStore
-from modules.thinking.core.delegation_budget import SessionDelegationBudget
-from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager
+
+if TYPE_CHECKING:
+    from infra.mcp.operation_store import OperationStore
+    from modules.memory.collab_store import CollabStore
+    from modules.memory.event_store import EventStore
+    from modules.memory.state_store import StateStore
+    from modules.thinking.core.delegation_budget import SessionDelegationBudget
+    from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager
 
 
 class CortexAdapter:
@@ -72,6 +74,13 @@ class CortexAdapter:
         return f"{spec.tier}::{spec.instance_id}"
 
     async def setup(self, scenario: ScenarioSpec, env: SimulatedEnvironment, workdir: Path) -> None:
+        from infra.mcp.operation_store import OperationStore
+        from modules.memory.collab_store import CollabStore
+        from modules.memory.event_store import EventStore
+        from modules.memory.state_store import StateStore
+        from modules.thinking.core.delegation_budget import SessionDelegationBudget
+        from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager
+
         self.scenario = scenario
         self.env = env
         self.workdir = workdir
@@ -109,6 +118,10 @@ class CortexAdapter:
         self._emitted_actions.setdefault(agent_id, []).append(action)
 
     async def run_turn(self, step: StepSpec, *, budget: BudgetGuard) -> TurnResult:
+        from infra.mcp.operation_store import Observation
+        from modules.memory.event_store import MemoryEvent
+        from modules.thinking.core.delegation_budget import SessionDelegationBudget
+
         assert self.env is not None and self.state_store is not None and self.collab_store is not None
         assert self.event_store is not None and self.op_store is not None and self.budget_store is not None
         t0 = time.perf_counter()

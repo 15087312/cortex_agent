@@ -82,4 +82,21 @@ describe('Graph 页面', () => {
     await new Promise((r) => setTimeout(r, 10))
     expect(url).toContain('s2')
   })
+
+  it('graph-canvas 使用固定逻辑宽高，防止 SVG 与 HTML 节点在不同视口下错位', async () => {
+    routeFetch([
+      { match: '/stream/sessions', data: { data: [{ session_id: 's1', title: 'S1' }] } },
+      {
+        match: '/stream/session/s1/graph',
+        data: { data: { graph: { nodes: [{ id: 'n1', label: 'U', tier: 'user', count: 1 }], edges: [] } } },
+      },
+    ])
+    const w = mountPage()
+    await new Promise((r) => setTimeout(r, 30))
+    await w.vm.$nextTick()
+    const canvas = w.find('.graph-canvas')
+    expect(canvas.exists()).toBe(true)
+    expect(canvas.attributes('style')).toContain(`width: ${w.vm.layout.W}px`)
+    expect(canvas.attributes('style')).toContain(`height: ${w.vm.layout.H}px`)
+  })
 })

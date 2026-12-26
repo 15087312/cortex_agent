@@ -118,3 +118,30 @@ async def test_confirmed_unsent_refund_but_enqueue_then_failure_is_still_charged
     bus.sent = True
     assert (await adapter.delegate(req)).success
     assert not get_session_budget("second").can_consume("root")[0]
+
+
+def test_eviction_past_256_sessions_and_persistent_token_cost_budget(tmp_path):
+    path = tmp_path / "budget_res.db"
+    first = SessionDelegationBudget("s_orig", db_path=path, quota=32, max_tokens=1000, max_cost_usd=0.05)
+    assert first.try_consume_delegation("t_orig", count=32)[0]
+    assert not first.can_consume("t_orig")[0]
+    for i in range(260):
+        SessionDelegationBudget(f"s_sim_{i}", db_path=path).can_consume(f"t_{i}")
+    reopened = SessionDelegationBudget("s_orig", db_path=path, quota=32)
+    assert reopened.snapshot()["total_delegations"] == 32
+    assert not reopened.can_consume("t_orig")[0]
+
+    # Token 与成本持久化，跨实例重启仍有效并触发预算阻断
+    b1 = SessionDelegationBudget("s_tok", db_path=path, quota=32, max_tokens=500, max_cost_usd=0.10)
+    b1.record_usage("t_tok", prompt_tokens=200, completion_tokens=100, cached_tokens=50, cost_usd=0.03)
+    b2 = SessionDelegationBudget("s_tok", db_path=path, quota=32, max_tokens=500, max_cost_usd=0.10)
+    snap = b2.record_usage("t_tok", prompt_tokens=150, completion_tokens=100, cost_usd=0.02)
+    assert snap["total_tokens"] == 550 and snap["cached_tokens"] == 50
+    assert abs(snap["cost_usd"] - 0.05) < 1e-9
+    ok, reason = b2.can_consume("t_tok")
+    assert not ok and "Token 预算已耗尽" in reason
+
+    b_cost = SessionDelegationBudget("s_cost", db_path=path, quota=32, max_tokens=10_000, max_cost_usd=0.04)
+    b_cost.record_usage("t_cost", prompt_tokens=100, completion_tokens=50, cost_usd=0.05)
+    ok_c, reason_c = SessionDelegationBudget("s_cost", db_path=path, max_cost_usd=0.04).can_consume("t_cost")
+    assert not ok_c and "成本预算已耗尽" in reason_c

@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from utils.logger import setup_logger
 
 logger = setup_logger("projections")
+_READ_FAILED = object()
 
 # ── 发射 ──────────────────────────────────────────────────────────────
 
@@ -28,7 +29,7 @@ def emit_projection(session_id: str, key: str, value: Any) -> Optional[Dict[str,
     try:
         from modules.database.session_projections import get_projection_repo
         frame = get_projection_repo().upsert(session_id, key, value)
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         # 投影落库失败会让前端状态永久与服务端不一致（纯推送失败才保持 debug）
         logger.warning(f"[Projection] 投影落库失败 key={key} session={session_id}: {e}", exc_info=True)
         return None
@@ -115,7 +116,7 @@ def current_projections(session_id: str) -> List[Dict[str, Any]]:
         from modules.database.session_projections import get_projection_repo
         frames = get_projection_repo().list_frames(session_id)
         return _refresh_window_in_frames(frames)
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.debug(f"[Projection] 读取失败: {e}")
         return []
 
@@ -178,7 +179,7 @@ def clear_projections(session_id: str) -> None:
     try:
         from modules.database.session_projections import get_projection_repo
         get_projection_repo().clear(session_id)
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.debug(f"[Projection] 清理失败: {e}")
 
 
@@ -329,7 +330,8 @@ def record_token_usage(session_id: str, tier: str,
     total = _int(usage.get("total_tokens")) or (prompt + completion)
     if not (prompt or completion or total):
         return None
-    value = _usage_value(_read_value(session_id, "tokenUsage"))
+    previous = _read_value(session_id, "tokenUsage", on_error=_READ_FAILED)
+    value = _usage_value(previous)
     value["prompt"] += prompt
     value["completion"] += completion
     value["total"] += total
@@ -338,19 +340,23 @@ def record_token_usage(session_id: str, tier: str,
     bucket["prompt"] += prompt
     bucket["completion"] += completion
     bucket["total"] += total
+    if previous is _READ_FAILED:
+        # 读取失败与“还没有记录”不同。从零覆盖会清空其他 Agent 累计用量。
+        logger.warning("[Projection] 无法读取累计用量，仅返回本次数据 session=%s", session_id)
+        return value
     frame = emit_projection(session_id, "tokenUsage", value)
     return frame["value"] if frame else value
 
 
 # @link:block FnModulesThinkingProjectionsReadValue_f2cce1 = Structure
-def _read_value(session_id: str, key: str) -> Any:
+def _read_value(session_id: str, key: str, *, on_error: Any = None) -> Any:
     try:
         from modules.database.session_projections import get_projection_repo
         row = get_projection_repo().get(session_id, key)
         return row.get("value") if row else None
-    except (SQLAlchemyError, ImportError, OSError) as e:
+    except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.debug(f"[Projection] 读取 {key} 失败: {e}")
-        return None
+        return on_error
 
 
 # @link:block FnModulesThinkingProjectionsUsageValue_01bd04 = Structure

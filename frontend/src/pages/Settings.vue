@@ -279,7 +279,42 @@ const doctorItemKeys = {
   flac: 'settings.doctor.items.flac',
   whisper_weights: 'settings.doctor.items.whisperWeights',
   resemblyzer: 'settings.doctor.items.resemblyzer',
+  vision_local_deps: 'settings.doctor.items.visionLocalDeps',
 }
+
+/* ── 左侧导航搜索过滤 ── */
+const settingsSearch = ref('')
+const tabSearchKeywords = {
+  chat: 'chat model api url provider context search workspace 对话 模型 搜索 工作区 上下文',
+  perception: 'perception voice asr vision speaker screen mental 感知 语音 视觉 声纹 屏幕 心智',
+  memory: 'memory summary extract library 记忆 摘要 库',
+  system: 'system doctor log debug worker download ffmpeg whisper 系统 体检 日志 下载',
+  advanced: 'advanced attention interrupt causal 高级 注意力 中断 因果',
+  general: 'general shortcut startup sleep location storage legal license 通用 快捷键 启动 休眠 位置 存储 许可 法律',
+  auth: 'auth key token secret config runtime 授权 密钥 配置',
+  about: 'about version update diagnostic 关于 版本 更新 诊断',
+}
+const filteredTabGroups = computed(() => {
+  const q = settingsSearch.value.trim().toLowerCase()
+  if (!q) return tabGroups
+  return tabGroups
+    .map(g => ({
+      ...g,
+      tabs: g.tabs.filter(tab => {
+        const label = String(t('settings.tabs.' + tab) || '').toLowerCase()
+        const kw = String(tabSearchKeywords[tab] || '').toLowerCase()
+        return tab.includes(q) || label.includes(q) || kw.includes(q)
+      }),
+    }))
+    .filter(g => g.tabs.length > 0)
+})
+watch(settingsSearch, () => {
+  const groups = filteredTabGroups.value
+  const visibleTabs = groups.flatMap(g => g.tabs)
+  if (visibleTabs.length && !visibleTabs.includes(activeTab.value)) {
+    activeTab.value = visibleTabs[0]
+  }
+})
 
 /* ── 依赖选择与真实进度下载（设置 → 系统）── */
 const selectedComponents = ref([])
@@ -1022,7 +1057,15 @@ onMounted(async () => {
   <div class="settings-layout">
     <div class="settings-sidebar">
       <div class="settings-title">{{ $t('nav.settings') }}</div>
-      <template v-for="g in tabGroups" :key="g.labelKey">
+      <div style="padding:0 10px 8px;display:flex;align-items:center;gap:4px">
+        <input
+          v-model="settingsSearch"
+          class="input"
+          style="width:100%;font-size:12px;padding:5px 8px"
+          :placeholder="$t('settings.searchPlaceholder')"
+        />
+      </div>
+      <template v-for="g in filteredTabGroups" :key="g.labelKey">
         <div class="settings-group-label">{{ $t(g.labelKey) }}</div>
         <div
           v-for="tab in g.tabs"
@@ -1199,6 +1242,9 @@ onMounted(async () => {
               <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="modelForm[tier.key].ENABLE_IMAGE" /><span class="toggle-slider"></span></label></div>
             </div>
           </div>
+          <div class="text-right" style="margin-top:12px">
+            <button class="btn btn-sm btn-primary" :disabled="modelSaving" @click="saveModelForm">{{ modelSaving ? $t('settings.model.saving') : $t('settings.model.saveMain') }}</button>
+          </div>
         </div>
         <div class="settings-divider"></div>
         <div class="settings-group">
@@ -1225,9 +1271,6 @@ onMounted(async () => {
           <div v-if="contextLimitMode === 'tokens'" class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.ctxMaxTokens') }}</div><div class="d">{{ $t('settings.model.ctxMaxTokensDesc') }}</div></div>
             <div class="setting-ctl"><input class="input w-160" type="number" min="0" step="1000" v-model.number="contextMaxTokens" /></div>
-          </div>
-          <div class="text-right">
-            <button class="btn btn-sm btn-primary" :disabled="modelSaving" @click="saveModelForm">{{ modelSaving ? $t('settings.model.saving') : $t('settings.model.saveMain') }}</button>
           </div>
         </div>
       </div>

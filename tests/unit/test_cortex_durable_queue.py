@@ -75,6 +75,23 @@ async def test_crash_before_ack_and_stale_token_cannot_commit(tmp_path, monkeypa
     assert not await other.receive("worker")
 
 
+async def test_explicit_deadline_invalidates_even_a_renewed_lease(tmp_path, monkeypatch):
+    bus = ModelMessageBus(tmp_path / "db", lease_seconds=30)
+    msg = command()
+    msg.content["ttl_seconds"] = 5
+    await bus.send(msg)
+    delivery = await bus.receive_one("worker")
+    assert await bus.renew(delivery)
+    monkeypatch.setattr("modules.thinking.communication.durable_queue.time.time", lambda: msg.timestamp + 5)
+    assert not await bus.renew(delivery)
+    assert not await bus.ack(delivery)
+    assert not await bus.nack(delivery)
+    with pytest.raises(ValueError, match="领取已失效"):
+        await bus.send(response("probe-1", acknowledges=(delivery.msg_id, delivery.delivery_token)))
+    assert not await bus.receive("worker") and not await bus.receive("boss")
+    assert bus.delivery_status(msg.msg_id)["status"] == "dead"
+
+
 async def test_atomic_dispatch_ack_and_durable_result(tmp_path):
     path = tmp_path / "queue.db"
     bus = ModelMessageBus(path)
@@ -244,3 +261,89 @@ async def test_pipeline_ack_is_not_deferred_until_entire_pipeline_finishes(tmp_p
     report = await asyncio.wait_for(runner.run(), 2)
     assert "response editor" in report and len(deliveries) == 2
     assert all(bus.delivery_status(d)["status"] == "acked" for d in deliveries)
+
+
+async def test_cancel_then_redeliver_before_and_after_ack_in_same_process(take_over):
+    from modules.thinking.core.workflow_thinker import WorkflowThinker
+
+    bus = ModelMessageBus()
+    take_over("message_bus", lambda: bus)
+    manager = get_checkpoint_manager()
+    identity = SimpleNamespace(model_id="sup", tier="supervisor", role="supervisor_code")
+
+    def runner():
+        r = ModelRunner(model_instance=SimpleNamespace(identity=identity), blackboard=None, session_id="s")
+        r._task_id, r._running, r._task_description = "task", True, "review"
+        r._write_final_result, r._notify_thinking_complete = AsyncMock(), AsyncMock()
+        r._thinker = WorkflowThinker(think_fn=AsyncMock(), session_id="s", model_id="sup", tier="supervisor")
+        r._thinker.continuous_think = AsyncMock(return_value=[])
+        return r
+
+    initial = runner()
+    initial._thinker._pending_delegations = {"d": {"status": "pending"}}
+    waiting = asyncio.Event()
+
+    async def wait(**kwargs):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    initial._wait_for_wakeup_event = wait
+    task = asyncio.create_task(initial._think_loop())
+    await asyncio.wait_for(waiting.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    key = "s_sup::runner:task:"
+    original = manager.get_checkpoint(key)
+    assert original.waiting_delegation_id == "d"
+    initial._notify_thinking_complete.assert_not_called()
+
+    worker = runner()
+    mid = await bus.send(response("d", worker._get_bus_addr()))
+    worker._thinker.continuous_think.side_effect = asyncio.CancelledError
+    await asyncio.wait_for(worker._think_loop(), timeout=3)
+    assert bus.delivery_status(mid)["status"] == "acked"
+    worker._notify_thinking_complete.assert_not_called()
+    released = manager.get_checkpoint(key)
+    assert released.revision > original.revision and released.state["claim_pid"] == 0
+    assert not manager.relinquish_runner(key, original.revision)
+    assert not manager.reclaim_runner(key, original.revision)
+
+    resumed = runner()
+    await asyncio.wait_for(resumed._think_loop(), timeout=3)
+    resumed._thinker.continuous_think.assert_awaited_once()
+    assert resumed._thinker._pending_delegations["d"]["response"] == "response d"
+    assert manager.get_checkpoint(key) is None
+    assert bus.delivery_status(mid)["attempts"] == 1
+    resumed._notify_thinking_complete.assert_awaited_once()
+
+
+async def test_durable_1001_results_no_silent_drop_and_backpressure(tmp_path):
+    from modules.thinking.communication.message_bus import BusBackpressureError
+
+    bus = ModelMessageBus(tmp_path / "bulk.db", max_durable_pending=2000)
+    sent_ids = [
+        await bus.send(Message(msg_type=MessageType.TASK_RESULT, sender="w", recipient="boss", content=f"r-{i}"))
+        for i in range(1001)
+    ]
+    assert len(sent_ids) == 1001
+    received = await bus.receive("boss", limit=1001)
+    assert len(received) == 1001
+    assert received[0].content == "r-0" and received[-1].content == "r-1000"
+
+    capped = ModelMessageBus(tmp_path / "cap.db", max_durable_pending=2)
+    m1 = await capped.send(response("d1"))
+    await capped.send(response("d2"))
+    # 幂等重发不受背压阻断
+    assert await capped.send(response("d1")) == m1
+    with pytest.raises(BusBackpressureError):
+        await capped.send(response("d3"))
+    first = await capped.receive_one("boss")
+    assert first is not None and await capped.ack(first)
+    await capped.send(response("d3"))
+
+    # 轻量队列溢出记录 dropped 统计
+    light = ModelMessageBus(tmp_path / "light.db")
+    for i in range(1001):
+        await light.send(Message(msg_type=MessageType.HEARTBEAT, sender="w", recipient="monitor", content=i))
+    assert (await light.get_stats())["dropped"] == 1

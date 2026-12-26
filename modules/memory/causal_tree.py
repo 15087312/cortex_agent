@@ -7,6 +7,7 @@ CausalTree — 因果树：两种推理能力
 因果图存抽象概念和关系，因果树提供两种查询视角。
 """
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 
@@ -99,9 +100,15 @@ class CausalTree:
     """因果树：抽象节点 → 具体事件的桥梁"""
 
 # @link:block FnModulesMemoryCausalTreeInit_7e0257 = Structure
-    def __init__(self, graph: CausalGraph = None, store=None):
+    def __init__(
+        self, graph: CausalGraph = None, store=None, *, owner_ids: Optional[Sequence[str]] = None,
+        excluded_node_ids: frozenset[str] = frozenset(),
+    ):
         self._graph = graph or CausalGraph.get_instance()
         self._store = store
+        # 受限树只在本次检索内复用，绝不把别的身份或旧作用域的路径缓存带入本次查询。
+        self._owner_ids = tuple(owner_ids) if owner_ids is not None else None
+        self._excluded_node_ids = excluded_node_ids
         # 缓存：key → CacheEntry(value, version, expires_at)
         self._cache: Dict[str, CacheEntry] = {}
         self._cache_ttl = 300.0  # 5 分钟 TTL
@@ -180,7 +187,7 @@ class CausalTree:
         核心方法：以节点为中心，收集所有支撑它的具体事件，
         同时构建上下游因果链。
         """
-        node = self._graph.get_node(node_id)
+        node = None if node_id in self._excluded_node_ids else self._graph.get_node(node_id)
         if not node:
             raise ValueError(f"节点 {node_id} 不存在")
 
@@ -229,11 +236,15 @@ class CausalTree:
         """按节点索引收集当前有效的具体事件。"""
         store = self._event_store()
         if hasattr(store, "list_events_by_causal_nodes"):
-            all_events = store.list_events_by_causal_nodes([node_id], limit=limit)
+            all_events = store.list_events_by_causal_nodes([node_id], limit=limit, owner_ids=self._owner_ids)
+        elif self._owner_ids is not None:
+            return []
         else:
             all_events = store.list_events(limit=500)
         evidence = []
         for ev in all_events:
+            if self._owner_ids is not None and ev.owner_id not in self._owner_ids:
+                continue
             if node_id in (ev.causal_node_ids or []) and effective_status(ev) == "active":
                 evidence.append(EvidenceItem(
                     event_id=ev.id,
@@ -262,7 +273,7 @@ class CausalTree:
                 break
             visited.add(current)
 
-            predecessors = self._graph.get_predecessors(current)
+            predecessors = [n for n in self._graph.get_predecessors(current) if n.id not in self._excluded_node_ids]
             if not predecessors:
                 break
 
@@ -294,7 +305,7 @@ class CausalTree:
         if depth >= max_depth:
             return
 
-        successors = self._graph.get_successors(node_id)
+        successors = [n for n in self._graph.get_successors(node_id) if n.id not in self._excluded_node_ids]
         if not successors:
             if path:
                 results.append(list(path))
@@ -412,10 +423,13 @@ class CausalTree:
 
 # @link:block FnModulesMemoryCausalTreeDfsUp_6c4b4a = Structure
     def _dfs_up(self, node_id, path_nodes, path_edges, max_depth, min_confidence, results, visited, time_window=None):
+        if node_id in self._excluded_node_ids:
+            return
         try:
             predecessors = self._graph.get_predecessors(node_id, min_confidence, causal_only=True)
         except TypeError:
             predecessors = self._graph.get_predecessors(node_id, min_confidence)
+        predecessors = [n for n in predecessors if n.id not in self._excluded_node_ids]
         if not predecessors or len(path_nodes) >= max_depth:
             if path_nodes:
                 chain = CausalChain(
@@ -462,10 +476,13 @@ class CausalTree:
 
 # @link:block FnModulesMemoryCausalTreeDfsDownLegacy_27fe79 = Structure
     def _dfs_down_legacy(self, node_id, path_nodes, path_edges, max_depth, min_confidence, results, visited, time_window=None):
+        if node_id in self._excluded_node_ids:
+            return
         try:
             successors = self._graph.get_successors(node_id, min_confidence, causal_only=True)
         except TypeError:
             successors = self._graph.get_successors(node_id, min_confidence)
+        successors = [n for n in successors if n.id not in self._excluded_node_ids]
         if not successors or len(path_nodes) >= max_depth:
             if path_nodes:
                 chain = CausalChain(

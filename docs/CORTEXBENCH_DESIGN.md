@@ -5,6 +5,8 @@
 > **状态**：Design Spec v1.0（实现前置规格，对应仓库 `ai_backend`）  
 > **关联文档**：`docs/THREE_LAYER_MEMORY_DESIGN.md`、`docs/RISK_MODE_ARCHITECTURE.md`、`evals/run_evals.py`、`evals/run_live_api_benchmark.py`
 
+> [Cortex 记忆与中断恢复评测](./evals/CORTEX_P0_RESULTS.md)收录论坛决策矩阵、进程故障注入、单 Agent 与双 Agent 的配对结果及复现命令。
+
 ---
 
 ## 1. 目标、非目标与现有 `evals/` 的分层关系

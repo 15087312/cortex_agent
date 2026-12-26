@@ -123,50 +123,51 @@ onMounted(loadSessions)
         </div>
 
         <div class="graph-flow" v-if="!graphLoading">
-          <svg class="graph-svg" :viewBox="viewBox" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <marker id="arrow-call" markerWidth="12" markerHeight="12" refX="9" refY="4" orient="auto">
-                <path d="M0,0 L9,4.5 L0,9 z" fill="#3b82f6" />
-              </marker>
-              <marker id="arrow-reply" markerWidth="12" markerHeight="12" refX="9" refY="4" orient="auto">
-                <path d="M0,0 L9,4.5 L0,9 z" fill="#22c55e" />
-              </marker>
-            </defs>
-            <!-- 呼唤：实线；回复：虚线。箭头 = 发送方向（指向接收者） -->
-            <line
-              v-for="e in edgeShapes" :key="e.from + e.to + e.type"
-              :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
-              :class="e.type === '呼唤' ? 'edge-call' : 'edge-reply'"
-              :marker-end="'url(#arrow-' + (e.type === '呼唤' ? 'call' : 'reply') + ')'"
-            >
-              <title>{{ e.hint }}</title>
-            </line>
-            <text
-              v-for="e in edgeShapes" :key="'t' + e.from + e.to + e.type"
-              :x="e.midX" :y="e.midY"
-              text-anchor="middle" :fill="e.type === '呼唤' ? '#3b82f6' : '#22c55e'"
-              class="edge-label"
-            >
-              <title>{{ e.hint }}</title>{{ e.type }} {{ e.fromLabel }}→{{ e.toLabel }}
-            </text>
-          </svg>
+          <div v-if="sessions.length === 0" class="graph-empty">{{ $t('common.empty') }}</div>
+          <div v-else-if="!graph.nodes.length" class="graph-empty">{{ $t('graph.emptyGraph') }}</div>
+          <div v-else class="graph-canvas" :style="{ width: layout.W + 'px', height: layout.H + 'px' }">
+            <svg class="graph-svg" :viewBox="viewBox" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <marker id="arrow-call" markerWidth="12" markerHeight="12" refX="9" refY="4" orient="auto">
+                  <path d="M0,0 L9,4.5 L0,9 z" fill="#3b82f6" />
+                </marker>
+                <marker id="arrow-reply" markerWidth="12" markerHeight="12" refX="9" refY="4" orient="auto">
+                  <path d="M0,0 L9,4.5 L0,9 z" fill="#22c55e" />
+                </marker>
+              </defs>
+              <!-- 呼唤：实线；回复：虚线。箭头 = 发送方向（指向接收者） -->
+              <line
+                v-for="e in edgeShapes" :key="e.from + e.to + e.type"
+                :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2"
+                :class="e.type === '呼唤' ? 'edge-call' : 'edge-reply'"
+                :marker-end="'url(#arrow-' + (e.type === '呼唤' ? 'call' : 'reply') + ')'"
+              >
+                <title>{{ e.hint }}</title>
+              </line>
+              <text
+                v-for="e in edgeShapes" :key="'t' + e.from + e.to + e.type"
+                :x="e.midX" :y="e.midY"
+                text-anchor="middle" :fill="e.type === '呼唤' ? '#3b82f6' : '#22c55e'"
+                class="edge-label"
+              >
+                <title>{{ e.hint }}</title>{{ e.type }} {{ e.fromLabel }}→{{ e.toLabel }}
+              </text>
+            </svg>
 
-          <!-- 节点（按 tier 分层） -->
-          <div
-            v-for="p in Object.values(layout.pos)" :key="p.node.id"
-            class="g-node"
-            :style="{ left: p.x + 'px', top: p.y + 'px', borderColor: tierOf(p.node.tier).color }"
-            :title="nodeTitle(p.node)"
-          >
-            <div class="g-icon" :style="{ background: tierOf(p.node.tier).color }">
-              <Icon :name="tierOf(p.node.tier).icon" :size="16" />
+            <!-- 节点（按 tier 分层） -->
+            <div
+              v-for="p in Object.values(layout.pos)" :key="p.node.id"
+              class="g-node"
+              :style="{ left: p.x + 'px', top: p.y + 'px', borderColor: tierOf(p.node.tier).color }"
+              :title="nodeTitle(p.node)"
+            >
+              <div class="g-icon" :style="{ background: tierOf(p.node.tier).color }">
+                <Icon :name="tierOf(p.node.tier).icon" :size="16" />
+              </div>
+              <div class="g-name">{{ p.node.label }}</div>
+              <div class="g-sub">{{ $t(tierOf(p.node.tier).label) }} · {{ $t('graph.times', { count: p.node.count }) }}</div>
             </div>
-            <div class="g-name">{{ p.node.label }}</div>
-            <div class="g-sub">{{ $t(tierOf(p.node.tier).label) }} · {{ $t('graph.times', { count: p.node.count }) }}</div>
           </div>
-
-          <!-- 空态 -->
-          <div v-if="!graph.nodes.length" class="graph-empty">{{ $t('graph.emptyGraph') }}</div>
         </div>
         <div v-else class="graph-loading">{{ $t('common.loading') }}</div>
 
@@ -183,7 +184,8 @@ onMounted(loadSessions)
 </template>
 
 <style scoped>
-.graph-flow { position: relative; height: 490px; overflow: hidden; }
+.graph-flow { position: relative; min-height: 490px; overflow: auto; }
+.graph-canvas { position: relative; margin: 0 auto; flex-shrink: 0; }
 .graph-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .edge-call { stroke: var(--blue); stroke-width: 1.6; }
 .edge-reply { stroke: var(--green); stroke-width: 1.6; stroke-dasharray: 6 4; }

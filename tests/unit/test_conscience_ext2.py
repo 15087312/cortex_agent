@@ -33,8 +33,9 @@ class _ET:
 
 def _make_tree(map_fn):
     class FakeTree:
-        def __init__(self, graph):
-            pass
+        def __init__(self, graph, *, store, owner_ids, excluded_node_ids):
+            assert "shared" in owner_ids and "large_primary" in owner_ids
+            assert isinstance(excluded_node_ids, frozenset)
 
         def expand_node(self, nid):
             return map_fn(nid)

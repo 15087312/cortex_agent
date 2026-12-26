@@ -188,3 +188,61 @@ async def test_store_without_prefilter_cannot_scan_other_owners():
     assert await retrieval.retrieve("test", owner_ids=[OWNER]) == []
     assert await retrieval.retrieve_mixed({"test": 1.0}, owner_ids=[OWNER]) == []
     legacy.search_by_vector.assert_not_called()
+
+
+def test_mention_replay_does_not_rewrite_sources_or_strengthen_twice(memory):
+    store, _, _ = memory
+    original = [{"message_id": "first", "session_id": "s"}]
+    event_id = store.add_event(owner_id=OWNER, fact="原始事实独立留存", source_refs=original)
+    for i in range(60):
+        ref = {"message_id": str(i), "session_id": "s"}
+        assert store.increment_mention(event_id, source_ref=ref)
+        assert store.increment_mention(event_id, source_ref=ref)
+    assert store.increment_mention(event_id, source_ref=original[0])
+    row = store.get_event(event_id)
+    assert row.mention_count == 61
+    assert row.source_refs[:1] == original and len(row.source_refs) == 51
+    assert [r["message_id"] for r in row.source_refs] == ["first", *[str(i) for i in range(10, 60)]]
+    with store.connection() as conn:
+        assert json.loads(conn.execute("SELECT source_refs FROM events WHERE id=?", (event_id,)).fetchone()[0]) == original
+        assert conn.execute("SELECT count(*) FROM event_mentions WHERE event_id=?", (event_id,)).fetchone()[0] == 60
+    with pytest.raises(sqlite3.IntegrityError), store.connection(write=True) as conn:
+        conn.execute("UPDATE events SET source_refs='[]' WHERE id=?", (event_id,))
+
+
+def test_migrate_journal_repairs_f0c836a9_multi_ref_and_restores_trigger(tmp_path):
+    from modules.memory.event_journal import migrate_journal
+
+    conn = sqlite3.connect(str(tmp_path / "f0c836a9.db"))
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE events (
+            id TEXT PRIMARY KEY, fact TEXT, type TEXT, importance REAL, time TEXT,
+            session_id TEXT, owner_id TEXT, role_id TEXT, instance_id TEXT, model_name TEXT,
+            task_id TEXT, thought TEXT, lesson TEXT, keywords TEXT, causal_node_ids TEXT,
+            fact_hash TEXT, conflict_with TEXT, source_refs TEXT, status TEXT, superseded_by TEXT,
+            valid_until TEXT, last_accessed TEXT, access_count INT, exposure_count INT,
+            helpful_count INT, unhelpful_count INT, mention_count INT,
+            source_message_id TEXT NOT NULL DEFAULT '', event_time TEXT NOT NULL DEFAULT '',
+            scope TEXT NOT NULL DEFAULT 'owner', event_type TEXT NOT NULL DEFAULT 'fact.recorded',
+            state_key TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0,
+            state_value TEXT NOT NULL DEFAULT 'null'
+        );
+        CREATE TRIGGER immutable_event BEFORE UPDATE OF source_message_id ON events
+        BEGIN SELECT RAISE(ABORT, 'immutable event'); END;
+        INSERT INTO events(id, fact, source_refs, source_message_id, event_time, status, version)
+        VALUES
+            ('e_multi', 'ambiguous', '[{"message_id":"m1"},{"message_id":"m2"}]', 'm1', '2026-01-01', 'active', 0),
+            ('e_single', 'clear', '[{"message_id":"m9"}]', 'm9', '2026-01-01', 'active', 0);
+    """)
+    conn.execute("BEGIN IMMEDIATE")
+    migrate_journal(conn)
+    conn.execute("COMMIT")
+    rows = {r["id"]: r for r in conn.execute("SELECT id, source_message_id, mention_refs FROM memory_events")}
+    assert rows["e_multi"]["source_message_id"] == ""
+    assert rows["e_single"]["source_message_id"] == "m9"
+    assert rows["e_multi"]["mention_refs"] == "[]"
+    # 验证 immutable_event 触发器已重建生效
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE events SET source_message_id='forged' WHERE id='e_multi'")
+    conn.close()

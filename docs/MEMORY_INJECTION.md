@@ -4,6 +4,8 @@
 
 > 下文记录早期事件与会话记忆链路。当前的滚动摘要、有效期、版本状态与跨会话交接见[三层记忆架构设计](./THREE_LAYER_MEMORY_DESIGN.md)。
 
+> [Cortex 记忆与中断恢复评测](./evals/CORTEX_P0_RESULTS.md)收录论坛决策矩阵、进程故障注入、单 Agent 与双 Agent 的配对结果及复现命令。
+
 ---
 
 ## 一、数据模型与存储

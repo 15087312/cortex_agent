@@ -6,6 +6,7 @@ import { useChatStore } from '@/stores/chat.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useWsStore } from '@/ws/store.js'
+import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
 import { endpoints, request, formatApiError } from '@/api.js'
 import { useConfirm, usePrompt } from '@/composables/useDialog.js'
 import ChatMessage from '@/components/ChatMessage.vue'
@@ -28,6 +29,7 @@ const route = useRoute()
 const chat = useChatStore()
 const session = useSessionStore()
 const ws = useWsStore()
+const sensitiveSetup = useSensitiveSetupStore()
 const toast = useToastStore()
 const confirm = useConfirm()
 const prompt = usePrompt()
@@ -968,6 +970,16 @@ function handleAnswerIntent(requestId, answer) {
           <button class="chat-btn-icon" @click="showSettings = true" v-if="session.sessionId" :title="$t('chat.sessionSettingsTitle')"><Icon name="settings" :size="15" /></button>
           <button class="chat-btn-icon" @click="handleClearChat" :title="$t('chat.clearChat')"><Icon name="trash" :size="15" /></button>
         </div>
+      </div>
+
+      <!-- 未配置 API Key 引导横幅 -->
+      <div
+        v-if="sensitiveSetup.requiresSetup"
+        data-testid="chat-setup-banner"
+        style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px;background:var(--warning-bg);color:var(--warning);border-bottom:1px solid var(--border);font-size:13px"
+      >
+        <span><Icon name="alert" :size="14" /> {{ $t('chat.apiKeyMissing') }}</span>
+        <button class="btn btn-sm btn-primary" @click="sensitiveSetup.openWizard('credentials')">{{ $t('chat.goConfigure') }}</button>
       </div>
 
       <!-- 消息区 -->

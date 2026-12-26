@@ -452,32 +452,28 @@ class _CyclicGraph:
 
 def test_trace_to_root_mock_cycle_break():
     """mock 图成环 → _trace_to_root 的 visited 命中 break"""
-    tree = CausalTree.__new__(CausalTree)
-    tree._graph = _CyclicGraph()
+    tree = CausalTree(_CyclicGraph())
     path = tree._trace_to_root("a", max_depth=10)
     assert len(path) <= 2
 
 
 def test_dfs_down_mock_cycle_continue():
     """mock 图成环 → _dfs_down 的 any(n.id==succ.id) continue，不产出链"""
-    tree = CausalTree.__new__(CausalTree)
-    tree._graph = _CyclicGraph()
+    tree = CausalTree(_CyclicGraph())
     results = []
     tree._dfs_down("a", [], results, 0, 5)
     assert results == []  # 环被 273 的 continue 跳过
 
 
 def test_dfs_up_mock_cycle():
-    tree = CausalTree.__new__(CausalTree)
-    tree._graph = _CyclicGraph()
+    tree = CausalTree(_CyclicGraph())
     results = []
     tree._dfs_up("a", [], [], 5, 0.0, results, set(), None)
     assert results == []
 
 
 def test_dfs_down_legacy_mock_cycle():
-    tree = CausalTree.__new__(CausalTree)
-    tree._graph = _CyclicGraph()
+    tree = CausalTree(_CyclicGraph())
     results = []
     tree._dfs_down_legacy("a", [], [], 5, 0.0, results, set(), None)
     assert results == []
