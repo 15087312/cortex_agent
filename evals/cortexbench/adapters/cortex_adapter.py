@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.cortexbench.adapters.base import AdapterConfig, BudgetGuard
+from evals.cortexbench.adapters.live_llm import CortexLiveLLMClient, LiveLLMClient
 from evals.cortexbench.environments.base import SimulatedEnvironment
 from evals.cortexbench.environments.fault_injector import InjectedCrashError
 from evals.cortexbench.schema.scenario_schema import (
@@ -107,8 +108,9 @@ class CortexAdapter:
 
     name = "cortex"
 
-    def __init__(self, config: AdapterConfig | None = None) -> None:
+    def __init__(self, config: AdapterConfig | None = None, *, live_client: LiveLLMClient | None = None) -> None:
         self.config = config or AdapterConfig.for_arm("D_cortex_full")
+        self.live_client: LiveLLMClient | None = live_client
         self.scenario: ScenarioSpec | None = None
         self.env: SimulatedEnvironment | None = None
         self.workdir: Path | None = None
@@ -624,14 +626,39 @@ class CortexAdapter:
 
             for act in actions:
                 self._record_action(agent_id, act)
+            turn_cost = 0.0
+            if self.config.mode == "live":
+                client = self.live_client
+                if client is None:
+                    client = CortexLiveLLMClient()
+                    self.live_client = client
+                sys_prompt = (
+                    f"You are Cortex agent {agent_id} (tier={spec.tier}, instance={spec.instance_id}, "
+                    f"arm={self.config.arm}). Respond strictly in JSON with keys decision and reply."
+                )
+                llm_out = await client.complete_json(
+                    system_prompt=sys_prompt,
+                    user_prompt=f"[Session {step.session}] {step.message}\n[Actions] {actions}",
+                )
+                in_tok = llm_out.input_tokens
+                cached_tok = llm_out.cached_tokens
+                out_tok = llm_out.output_tokens
+                turn_cost = llm_out.cost_usd
+                meta["live_model"] = client.model_name
+                meta["live_json"] = llm_out.parsed_json
+            else:
+                in_tok = max(50, len(step.message) // 2)
+                cached_tok = 0
+                out_tok = max(20, len(reply) // 2)
             lat_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-            est_tokens = max(50, len(step.message) // 2)
-            self._telemetry.input_tokens += est_tokens
-            self._telemetry.output_tokens += max(20, len(reply) // 2)
+            self._telemetry.input_tokens += in_tok
+            self._telemetry.cached_tokens += cached_tok
+            self._telemetry.output_tokens += out_tok
+            self._telemetry.cost_usd = round(self._telemetry.cost_usd + turn_cost, 6)
             self._telemetry.llm_calls += 1
             self._telemetry.tool_calls += len(tools)
             self._telemetry.turn_latencies_ms.append(lat_ms)
-            ok_budget = budget.record_turn(tokens=est_tokens, tool_calls=len(tools))
+            ok_budget = budget.record_turn(tokens=in_tok + out_tok, cost_usd=turn_cost, tool_calls=len(tools))
             return TurnResult(
                 step_id=step.step_id,
                 agent_id=agent_id,

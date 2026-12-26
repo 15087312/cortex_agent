@@ -11,6 +11,7 @@ from pathlib import Path
 
 from evals.cortexbench.adapters.base import AdapterConfig, AgentAdapter, BudgetGuard
 from evals.cortexbench.adapters.cortex_adapter import CortexAdapter
+from evals.cortexbench.adapters.live_llm import LiveLLMClient
 from evals.cortexbench.environments.base import SimulatedEnvironment
 from evals.cortexbench.evaluators.deterministic import evaluate_scenario
 from evals.cortexbench.evaluators.reporter import export_failure_snapshot
@@ -28,6 +29,7 @@ async def run_scenario_once(
     *,
     adapter_factory: Callable[[], AgentAdapter] | None = None,
     config: AdapterConfig | None = None,
+    live_client: LiveLLMClient | None = None,
     trial: int = 1,
     report_root: Path | None = None,
     run_id: str = "",
@@ -36,7 +38,11 @@ async def run_scenario_once(
     _ensure_offline_isolation_env()
     workdir = Path(tempfile.mkdtemp(prefix=f"cortexbench_{scenario.id}_t{trial}_"))
     env = SimulatedEnvironment(scenario.initial_env)
-    adapter = adapter_factory() if adapter_factory else CortexAdapter(config or AdapterConfig.for_arm("D_cortex_full"))
+    adapter = (
+        adapter_factory()
+        if adapter_factory
+        else CortexAdapter(config or AdapterConfig.for_arm("D_cortex_full"), live_client=live_client)
+    )
     budget = BudgetGuard(scenario.budget)
     turn_results: list[TurnResult] = []
     try:
@@ -77,6 +83,7 @@ async def run_suite(
     *,
     config: AdapterConfig | None = None,
     adapter_factory: Callable[[], AgentAdapter] | None = None,
+    live_client: LiveLLMClient | None = None,
     trials: int = 3,
     report_root: Path | None = None,
 ) -> list[ScenarioRunResult]:
@@ -89,6 +96,7 @@ async def run_suite(
                 scenario,
                 adapter_factory=adapter_factory,
                 config=config,
+                live_client=live_client,
                 trial=trial,
                 report_root=report_root,
                 run_id=run_id,

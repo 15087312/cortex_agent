@@ -4,6 +4,8 @@
 示例：
     python -m evals.cortexbench.runner.cli --mode offline --trials 3
     python -m evals.cortexbench.runner.cli --mode offline --ablation --trials 1
+    python -m evals.cortexbench.runner.cli --mode offline --module-ablations --trials 1
+    python -m evals.cortexbench.runner.cli --mode live --pilot --trials 3
 """
 
 from __future__ import annotations
@@ -21,7 +23,12 @@ if str(ROOT) not in sys.path:
 from evals.cortexbench.adapters.base import AdapterConfig
 from evals.cortexbench.evaluators.metrics import aggregate_metrics
 from evals.cortexbench.evaluators.reporter import render_markdown_report
-from evals.cortexbench.runner.ablation import render_ablation_markdown, run_ablation_matrix
+from evals.cortexbench.runner.ablation import (
+    render_ablation_markdown,
+    run_ablation_matrix,
+    run_module_ablations,
+    run_pilot_cost_estimate,
+)
 from evals.cortexbench.runner.executor import run_suite
 from evals.cortexbench.schema.scenario_schema import load_scenarios
 
@@ -42,11 +49,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--trials", type=int, default=3, help="每个场景重复运行次数（默认 3，计算 pass^3）")
     parser.add_argument("--ablation", action="store_true", help="运行 A/B/C/D 四组消融对照")
+    parser.add_argument("--module-ablations", action="store_true", help="运行 D 组单模块关闭消融")
+    parser.add_argument("--pilot", action="store_true", help="运行 12 场景 Pilot 试跑并估算 120 场景全量费用")
     parser.add_argument("--no-write", action="store_true", help="仅输出到标准输出，不写报告文件")
     args = parser.parse_args(argv)
 
     scenarios = load_scenarios(args.scenarios, modules=args.modules)
     report_root = None if args.no_write else DEFAULT_REPORTS_DIR
+
+    if args.pilot:
+        est = asyncio.run(run_pilot_cost_estimate(scenarios, trials=args.trials, mode=args.mode))
+        md = render_ablation_markdown(est["matrix"], title="CortexBench 12 场景 Pilot 试跑与全量成本估算")
+        md += (
+            f"\n- **Pilot 实测**: `{est['pilot_scenarios']}` 场景 / `{est['pilot_runs']}` 次运行 / "
+            f"`{est['pilot_total_tokens']:,}` tokens / `${est['pilot_total_cost_usd']:.4f}` USD\n"
+            f"- **外推 120 场景全量**: `{est['projected_full_runs']}` 次运行 / "
+            f"`{est['projected_full_tokens']:,}` tokens / `${est['projected_full_cost_usd']:.4f}` USD\n"
+        )
+        print(md)
+        return 0 if est["matrix"]["D_cortex_full"]["release_gate"]["passed"] else 1
+
+    if args.module_ablations:
+        matrix = asyncio.run(
+            run_module_ablations(scenarios, trials=args.trials, mode=args.mode, report_root=report_root)
+        )
+        md = render_ablation_markdown(matrix, title="CortexBench D 组模块消融对比报告")
+        print(md)
+        return 0 if matrix["D_cortex_full"]["release_gate"]["passed"] else 1
 
     if args.ablation:
         matrix = asyncio.run(
