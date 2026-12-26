@@ -157,7 +157,7 @@ def _resolve_mcp_target_risk(tool_params: Dict[str, Any]) -> Optional[str]:
             return "HIGH"
         if str(risk).upper() == "MEDIUM":
             return "MEDIUM"
-    except (ImportError, AttributeError, RuntimeError, TypeError, KeyError):
+    except (ImportError, RuntimeError, TypeError, KeyError):
         return None
     return None
 

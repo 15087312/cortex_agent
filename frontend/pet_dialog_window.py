@@ -146,7 +146,9 @@ try:
         QWidget,
     )
 
-    _QT_AVAILABLE = True
+    _QT_AVAILABLE = isinstance(QWidget, type)
+    if not _QT_AVAILABLE:
+        QWidget = object  # type: ignore[assignment,misc]
 except ImportError:
     _QT_AVAILABLE = False
     QWidget = object  # type: ignore[assignment,misc]

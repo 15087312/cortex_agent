@@ -148,7 +148,9 @@ def extract_missing_permission(status_resp: Optional[dict]) -> tuple[str, str]:
 try:
     from PyQt6.QtCore import QObject, pyqtSignal
 
-    _QT_AVAILABLE = True
+    _QT_AVAILABLE = isinstance(QObject, type)
+    if not _QT_AVAILABLE:
+        QObject = object  # type: ignore[assignment,misc]
 except ImportError:
     _QT_AVAILABLE = False
     QObject = object  # type: ignore[assignment,misc]

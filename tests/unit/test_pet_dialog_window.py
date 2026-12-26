@@ -425,6 +425,8 @@ def test_black_bubble_window_disabled_on_pet_widget_and_bridge():
     import frontend.pet_bridge as bridge_mod
     import frontend.pet_widget as widget_mod
 
+    if not bridge_mod._QT_AVAILABLE or not isinstance(widget_mod.PetWidget, type):
+        pytest.skip("PyQt6 不可用")
     init_src = inspect.getsource(widget_mod.PetWidget.__init__)
     assert "create_pet_bubble_window" not in init_src
     assert "self._bubble = None" in init_src

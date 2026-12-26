@@ -484,18 +484,23 @@ class PetContextMixin:
         - 没打标签 + 用户刚说话 → 整段当回答读出来
         - 没打标签 + 自己思考 → 内心独白，不朗读
         """
-        from modules.desktop_pet.speech import clean_for_tts, has_say, split_speech
-        visible, spoken = split_speech(reply)
-        if not has_say(reply):
-            auto_speak = False
-            try:
-                from modules.desktop_pet.store import PetStore
-                auto_speak = bool(PetStore.get_instance().get_config().get("auto_speak"))
-            except (sqlite3.Error, ImportError, RuntimeError, OSError) as e:
-                logger.debug(f"[Pet] 读取 auto_speak 配置失败: {e}")
-            # 开关打开后，每次文本输出都朗读（包括自主思考的回复）；
-            # 显式 <say> 标记仍然优先，只朗读标记内容。
-            spoken = visible if (user_turn or auto_speak) else ""
+        from modules.desktop_pet.speech import resolve_spoken_text, split_speech
+        visible, _ = split_speech(reply)
+        voice_enabled = False
+        auto_speak = False
+        try:
+            from modules.desktop_pet.store import PetStore
+            _cfg = PetStore.get_instance().get_config()
+            voice_enabled = bool(_cfg.get("voice_enabled"))
+            auto_speak = bool(_cfg.get("auto_speak"))
+        except (sqlite3.Error, ImportError, RuntimeError, OSError) as e:
+            logger.debug(f"[Pet] 读取语音配置失败: {e}")
+        tts_text = resolve_spoken_text(
+            reply,
+            voice_enabled=voice_enabled,
+            auto_speak=auto_speak,
+            user_turn=user_turn,
+        )
         reply_text = (visible or reply).strip()
         prev = getattr(self, "last_reply", None)
         prev_recent_same = False
@@ -508,7 +513,6 @@ class PetContextMixin:
                 prev_recent_same = False
         if not prev_recent_same:
             self.last_reply = {"time": time.time(), "text": reply_text}
-        tts_text = clean_for_tts(spoken)
 
         # 实时语音：把状态机从 THINKING 推进到 SPEAKING，并在 TTS 就绪时推 URL 给前端。
         # 没有活跃的实时语音管线时这些调用是 no-op（半双工路径不受影响）。

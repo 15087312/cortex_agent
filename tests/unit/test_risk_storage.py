@@ -273,3 +273,37 @@ class TestRiskPrivateRepository:
         purged = priv.purge_run("ses_r0", "rrun_r0")
         assert purged == 1
         assert priv.list_threads_for_user("ses_r0", "rrun_r0") == []
+
+    def test_retention_permanent_survives_expiry_while_custom_days_expire(self, tmp_path):
+        priv = RiskPrivateRepository(db_path=tmp_path / "private" / "risk_private.db")
+        th_perm = priv.get_or_create_thread(
+            session_id="ses_perm",
+            run_id="rrun_perm",
+            member_a="sup_a",
+            member_b="sup_b",
+            retention_days=-1,
+        )
+        assert th_perm["expires_at"] is None
+        priv.post_message(thread_id=th_perm["thread_id"], sender_id="sup_a", body="永久保留消息")
+
+        th_custom = priv.get_or_create_thread(
+            session_id="ses_custom",
+            run_id="rrun_custom",
+            member_a="sup_a",
+            member_b="sup_b",
+            retention_days=15,
+        )
+        assert th_custom["expires_at"] is not None
+        priv.post_message(thread_id=th_custom["thread_id"], sender_id="sup_a", body="自定义15天消息")
+
+        # 16 天后清理：自定义 15 天应被清理，永久保留仍存在
+        future_16d = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=16)
+        assert priv.purge_expired(now=future_16d) == 1
+        assert priv.list_threads_for_user("ses_custom", "rrun_custom") == []
+        assert len(priv.list_threads_for_user("ses_perm", "rrun_perm")) == 1
+
+        # 10 年后清理：永久保留仍必须存活且可读
+        future_10y = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=3650)
+        assert priv.purge_expired(now=future_10y) == 0
+        msgs = priv.read_messages_for_member(thread_id=th_perm["thread_id"], member_id="sup_a")
+        assert len(msgs) == 1 and msgs[0]["body"] == "永久保留消息"

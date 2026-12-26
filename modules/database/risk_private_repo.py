@@ -144,8 +144,8 @@ class RiskPrivateRepository:
         self._ensure_init()
         lo, hi = (member_a, member_b) if member_a < member_b else (member_b, member_a)
         now = _utcnow()
-        # retention_days == 0 表示“运行结束时清理”（建线程时不置为已过期）
-        expires_at = None if int(retention_days) == 0 else now + timedelta(days=int(retention_days))
+        # retention_days == 0 表示“运行结束时清理”；retention_days < 0（-1）表示“永久保存”（永不过期）
+        expires_at = None if int(retention_days) <= 0 else now + timedelta(days=int(retention_days))
         with self._lock:
             conn = self._connect()
             try:

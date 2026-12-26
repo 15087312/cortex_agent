@@ -43,6 +43,10 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(tts_mod, "_PIPER_DIR", tmp_path / "piper")
     monkeypatch.setattr(tts_mod, "_output_dir", lambda: out)
     monkeypatch.setattr(tts_mod, "_VOICE_CACHE", {})
+    monkeypatch.setattr(tts_mod, "_QWEN3_CACHE", {})
+    monkeypatch.setattr(tts_mod, "_QWEN3_DIR_CACHE", {})
+    monkeypatch.setenv("PET_TTS_DISABLE_QWEN3", "1")
+    monkeypatch.delenv("PET_TTS_ENGINE", raising=False)
     monkeypatch.setattr(tts_mod, "_SAY_VOICE", None)
     monkeypatch.setattr(tts_mod, "_SAY_VOICE_PROBED", False)
     # 默认：没有 say、没有 edge（各用例按需打开）
@@ -322,3 +326,60 @@ def test_active_backend_stops_claiming_edge_after_real_failure(monkeypatch, _iso
     assert tts_mod.active_backend() == "edge"      # 未尝试前：import 成功即视为兜底
     tts_mod._EDGE_HINT["ok"] = False               # 真实请求已失败
     assert tts_mod.active_backend() == "none"
+
+
+# ── Qwen3-TTS (MLX) 优先级、回退与引擎覆盖 ──
+
+def test_qwen3_is_first_local_backend_when_available(monkeypatch, _isolate):
+    monkeypatch.delenv("PET_TTS_DISABLE_QWEN3", raising=False)
+    monkeypatch.setattr(tts_mod, "_qwen3_available", lambda: True)
+    monkeypatch.setattr(tts_mod, "_qwen3_local_dir", lambda mid: Path("/tmp/qwen3_fake"))
+    monkeypatch.setattr(tts_mod, "_kokoro_files", lambda: ("model.pth", "config.json", "voice.pt"))
+    assert tts_mod.active_backend() == "qwen3-mlx"
+
+    called = []
+    monkeypatch.setattr(tts_mod, "_synth_qwen3", lambda text: write_wav(_isolate / "qwen3.wav"))
+    monkeypatch.setattr(tts_mod, "_synth_kokoro", lambda text: called.append("kokoro"))
+    monkeypatch.setattr(tts_mod, "_synth_piper", lambda text: called.append("piper"))
+    path = tts_mod.synthesize("你好呀")
+    assert path and Path(path).name == "qwen3.wav"
+    assert called == []
+
+
+def test_qwen3_error_and_silence_fall_back_to_piper(monkeypatch, _isolate):
+    import numpy as np
+
+    class _SilentModel:
+        sample_rate = 24000
+
+        def generate_custom_voice(self, **kwargs):
+            return [types.SimpleNamespace(audio=np.zeros(24000, dtype=np.float32), sample_rate=24000)]
+
+    class _CrashModel:
+        sample_rate = 24000
+
+        def generate_custom_voice(self, **kwargs):
+            raise RuntimeError("mlx metal boom")
+
+    monkeypatch.delenv("PET_TTS_DISABLE_QWEN3", raising=False)
+    monkeypatch.setattr(tts_mod, "_kokoro_files", lambda: None)
+    _fake_piper(monkeypatch)
+
+    # 1) 静音产物必须丢弃并回退 Piper
+    monkeypatch.setattr(tts_mod, "_qwen3_model", lambda: _SilentModel())
+    path_silent = tts_mod.synthesize("测试静音回退")
+    assert path_silent and tts_mod.wav_is_audible(path_silent)
+
+    # 2) 抛异常必须清理半成品并回退 Piper
+    monkeypatch.setattr(tts_mod, "_qwen3_model", lambda: _CrashModel())
+    path_crash = tts_mod.synthesize("测试异常回退")
+    assert path_crash and tts_mod.wav_is_audible(path_crash)
+
+
+def test_pet_tts_engine_override_skips_qwen3(monkeypatch, _isolate):
+    monkeypatch.delenv("PET_TTS_DISABLE_QWEN3", raising=False)
+    monkeypatch.setenv("PET_TTS_ENGINE", "kokoro")
+    monkeypatch.setattr(tts_mod, "_qwen3_local_dir", lambda mid: Path("/tmp/qwen3_fake"))
+    monkeypatch.setattr(tts_mod, "_kokoro_files", lambda: ("model.pth", "config.json", "voice.pt"))
+    assert tts_mod._qwen3_available() is False
+    assert tts_mod.active_backend() == "kokoro"

@@ -92,6 +92,7 @@ class PetConfigRequest(BaseModel):
     voice_enabled: Optional[bool] = None
     realtime_voice: Optional[bool] = None
     auto_speak: Optional[bool] = None  # 每次文本输出后自动朗读（不用 <say> 标记）
+    proactive_speak: Optional[bool] = None  # 后台定时主动思考产出回复时是否发声
     active_persona_id: Optional[int] = Field(default=None, ge=1)
     tools_whitelist: Optional[List[str]] = Field(default=None, max_length=128)
 
@@ -371,9 +372,11 @@ async def pet_chat_stream(body: PetChatRequest):
                     logger.debug(f"[_on_reasoning] ignored Exception: {_swallowed_err}")
 
             stream_gen = engine.stream_chat(text, extra_system=extra_system, on_reasoning=_on_reasoning)
-            # 语音播放开关（桌宠独立配置，设置页控制）：开启时流结束后合成音频，
-            # done 帧回传 /audio/xxx.mp3，前端 <audio> 播放（gTTS/mp3 浏览器原生支持）
-            voice_on = bool(PetStore.get_instance().get_config().get("voice_enabled"))
+            # 语音播放开关（桌宠独立配置，设置页控制）：与 _after_reply / 后台主动思考统一走 resolve_spoken_text
+            _pet_cfg = PetStore.get_instance().get_config()
+            voice_on = bool(_pet_cfg.get("voice_enabled"))
+            auto_speak_on = bool(_pet_cfg.get("auto_speak"))
+            proactive_speak_on = bool(_pet_cfg.get("proactive_speak"))
 
             # 独立 pump 任务消费流式生成器：避免 wait_for(anext) 取消注入
             # CancelledError 触发 stream_chat 的 task.cancel() 误杀正在跑模型的 run()
@@ -438,22 +441,25 @@ async def pet_chat_stream(body: PetChatRequest):
             while not reason_q.empty():
                 yield {"event": "thinking", "data": json.dumps({"chunk": reason_q.get_nowait()}, ensure_ascii=False)}
             reply_text = "".join(reply_parts).strip()
-            if voice_on and reply_text:
-                # 语音只读正文：清洗混入正文的 thinking 标签（与 react_loop 同规则），
-                # 并过滤非发声符号，避免朗读出思维链/标记符号
-                reply_text = re.sub(r"<think\b[^>]*>.*?</think>", "", reply_text, flags=re.DOTALL | re.IGNORECASE)
-                reply_text = re.sub(r"</?think\b[^>]*>", "", reply_text, flags=re.IGNORECASE)
-                reply_text = reply_text.replace("*", "").replace("#", "").strip()
             audio_url = ""
-            if voice_on and reply_text:
-                # 统一走 Skydive/桌宠 TTS 链（Kokoro → Piper → macOS say → edge-tts 兜底）
-                try:
-                    from modules.desktop_pet.voice import tts as pet_tts
-                    path = await asyncio.to_thread(pet_tts.synthesize, reply_text)
-                    if path:
-                        audio_url = "/audio/" + os.path.basename(path)
-                except Exception as e:
-                    logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
+            is_user_turn = bool((text or "").strip())
+            if voice_on and reply_text and (is_user_turn or proactive_speak_on):
+                from modules.desktop_pet.speech import resolve_spoken_text
+                tts_text = resolve_spoken_text(
+                    reply_text,
+                    voice_enabled=voice_on,
+                    auto_speak=auto_speak_on,
+                    user_turn=is_user_turn,
+                )
+                if tts_text:
+                    # 统一走桌宠 TTS 链（Qwen3-TTS MLX → Kokoro → Piper → macOS say → edge-tts 兜底）
+                    try:
+                        from modules.desktop_pet.voice import tts as pet_tts
+                        path = await asyncio.to_thread(pet_tts.synthesize, tts_text)
+                        if path:
+                            audio_url = "/audio/" + os.path.basename(path)
+                    except (ImportError, OSError, RuntimeError, ValueError) as e:
+                        logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
             try:
                 next_delay = float(getattr(getattr(engine, "loop", None), "_last_next_delay", 0.0) or 0.0)
                 if not math.isfinite(next_delay):

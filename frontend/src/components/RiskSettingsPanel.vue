@@ -22,7 +22,7 @@ const capabilities = reactive({
 
 const DEFAULT_SETTINGS = {
   // 1. 讨论策略
-  round_policy: 'fixed',
+  round_policy: 'adaptive',
   rounds: 4,
   min_rounds: 2,
   stagnation_rounds: 2,
@@ -38,7 +38,7 @@ const DEFAULT_SETTINGS = {
   deep_recall: 'auto',
   recall_timeout_s: 8,
   // 3. 公共与私聊
-  board_tokens: 5000,
+  board_tokens: 50000,
   max_posts_per_round: 24,
   private_enabled: true,
   wake_supervisor_on_dm: true,
@@ -55,7 +55,7 @@ const DEFAULT_SETTINGS = {
   round_timeout_s: 180,
   run_timeout_s: 900,
   max_model_calls: 48,
-  max_total_tokens: 320000,
+  max_total_tokens: 1000000,
   retry_limit: 1,
 }
 
@@ -64,12 +64,31 @@ const form = reactive({
   supervisor_ids: [],
 })
 
-const RETENTION_OPTIONS = [0, 1, 7, 30]
+const lastCustomRetentionDays = ref(7)
+const retentionMode = computed(() => {
+  if (form.private_retention_days === 0) return 'immediate'
+  if (typeof form.private_retention_days === 'number' && form.private_retention_days < 0) return 'permanent'
+  return 'custom'
+})
+
+function setRetentionMode(mode) {
+  if (typeof form.private_retention_days === 'number' && form.private_retention_days > 0) {
+    lastCustomRetentionDays.value = form.private_retention_days
+  }
+  if (mode === 'immediate') {
+    form.private_retention_days = 0
+  } else if (mode === 'permanent') {
+    form.private_retention_days = -1
+  } else {
+    form.private_retention_days = Math.min(3650, Math.max(1, Math.round(Number(lastCustomRetentionDays.value) || 7)))
+  }
+}
 
 function resetDefaults() {
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
     form[k] = Array.isArray(DEFAULT_SETTINGS[k]) ? [...DEFAULT_SETTINGS[k]] : DEFAULT_SETTINGS[k]
   }
+  lastCustomRetentionDays.value = DEFAULT_SETTINGS.private_retention_days
   saveError.value = ''
   conflictWarning.value = false
 }
@@ -117,6 +136,9 @@ function applyPayload(data) {
         form[k] = data.settings[k]
       }
     }
+    if (typeof data.settings.private_retention_days === 'number' && data.settings.private_retention_days > 0) {
+      lastCustomRetentionDays.value = data.settings.private_retention_days
+    }
   }
   if (data.capabilities && typeof data.capabilities === 'object') {
     capabilities.risk_enabled = Boolean(data.capabilities.risk_enabled)
@@ -141,6 +163,23 @@ async function loadConfig() {
   }
 }
 
+function formatValidationError(e) {
+  const base = e?.body?.error?.message || e?.body?.detail || t('settings.risk.validationError')
+  const details = e?.body?.error?.details
+  if (Array.isArray(details) && details.length > 0) {
+    const formatted = details
+      .map((d) => {
+        const loc = Array.isArray(d?.loc) && d.loc.length ? d.loc.join('.') + ': ' : ''
+        const msg = d?.msg || ''
+        return (loc + msg).trim()
+      })
+      .filter(Boolean)
+      .join('；')
+    if (formatted) return `${base}（${formatted}）`
+  }
+  return String(base)
+}
+
 async function saveConfig() {
   saving.value = true
   saveError.value = ''
@@ -150,6 +189,7 @@ async function saveConfig() {
     for (const k of Object.keys(form)) {
       payloadSettings[k] = Array.isArray(form[k]) ? [...form[k]] : form[k]
     }
+    payloadSettings.round_policy = Number(form.min_rounds) >= Number(form.rounds) ? 'fixed' : 'adaptive'
     const res = await endpoints.updateRiskConfig(payloadSettings, version.value)
     const payload = res?.data || res
     applyPayload(payload)
@@ -160,8 +200,8 @@ async function saveConfig() {
       saveError.value = t('settings.risk.conflict')
       toast.show(t('settings.risk.conflict'), 'warning')
     } else if (e?.status === 422) {
-      const detail = e?.body?.error?.message || e?.body?.detail || t('settings.risk.validationError')
-      saveError.value = String(detail)
+      const detail = formatValidationError(e)
+      saveError.value = detail
       toast.show(t('settings.saveFailed') + ': ' + detail, 'error')
     } else {
       const msg = e?.body?.error?.message || e?.message || String(e?.status || t('settings.networkError'))
@@ -215,25 +255,12 @@ onMounted(() => {
     <div class="risk-group" data-test="risk-group-discussion">
       <div class="risk-group-title">{{ $t('settings.risk.groups.discussion') }}</div>
       <div class="setting-row">
-        <div class="lbl"><div class="t">{{ $t('settings.risk.roundPolicy') }}</div><div class="d">{{ $t('settings.risk.roundPolicyDesc') }}</div></div>
-        <div class="setting-ctl">
-          <div class="seg">
-            <button type="button" :class="{ on: form.round_policy === 'fixed' }" @click="form.round_policy = 'fixed'">{{ $t('settings.risk.policyFixed') }}</button>
-            <button type="button" :class="{ on: form.round_policy === 'adaptive' }" @click="form.round_policy = 'adaptive'">{{ $t('settings.risk.policyAdaptive') }}</button>
-          </div>
-        </div>
+        <div class="lbl"><div class="t">{{ $t('settings.risk.minRounds') }}</div><div class="d">{{ $t('settings.risk.minRoundsDesc') }}</div></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" :max="form.rounds" data-test="risk-min-rounds-input" v-model.number="form.min_rounds" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.rounds') }}</div><div class="d">{{ $t('settings.risk.roundsDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="20" v-model.number="form.rounds" /></div>
-      </div>
-      <div v-if="form.round_policy === 'adaptive'" class="setting-row">
-        <div class="lbl"><div class="t">{{ $t('settings.risk.minRounds') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" :max="form.rounds" v-model.number="form.min_rounds" /></div>
-      </div>
-      <div v-if="form.round_policy === 'adaptive'" class="setting-row">
-        <div class="lbl"><div class="t">{{ $t('settings.risk.stagnationRounds') }}</div><div class="d">{{ $t('settings.risk.stagnationRoundsDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="5" v-model.number="form.stagnation_rounds" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="20" data-test="risk-max-rounds-input" v-model.number="form.rounds" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxSupervisors') }}</div></div>
@@ -266,7 +293,7 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.memoryTokens') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="512" max="24000" step="512" v-model.number="form.memory_tokens" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="512" max="200000" step="1000" v-model.number="form.memory_tokens" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.recallThreshold') }}</div></div>
@@ -296,7 +323,7 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.boardTokens') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="512" max="24000" step="512" v-model.number="form.board_tokens" /></div>
+        <div class="setting-ctl"><input class="input w-110" type="number" min="512" max="500000" step="1000" data-test="risk-board-tokens-input" v-model.number="form.board_tokens" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxPostsPerRound') }}</div></div>
@@ -321,15 +348,38 @@ onMounted(() => {
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.privateRetentionDays') }}</div></div>
         <div class="setting-ctl">
-          <div class="seg" data-test="risk-retention-seg">
-            <button
-              v-for="d in RETENTION_OPTIONS"
-              :key="d"
-              type="button"
-              :data-test="'risk-retention-' + d"
-              :class="{ on: form.private_retention_days === d }"
-              @click="form.private_retention_days = d"
-            >{{ d === 0 ? $t('settings.risk.retentionImmediate') : $t('settings.risk.retentionDays', { d }) }}</button>
+          <div class="risk-retention-ctl">
+            <div class="seg" data-test="risk-retention-seg">
+              <button
+                type="button"
+                data-test="risk-retention-immediate"
+                :class="{ on: retentionMode === 'immediate' }"
+                @click="setRetentionMode('immediate')"
+              >{{ $t('settings.risk.retentionImmediate') }}</button>
+              <button
+                type="button"
+                data-test="risk-retention-custom"
+                :class="{ on: retentionMode === 'custom' }"
+                @click="setRetentionMode('custom')"
+              >{{ $t('settings.risk.retentionCustom') }}</button>
+              <button
+                type="button"
+                data-test="risk-retention-permanent"
+                :class="{ on: retentionMode === 'permanent' }"
+                @click="setRetentionMode('permanent')"
+              >{{ $t('settings.risk.retentionPermanent') }}</button>
+            </div>
+            <div v-if="retentionMode === 'custom'" class="risk-retention-custom-box">
+              <input
+                class="input w-90"
+                type="number"
+                min="1"
+                max="3650"
+                data-test="risk-retention-custom-input"
+                v-model.number="form.private_retention_days"
+              />
+              <span class="risk-retention-unit">{{ $t('settings.risk.retentionDaysUnit') }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -369,7 +419,7 @@ onMounted(() => {
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxTotalTokens') }}</div></div>
-        <div class="setting-ctl"><input class="input w-140" type="number" min="10000" max="2000000" step="10000" v-model.number="form.max_total_tokens" /></div>
+        <div class="setting-ctl"><input class="input w-140" type="number" min="10000" max="20000000" step="50000" v-model.number="form.max_total_tokens" /></div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.roundTimeout') }}</div></div>
@@ -526,6 +576,22 @@ onMounted(() => {
   justify-content: flex-end;
   gap: 8px;
 }
+.risk-retention-ctl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.risk-retention-custom-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.risk-retention-unit {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.w-90 { width: 90px; text-align: right; }
 .w-110 { width: 110px; text-align: right; }
 .w-140 { width: 140px; text-align: right; }
 .w-240 { width: 240px; max-width: 100%; box-sizing: border-box; }

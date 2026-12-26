@@ -243,6 +243,30 @@ def test_chat_tts_failure_keeps_text_reply(client, store, engine, monkeypatch):
     assert "".join(str(f) for f in frames)
 
 
+def test_chat_auto_turn_respects_proactive_speak_switch(client, store, engine, monkeypatch, tmp_path):
+    """空文本自主回合（Pet.vue 自动循环）必须受 proactive_speak 开关控制。"""
+    audio = tmp_path / "proactive.wav"
+    audio.write_bytes(b"RIFF")
+    fake_synth = MagicMock(return_value=str(audio))
+    monkeypatch.setattr("modules.desktop_pet.voice.tts.synthesize", fake_synth)
+
+    # 1) proactive_speak=False：即使开了 voice_enabled 与 auto_speak 也必须静音
+    store.update_config({"voice_enabled": True, "auto_speak": True, "proactive_speak": False})
+    engine.tokens = ["<say>主动搭话</say>"]
+    with client.stream("POST", "/stream/pet/chat", json={"text": ""}) as r:
+        frames = _frames(r)
+    assert frames[-1]["audio_url"] == ""
+    assert fake_synth.call_count == 0
+
+    # 2) proactive_speak=True：允许发声并优先朗读 <say>
+    store.update_config({"voice_enabled": True, "auto_speak": True, "proactive_speak": True})
+    engine.tokens = ["独白<say>主动搭话</say>"]
+    with client.stream("POST", "/stream/pet/chat", json={"text": ""}) as r:
+        frames = _frames(r)
+    assert frames[-1]["audio_url"] == "/audio/proactive.wav"
+    assert fake_synth.call_args.args[0] == "主动搭话"
+
+
 # ── 配置 ──
 
 def test_get_config_masks_api_key(client, store):

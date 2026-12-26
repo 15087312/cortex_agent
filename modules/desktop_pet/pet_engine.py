@@ -374,6 +374,34 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         self._auto_think_timer = ev_loop.call_later(delay, _fire)
         logger.info(f"[Pet] 已预约下一轮定时思考：{delay:.1f}s 后启动")
 
+    async def _speak_proactive_text(self, tts_text: str) -> None:
+        """后台主动思考发声：优先走全双工 WS 推送，否则本地播放器播放。"""
+        if not tts_text:
+            return
+        notify_tts_ready: Any = None
+        realtime_active = False
+        try:
+            from modules.desktop_pet.voice.pipeline import (
+                has_active_pipeline,
+                notify_tts_ready as _notify_tts_ready,
+            )
+            notify_tts_ready = _notify_tts_ready
+            realtime_active = has_active_pipeline()
+        except (ImportError, RuntimeError, AttributeError) as e:
+            logger.debug(f"[Pet] 后台发声检查实时语音状态失败: {e}")
+        try:
+            from modules.desktop_pet.voice import tts as pet_tts
+            path = await asyncio.to_thread(pet_tts.synthesize, tts_text)
+            if not path:
+                return
+            player = getattr(self, "_player", None)
+            if player is not None and not realtime_active:
+                player.play_async(path)
+            if realtime_active and notify_tts_ready:
+                notify_tts_ready(path)
+        except (ImportError, OSError, RuntimeError, ValueError) as e:
+            logger.warning(f"[Pet] 后台主动思考 TTS 失败: {e}")
+
     async def _run_scheduled_auto_think(self, epoch: int) -> None:
         """由单次定时器触发的一轮主动思考；完成后再按最新配置预约下一轮。"""
         if getattr(self, "_auto_think_epoch", 0) != epoch or not self.enabled:
@@ -427,6 +455,22 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                     },
                 )
                 self._emit_pet_event("reply", {"time": now_ts, "text": clean})
+                # 后台主动思考发声：仅在 voice_enabled 与 proactive_speak 同时开启时触发
+                _cfg = store.get_config()
+                if bool(_cfg.get("voice_enabled")) and bool(_cfg.get("proactive_speak")):
+                    from modules.desktop_pet.speech import resolve_spoken_text
+                    _tts_text = resolve_spoken_text(
+                        m,
+                        voice_enabled=True,
+                        auto_speak=bool(_cfg.get("auto_speak")),
+                        user_turn=False,
+                    )
+                    if _tts_text:
+                        try:
+                            _loop = asyncio.get_running_loop()
+                            _loop.create_task(self._speak_proactive_text(_tts_text))
+                        except RuntimeError:
+                            pass
             except Exception as ex:
                 logger.error(f"[Pet] 定时思考持久化失败: {ex}")
 

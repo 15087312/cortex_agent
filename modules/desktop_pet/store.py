@@ -131,6 +131,7 @@ class PetStore:
                     voice_enabled INTEGER NOT NULL DEFAULT 0,
                     realtime_voice INTEGER NOT NULL DEFAULT 0,
                     auto_speak INTEGER NOT NULL DEFAULT 0,
+                    proactive_speak INTEGER NOT NULL DEFAULT 0,
                     active_persona_id INTEGER NOT NULL DEFAULT 1,
                     tools_whitelist TEXT NOT NULL DEFAULT '',
                     updated_at REAL NOT NULL
@@ -173,6 +174,7 @@ class PetStore:
             ("voice_enabled", "INTEGER NOT NULL DEFAULT 0"),
             ("realtime_voice", "INTEGER NOT NULL DEFAULT 0"),
             ("auto_speak", "INTEGER NOT NULL DEFAULT 0"),
+            ("proactive_speak", "INTEGER NOT NULL DEFAULT 0"),
             ("active_persona_id", "INTEGER NOT NULL DEFAULT 1"),
             ("tools_whitelist", "TEXT NOT NULL DEFAULT ''"),
         ]
@@ -227,7 +229,7 @@ class PetStore:
     # ── 配置（单行） ──
 
     _DEFAULT_ROW = (
-        DEFAULT_PERSONA, "", "", "", "", "", "direct", 1, 5.0, 1, 0, 8, 512, 3, 8.0, 0, 0, 0, 1, "", 0.0,
+        DEFAULT_PERSONA, "", "", "", "", "", "direct", 1, 5.0, 1, 0, 8, 512, 3, 8.0, 0, 0, 0, 0, 1, "", 0.0,
     )
 
     _CONFIG_KEYS = [
@@ -235,7 +237,7 @@ class PetStore:
         "loop_type", "memory_enabled", "min_think_interval", "tools_enabled",
         "self_exploration_enabled", "max_history", "max_output_tokens", "max_loop_rounds",
         "idle_backoff_max", "voice_enabled", "realtime_voice", "auto_speak",
-        "active_persona_id", "tools_whitelist",
+        "proactive_speak", "active_persona_id", "tools_whitelist",
     ]
 
 # @link:block FnModulesDesktopPetStoreGetConfig_597da0 = Structure
@@ -256,7 +258,8 @@ class PetStore:
                 "self_exploration_enabled": False,
                 "max_history": 8, "max_output_tokens": 512, "max_loop_rounds": 0,
                 "idle_backoff_max": 8.0, "voice_enabled": False,
-                "realtime_voice": False, "auto_speak": False, "active_persona_id": 1,
+                "realtime_voice": False, "auto_speak": False,
+                "proactive_speak": False, "active_persona_id": 1,
                 "tools_whitelist": self._default_tools_whitelist(),
             }
         from infra.secret_store import resolve as resolve_secret
@@ -265,7 +268,7 @@ class PetStore:
         # 布尔列统一为 bool（get_config 与 update_config 返回结构一致）
         for key in (
             "memory_enabled", "tools_enabled", "self_exploration_enabled",
-            "voice_enabled", "realtime_voice", "auto_speak",
+            "voice_enabled", "realtime_voice", "auto_speak", "proactive_speak",
         ):
             if key in out:
                 out[key] = bool(out[key])
@@ -297,9 +300,9 @@ class PetStore:
                 "INSERT OR IGNORE INTO pet_config (id, persona, api_url, api_key, api_model,"
                 " api_format, api_provider, loop_type, memory_enabled, min_think_interval,"
                 " tools_enabled, self_exploration_enabled, max_history, max_output_tokens, max_loop_rounds,"
-                " idle_backoff_max, voice_enabled, realtime_voice, auto_speak, active_persona_id,"
+                " idle_backoff_max, voice_enabled, realtime_voice, auto_speak, proactive_speak, active_persona_id,"
                 " tools_whitelist, updated_at)"
-                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._DEFAULT_ROW,
             )
             conn.commit()
@@ -316,7 +319,7 @@ class PetStore:
                 continue
             if k in (
                 "memory_enabled", "tools_enabled", "self_exploration_enabled",
-                "voice_enabled", "realtime_voice", "auto_speak",
+                "voice_enabled", "realtime_voice", "auto_speak", "proactive_speak",
             ):
                 updates[k] = 1 if v else 0
             elif k == "min_think_interval":
@@ -389,9 +392,9 @@ class PetStore:
                 "INSERT OR IGNORE INTO pet_config (id, persona, api_url, api_key, api_model,"
                 " api_format, api_provider, loop_type, memory_enabled, min_think_interval,"
                 " tools_enabled, self_exploration_enabled, max_history, max_output_tokens, max_loop_rounds,"
-                " idle_backoff_max, voice_enabled, realtime_voice, auto_speak, active_persona_id,"
+                " idle_backoff_max, voice_enabled, realtime_voice, auto_speak, proactive_speak, active_persona_id,"
                 " tools_whitelist, updated_at)"
-                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 self._DEFAULT_ROW,
             )
             from infra.secret_store import stage

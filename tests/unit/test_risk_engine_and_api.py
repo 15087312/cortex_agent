@@ -329,3 +329,45 @@ def test_risk_api_config_versioning_and_private_view_auth(tmp_path, monkeypatch)
         ).status_code
         == 403
     )
+
+
+@pytest.mark.asyncio
+async def test_run_finish_retention_zero_purges_but_permanent_keeps_private_threads(tmp_path, monkeypatch):
+    """证伪：run 结束清理钩子仅在 private_retention_days==0 时删私聊，-1（永久）必须完整保留。"""
+    import modules.database.risk_private_repo as priv_mod
+
+    repo = _make_repo(tmp_path, monkeypatch)
+    priv = RiskPrivateRepository(db_path=tmp_path / "priv" / "risk_private.db")
+    monkeypatch.setattr(priv_mod, "get_risk_private_repo", lambda: priv)
+
+    for retention_days, run_id, should_exist in [
+        (0, "rrun_ret_0", False),
+        (-1, "rrun_ret_perm", True),
+    ]:
+        th = priv.get_or_create_thread(
+            session_id="ses_ret",
+            run_id=run_id,
+            member_a="sup_1",
+            member_b="sup_2",
+            retention_days=retention_days,
+        )
+        priv.post_message(thread_id=th["thread_id"], sender_id="sup_1", body="留存测试")
+        cfg = RiskSettingsModel(
+            round_policy="fixed",
+            rounds=1,
+            max_supervisors=1,
+            max_model_calls=10,
+            private_retention_days=retention_days,
+        )
+        spec = RunSpec(
+            session_id="ses_ret",
+            run_id=run_id,
+            user_message_id=f"u_{run_id}",
+            mode="risk",
+            config_version=1,
+            settings=cfg,
+            roster=_roster(1),
+        )
+        await run_risk_session(spec=spec, user_input="测试留存", caller=FakeCaller(), repo=repo)
+        remaining = priv.list_threads_for_user("ses_ret", run_id)
+        assert bool(remaining) is should_exist

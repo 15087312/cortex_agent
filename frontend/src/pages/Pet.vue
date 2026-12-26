@@ -633,6 +633,7 @@ function stopSend() {
 
 async function delMessage(m) {
   if (!m.id) return
+  if (!(await confirm(t('common.confirmTitle') + ' — ' + t('common.delete') + '?'))) return
   try {
     const r = await endpoints.deletePetHistoryMessage(m.id)
     if (r?.success) {
@@ -650,6 +651,10 @@ const cfg = ref({
   persona: '', api_url: '', api_model: '', api_format: '', api_provider: '',
   api_key_set: false, loop_type: 'direct', memory_enabled: true,
   self_exploration_enabled: false,
+  voice_enabled: false,
+  realtime_voice: false,
+  auto_speak: false,
+  proactive_speak: false,
 })
 // 工具勾选：候选 = 全部工具；已选 = cfg.tools_whitelist
 const allTools = ref([])   // [{name, description}]
@@ -817,6 +822,7 @@ async function loadConfig() {
       voice_enabled: !!d.voice_enabled,
       realtime_voice: !!d.realtime_voice,
       auto_speak: !!d.auto_speak,
+      proactive_speak: !!d.proactive_speak,
       tools_whitelist: Array.isArray(d.tools_whitelist) ? d.tools_whitelist : [],
     }
   } catch { /* 静默 */ }
@@ -842,6 +848,7 @@ async function saveConfig() {
       voice_enabled: !!cfg.value.voice_enabled,
       realtime_voice: !!cfg.value.realtime_voice,
       auto_speak: !!cfg.value.auto_speak,
+      proactive_speak: !!cfg.value.proactive_speak,
       tools_whitelist: Array.isArray(cfg.value.tools_whitelist) ? cfg.value.tools_whitelist : [],
     }
     const r = await endpoints.updatePetConfig(patch)
@@ -917,7 +924,8 @@ async function editPersona(p) {
   _fillEditor(p)
 }
 
-function startCreatePersona() {
+async function startCreatePersona() {
+  if (personaDirty.value && !(await confirm(t('pet.personaDiscardConfirm')))) return
   editingPersonaId.value = null
   personaNameDraft.value = ''
   personaPromptDraft.value = ''
@@ -1245,10 +1253,16 @@ async function addMemory() {
 }
 
 async function delMemory(mid) {
+  if (!(await confirm(t('common.confirmTitle') + ' — ' + t('common.delete') + '?'))) return
   try {
     const r = await endpoints.deletePetMemory(mid)
-    if (r?.success) { await loadMemory() }
-  } catch { /* 静默 */ }
+    if (r?.success) {
+      await loadMemory()
+      toast.show(t('common.success'), 'success')
+    } else {
+      toast.show(t('pet.saveFailed'), 'error')
+    }
+  } catch { toast.show(t('pet.saveFailed'), 'error') }
 }
 
 // 跨路由切换保留桌宠单实例常驻思考：
@@ -1404,7 +1418,7 @@ onUnmounted(() => {
           @keydown.enter="onInputEnter"
         />
         <button class="btn btn-icon" :class="{ 'btn-recording': recording }" :disabled="!masterEnabled" @click="toggleRecording" :title="recording ? $t('pet.stopRecording') : $t('pet.startRecording')"><Icon name="mic" :size="14" /></button>
-        <button class="btn btn-icon" :class="{ 'btn-recording': voiceFullDuplex }" data-test="full-duplex-voice" @click="toggleFullDuplexVoice" :title="voiceFullDuplex ? $t('pet.stopFullDuplex') : $t('pet.startFullDuplex')"><Icon name="activity" :size="14" /></button>
+        <button class="btn btn-icon" :class="{ 'btn-recording': voiceFullDuplex }" :disabled="!masterEnabled" data-test="full-duplex-voice" @click="toggleFullDuplexVoice" :title="voiceFullDuplex ? $t('pet.stopFullDuplex') : $t('pet.startFullDuplex')"><Icon name="activity" :size="14" /></button>
         <button class="btn btn-primary" :disabled="!masterEnabled" @click="send"><Icon name="send" :size="14" /> {{ $t('pet.send') }}</button>
         <button v-if="sending" class="btn" @click="stopSend"><Icon name="x" :size="14" /> {{ $t('pet.stop') }}</button>
       </div>
@@ -1631,7 +1645,11 @@ onUnmounted(() => {
         </div>
         <div class="setting-row">
           <div class="lbl"><div class="t">{{ $t('pet.autoSpeak') }}</div><div class="d">{{ $t('pet.autoSpeakDesc') }}</div></div>
-          <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="cfg.auto_speak" data-test="auto-speak-toggle" /><span class="toggle-slider"></span></label></div>
+          <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="cfg.auto_speak" :disabled="!cfg.voice_enabled" data-test="auto-speak-toggle" /><span class="toggle-slider"></span></label></div>
+        </div>
+        <div class="setting-row">
+          <div class="lbl"><div class="t">{{ $t('pet.proactiveSpeak') }}</div><div class="d">{{ $t('pet.proactiveSpeakDesc') }}</div></div>
+          <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" v-model="cfg.proactive_speak" :disabled="!cfg.voice_enabled" data-test="proactive-speak-toggle" /><span class="toggle-slider"></span></label></div>
         </div>
         <div class="setting-row voice-status">
           <div class="lbl">

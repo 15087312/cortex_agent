@@ -187,7 +187,9 @@ async def test_voice_status_reports_cooldown(monkeypatch, _pet_db):
 
 # ── 发声：只有 <say> 被朗读 ──
 
-def _speech_engine(monkeypatch):
+def _speech_engine(monkeypatch, *, voice_enabled=True):
+    import modules.desktop_pet.store as store_mod
+    store_mod.PetStore.get_instance().update_config({"voice_enabled": voice_enabled})
     e = PetEngine()
     e.last_reply = None
     spoken, played = [], []
@@ -243,6 +245,34 @@ async def test_after_reply_auto_speak_reads_every_text(monkeypatch, _pet_db):
     e2, spoken2, _ = _speech_engine(monkeypatch)
     await e2._after_reply("（观察）<say>歇一会儿吧</say>", user_turn=False)
     assert spoken2 == ["歇一会儿吧"]
+
+
+@pytest.mark.asyncio
+async def test_after_reply_muted_when_voice_enabled_false(monkeypatch, _pet_db):
+    """总开关 voice_enabled=False 时，即使开了 auto_speak 且有 <say> 标签也必须完全静音。"""
+    _pet_db.update_config({"voice_enabled": False, "auto_speak": True})
+    e, spoken, played = _speech_engine(monkeypatch, voice_enabled=False)
+    await e._after_reply("<say>你好呀</say>", user_turn=True)
+    assert spoken == []
+    assert played == []
+
+
+def test_resolve_spoken_text_rules():
+    from modules.desktop_pet.speech import resolve_spoken_text
+
+    assert resolve_spoken_text("<say>hi</say>", voice_enabled=False, auto_speak=True, user_turn=True) == ""
+    assert resolve_spoken_text("<think>推理</think><say>出口</say>独白", voice_enabled=True, auto_speak=True, user_turn=False) == "出口"
+    assert resolve_spoken_text("<think>推理</think>普通回答", voice_enabled=True, auto_speak=False, user_turn=True) == "普通回答"
+    assert resolve_spoken_text("内心独白", voice_enabled=True, auto_speak=False, user_turn=False) == ""
+    assert resolve_spoken_text("内心独白", voice_enabled=True, auto_speak=True, user_turn=False) == "内心独白"
+
+
+@pytest.mark.asyncio
+async def test_speak_proactive_text_respects_switches(monkeypatch, _pet_db):
+    e, spoken, played = _speech_engine(monkeypatch, voice_enabled=True)
+    await e._speak_proactive_text("主动想说的话")
+    assert spoken == ["主动想说的话"]
+    assert played == ["/tmp/tts.wav"]
 
 
 # ── 麦克风监听（假 pyaudio + 假 ASR） ──

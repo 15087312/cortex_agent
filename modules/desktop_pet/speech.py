@@ -62,3 +62,34 @@ def clean_for_tts(text: str) -> str:
     s = re.sub(r"[ \t]{2,}", " ", s)
     s = re.sub(r"\n{2,}", "\n", s)
     return s.strip()
+
+
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.S | re.I)
+_THINK_TAG_RE = re.compile(r"</?think\b[^>]*>", re.I)
+
+
+def resolve_spoken_text(
+    reply: str,
+    *,
+    voice_enabled: bool,
+    auto_speak: bool,
+    user_turn: bool,
+) -> str:
+    """统一计算本轮最终要送入 TTS 的文本，所有发声入口共用此规则。
+
+    - voice_enabled=False：总开关关闭，一律返回空串（静音）
+    - 存在 <say> 标签：优先只读标签内内容
+    - 无 <say> 标签：user_turn=True 或 auto_speak=True 时读整段正文；否则静默
+    """
+    if not voice_enabled:
+        return ""
+    cleaned = _THINK_BLOCK_RE.sub("", str(reply or ""))
+    cleaned = _THINK_TAG_RE.sub("", cleaned).strip()
+    if not cleaned:
+        return ""
+    visible, spoken = split_speech(cleaned)
+    if has_say(cleaned):
+        candidate = spoken
+    else:
+        candidate = visible if (user_turn or auto_speak) else ""
+    return clean_for_tts(candidate)

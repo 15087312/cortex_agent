@@ -63,6 +63,10 @@ class Settings(BaseSettings):
         "PERSONA_PROMPTS",# 自定义人设提示词（JSON: {role: prompt}）
         "SYSTEM_PROMPT_OVERRIDES",  # 完整系统提示词覆盖（JSON: {role: prompt}，高级设置）
         "OUTPUT_TTS_ENABLED",    # TTS 语音输出总开关
+        "PET_TTS_ENGINE",        # 桌宠本地 TTS 引擎: auto / qwen3 / kokoro / piper / say
+        "PET_TTS_QWEN_MODEL",    # Qwen3-TTS MLX 模型 ID
+        "PET_TTS_QWEN_SPEAKER",  # Qwen3-TTS 音色（如 Vivian / Serena / Uncle_Fu）
+        "PET_TTS_QWEN_INSTRUCT", # Qwen3-TTS 语气风格指令（可选）
         "PET_TTS_VOICE",         # 桌宠 Kokoro 音色: female=晓艺 / male=云析 / 直接写 voice id
         "CHAT_CONTEXT_MAX_MESSAGES", # 会话上下文最大消息条数
         "CHAT_CONTEXT_MAX_TOKENS",   # 会话上下文最大 Token 数
@@ -1191,8 +1195,13 @@ class Settings(BaseSettings):
     OUTPUT_TTS_API_MODEL: str = ""                       # 云端 TTS 模型名（留空用 tts-1）
     OUTPUT_TTS_API_VOICE: str = ""                       # 云端 TTS 音色（留空用 alloy）
 
-    # 桌宠本地 TTS 音色（Kokoro 中文 voice）：female=晓艺 zf_xiaoyi / male=云析 zm_yunxi
-    # 也接受直接写 voice id（如 zf_xiaoni）；环境变量 PET_TTS_KOKORO_VOICE 优先。
+    # 桌宠本地 TTS 引擎与音色：
+    # - PET_TTS_ENGINE: auto（Apple Silicon 默认优先 Qwen3-TTS MLX → Kokoro → Piper → say）/ qwen3 / kokoro / piper / say
+    # - PET_TTS_VOICE: Kokoro 回退音色（female=晓艺 zf_xiaoyi / male=云析 zm_yunxi 或 voice id）
+    PET_TTS_ENGINE: str = "auto"
+    PET_TTS_QWEN_MODEL: str = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
+    PET_TTS_QWEN_SPEAKER: str = "Vivian"
+    PET_TTS_QWEN_INSTRUCT: str = ""
     PET_TTS_VOICE: str = "female"
 
     # ── 空间增强 ──

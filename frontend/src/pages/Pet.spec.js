@@ -40,6 +40,7 @@ function tick() {
 describe('Pet 页面', () => {
   afterEach(() => {
     if (wrapper) { wrapper.unmount(); wrapper = null }
+    try { localStorage.removeItem('cortex_pet_page_state_v1') } catch {}
   })
 
   it('渲染三个 Tab（已移除桌面操作页），默认聊天页，并加载历史/配置/记忆', async () => {
@@ -509,7 +510,11 @@ describe('Pet 页面', () => {
     expect(w.vm.messages.length).toBe(2)
     // 历史消息带 id，可逐条删除
     expect(w.vm.messages[1].id).toBe(2)
-    await w.vm.delMessage(w.vm.messages[1])
+    const { resolveDialog } = await import('@/composables/useDialog.js')
+    const p = w.vm.delMessage(w.vm.messages[1])
+    await tick()
+    resolveDialog(true)
+    await p
     expect(deleted[0]).toContain('/stream/pet/history/2')
     expect(w.vm.messages.length).toBe(1)
     expect(w.vm.messages[0].content).toBe('问1')
@@ -556,7 +561,11 @@ describe('Pet 页面', () => {
     const w = mountPage()
     await tick()
     expect(w.vm.memories.length).toBe(1)
-    await w.vm.delMemory('m1')
+    const { resolveDialog } = await import('@/composables/useDialog.js')
+    const p = w.vm.delMemory('m1')
+    await tick()
+    resolveDialog(true)
+    await p
     expect(w.vm.memories.length).toBe(0)
   })
 
@@ -1162,6 +1171,25 @@ describe('Pet 页面', () => {
     await tick()
     // 应弹出引导提示而非 "麦克风不可用：[object Event]"
     expect(w.vm.voiceFullDuplex).toBe(false)
+  })
+
+  it('语音总开关关闭时自动朗读与后台主动思考发声开关置灰禁用', async () => {
+    routeFetch([
+      { match: '/stream/pet/history', data: { data: { items: [] } } },
+      { match: '/stream/pet/config', data: { data: { voice_enabled: false, auto_speak: true, proactive_speak: true } } },
+      { match: '/stream/pet/memory', data: { data: { items: [] } } },
+    ])
+    const w = mountPage()
+    await tick()
+    w.vm.tab = 'settings'
+    await w.vm.$nextTick()
+    expect(w.find('[data-test="auto-speak-toggle"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-test="proactive-speak-toggle"]').attributes('disabled')).toBeDefined()
+
+    w.vm.cfg.voice_enabled = true
+    await w.vm.$nextTick()
+    expect(w.find('[data-test="auto-speak-toggle"]').attributes('disabled')).toBeUndefined()
+    expect(w.find('[data-test="proactive-speak-toggle"]').attributes('disabled')).toBeUndefined()
   })
 })
 

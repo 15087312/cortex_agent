@@ -21,6 +21,38 @@ class TestRiskSettingsValidation:
         assert est["max_private_calls"] == 48
         assert est["estimated_total_upper"] == 62
         assert est["headroom_after_base"] == 34
+        assert cfg.board_tokens == 50000
+        assert cfg.max_total_tokens == 1000000
+        assert cfg.private_retention_days == 7
+
+    def test_token_caps_and_retention_boundaries(self):
+        # 边界合法值
+        cfg = RiskSettingsModel(
+            board_tokens=500000,
+            memory_tokens=200000,
+            max_total_tokens=20000000,
+            private_retention_days=-1,
+        )
+        assert cfg.board_tokens == 500000
+        assert cfg.memory_tokens == 200000
+        assert cfg.max_total_tokens == 20000000
+        assert cfg.private_retention_days == -1
+
+        for valid_days in (-1, 0, 1, 45, 3650):
+            assert RiskSettingsModel(private_retention_days=valid_days).private_retention_days == valid_days
+
+        # 证伪越界与布尔伪装
+        for bad_kwargs in (
+            {"board_tokens": 500001},
+            {"memory_tokens": 200001},
+            {"max_total_tokens": 20000001},
+            {"private_retention_days": -2},
+            {"private_retention_days": 3651},
+            {"private_retention_days": True},
+            {"private_retention_days": False},
+        ):
+            with pytest.raises(ValidationError):
+                RiskSettingsModel(**bad_kwargs)
 
     def test_rejects_bool_as_number(self):
         with pytest.raises(ValidationError):
@@ -43,6 +75,10 @@ class TestRiskSettingsValidation:
             RiskSettingsModel(round_policy="invalid")  # type: ignore[arg-type]
         with pytest.raises(ValidationError):
             RiskSettingsModel(round_policy="adaptive", rounds=3, min_rounds=4)
+        with pytest.raises(ValidationError):
+            RiskSettingsModel(round_policy="fixed", rounds=3, min_rounds=4)
+        # 兼容旧调用：固定模式未显式传 min_rounds 且 rounds=1 时自动收窄 min_rounds=1
+        assert RiskSettingsModel(round_policy="fixed", rounds=1).min_rounds == 1
         with pytest.raises(ValidationError):
             RiskSettingsModel(recall_candidates=10, recall_items=11)
         # 固定 20 轮、2 名主管基础需要 1 + 20*3 + 1 = 62 次，48 次预算必须拒绝

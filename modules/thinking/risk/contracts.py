@@ -72,7 +72,7 @@ class RiskSettingsModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=False)
 
     # 讨论轮次
-    round_policy: Literal["fixed", "adaptive"] = "fixed"
+    round_policy: Literal["fixed", "adaptive"] = "adaptive"
     rounds: int = Field(default=4, ge=1, le=20)
     min_rounds: int = Field(default=2, ge=1, le=20)
     stagnation_rounds: int = Field(default=2, ge=1, le=5)
@@ -86,13 +86,13 @@ class RiskSettingsModel(BaseModel):
     # 记忆召回
     recall_candidates: int = Field(default=30, ge=5, le=100)
     recall_items: int = Field(default=12, ge=1, le=30)
-    memory_tokens: int = Field(default=6000, ge=512, le=24000)
+    memory_tokens: int = Field(default=6000, ge=512, le=200000)
     recall_threshold: float = Field(default=0.10, ge=0.0, le=1.0)
     deep_recall: Literal["off", "auto", "on"] = "auto"
     recall_timeout_s: int = Field(default=8, ge=2, le=30)
 
     # 公共黑板
-    board_tokens: int = Field(default=5000, ge=512, le=24000)
+    board_tokens: int = Field(default=50000, ge=512, le=500000)
     max_posts_per_round: int = Field(default=24, ge=4, le=100)
 
     # 私聊
@@ -100,7 +100,7 @@ class RiskSettingsModel(BaseModel):
     wake_supervisor_on_dm: bool = True
     max_pairs: int = Field(default=6, ge=1, le=20)
     private_exchanges_per_pair: int = Field(default=4, ge=1, le=8)
-    private_retention_days: Literal[0, 1, 7, 30] = 7
+    private_retention_days: int = Field(default=7, ge=-1, le=3650)
 
     # 主管自主决策
     supervisor_autonomy: bool = True
@@ -113,7 +113,7 @@ class RiskSettingsModel(BaseModel):
     round_timeout_s: int = Field(default=180, ge=30, le=900)
     run_timeout_s: int = Field(default=900, ge=60, le=3600)
     max_model_calls: int = Field(default=48, ge=4, le=200)
-    max_total_tokens: int = Field(default=320000, ge=10000, le=2000000)
+    max_total_tokens: int = Field(default=1000000, ge=10000, le=20000000)
     retry_limit: int = Field(default=1, ge=0, le=2)
 
     @field_validator(
@@ -164,8 +164,13 @@ class RiskSettingsModel(BaseModel):
 
     @model_validator(mode="after")
     def _validate_combinations(self) -> "RiskSettingsModel":
-        if self.round_policy == "adaptive" and self.min_rounds > self.rounds:
-            raise ValueError(f"自适应模式下 min_rounds ({self.min_rounds}) 不能大于 rounds ({self.rounds})")
+        if self.min_rounds > self.rounds:
+            if self.round_policy == "fixed" and "min_rounds" not in self.model_fields_set:
+                self.min_rounds = self.rounds
+            else:
+                raise ValueError(
+                    f"最小轮次 min_rounds ({self.min_rounds}) 不能大于最大轮次 rounds ({self.rounds})"
+                )
         if self.round_timeout_s > self.run_timeout_s:
             raise ValueError(
                 f"round_timeout_s ({self.round_timeout_s}) 不能大于 run_timeout_s ({self.run_timeout_s})"

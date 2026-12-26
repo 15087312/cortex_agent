@@ -1,8 +1,12 @@
-"""桌宠本地 TTS — Kokoro（神经 TTS）→ Piper → macOS say → edge-tts 兜底
+"""桌宠本地 TTS — Qwen3-TTS (MLX) → Kokoro（神经 TTS）→ Piper → macOS say → edge-tts 兜底
 
 背景：原 `output_system.tts` 走 edge-tts，微软侧已返回 403，桌宠完全没声音。
 这里给桌宠一条独立的本地合成链路，优先级：
 
+0. **Qwen3-TTS（Apple Silicon MLX，`mlx-audio`）**：
+   默认模型 `mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit`，支持自然情感与多中文音色
+   （`Vivian` / `Serena` / `Uncle_Fu` 等，通过 `PET_TTS_QWEN_SPEAKER` / `PET_TTS_QWEN_INSTRUCT` 配置）。
+   仅在本地缓存已就绪（或显式设 `PET_TTS_QWEN_ALLOW_DOWNLOAD=1`）时自动启用，绝不阻塞普通回复。
 1. **Kokoro-82M**（Apache-2.0，82M 参数，明显比系统语音自然）：
    权重与中文 voice 放在 `data/models/kokoro/`（本地文件，不联网）；
    默认 CPU 推理（MPS 上 stft/istft 会抖动）、不切分（交给模型处理标点）、语速 0.95
@@ -15,9 +19,13 @@
 
 合成产物统一写 `OUTPUT_TTS_OUTPUT_DIR`（默认 data/output，已由后端挂到 /audio）。
 """
+import importlib.util
 import os
+import platform
 import shutil
 import subprocess
+import sys
+import threading
 import time
 import uuid
 import wave
@@ -35,6 +43,9 @@ _KOKORO_DIR = _PROJECT_ROOT / "data" / "models" / "kokoro"
 
 _VOICE_CACHE: dict = {}
 _KOKORO_CACHE: dict = {}
+_QWEN3_CACHE: dict = {}
+_QWEN3_DIR_CACHE: dict = {}
+_QWEN3_DIR_TTL_S = 15.0
 _SAY_VOICE: Optional[str] = None
 _SAY_VOICE_PROBED = False
 # edge-tts 只能靠真实请求验证（当前服务端稳定 403）：记录上一次结果，
@@ -48,7 +59,7 @@ def _output_dir() -> Path:
     try:
         from config.settings import settings
         p = Path(getattr(settings, "OUTPUT_TTS_OUTPUT_DIR", "data/output"))
-    except Exception:
+    except (ImportError, AttributeError, ValueError):
         p = Path("data/output")
     return p if p.is_absolute() else _PROJECT_ROOT / p
 
@@ -56,7 +67,180 @@ def _output_dir() -> Path:
 _MAX_KEPT_WAVS = 30
 _WAV_CLEANUP_LOCK = __import__("threading").Lock()
 _KOKORO_LOCK = __import__("threading").Lock()
+_QWEN3_LOCK = threading.Lock()
 _SAY_LOCK = __import__("threading").Lock()
+
+_DEFAULT_QWEN3_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-8bit"
+_QWEN3_VOICE_ALIASES = {"female": "Vivian", "gentle": "Serena", "male": "Uncle_Fu"}
+
+
+def _tts_engine_pref() -> str:
+    """读取期望的本地 TTS 引擎：auto / qwen3 / kokoro / piper / say。"""
+    val = os.environ.get("PET_TTS_ENGINE")
+    if not val:
+        try:
+            from config.settings import settings
+            val = getattr(settings, "PET_TTS_ENGINE", "auto")
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+            val = "auto"
+    return str(val or "auto").strip().lower()
+
+
+def _qwen3_model_id() -> str:
+    val = os.environ.get("PET_TTS_QWEN_MODEL")
+    if not val:
+        try:
+            from config.settings import settings
+            val = getattr(settings, "PET_TTS_QWEN_MODEL", _DEFAULT_QWEN3_MODEL)
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+            val = _DEFAULT_QWEN3_MODEL
+    return str(val or _DEFAULT_QWEN3_MODEL).strip()
+
+
+def _qwen3_speaker() -> str:
+    val = os.environ.get("PET_TTS_QWEN_SPEAKER")
+    if not val:
+        try:
+            from config.settings import settings
+            val = getattr(settings, "PET_TTS_QWEN_SPEAKER", "") or getattr(settings, "PET_TTS_VOICE", "Vivian")
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+            val = "Vivian"
+    raw = str(val or "Vivian").strip()
+    return _QWEN3_VOICE_ALIASES.get(raw.lower(), raw)
+
+
+def _qwen3_instruct() -> str:
+    val = os.environ.get("PET_TTS_QWEN_INSTRUCT")
+    if val is None:
+        try:
+            from config.settings import settings
+            val = getattr(settings, "PET_TTS_QWEN_INSTRUCT", "")
+        except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+            val = ""
+    return str(val or "").strip()
+
+
+def _qwen3_local_dir(model_id: str) -> Optional[Path]:
+    """非阻塞探测本地是否已缓存 Qwen3-TTS 权重（带 15s TTL 缓存，绝不在状态检查中联网下载）。"""
+    p = Path(model_id).expanduser()
+    if p.is_dir():
+        return p
+    now = time.monotonic()
+    cached_entry = _QWEN3_DIR_CACHE.get(model_id)
+    if cached_entry is not None and (now - cached_entry[0]) < _QWEN3_DIR_TTL_S:
+        return cached_entry[1]
+    result: Optional[Path] = None
+    try:
+        from huggingface_hub import snapshot_download
+        cached = snapshot_download(repo_id=model_id, local_files_only=True)
+        cp = Path(cached)
+        result = cp if cp.is_dir() else None
+    except (ImportError, OSError, ValueError, RuntimeError):
+        result = None
+    _QWEN3_DIR_CACHE[model_id] = (now, result)
+    return result
+
+
+def _qwen3_available() -> bool:
+    """检查当前环境是否满足启用 Qwen3-TTS MLX 的条件（非阻塞）。"""
+    if os.environ.get("PET_TTS_DISABLE_QWEN3") == "1":
+        return False
+    if sys.platform != "darwin" or platform.machine().lower() not in ("arm64", "aarch64"):
+        return False
+    if _tts_engine_pref() not in ("auto", "qwen3", "qwen3-mlx"):
+        return False
+    try:
+        if importlib.util.find_spec("mlx_audio") is None:
+            return False
+    except (ImportError, ValueError):
+        return False
+    model_id = _qwen3_model_id()
+    if _qwen3_local_dir(model_id) is not None:
+        return True
+    return os.environ.get("PET_TTS_QWEN_ALLOW_DOWNLOAD") == "1"
+
+
+def _qwen3_model():
+    """进程内加锁缓存 Qwen3-TTS MLX 模型；加载失败时记录标记避免反复卡顿。"""
+    if not _qwen3_available():
+        return None
+    model_id = _qwen3_model_id()
+    local_dir = _qwen3_local_dir(model_id)
+    target = str(local_dir) if local_dir is not None else model_id
+    with _QWEN3_LOCK:
+        if _QWEN3_CACHE.get("key") == target:
+            if "model" in _QWEN3_CACHE:
+                return _QWEN3_CACHE["model"]
+            if _QWEN3_CACHE.get("failed"):
+                return None
+        try:
+            from mlx_audio.tts.utils import load_model
+
+            model = load_model(target)
+            _QWEN3_CACHE.clear()
+            _QWEN3_CACHE.update({"key": target, "model": model})
+            logger.info(f"Qwen3-TTS MLX 已加载: {model_id}")
+            return model
+        except (ImportError, OSError, RuntimeError, ValueError) as e:
+            _QWEN3_CACHE.clear()
+            _QWEN3_CACHE.update({"key": target, "failed": True})
+            logger.warning(f"Qwen3-TTS MLX 加载失败，回退其他后端: {e}", exc_info=True)
+            return None
+
+
+def _synth_qwen3(text: str) -> Optional[str]:
+    model = _qwen3_model()
+    if model is None:
+        return None
+    path = _new_wav_path()
+    try:
+        import numpy as np
+        import soundfile as sf
+
+        speaker = _qwen3_speaker()
+        instruct = _qwen3_instruct() or None
+        sr = int(getattr(model, "sample_rate", 24000) or 24000)
+        chunks = []
+        with _TTS_LOCK:
+            if hasattr(model, "generate_custom_voice"):
+                gen = model.generate_custom_voice(
+                    text=text,
+                    speaker=speaker,
+                    language="Chinese",
+                    instruct=instruct,
+                    verbose=False,
+                )
+            else:
+                gen = model.generate(
+                    text=text,
+                    voice=speaker,
+                    lang_code="Chinese",
+                    instruct=instruct,
+                    verbose=False,
+                )
+            for res in gen:
+                audio = getattr(res, "audio", None)
+                if audio is None:
+                    continue
+                arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+                if arr.size:
+                    chunks.append(arr)
+                res_sr = getattr(res, "sample_rate", None)
+                if res_sr:
+                    sr = int(res_sr)
+        if not chunks:
+            return None
+        wav = np.concatenate(chunks)
+        sf.write(str(path), wav, sr, subtype="PCM_16")
+        if path.stat().st_size > 1024 and wav_is_audible(path):
+            return str(path)
+    except (ImportError, OSError, RuntimeError, ValueError) as e:
+        logger.warning(f"Qwen3-TTS MLX 合成失败，回退其他后端: {e}", exc_info=True)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as _exc:
+        logger.debug("[_synth_qwen3] 忽略 OSError: %s", _exc)
+    return None
 
 
 # @link:block FnModulesDesktopPetVoiceTtsNewWavPath_1ca970 = Structure
@@ -457,15 +641,40 @@ def _synth_api(text: str) -> Optional[str]:
     try:
         from modules.output_system.tts import TTSEngine
         return TTSEngine()._synthesize_api(text)
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, ValueError) as e:
         logger.debug(f"云端 TTS 合成失败，回退本地链路: {e}")
         return None
 
 
 def warmup_async() -> bool:
-    """后台异步预热 Kokoro 模型，避免首次语音播报冷加载沉默 ~10 秒。"""
+    """后台异步预热当前首选本地神经 TTS 模型（Qwen3-TTS MLX 或 Kokoro），避免首次播报冷加载沉默。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return False
+    if _qwen3_available():
+        model_id = _qwen3_model_id()
+        local_dir = _qwen3_local_dir(model_id)
+        target = str(local_dir) if local_dir is not None else model_id
+        with _QWEN3_LOCK:
+            same = _QWEN3_CACHE.get("key") == target
+            if (same and (_QWEN3_CACHE.get("model") is not None or _QWEN3_CACHE.get("failed"))) or _QWEN3_CACHE.get("warming"):
+                return False
+            _QWEN3_CACHE["warming"] = True
+
+        def _load_qwen() -> None:
+            try:
+                _qwen3_model()
+            finally:
+                with _QWEN3_LOCK:
+                    _QWEN3_CACHE.pop("warming", None)
+
+        try:
+            threading.Thread(target=_load_qwen, daemon=True, name="pet-qwen3-warmup").start()
+        except RuntimeError:
+            with _QWEN3_LOCK:
+                _QWEN3_CACHE.pop("warming", None)
+            return False
+        return True
+
     if _kokoro_files() is None:
         return False
     with _KOKORO_LOCK:
@@ -479,8 +688,6 @@ def warmup_async() -> bool:
         finally:
             with _KOKORO_LOCK:
                 _KOKORO_CACHE.pop("warming", None)
-
-    import threading
 
     try:
         threading.Thread(target=_load, daemon=True, name="pet-tts-warmup").start()
@@ -496,13 +703,23 @@ def active_backend() -> str:
     """当前实际会用的合成后端（非阻塞探测，不在状态接口里冷加载大模型）。"""
     if _api_tts_configured():
         return "api"
-    k_files = _kokoro_files()
-    if k_files is not None:
-        with _KOKORO_LOCK:
-            k_failed = bool(_KOKORO_CACHE.get("failed")) and _KOKORO_CACHE.get("key") == tuple(str(p) for p in k_files)
-        if not k_failed:
-            return "kokoro"
-    if piper_model() is not None:
+    pref = _tts_engine_pref()
+    if pref in ("auto", "qwen3", "qwen3-mlx") and _qwen3_available():
+        model_id = _qwen3_model_id()
+        local_dir = _qwen3_local_dir(model_id)
+        target = str(local_dir) if local_dir is not None else model_id
+        with _QWEN3_LOCK:
+            q_failed = bool(_QWEN3_CACHE.get("failed")) and _QWEN3_CACHE.get("key") == target
+        if not q_failed:
+            return "qwen3-mlx"
+    if pref in ("auto", "qwen3", "qwen3-mlx", "kokoro"):
+        k_files = _kokoro_files()
+        if k_files is not None:
+            with _KOKORO_LOCK:
+                k_failed = bool(_KOKORO_CACHE.get("failed")) and _KOKORO_CACHE.get("key") == tuple(str(p) for p in k_files)
+            if not k_failed:
+                return "kokoro"
+    if pref in ("auto", "qwen3", "qwen3-mlx", "kokoro", "piper") and piper_model() is not None:
         return "piper"
     if _say_voice():
         return "say"
@@ -521,9 +738,18 @@ def synthesize(text: str) -> Optional[str]:
     text = (text or "").strip()
     if not text:
         return None
-    for fn in (_synth_api, _synth_kokoro, _synth_piper, _synth_say, _synth_edge):
+    pref = _tts_engine_pref()
+    if pref == "kokoro":
+        chain = (_synth_api, _synth_kokoro, _synth_piper, _synth_say, _synth_edge)
+    elif pref == "piper":
+        chain = (_synth_api, _synth_piper, _synth_say, _synth_edge)
+    elif pref == "say":
+        chain = (_synth_api, _synth_say, _synth_edge)
+    else:
+        chain = (_synth_api, _synth_qwen3, _synth_kokoro, _synth_piper, _synth_say, _synth_edge)
+    for fn in chain:
         path = fn(text)
         if path:
             return path
-    logger.warning("所有 TTS 后端均不可用（API / Kokoro / Piper / say / edge-tts 均失败）")
+    logger.warning("所有 TTS 后端均不可用（API / Qwen3-TTS / Kokoro / Piper / say / edge-tts 均失败）")
     return None
