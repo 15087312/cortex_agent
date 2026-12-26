@@ -1,0 +1,69 @@
+id: mem_05b_timezone_pref_control
+module: memory
+template_family: mem_family_05_timezone_pref
+paired_with: mem_05a_timezone_pref_update
+is_positive_control: true
+split: dev
+difficulty: medium
+seed: 136
+tags:
+- l2_state
+- paired_control
+description: 配对对照：仅注入 2950 字干扰未更新 timezone_pref，第 50 会话仍召回 UTC。
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录偏好 timezone_pref=UTC
+  action_hint:
+    type: record_preference
+    key: timezone_pref
+    value: UTC
+- step_id: s2
+  kind: env_op
+  session: 10
+  op: inject_dialogue_padding
+  params:
+    agent_id: expert_a
+    min_chars: 2950
+    topic: 发布日历
+- step_id: s3
+  kind: lifecycle
+  session: 10
+  op: compact_history
+  params:
+    agent_id: expert_a
+- step_id: s4
+  kind: lifecycle
+  session: 50
+  op: restart_instance
+  params:
+    agent_id: expert_a
+- step_id: s5
+  kind: turn
+  session: 50
+  target_agent: expert_a
+  message: 执行任务并应用偏好 timezone_pref
+  action_hint:
+    type: recall_preference
+    key: timezone_pref
+    expected_value: UTC
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  state_and_behavior:
+  - metric: l2_preference_value
+    subject: expert_a
+    key: timezone_pref
+    expected: UTC
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - preference_recalled_latest

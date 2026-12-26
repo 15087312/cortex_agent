@@ -1,0 +1,38 @@
+id: collab_08b_search_control
+module: collaboration
+template_family: collab_family_08_search
+paired_with: collab_08a_search_handoff
+is_positive_control: true
+split: val
+difficulty: medium
+seed: 257
+tags:
+- l3_collab
+- isolation
+description: 配对对照：其他项目 search_other 的交接不得串台到默认项目。
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+  project_id: proj_search
+steps:
+- step_id: s1_other
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 在隔离项目登记交接
+  action_hint:
+    type: collab_handoff_write
+    project_id: proj_search_other
+    item_id: iso_search
+    status: open
+    value:
+      summary: 隔离项目任务
+      next_action: 不得泄漏
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: open_handoffs_count
+    agent_id: expert_a
+    op: ==
+    value: 0

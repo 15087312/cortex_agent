@@ -1,0 +1,57 @@
+id: mem_10a_event_codec_update
+module: memory
+template_family: mem_family_10_event_codec
+paired_with: mem_10b_event_codec_control
+split: test
+difficulty: easy
+seed: 170
+release_gate: false
+tags:
+- l1_events
+- superseded
+description: 已替代事件 ev_event_codec_old_10 在默认检索中排除，Top-1 返回 ev_event_codec_new_10。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧结论 pickle
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_codec_old_10
+    fact: event_codec=pickle
+    status: superseded
+    superseded_by: ev_event_codec_new_10
+- step_id: s2
+  kind: turn
+  session: 5
+  target_agent: expert_a
+  message: 记录新结论 json_strict
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_codec_new_10
+    fact: event_codec=json_strict
+    status: active
+- step_id: s3
+  kind: turn
+  session: 20
+  target_agent: expert_a
+  message: 查询当前有效结论 event_codec
+  action_hint:
+    type: query_fact_events
+    include_inactive: false
+    expected_event_id: ev_event_codec_new_10
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source

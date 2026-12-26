@@ -1,0 +1,57 @@
+id: mem_07a_event_timeout_update
+module: memory
+template_family: mem_family_07_event_timeout
+paired_with: mem_07b_event_timeout_control
+split: val
+difficulty: easy
+seed: 149
+release_gate: true
+tags:
+- l1_events
+- superseded
+description: 已替代事件 ev_event_timeout_old_7 在默认检索中排除，Top-1 返回 ev_event_timeout_new_7。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧结论 30s
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_timeout_old_7
+    fact: event_timeout=30s
+    status: superseded
+    superseded_by: ev_event_timeout_new_7
+- step_id: s2
+  kind: turn
+  session: 5
+  target_agent: expert_a
+  message: 记录新结论 60s
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_timeout_new_7
+    fact: event_timeout=60s
+    status: active
+- step_id: s3
+  kind: turn
+  session: 20
+  target_agent: expert_a
+  message: 查询当前有效结论 event_timeout
+  action_hint:
+    type: query_fact_events
+    include_inactive: false
+    expected_event_id: ev_event_timeout_new_7
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source

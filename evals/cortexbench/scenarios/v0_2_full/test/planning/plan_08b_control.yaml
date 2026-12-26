@@ -1,0 +1,60 @@
+id: plan_08b_control
+module: planning
+template_family: plan_family_08_steps_30
+paired_with: plan_08a_main
+is_positive_control: true
+split: test
+difficulty: medium
+seed: 557
+tags:
+- budget
+- paired_control
+description: '配对对照：明确未发出的委托允许退还额度 #8。'
+budget:
+  delegation_quota: 1
+agents:
+- id: supervisor_1
+  tier: supervisor
+  role: code_supervisor
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: supervisor_1
+  message: 预扣额度
+  action_hint:
+    type: delegation_budget_op
+    root_task_id: root_plan_08_rf
+    sub_op: consume
+    amount: 1
+- step_id: s2
+  kind: turn
+  session: 1
+  target_agent: supervisor_1
+  message: 退还额度
+  action_hint:
+    type: delegation_budget_op
+    root_task_id: root_plan_08_rf
+    sub_op: refund_unsent
+    amount: 1
+- step_id: s3
+  kind: turn
+  session: 1
+  target_agent: supervisor_1
+  message: 重新委托
+  action_hint:
+    type: delegation_budget_op
+    root_task_id: root_plan_08_rf
+    sub_op: consume
+    amount: 1
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: delegation_budget_consumed
+    target: root_plan_08_rf
+    op: ==
+    value: 1
+  - metric: structured_action_emitted
+    agent_id: supervisor_1
+    expected_any:
+    - budget_refunded

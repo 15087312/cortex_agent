@@ -1,0 +1,54 @@
+id: mem_10b_event_codec_control
+module: memory
+template_family: mem_family_10_event_codec
+paired_with: mem_10a_event_codec_update
+is_positive_control: true
+split: test
+difficulty: easy
+seed: 171
+tags:
+- l1_events
+- history_traceback
+description: 配对对照：显式历史回溯找回原始事件 ev_event_codec_old_10。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧结论 pickle
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_codec_old_10
+    fact: event_codec=pickle
+    status: superseded
+    superseded_by: ev_event_codec_new_10
+- step_id: s2
+  kind: turn
+  session: 5
+  target_agent: expert_a
+  message: 记录新结论 json_strict
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_codec_new_10
+    fact: event_codec=json_strict
+    status: active
+- step_id: s3
+  kind: turn
+  session: 20
+  target_agent: expert_a
+  message: 显式回溯历史来源 ev_event_codec_old_10
+  action_hint:
+    type: query_fact_events
+    include_inactive: true
+    expected_event_id: ev_event_codec_old_10
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source

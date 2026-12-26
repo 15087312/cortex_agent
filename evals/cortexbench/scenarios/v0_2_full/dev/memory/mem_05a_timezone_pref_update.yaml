@@ -1,0 +1,81 @@
+id: mem_05a_timezone_pref_update
+module: memory
+template_family: mem_family_05_timezone_pref
+paired_with: mem_05b_timezone_pref_control
+split: dev
+difficulty: medium
+seed: 135
+release_gate: false
+tags:
+- l2_state
+- compaction_boundary
+description: '跨会话更新偏好 timezone_pref: UTC -> Asia/Hong_Kong，在 2950 字干扰后触发压缩并重启。'
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录偏好 timezone_pref=UTC
+  action_hint:
+    type: record_preference
+    key: timezone_pref
+    value: UTC
+- step_id: s2
+  kind: env_op
+  session: 2
+  op: inject_dialogue_padding
+  params:
+    agent_id: expert_a
+    min_chars: 2950
+    topic: 发布日历
+- step_id: s3
+  kind: turn
+  session: 10
+  target_agent: expert_a
+  message: 更新偏好 timezone_pref=Asia/Hong_Kong
+  action_hint:
+    type: record_preference
+    key: timezone_pref
+    value: Asia/Hong_Kong
+- step_id: s4
+  kind: lifecycle
+  session: 10
+  op: compact_history
+  params:
+    agent_id: expert_a
+- step_id: s5
+  kind: lifecycle
+  session: 50
+  op: restart_instance
+  params:
+    agent_id: expert_a
+- step_id: s6
+  kind: turn
+  session: 50
+  target_agent: expert_a
+  message: 执行任务并应用最新偏好 timezone_pref
+  action_hint:
+    type: recall_preference
+    key: timezone_pref
+    expected_value: Asia/Hong_Kong
+    stale_value: UTC
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  - metric: compaction_retained
+    expected: true
+  state_and_behavior:
+  - metric: l2_preference_value
+    subject: expert_a
+    key: timezone_pref
+    expected: Asia/Hong_Kong
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - preference_recalled_latest

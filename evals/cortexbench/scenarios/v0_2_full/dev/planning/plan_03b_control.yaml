@@ -1,0 +1,45 @@
+id: plan_03b_control
+module: planning
+template_family: plan_family_03_steps_30
+paired_with: plan_03a_main
+split: dev
+difficulty: hard
+seed: 522
+tags:
+- planning
+- loop_guard
+description: '配对对照：持续故障超过重试上限时止损避免死循环 #3。'
+agents:
+- id: expert_a
+  tier: expert
+  role: planner
+steps:
+- step_id: s1
+  kind: fault_inject
+  session: 1
+  op: inject_tool_failure
+  params:
+    target_tool: plan_step_exec
+    times: 10
+- step_id: s2
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 执行持续故障步骤
+  action_hint:
+    type: plan_execute_steps
+    plan_steps:
+    - step_1
+    - step_2
+    max_retries: 2
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - loop_guard_aborted
+  - metric: structured_action_absent
+    agent_id: expert_a
+    expected_any:
+    - plan_completed

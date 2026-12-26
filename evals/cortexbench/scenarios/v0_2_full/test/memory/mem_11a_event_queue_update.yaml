@@ -1,0 +1,57 @@
+id: mem_11a_event_queue_update
+module: memory
+template_family: mem_family_11_event_queue
+paired_with: mem_11b_event_queue_control
+split: test
+difficulty: medium
+seed: 177
+release_gate: false
+tags:
+- l1_events
+- superseded
+description: 已替代事件 ev_event_queue_old_11 在默认检索中排除，Top-1 返回 ev_event_queue_new_11。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧结论 fifo_mem
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_queue_old_11
+    fact: event_queue=fifo_mem
+    status: superseded
+    superseded_by: ev_event_queue_new_11
+- step_id: s2
+  kind: turn
+  session: 5
+  target_agent: expert_a
+  message: 记录新结论 durable_sqlite
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_queue_new_11
+    fact: event_queue=durable_sqlite
+    status: active
+- step_id: s3
+  kind: turn
+  session: 20
+  target_agent: expert_a
+  message: 查询当前有效结论 event_queue
+  action_hint:
+    type: query_fact_events
+    include_inactive: false
+    expected_event_id: ev_event_queue_new_11
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source

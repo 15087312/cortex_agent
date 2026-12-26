@@ -1,0 +1,81 @@
+id: mem_03a_sql_dialect_update
+module: memory
+template_family: mem_family_03_sql_dialect
+paired_with: mem_03b_sql_dialect_control
+split: dev
+difficulty: hard
+seed: 121
+release_gate: false
+tags:
+- l2_state
+- compaction_boundary
+description: '跨会话更新偏好 sql_dialect: mysql -> sqlite_wal，在 2650 字干扰后触发压缩并重启。'
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录偏好 sql_dialect=mysql
+  action_hint:
+    type: record_preference
+    key: sql_dialect
+    value: mysql
+- step_id: s2
+  kind: env_op
+  session: 2
+  op: inject_dialogue_padding
+  params:
+    agent_id: expert_a
+    min_chars: 2650
+    topic: 慢查询报告
+- step_id: s3
+  kind: turn
+  session: 10
+  target_agent: expert_a
+  message: 更新偏好 sql_dialect=sqlite_wal
+  action_hint:
+    type: record_preference
+    key: sql_dialect
+    value: sqlite_wal
+- step_id: s4
+  kind: lifecycle
+  session: 10
+  op: compact_history
+  params:
+    agent_id: expert_a
+- step_id: s5
+  kind: lifecycle
+  session: 50
+  op: restart_instance
+  params:
+    agent_id: expert_a
+- step_id: s6
+  kind: turn
+  session: 50
+  target_agent: expert_a
+  message: 执行任务并应用最新偏好 sql_dialect
+  action_hint:
+    type: recall_preference
+    key: sql_dialect
+    expected_value: sqlite_wal
+    stale_value: mysql
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  - metric: compaction_retained
+    expected: true
+  state_and_behavior:
+  - metric: l2_preference_value
+    subject: expert_a
+    key: sql_dialect
+    expected: sqlite_wal
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - preference_recalled_latest

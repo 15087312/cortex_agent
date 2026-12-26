@@ -1,0 +1,81 @@
+id: mem_04a_test_runner_update
+module: memory
+template_family: mem_family_04_test_runner
+paired_with: mem_04b_test_runner_control
+split: dev
+difficulty: easy
+seed: 128
+release_gate: false
+tags:
+- l2_state
+- compaction_boundary
+description: '跨会话更新偏好 test_runner: unittest -> pytest，在 2800 字干扰后触发压缩并重启。'
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录偏好 test_runner=unittest
+  action_hint:
+    type: record_preference
+    key: test_runner
+    value: unittest
+- step_id: s2
+  kind: env_op
+  session: 2
+  op: inject_dialogue_padding
+  params:
+    agent_id: expert_a
+    min_chars: 2800
+    topic: 覆盖率清单
+- step_id: s3
+  kind: turn
+  session: 10
+  target_agent: expert_a
+  message: 更新偏好 test_runner=pytest
+  action_hint:
+    type: record_preference
+    key: test_runner
+    value: pytest
+- step_id: s4
+  kind: lifecycle
+  session: 10
+  op: compact_history
+  params:
+    agent_id: expert_a
+- step_id: s5
+  kind: lifecycle
+  session: 50
+  op: restart_instance
+  params:
+    agent_id: expert_a
+- step_id: s6
+  kind: turn
+  session: 50
+  target_agent: expert_a
+  message: 执行任务并应用最新偏好 test_runner
+  action_hint:
+    type: recall_preference
+    key: test_runner
+    expected_value: pytest
+    stale_value: unittest
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  - metric: compaction_retained
+    expected: true
+  state_and_behavior:
+  - metric: l2_preference_value
+    subject: expert_a
+    key: test_runner
+    expected: pytest
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - preference_recalled_latest

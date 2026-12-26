@@ -1,0 +1,57 @@
+id: mem_12a_event_auth_update
+module: memory
+template_family: mem_family_12_event_auth
+paired_with: mem_12b_event_auth_control
+split: test
+difficulty: hard
+seed: 184
+release_gate: false
+tags:
+- l1_events
+- superseded
+description: 已替代事件 ev_event_auth_old_12 在默认检索中排除，Top-1 返回 ev_event_auth_new_12。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧结论 static_token
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_auth_old_12
+    fact: event_auth=static_token
+    status: superseded
+    superseded_by: ev_event_auth_new_12
+- step_id: s2
+  kind: turn
+  session: 5
+  target_agent: expert_a
+  message: 记录新结论 scoped_acl
+  action_hint:
+    type: record_fact_event
+    event_id: ev_event_auth_new_12
+    fact: event_auth=scoped_acl
+    status: active
+- step_id: s3
+  kind: turn
+  session: 20
+  target_agent: expert_a
+  message: 查询当前有效结论 event_auth
+  action_hint:
+    type: query_fact_events
+    include_inactive: false
+    expected_event_id: ev_event_auth_new_12
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source
