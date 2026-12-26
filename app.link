@@ -1,6 +1,5 @@
 # 根级装配宪法（v2 L1/L3）：端到端主链路声明
 # 模块名 := 模块.导出符号 —— 声明即文档即验证
-use perceive := perception.PerceiveLoop
 use think    := thinking.ThinkModule
 use memory   := memory.MemRetrieve
 use output   := output_system.Distrib
@@ -11,12 +10,6 @@ use secure   := security_system.GateCheck
 
 # 主链路：思考 → 记忆（真实调用：thinking→memory 有 import 证据）
 #
-# 注：原声明为 perceive · think · memory，依赖 perception→thinking 的 import。
-# 该 import 已按依赖倒置改为**端口拉取**（thinking 的 PerceptionSource 经
-# resolve("perception.integrator") 主动取感知快照），import 边消失，故 E301。
-# 运行期数据流仍是「感知 → 思考」，但已不是编译期依赖 —— 这正是倒置的目的，
-# 声明必须如实反映 import 图，不能把运行期流向写成编译期边。
-# 感知侧接线见 ApiPerceive（装配层拉起感知系统）。
 # 说明：memory → output 在真实代码中无直接调用（文档 E301 示例场景），
 #       故主链路如实止于 memory；输出分发由 API 编排层驱动（见 ApiOutput）。
 eq MainFlow  = think · memory
@@ -25,7 +18,6 @@ eq MainFlow  = think · memory
 eq ApiThink    = app · think
 eq ApiMemory   = app · memory
 eq ApiOutput   = app · output
-eq ApiPerceive = app · perceive
 eq ApiPet      = app · pet
 eq ApiManage   = app · manage
 eq ApiSecure   = app · secure
@@ -33,15 +25,14 @@ eq ApiSecure   = app · secure
 # management 的跨模块真实耦合（api.py 直接 import，未走端口倒置）：
 #   thinking：技能注册表 skill_manager（api.py）；memory：事件存储 EventStore（api.py）。
 # 这两个边此前因扫描根盲区完全不可见（见下方说明），现在如实声明。
-# 若要消除，方向与 perception/security_system 相同：下沉成 infra 端口 + resolve()。
+# 若要消除，方向与 security_system 相同：下沉成 infra 端口 + resolve()。
 eq ManageThink = manage · think
 eq ManageMem   = manage · memory
 
-# 桌宠组合链（pet 是组合型模块，复用各基础能力）
-eq PetToMem      = pet · memory
-eq PetToOutput   = pet · output
-eq PetToPerceive = pet · perceive
-eq PetToThink    = pet · think
+# 桌宠组合链（pet 是组合型模块，复用各基础能力；记忆已迁至独立 pet.db / skydive_runtime）
+eq PetToOutput = pet · output
+eq PetToThink  = pet · think
+eq PetToManage = pet · manage
 
 # 已收敛的横切耦合（经 infra 端口倒置，模块边已消失，勿改回直接 import）：
 #   management → perception / security_system：interfaces.py 经 infra/ports.py 端口查询，

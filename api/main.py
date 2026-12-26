@@ -215,8 +215,8 @@ def _preload_embedding_and_knowledge() -> None:
         logger.info("✓ Embedding 模型与知识库后台预热已启动（非阻塞）")
 
 
-def _init_error_bus_and_ws(stack: AsyncExitStack) -> None:
-    """初始化全局错误总线 asyncio 处理器与前端推送回调。"""
+def _init_error_bus(stack: AsyncExitStack) -> None:
+    """初始化全局错误总线 asyncio 处理器。"""
     try:
         from infra.error_bus import get_error_bus
         bus = get_error_bus()
@@ -233,6 +233,9 @@ def _init_error_bus_and_ws(stack: AsyncExitStack) -> None:
     except Exception as e:
         logger.error(f"✗ 全局错误总线初始化失败: {e}")
 
+
+def _init_error_bus_ws(stack: AsyncExitStack) -> None:
+    """注册全局错误总线的前端推送回调（WebSocket ∪ SSE）。"""
     try:
         from infra.error_bus import get_error_bus
         from modules.thinking.api_stream import connection_manager
@@ -262,6 +265,12 @@ def _init_error_bus_and_ws(stack: AsyncExitStack) -> None:
         logger.info("✓ 错误总线 WebSocket 回调已注册")
     except Exception as e:
         logger.warning(f"错误总线 WebSocket 回调注册失败，前端收不到实时错误卡片: {e}", exc_info=True)
+
+
+def _init_error_bus_and_ws(stack: AsyncExitStack) -> None:
+    """兼容入口：初始化全局错误总线 asyncio 处理器与前端推送回调。"""
+    _init_error_bus(stack)
+    _init_error_bus_ws(stack)
 
 
 def _start_desktop_pet_and_window(stack: AsyncExitStack) -> None:
@@ -310,6 +319,40 @@ def _start_desktop_pet_and_window(stack: AsyncExitStack) -> None:
                 logger.warning("[_stop_pet_window] 关闭桌宠窗口管理器失败: %s", _exc)
 
         _push(stack, _stop_pet_window)
+
+
+def _start_risk_private_purge(stack: AsyncExitStack) -> None:
+    """Risk 过期私聊自动清理：启动时清理一次，并挂每小时低频后台维护任务。"""
+    import sqlite3 as _sqlite3
+    try:
+        from modules.database.risk_private_repo import get_risk_private_repo as _get_risk_private_repo
+
+        _purged = _get_risk_private_repo().purge_expired()
+        if _purged:
+            logger.info(f"✓ 已清理过期 Risk 私聊线程 {_purged} 条")
+
+        async def _risk_private_purge_loop() -> None:
+            while True:
+                await asyncio.sleep(3600)
+                try:
+                    cnt = await asyncio.to_thread(_get_risk_private_repo().purge_expired)
+                    if cnt:
+                        logger.info(f"✓ 定时清理过期 Risk 私聊线程 {cnt} 条")
+                except (OSError, _sqlite3.Error, ValueError, RuntimeError) as _purge_err:
+                    logger.warning(f"定时清理过期 Risk 私聊失败 (非致命): {_purge_err}")
+
+        _risk_purge_task = asyncio.create_task(_risk_private_purge_loop())
+
+        async def _stop_risk_private_purge() -> None:
+            _risk_purge_task.cancel()
+            try:
+                await _risk_purge_task
+            except asyncio.CancelledError:
+                pass
+
+        _push_async(stack, _stop_risk_private_purge)
+    except (ImportError, OSError, _sqlite3.Error, ValueError) as _risk_purge_init_err:
+        logger.warning(f"Risk 过期私聊清理任务初始化失败 (非致命): {_risk_purge_init_err}")
 
 
 def _apply_startup_system_settings() -> None:
@@ -441,8 +484,10 @@ async def lifespan(app: FastAPI):
             logger.error(f"✗ 流式思考系统初始化失败: {e}")
 
         # @link:block App_Write = Write
-        # @link:block App_Emit = Retrieve · Emit
-        _init_error_bus_and_ws(stack)
+        _init_error_bus(stack)
+
+        # @link:block App_Emit = Emit
+        _init_error_bus_ws(stack)
 
         def _stop_api_log_store():
             from modules.management.api_log_store import ApiLogStore
@@ -452,38 +497,7 @@ async def lifespan(app: FastAPI):
         _push(stack, _stop_api_log_store)
 
         _start_desktop_pet_and_window(stack)
-
-        # Risk 过期私聊自动清理：启动时清理一次，并挂每小时低频后台维护任务
-        import sqlite3 as _sqlite3
-        try:
-            from modules.database.risk_private_repo import get_risk_private_repo as _get_risk_private_repo
-
-            _purged = _get_risk_private_repo().purge_expired()
-            if _purged:
-                logger.info(f"✓ 已清理过期 Risk 私聊线程 {_purged} 条")
-
-            async def _risk_private_purge_loop() -> None:
-                while True:
-                    await asyncio.sleep(3600)
-                    try:
-                        cnt = await asyncio.to_thread(_get_risk_private_repo().purge_expired)
-                        if cnt:
-                            logger.info(f"✓ 定时清理过期 Risk 私聊线程 {cnt} 条")
-                    except (OSError, _sqlite3.Error, ValueError, RuntimeError) as _purge_err:
-                        logger.warning(f"定时清理过期 Risk 私聊失败 (非致命): {_purge_err}")
-
-            _risk_purge_task = asyncio.create_task(_risk_private_purge_loop())
-
-            async def _stop_risk_private_purge() -> None:
-                _risk_purge_task.cancel()
-                try:
-                    await _risk_purge_task
-                except asyncio.CancelledError:
-                    pass
-
-            _push_async(stack, _stop_risk_private_purge)
-        except (ImportError, OSError, _sqlite3.Error, ValueError) as _risk_purge_init_err:
-            logger.warning(f"Risk 过期私聊清理任务初始化失败 (非致命): {_risk_purge_init_err}")
+        _start_risk_private_purge(stack)
 
         try:
             from modules.thinking.scheduled_tasks import get_task_manager

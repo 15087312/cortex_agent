@@ -359,6 +359,7 @@ class MultiModelOrchestrator:
             logger.warning(f"[安全拦截] {security_error}")
             return self._build_security_error(security_error, start_time)
 
+        # @link:block Orch_Risk = Guard · Think · Emit
         # ---- 1.5 Risk 模式策略分支（安全验证通过后执行） ----
         if risk_spec is not None:
             from modules.thinking.risk.engine import run_risk_session

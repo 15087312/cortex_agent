@@ -327,7 +327,6 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         from modules.desktop_pet.task_queue import PetTaskQueue
         return PetTaskQueue.get_instance()
 
-    # @link:block PetChat
     def cancel_auto_think_timer(self) -> None:
         """取消待触发的下一次定时主动思考，并递增 epoch 使已排队回调失效。"""
         self._auto_think_epoch = int(getattr(self, "_auto_think_epoch", 0) or 0) + 1
@@ -519,6 +518,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                     delay = 5.0
             self._schedule_auto_think_timer(delay)
 
+    # @link:block PetChat
     async def chat(self, text: str) -> str:
         """非流式对话：入队 → worker 串行执行单轮 ReAct → 回复文本
 
@@ -530,6 +530,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         self.last_chat_error = ""
         fut = None
 
+        # @link:block Pet_Think = Think
         async def _run_chat_once():
             import inspect
 
@@ -558,11 +559,11 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
                 raise
 
         try:
-            # @link:block Pet_Think = Think · Write
             fut = await self.task_queue.submit("chat", _run_chat_once)
             if fut is None:
                 return ""
             reply = await fut
+            # @link:block Pet_Write = Write
             if reply:
                 from modules.desktop_pet.speech import split_speech
                 visible, _ = split_speech(reply)

@@ -5,7 +5,7 @@
 export StdioSubmit
 eq StdioSubmit = Guard
 export StdioConnect
-eq StdioConnect = Retrieve · Emit
+eq StdioConnect = Guard · Emit
 export StdioList
 eq StdioList = Guard · Retrieve
 export StdioCall
@@ -14,7 +14,7 @@ eq StdioCall = Guard · Retrieve · Emit
 export StdioClose
 eq StdioClose = Guard
 export SseConnect
-eq SseConnect = Retrieve · Emit
+eq SseConnect = Guard · Emit
 export SseList
 eq SseList = Guard · Retrieve
 export SseCall
