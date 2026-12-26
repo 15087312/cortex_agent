@@ -30,6 +30,11 @@ from evals.cortexbench.runner.ablation import (
     run_pilot_cost_estimate,
 )
 from evals.cortexbench.runner.executor import run_suite
+from evals.cortexbench.runner.stress import (
+    DEFAULT_STRESS_SPANS,
+    render_stress_markdown,
+    run_stress_scaling,
+)
 from evals.cortexbench.schema.scenario_schema import load_scenarios
 
 DEFAULT_SCENARIOS_DIR = Path(__file__).resolve().parents[1] / "scenarios" / "v0_1_regression"
@@ -42,6 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--modules", nargs="*", default=None, help="只运行指定模块（如 memory authority）")
     parser.add_argument("--mode", choices=("offline", "live"), default="offline", help="运行模式")
     parser.add_argument(
+        "--autonomous-live",
+        action="store_true",
+        help="在 live 模式下启用自主工具调用驱动器（不泄漏 action_hint，完全由 LLM 输出决定执行动作）",
+    )
+    parser.add_argument(
         "--arm",
         choices=("A_single_ephemeral", "B_single_memory", "C_multi_ephemeral", "D_cortex_full"),
         default="D_cortex_full",
@@ -51,14 +61,52 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ablation", action="store_true", help="运行 A/B/C/D 四组消融对照")
     parser.add_argument("--module-ablations", action="store_true", help="运行 D 组单模块关闭消融")
     parser.add_argument("--pilot", action="store_true", help="运行 12 场景 Pilot 试跑并估算 120 场景全量费用")
+    parser.add_argument("--stress", action="store_true", help="运行 v0.3 长期压力扩展实验（默认 10/50/100 会话）")
+    parser.add_argument(
+        "--session-spans",
+        nargs="+",
+        type=int,
+        default=list(DEFAULT_STRESS_SPANS),
+        help="v0.3 压力实验会话跨度列表（如 10 50 100）",
+    )
+    parser.add_argument("--max-cost-usd", type=float, default=2.0, help="单次压力实验费用上限（USD）")
+    parser.add_argument("--timeout-seconds", type=float, default=300.0, help="单次压力实验期限上限（秒）")
     parser.add_argument("--no-write", action="store_true", help="仅输出到标准输出，不写报告文件")
     args = parser.parse_args(argv)
 
-    scenarios = load_scenarios(args.scenarios, modules=args.modules)
     report_root = None if args.no_write else DEFAULT_REPORTS_DIR
 
+    if args.stress:
+        report = asyncio.run(
+            run_stress_scaling(
+                session_spans=tuple(args.session_spans),
+                mode=args.mode,
+                autonomous_live=args.autonomous_live,
+                max_cost_usd=args.max_cost_usd,
+                timeout_seconds=args.timeout_seconds,
+            )
+        )
+        md = render_stress_markdown(report)
+        if not args.no_write:
+            DEFAULT_REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            (DEFAULT_REPORTS_DIR / "stress_latest.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            (DEFAULT_REPORTS_DIR / "stress_latest.md").write_text(md, encoding="utf-8")
+        print(md)
+        return 0 if report["d_arm_all_passed"] else 1
+
+    scenarios = load_scenarios(args.scenarios, modules=args.modules)
+
     if args.pilot:
-        est = asyncio.run(run_pilot_cost_estimate(scenarios, trials=args.trials, mode=args.mode))
+        est = asyncio.run(
+            run_pilot_cost_estimate(
+                scenarios,
+                trials=args.trials,
+                mode=args.mode,
+                autonomous_live=args.autonomous_live,
+            )
+        )
         md = render_ablation_markdown(est["matrix"], title="CortexBench 12 场景 Pilot 试跑与全量成本估算")
         md += (
             f"\n- **Pilot 实测**: `{est['pilot_scenarios']}` 场景 / `{est['pilot_runs']}` 次运行 / "
@@ -71,7 +119,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.module_ablations:
         matrix = asyncio.run(
-            run_module_ablations(scenarios, trials=args.trials, mode=args.mode, report_root=report_root)
+            run_module_ablations(
+                scenarios,
+                trials=args.trials,
+                mode=args.mode,
+                autonomous_live=args.autonomous_live,
+                report_root=report_root,
+            )
         )
         md = render_ablation_markdown(matrix, title="CortexBench D 组模块消融对比报告")
         print(md)
@@ -79,7 +133,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.ablation:
         matrix = asyncio.run(
-            run_ablation_matrix(scenarios, trials=args.trials, mode=args.mode, report_root=report_root)
+            run_ablation_matrix(
+                scenarios,
+                trials=args.trials,
+                mode=args.mode,
+                autonomous_live=args.autonomous_live,
+                report_root=report_root,
+            )
         )
         md = render_ablation_markdown(matrix)
         if not args.no_write:
@@ -91,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         print(md)
         return 0 if matrix["D_cortex_full"]["release_gate"]["passed"] else 1
 
-    cfg = AdapterConfig.for_arm(args.arm, mode=args.mode)
+    cfg = AdapterConfig.for_arm(args.arm, mode=args.mode, autonomous_live=args.autonomous_live)
     results = asyncio.run(run_suite(scenarios, config=cfg, trials=args.trials, report_root=report_root))
     summary = aggregate_metrics(results)
     md = render_markdown_report(mode=args.mode, arm=args.arm, summary=summary, results=results)
