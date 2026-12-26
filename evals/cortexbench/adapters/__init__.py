@@ -1,6 +1,10 @@
 """CortexBench AgentAdapter protocol, CortexAdapter, and Live LLM clients."""
 
 from evals.cortexbench.adapters.base import AdapterConfig, AgentAdapter, BudgetGuard
+from evals.cortexbench.adapters.conformance import (
+    load_adapter_class,
+    verify_adapter_conformance,
+)
 from evals.cortexbench.adapters.cortex_adapter import CortexAdapter
 from evals.cortexbench.adapters.live_driver import (
     AUTONOMOUS_TOOL_SCHEMA,
@@ -28,4 +32,6 @@ __all__ = [
     "build_agent_context_snapshot",
     "build_autonomous_prompts",
     "execute_autonomous_decision",
+    "load_adapter_class",
+    "verify_adapter_conformance",
 ]
