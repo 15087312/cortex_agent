@@ -58,16 +58,8 @@ def main():
     os.environ.setdefault("LOGGING_ENABLED", "false")
 
     from .app import AICLIApp
-    from .version_check import get_update_prompt
-    from rich.console import Console
 
-    # 检查版本更新
-    update_prompt = get_update_prompt()
-    if update_prompt:
-        console = Console()
-        console.print(update_prompt)
-
-    app = AICLIApp(api_url=args.api_url, api_key=args.api_key)
+    app = AICLIApp(api_url=args.api_url, api_key=args.api_key, model=args.model)
     app.run()
 
 

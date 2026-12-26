@@ -1,6 +1,7 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useToastStore } from '@/stores/toast.js'
+import { request, formatApiError } from '@/api.js'
 import Icon from '@/components/Icon.vue'
 import { useI18n } from 'vue-i18n'
 
@@ -80,32 +81,43 @@ async function saveTasks() {
     return out
   })
   try {
-    const r = await fetch('/api/stream/session/' + encodeURIComponent(props.sessionId) + '/tasks', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tasks: { tasks: normalized } }),
-    })
-    const d = await r.json()
-    if (d.success) toast.show(t('sessionSettings.tasksSaved'), 'success')
+    const d = await request('PUT', '/stream/session/' + encodeURIComponent(props.sessionId) + '/tasks', { tasks: { tasks: normalized } })
+    if (d?.success !== false) toast.show(t('sessionSettings.tasksSaved'), 'success')
     else toast.show(t('sessionSettings.saveFailedWith', { err: (d.error?.message || '') }), 'error')
-  } catch (e) { toast.show(t('sessionSettings.saveFailed'), 'error') }
+  } catch (e) {
+    const err = e?.body?.error?.message || e?.body?.message || (e?.status ? `HTTP ${e.status}` : '')
+    toast.show(err ? t('sessionSettings.saveFailedWith', { err }) : t('sessionSettings.saveFailed'), 'error')
+  }
   finally { saving.value = false }
 }
 
 async function loadAll() {
   loading.value = true
   try {
-    const [t, a] = await Promise.all([
-      fetch('/api/stream/session/' + encodeURIComponent(props.sessionId) + '/tasks', { headers: { Accept: 'application/json' } }).then(r => r.json()).catch(() => null),
-      fetch('/api/management/orchestration', { headers: { Accept: 'application/json' } }).then(r => r.json()).catch(() => null),
+    const [tRes, aRes] = await Promise.all([
+      request('GET', '/stream/session/' + encodeURIComponent(props.sessionId) + '/tasks').catch(() => null),
+      request('GET', '/management/orchestration').catch(() => null),
     ])
-    tasks.value = (t?.data?.tasks?.tasks) || []
+    tasks.value = (tRes?.data?.tasks?.tasks) || []
     tasks.value.forEach(hydrateTaskFields)
-    agents.value = a?.data?.agents || []
+    agents.value = aRes?.data?.agents || []
   } catch {} finally { loading.value = false }
 }
 
-onMounted(loadAll)
+function _onKeydown(e) {
+  if (e.key === 'Escape') {
+    e.stopPropagation()
+    emit('close')
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', _onKeydown)
+  loadAll()
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', _onKeydown)
+})
 </script>
 
 <template>

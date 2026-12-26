@@ -38,6 +38,29 @@ jobs:
           # 测试框架在 requirements-dev.txt；CI 只装运行需要的
           python -m pip install pytest pytest-asyncio pytest-timeout pytest-cov pympler psutil
 
+      - name: CortexBench recovery (12 decisions and 3 crash points)
+        env:
+          HF_HUB_OFFLINE: "1"
+          EMBEDDING_BACKGROUND_WORKER: "False"
+        run: python -m evals.cortexbench.runner.recovery --output cortex-recovery.json
+
+      - name: Upload recovery traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cortex-recovery-${{ github.run_id }}
+          path: cortex-recovery.json
+          if-no-files-found: warn
+
+      - name: Cortex memory and recovery regressions
+        env:
+          HF_HUB_OFFLINE: "1"
+          EMBEDDING_BACKGROUND_WORKER: "False"
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            tests/unit/test_cortexbench_paired.py tests/unit/test_memory_{lifecycle,states,collab}.py \
+            tests/unit/test_cortex_{event_journal,checkpoint,durable_queue,operation_receipts,root_budget,recovery_matrix}.py
+
       # unit / integration 分两个进程跑：合并在同一进程会因非 daemon 线程在退出时挂住
       - name: Run unit tests
         shell: bash

@@ -124,6 +124,7 @@ def load_dialog_from_db(
 
     repo 可注入（测试/隔离场景）；省略时取模块级 get_session_repo()。
     limit 省略时按设置页的上下文口径决定（见 history_read_limit）。
+    limit=0 专供滚动摘要，连续读取完整原文，包括首次无水位线的历史。
 
     after_created_at / after_id：滚动摘要水位线。提供时只读取该消息之后的
     新消息，已浓缩进摘要的历史不再重复读入（见 SessionContextSummary）。
@@ -138,7 +139,7 @@ def load_dialog_from_db(
             repo = get_session_repo()
         if repo is None:
             return []
-        if after_created_at or after_id:
+        if limit == 0 or after_created_at or after_id:
             rows = repo.get_messages_after(
                 session_id,
                 after_created_at=after_created_at,
@@ -163,7 +164,7 @@ def load_dialog_from_db(
         # 单条超长消息防护：日志粘贴/误存等会产生数千甚至上万字符的"用户消息"，
         # 整条注入会挤占上下文并把模型带偏（见过 5k 字符日志被当任务、模型陷入
         # 反复查代码的循环）。截断并加明确标记，让模型知道内容被省略，而不是静默塞满。
-        if len(content) > _MAX_SINGLE_MESSAGE_CHARS:
+        if limit != 0 and len(content) > _MAX_SINGLE_MESSAGE_CHARS:
             _head = content[:_MAX_SINGLE_MESSAGE_CHARS // 2]
             _tail = content[-(_MAX_SINGLE_MESSAGE_CHARS // 2):]
             content = (

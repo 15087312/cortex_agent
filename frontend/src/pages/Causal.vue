@@ -117,19 +117,22 @@ function computeLayout(limit = 80) {
 function onWheel(e) {
   e.preventDefault()
   const scale = e.deltaY > 0 ? 1.12 : 0.88
+  const nextZoom = Math.min(4, Math.max(0.25, zoom.value / scale))
+  const effectiveScale = zoom.value / nextZoom
+  if (Math.abs(effectiveScale - 1) < 1e-6) return
   const svgRect = graphContainer.value.getBoundingClientRect()
   const mx = (e.clientX - svgRect.left) / svgRect.width
   const my = (e.clientY - svgRect.top) / svgRect.height
   const vb = viewBox.value
-  const newW = vb.w * scale
-  const newH = vb.h * scale
+  const newW = vb.w * effectiveScale
+  const newH = vb.h * effectiveScale
   viewBox.value = {
     x: vb.x + (vb.w - newW) * mx,
     y: vb.y + (vb.h - newH) * my,
     w: newW,
     h: newH
   }
-  zoom.value *= scale
+  zoom.value = nextZoom
 }
 
 function onMouseDown(e) {

@@ -1,7 +1,19 @@
 <script setup>
-import { ref, onErrorCaptured } from 'vue'
+import { ref, watch, onErrorCaptured } from 'vue'
+import { useRoute } from 'vue-router'
 
 const error = ref(null)
+
+let route = null
+try {
+  route = useRoute()
+} catch {}
+
+if (route) {
+  watch(() => route.fullPath, () => {
+    error.value = null
+  })
+}
 
 onErrorCaptured((err) => {
   error.value = err?.message || String(err)

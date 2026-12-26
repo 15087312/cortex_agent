@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue'
-import { endpoints } from '@/api.js'
+import { endpoints, formatApiError } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useConfirm } from '@/composables/useDialog.js'
 import Icon from '@/components/Icon.vue'
@@ -10,6 +10,7 @@ const props = defineProps({
   sessions: { type: Array, default: () => [] },
   activeId: { type: String, default: null },
   collapsed: { type: Boolean, default: false },
+  processingIds: { type: Array, default: () => [] },
 })
 
 const emit = defineEmits(['select', 'delete', 'rename', 'new', 'update:collapsed'])
@@ -56,8 +57,12 @@ async function handleBatchDelete() {
     selected.value = {}
     emit('delete', null)  // 通知父组件刷新
   } catch (e) {
-    toast.show(t('sessionList.deleteFailed', { err: (e.body?.error?.message || e.status) }), 'error')
+    toast.show(t('sessionList.deleteFailed', { err: formatApiError(e, t('common.failed')) }), 'error')
   }
+}
+
+function isRunning(sid) {
+  return props.processingIds?.includes(sid)
 }
 </script>
 
@@ -83,6 +88,9 @@ async function handleBatchDelete() {
         <div class="session-search">
           <Icon name="search" :size="14" style="color:var(--text-muted)" />
           <input class="input" v-model="search" :placeholder="$t('sessionList.searchPlaceholder')" style="border:none;background:transparent;flex:1;padding:4px 0;outline:none" />
+          <button v-if="search" type="button" class="btn btn-sm" style="padding:0 4px;border:none;background:transparent;color:var(--text-muted)" :title="$t('sessionList.clearSearch')" @click="search = ''">
+            <Icon name="x" :size="12" />
+          </button>
         </div>
         <div v-if="manage" class="session-manage-bar">
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer">
@@ -91,19 +99,21 @@ async function handleBatchDelete() {
           <span style="flex:1"></span>
           <span style="font-size:11px;color:var(--text-muted)">{{ $t('sessionList.clickToSelect') }}</span>
         </div>
-        <div v-if="filtered.length === 0" class="chat-sessions-empty">{{ $t('sessionList.empty') }}</div>
+        <div v-if="filtered.length === 0" class="chat-sessions-empty">{{ search.trim() ? $t('sessionList.noMatch') : $t('sessionList.empty') }}</div>
         <div
           v-for="s in filtered"
           :key="s.session_id"
           class="session-item"
           :class="{ active: !manage && activeId === s.session_id, 'manage-checked': manage && selected[s.session_id] }"
           @click="manage ? toggleOne(s.session_id) : emit('select', s.session_id)"
-          @contextmenu.prevent="manage ? null : emit('delete', s.session_id)"
         >
           <div class="session-item-main">
             <input v-if="manage" type="checkbox" :checked="!!selected[s.session_id]" @click.stop="toggleOne(s.session_id)" />
             <div class="session-item-text">
-              <div class="session-title">{{ (s.title || s.session_id || '').slice(0, 30) }}</div>
+              <div class="session-title">
+                <span v-if="isRunning(s.session_id)" class="status-dot checking" style="display:inline-block;width:6px;height:6px;margin-right:5px;vertical-align:middle"></span>
+                {{ (s.title || s.session_id || '').slice(0, 30) }}
+              </div>
               <div class="session-time">
                 {{ (s.last_active || s.created_at || '').slice(5, 16) }}
                 <template v-if="s.message_count"> · {{ $t('sessionList.messages', { count: s.message_count }) }}</template>

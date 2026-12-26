@@ -52,7 +52,7 @@ class ControlMode(str, Enum):
     DRY_RUN = "dry_run"          # 只展示计划，不绘制不执行
     GUIDE = "guide"              # 桌面虚拟指针 + 画圈/箭头/文字指引，0 次移动真实鼠标
     BACKGROUND = "background"    # 兼容旧调用的别名（已统一走真实鼠标执行器）
-    DRIVE = "drive"              # 控制真实键鼠（受用户接管与双击 Esc 保护）
+    DRIVE = "drive"              # 控制真实键鼠（仅保留按 Esc 暂停保护；鼠标/任意键盘自动接管已于 2026-12-24 永久移除）
 
 
 class SessionState(str, Enum):
@@ -359,8 +359,8 @@ class SkydiveSession:
         )
         return gen
 
-    def pause(self, reason: str = "user_takeover") -> int:
-        """暂停会话（用户接管鼠标/键盘或语音说“暂停”）：立即取消在途任务与未执行动作。"""
+    def pause(self, reason: str = "esc_pressed") -> int:
+        """暂停会话（按 Esc、点击暂停或语音说“暂停”；鼠标/任意键盘自动接管已于 2026-12-24 永久移除）：立即取消在途任务与未执行动作。"""
         with self._lock:
             if self._stopped:
                 return self._generation
@@ -417,9 +417,18 @@ class SkydiveSession:
         proposal_frame: Any = None,
         ttl_s: Optional[float] = None,
     ) -> str:
+        import math as _math
+
         token = secrets.token_urlsafe(18)
         now = time.time()
-        eff_ttl = self.approval_ttl_s if ttl_s is None else max(0.1, float(ttl_s))
+        if ttl_s is None:
+            eff_ttl = self.approval_ttl_s
+        else:
+            try:
+                cand_ttl = float(ttl_s)
+            except (TypeError, ValueError):
+                cand_ttl = self.approval_ttl_s
+            eff_ttl = max(0.1, min(cand_ttl, self.approval_ttl_s * 10.0)) if _math.isfinite(cand_ttl) else self.approval_ttl_s
         with self._lock:
             if self._stopped:
                 return ""

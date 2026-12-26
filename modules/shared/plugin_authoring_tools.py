@@ -189,8 +189,10 @@ def list_plugins() -> str:
         detail = f" ← {row['error']}" if row.get("error") else ""
         tools = ", ".join(row["tools"]) or "无"
         caps = ", ".join(row["capabilities"]) or "无"
+        ports_list = row.get("ports") or []
+        ports_part = f" 横切端口[{', '.join(ports_list)}]" if ports_list else ""
         lines.append(
-            f"- {row['name']}（{state}）工具[{tools}] 能力[{caps}]{detail}"
+            f"- {row['name']}（{state}）工具[{tools}] 能力[{caps}]{ports_part}{detail}"
         )
     return "\n".join(lines)
 

@@ -71,8 +71,10 @@ describe('Causal 页面', () => {
     w.vm.graphContainer = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 900, height: 500 }) }
     const before = w.vm.viewBox
     w.vm.onWheel({ preventDefault: () => {}, deltaY: 100, clientX: 450, clientY: 250 })
-    expect(w.vm.zoom).toBeGreaterThan(1)
-    expect(w.vm.viewBox.w).toBeGreaterThan(before.w) // deltaY>0 → scale 1.12 → viewBox 放大
+    expect(w.vm.zoom).toBeLessThan(1) // deltaY>0 → viewBox 放大 → 缩小显示百分比
+    expect(w.vm.viewBox.w).toBeGreaterThan(before.w)
+    w.vm.onWheel({ preventDefault: () => {}, deltaY: -100, clientX: 450, clientY: 250 })
+    expect(w.vm.zoom).toBeGreaterThan(0.95)
     w.vm.resetView()
     expect(w.vm.zoom).toBe(1)
     expect(w.vm.viewBox.w).toBe(900)

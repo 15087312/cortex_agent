@@ -497,3 +497,31 @@ def test_store_round_trip_is_creation_ordered():
     assert [r["name"] for r in store.list()] == ["first", "second"]
     assert store.list()[0]["source"] == source("a", "v2")
     assert store.remove("first") is True and store.remove("first") is False
+
+
+def test_load_authored_clears_stale_failed_state_on_recovery():
+    store = pa.get_default_store()
+    store.upsert("recoverable", source("rec_tool"))
+    store.set_state("recoverable", status="failed", error="RuntimeError: old boom")
+
+    async def _go():
+        mounts = await pa.load_authored(store)
+        assert [m.name for m in mounts] == ["recoverable"]
+        row = store.get("recoverable")
+        assert row is not None
+        assert row["status"] == "ok"
+        assert row["error"] == ""
+        await pa.unload_authored()
+
+    _run(_go())
+
+
+def test_store_write_error_propagates(tmp_path, monkeypatch):
+    store = pa.AuthoredPluginStore(tmp_path / "authored.json")
+
+    def _fail_replace(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("os.replace", _fail_replace)
+    with pytest.raises(OSError, match="disk full"):
+        store.upsert("will_fail", source("a"))

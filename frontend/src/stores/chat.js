@@ -431,6 +431,7 @@ export const useChatStore = defineStore('chat', () => {
           }
         } catch {}
       }
+      if (session.sessionId !== sid) return
       // ── 统一重放：持久化消息用同一 classifyThinking 分类（保证与运行时规则唯一） ──
       traces.value = []
       streamTail.value = null
@@ -873,7 +874,7 @@ export const useChatStore = defineStore('chat', () => {
       await session.createSession()
     }
     const sid = session.sessionId
-    if (!sid) return
+    if (!sid) return false
     _stopped.value = false
     const clientRequestId = _newClientRequestId()
     _lastInput.value = { content, attachments, webSearch, skillId, clientRequestId }
@@ -893,6 +894,7 @@ export const useChatStore = defineStore('chat', () => {
       _processingSids.value.delete(sid)
       if (session.sessionId === sid) hint.value = ''
     }
+    return ok
   }
 
   // 后端 busy 丢弃 input 后重发（会话处理完成后会自动恢复）
@@ -914,6 +916,9 @@ export const useChatStore = defineStore('chat', () => {
     _stopped.value = true
     _sendWithRetry({ type: 'stop' })
     _processingSids.value.delete(session.sessionId)
+    if (streamTail.value?.content) {
+      commitStreamAsMessage()
+    }
     finalizeStream('')
   }
 

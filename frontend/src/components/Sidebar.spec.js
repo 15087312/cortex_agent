@@ -19,6 +19,7 @@ function makeRouter() {
       { path: '/chat', component: { template: '<div>chat</div>' } },
       { path: '/dashboard', component: { template: '<div>dash</div>' } },
       { path: '/settings', component: { template: '<div>set</div>' } },
+      { path: '/security', component: { template: '<div>sec</div>' } },
     ],
   })
 }
@@ -74,5 +75,18 @@ describe('Sidebar', () => {
     const items = w.findAll('.nav-item')
     const dash = items.find(i => i.text().includes('仪表盘'))
     expect(dash.classes()).toContain('active')
+  })
+
+  it('直接访问开发者路由时自动展开开发者分组，移动端切换按钮可开关抽屉', async () => {
+    await router.push('/security')
+    const w = mount(Sidebar, { global: { plugins: [createTestPinia(), router] } })
+    await router.isReady()
+    expect(w.text()).toContain('安全')
+    const toggle = w.find('.sidebar-toggle')
+    expect(toggle.exists()).toBe(true)
+    await toggle.trigger('click')
+    expect(w.find('.sidebar').classes()).toContain('open')
+    await toggle.trigger('click')
+    expect(w.find('.sidebar').classes()).not.toContain('open')
   })
 })

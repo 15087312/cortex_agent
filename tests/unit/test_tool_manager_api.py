@@ -188,12 +188,17 @@ def test_get_tool_event_stats(client, fake_tm):
 
 # ── 调用端点（含安全门） ─────────────────────────────────────────────────────
 
+def _trusted_kwargs(role="expert"):
+    ctx = tools_api._build_api_caller_context(role)
+    return {"caller_role": ctx.caller_tier, "caller_model_id": ctx.caller_model_id, "metadata": {"_caller_context": ctx}}
+
+
 def test_call_tool_allowed(auth, gate, fake_tm, client):
     r = client.post("/tools/call", json={"tool_name": "x", "params": {"a": 1}},
                     headers={"X-API-Key": AUTH_KEY})
     assert r.status_code == 200
     assert r.json()["success"] is True
-    fake_tm.call_tool.assert_awaited_once_with("x", {"a": 1}, caller_role="expert")
+    fake_tm.call_tool.assert_awaited_once_with("x", {"a": 1}, **_trusted_kwargs())
     gate.check.assert_awaited_once()
 
 
@@ -201,7 +206,8 @@ def test_call_tool_custom_role(auth, gate, fake_tm, client):
     r = client.post("/tools/call", json={"tool_name": "x", "params": {}},
                     headers={"X-API-Key": AUTH_KEY, "caller-role": "commander"})
     assert r.status_code == 200
-    fake_tm.call_tool.assert_awaited_once_with("x", {}, caller_role="commander")
+    fake_tm.call_tool.assert_awaited_once_with("x", {}, **_trusted_kwargs("commander"))
+    assert gate.check.await_args.kwargs["caller_tier"] == "large"
 
 
 def test_call_tool_denied(auth, gate, fake_tm, client):
@@ -236,7 +242,7 @@ def test_call_tool_sync(auth, gate, fake_tm, client):
     r = client.post("/tools/call-sync", json={"tool_name": "x", "params": {}},
                     headers={"X-API-Key": AUTH_KEY})
     assert r.status_code == 200
-    fake_tm.call_tool_sync.assert_called_once_with("x", {}, caller_role="expert")
+    fake_tm.call_tool_sync.assert_called_once_with("x", {}, **_trusted_kwargs())
 
 
 def test_call_from_json(auth, gate, fake_tm, client):
@@ -244,9 +250,10 @@ def test_call_from_json(auth, gate, fake_tm, client):
     r = client.post("/tools/call-json", content=json.dumps(payload),
                     headers={"X-API-Key": AUTH_KEY, "Content-Type": "application/json"})
     assert r.status_code == 200
-    fake_tm.call_tool_sync.assert_called_once_with("x", {"a": 1}, caller_role="supervisor")
+    # JSON 不能将已认证的 expert 提升为 supervisor。
+    fake_tm.call_tool_sync.assert_called_once_with("x", {"a": 1}, **_trusted_kwargs())
     kwargs = gate.check.await_args.kwargs
-    assert kwargs["caller_tier"] == "supervisor"
+    assert kwargs["caller_tier"] == "expert" and kwargs["caller_model_id"] == "api_expert"
 
 
 def test_call_from_json_uses_arguments_key(auth, gate, fake_tm, client):
@@ -254,7 +261,7 @@ def test_call_from_json_uses_arguments_key(auth, gate, fake_tm, client):
     r = client.post("/tools/call-json", content=json.dumps(payload),
                     headers={"X-API-Key": AUTH_KEY, "Content-Type": "application/json"})
     assert r.status_code == 200
-    fake_tm.call_tool_sync.assert_called_once_with("x", {"b": 2}, caller_role="expert")
+    fake_tm.call_tool_sync.assert_called_once_with("x", {"b": 2}, **_trusted_kwargs())
 
 
 def test_call_from_json_invalid_json(auth, gate, fake_tm, client):
@@ -475,3 +482,29 @@ def test_register_tool_not_implemented(auth, client):
                     headers={"X-API-Key": AUTH_KEY})
     assert r.status_code == 501
     assert r.json()["error"]["code"] == "NOT_IMPLEMENTED"
+
+
+def test_idempotency_header_reuses_receipt_before_approval_across_http_routes(auth, gate, client, monkeypatch):
+    from infra.mcp.tool_service import MCPToolService
+    from infra.mcp.types import ToolCallResult, ToolSpec
+    from infra.tool_manager.tool_manager import ToolManager
+
+    provider, executor, permission = MagicMock(), MagicMock(), MagicMock()
+    provider.get_tool.return_value = ToolSpec(name="deliver", category="mutation")
+    executor.execute.return_value = ToolCallResult(True, result="private response", metadata={"ack_ref": "ack"})
+    permission.check.return_value = {"allowed": True}
+    svc = MCPToolService(provider, executor, permission)
+    manager = ToolManager()
+    monkeypatch.setattr(manager, "_get_mcp_service", lambda: svc)
+    monkeypatch.setattr(tools_api, "tool_manager", manager)
+    headers = {"X-API-Key": AUTH_KEY, "Idempotency-Key": "logical-step"}
+    body = {"tool_name": "deliver", "params": {"x": "value"}}
+    sent = client.post("/tools/call", json=body, headers=headers).json()["data"]
+    assert sent["receipt"]["operation_status"] == "accepted"
+    gate.check.return_value = (False, "revoked")
+    replay = client.post("/tools/call-sync", json=body, headers=headers).json()["data"]
+    assert replay["receipt"]["operation_id"] == sent["receipt"]["operation_id"]
+    assert replay["receipt"]["idempotent_replay"] and "private response" not in str(replay)
+    conflict = client.post("/tools/call", json={**body, "params": {"x": "changed"}}, headers=headers).json()["data"]
+    assert not conflict["success"] and conflict["receipt"]["operation_status"] == "blocked"
+    assert gate.check.await_count == executor.execute.call_count == 1

@@ -52,6 +52,11 @@ def _get_identities_map() -> Dict[str, dict]:
 
 def _resolve_self_aliases(ctx: MemoryAccessContext, tier: str, canonical_self: str) -> Tuple[str, ...]:
     """仅展开当前调用者自身的历史别名（兼容旧库 identity_name / model_id，绝不含 'shared'）。"""
+    if ctx.caller_instance_id:
+        # 同一模型、展示名和角色模板可供多个隔离的持续实例使用。
+        # 只兼容这个实例旧数据中的裸 ID，不能把共享模板扩展成检索范围。
+        raw_id = canonical_self.partition("::")[2]
+        return _dedup([canonical_self, raw_id if raw_id != "shared" else ""])
     aliases: List[str] = [canonical_self]
     for a in ctx.owner_aliases:
         if a and a != "shared":
@@ -336,7 +341,6 @@ class MemoryAccessPolicy:
         sub_aliases = _dedup([
             str(inst.get("owner_id") or ""),
             str(inst.get("instance_id") or ""),
-            str(inst.get("display_name") or ""),
         ])
         if not sub_aliases:
             return MemoryAccessDecision(allowed=False, reason=f"下级实例 {req_owner} 缺少有效 owner_id")

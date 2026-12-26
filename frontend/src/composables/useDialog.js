@@ -37,7 +37,7 @@ export function usePrompt() {
   return (message, defaultValue = '', options = {}) => new Promise((resolve) => {
     state.type = 'prompt'
     state.message = message
-    state.title = ''
+    state.title = options.title || ''
     state.defaultValue = defaultValue
     state.multiline = !!options.multiline
     state._resolve = resolve

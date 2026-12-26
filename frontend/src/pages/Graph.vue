@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { endpoints } from '@/api.js'
+import { endpoints, request } from '@/api.js'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
 
@@ -40,8 +40,7 @@ async function loadGraph() {
   if (!selected.value) { graph.value = { nodes: [], edges: [] }; return }
   graphLoading.value = true
   try {
-    const r = await fetch('/api/stream/session/' + encodeURIComponent(selected.value) + '/graph', { headers: { Accept: 'application/json' } })
-    const d = await r.json()
+    const d = await request('GET', '/stream/session/' + encodeURIComponent(selected.value) + '/graph')
     graph.value = d?.data?.graph || { nodes: [], edges: [] }
   } catch { graph.value = { nodes: [], edges: [] } }
   finally { graphLoading.value = false }

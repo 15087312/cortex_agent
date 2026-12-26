@@ -6,6 +6,9 @@ import { homedir } from 'os'
 
 // 统一版本读取路径：以根目录 VERSION 文件为单一来源（与后端 cortex/version.py、pyproject.toml 同源）
 const __appVersion = readFileSync(resolve(__dirname, '../VERSION'), 'utf-8').trim()
+// 统一法律声明读取路径：构建期内置根目录 LEGAL_NOTICE.md，避免 Qt 快启时后端未就绪回退短版
+const __legalNoticePath = resolve(__dirname, '../LEGAL_NOTICE.md')
+const __legalNotice = existsSync(__legalNoticePath) ? readFileSync(__legalNoticePath, 'utf-8').trim() : ''
 
 function _readUiBridgeSecret() {
   try {
@@ -46,6 +49,7 @@ export default defineConfig({
   },
   define: {
     __APP_VERSION__: JSON.stringify(__appVersion),
+    __LEGAL_NOTICE__: JSON.stringify(__legalNotice),
   },
   server: {
     port: 5173,

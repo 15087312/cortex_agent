@@ -15,10 +15,10 @@ export const useSessionStore = defineStore('session', () => {
   async function loadSessions() {
     try {
       const r = await endpoints.sessions()
-      sessions.value = r.data || []
+      sessions.value = Array.isArray(r?.data) ? r.data : []
       _stopRetry()  // 成功后停止重试
     } catch {
-      sessions.value = []
+      // 网络抖动时保留已有列表，避免瞬间清空闪烁
     }
   }
 
@@ -71,7 +71,7 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   async function deleteSession(sid) {
-    try { await endpoints.deleteSession(sid) } catch {}
+    await endpoints.deleteSession(sid)
     sessions.value = sessions.value.filter(s => s.session_id !== sid)
   }
 

@@ -7,6 +7,8 @@ import asyncio
 import concurrent.futures
 import contextvars
 import functools
+import json
+import sys
 import threading
 import time
 from concurrent.futures import CancelledError
@@ -43,6 +45,27 @@ def _get_async_pool() -> concurrent.futures.ThreadPoolExecutor:
 # 单工具返回结果上限（字符）：防止工具返回超大文本（如 directory_tree 全目录树、
 # read 大文件、exec_command 长输出）把模型上下文撑爆。
 # 字段级截断：字符串直接截断；dict/list 递归截断其中的长文本，保留 exit_code 等短字段。
+
+def _limit_event_query(raw: str, limit: int) -> str:
+    """仅在 MCP 传输边界裁剪整条记录，避免截断 JSON、替代说明或撤销状态。"""
+    if len(raw) <= limit:
+        return raw
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return json.dumps({"error": "事件响应格式无效", "events": [], "count": 0}, ensure_ascii=False)
+    items = payload.get("events", [])
+    page: dict[str, Any] = {"events": [], "count": 0, "omitted": len(items), "truncated": True}
+    if payload.get("error"):
+        page["error"] = str(payload["error"])[:80]
+    for item in items:
+        candidate = {**page, "events": [*page["events"], item], "count": page["count"] + 1,
+                     "omitted": page["omitted"] - 1}
+        if len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))) > limit:
+            break
+        page = candidate
+    return json.dumps(page, ensure_ascii=False, separators=(",", ":"))
+
 
 # @link:block FnInfraMcpCombinedProviderLimitToolResult_1d2490 = Structure
 def _limit_tool_result(result: Any, limit: int = MAX_TOOL_RESULT_CHARS) -> Any:
@@ -111,7 +134,10 @@ def _run_async_in_thread(func, kwargs) -> Any:
         except Exception as e:
             logger.warning(f"事件循环 shutdown_asyncgens 失败，异步生成器可能未清理: {e}")
         try:
-            loop.run_until_complete(loop.shutdown_default_executor(timeout=5.0))  # type: ignore[call-arg]
+            if sys.version_info >= (3, 12):
+                loop.run_until_complete(loop.shutdown_default_executor(timeout=5.0))
+            else:
+                loop.run_until_complete(loop.shutdown_default_executor())
         except Exception as e:
             logger.warning(f"shutdown_default_executor 失败，线程池可能残留: {e}")
         try:
@@ -341,7 +367,10 @@ class CombinedToolExecutor(ToolExecutorPort):
             raw = defer and isinstance(result, dict) and request.tool_name in {
                 "read", "exec_command", "run_command", "run_script"
             }
-            limited = result if raw else _limit_tool_result(result, budget)
+            if request.tool_name == "event_query" and isinstance(result, str):
+                limited = _limit_event_query(result, budget)
+            else:
+                limited = result if raw else _limit_tool_result(result, budget)
             return ToolCallResult(
                 success=True,
                 result=limited,
@@ -385,8 +414,13 @@ class CombinedToolExecutor(ToolExecutorPort):
     # @link:block CombinedToolExecutor_execute_mcp_Emit = Emit · Retrieve
     def _execute_mcp(self, mcp_tool, request: ToolCallRequest, start: float) -> ToolCallResult:
         """执行 MCP 远程工具"""
+        from infra.mcp.operation_store import remote_key_field
         from infra.workspace import apply_workspace_defaults
+
         effective_params = apply_workspace_defaults(request.tool_name, request.params)
+        op_id = (request.metadata or {}).get("operation_id")
+        if op_id and (key := remote_key_field(getattr(mcp_tool, "input_schema", None) or {})):
+            effective_params = {**effective_params, key: op_id}
 
 # @link:block FnInfraMcpCombinedProviderCall_7306a0 = Structure
         async def _call():
@@ -460,10 +494,13 @@ class CombinedToolExecutor(ToolExecutorPort):
 
         budget = tool_result_budget()
         limited = _truncate_text(content_text, budget)
+        metadata = _limit_metadata(content_text, limited, budget)
+        if not is_error and isinstance(result.get("ack_ref"), str):
+            metadata["ack_ref"] = result["ack_ref"][:256]
         return ToolCallResult(
             success=not is_error,
             result=limited,
-            metadata=_limit_metadata(content_text, limited, budget),
+            metadata=metadata,
             error=error_text,
             tool_name=request.tool_name,
             source="mcp",

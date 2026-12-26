@@ -4,7 +4,7 @@
 defineOptions({ name: 'ContextPanel' })
 import { ref, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { endpoints } from '@/api.js'
+import { endpoints, formatApiError } from '@/api.js'
 import Icon from './Icon.vue'
 
 const props = defineProps({
@@ -44,7 +44,7 @@ async function load() {
   } catch (e) {
     if (seq !== _loadSeq || props.sessionId !== sid) return
     preview.value = null
-    error.value = String(e?.message || e)
+    error.value = formatApiError(e, t('chat.contextPanel.failed'))
   } finally {
     if (seq === _loadSeq) loading.value = false
   }

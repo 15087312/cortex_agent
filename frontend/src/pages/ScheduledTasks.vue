@@ -1,18 +1,34 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
-import { endpoints } from '@/api.js'
+import { onBeforeRouteLeave } from 'vue-router'
+import { endpoints, request, formatApiError } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
+import { useConfirm } from '@/composables/useDialog.js'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
 
 const { t } = useI18n()
 const toast = useToastStore()
+const confirm = useConfirm()
 const sessions = ref([])
 const agents = ref([])
 const selected = ref('')
 const tasks = ref([])
 const loading = ref(true)
 const saving = ref(false)
+const lastSavedSnapshot = ref('[]')
+const isDirty = computed(() => JSON.stringify(tasks.value) !== lastSavedSnapshot.value)
+
+function _snapshot() {
+  lastSavedSnapshot.value = JSON.stringify(tasks.value)
+}
+
+onBeforeRouteLeave(async () => {
+  if (isDirty.value) {
+    return await confirm(t('common.confirmTitle') + ': ' + t('common.cancel') + '?')
+  }
+  return true
+})
 
 const TASK_TYPES = [
   { value: 'daily', label: 'scheduledTasks.typeDaily' },
@@ -59,7 +75,7 @@ function scheduleOf(task) {
 
 async function loadSessions() {
   try {
-    const r = await fetch('/api/management/orchestration', { headers: { Accept: 'application/json' } }).then(x => x.json())
+    const r = await request('GET', '/management/orchestration')
     agents.value = r?.data?.agents || []
   } catch {}
   try {
@@ -73,18 +89,20 @@ async function loadSessions() {
 async function loadTasks() {
   if (!selected.value) return
   try {
-    const r = await fetch('/api/stream/session/' + encodeURIComponent(selected.value) + '/tasks', { headers: { Accept: 'application/json' } })
-    const d = await r.json()
+    const d = await request('GET', '/stream/session/' + encodeURIComponent(selected.value) + '/tasks')
     tasks.value = (d?.data?.tasks?.tasks) || []
     tasks.value.forEach(hydrateTaskFields)
   } catch { tasks.value = [] }
+  _snapshot()
 }
 
 function addTask() {
   tasks.value.push({ id: 't' + Date.now(), time: '09:00', schedule: '09:00', every_minutes: 30, at: '09:00', expr: '* * * * *', enabled: true, action: 'chat', prompt: '', type: 'daily' })
 }
 
-function removeTask(i) { tasks.value.splice(i, 1) }
+function removeTask(i) {
+  tasks.value.splice(i, 1)
+}
 
 function onTypeChange(task) {
   if (task.type === 'daily') task.schedule = task.time || '09:00'
@@ -94,6 +112,20 @@ function onTypeChange(task) {
 }
 
 async function saveTasks() {
+  // 基础参数校验：HH:MM / interval>=1 / non-empty prompt
+  const hhmm = /^([01]?\d|2[0-3]):[0-5]\d$/
+  for (const tk of tasks.value) {
+    const kind = taskType(tk)
+    if (kind === 'daily' && !hhmm.test(String(tk.time || '').trim())) {
+      toast.show(t('common.saveFailed') + ': HH:MM', 'error'); return
+    }
+    if (kind === 'once' && !hhmm.test(String(tk.at || '').trim())) {
+      toast.show(t('common.saveFailed') + ': HH:MM', 'error'); return
+    }
+    if (kind === 'interval' && (!Number.isFinite(Number(tk.every_minutes)) || Number(tk.every_minutes) < 1)) {
+      toast.show(t('common.saveFailed') + ': >= 1', 'error'); return
+    }
+  }
   saving.value = true
   try {
     const normalized = tasks.value.map(t => {
@@ -101,15 +133,13 @@ async function saveTasks() {
       if (t.agent_type) out.agent_type = t.agent_type
       return out
     })
-    const r = await fetch('/api/stream/session/' + encodeURIComponent(selected.value) + '/tasks', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tasks: { tasks: normalized } }),
-    })
-    const d = await r.json()
-    if (d.success) toast.show(t('scheduledTasks.saved'), 'success')
+    const d = await request('PUT', '/stream/session/' + encodeURIComponent(selected.value) + '/tasks', { tasks: { tasks: normalized } })
+    if (d?.success !== false) {
+      _snapshot()
+      toast.show(t('scheduledTasks.saved'), 'success')
+    }
     else toast.show(t('common.saveFailed') + ': ' + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('common.saveFailed'), 'error') }
+  } catch (e) { toast.show(t('common.saveFailed') + ': ' + formatApiError(e, ''), 'error') }
   finally { saving.value = false }
 }
 
@@ -123,7 +153,11 @@ onMounted(loadSessions)
       <button class="btn btn-sm" @click="loadSessions"><Icon name="refresh" :size="14" /> {{ $t('common.refresh') }}</button>
     </div>
     <div class="page-body">
-      <div class="card" v-if="!loading">
+      <div v-if="loading" class="empty-state loading-state">{{ $t('common.loading') }}</div>
+      <div class="card" v-else-if="sessions.length === 0">
+        <div class="empty-state">{{ $t('common.empty') }}</div>
+      </div>
+      <div class="card" v-else>
         <div class="card-header">{{ $t('scheduledTasks.selectSession') }}</div>
         <select v-model="selected" class="input max-w-320" @change="loadTasks">
           <option v-for="s in sessions" :key="s.session_id" :value="s.session_id">{{ s.title || s.session_id.slice(0, 16) }}</option>
@@ -168,7 +202,7 @@ onMounted(loadSessions)
                 <option value="">{{ $t('scheduledTasks.directorDefault') }}</option>
                 <option v-for="a in agents" :key="a.role" :value="a.role">{{ a.name }}（{{ a.role }}）</option>
               </select>
-              <button class="btn btn-sm danger" @click="removeTask(i)"><Icon name="trash" :size="13" /></button>
+              <button class="btn btn-sm btn-danger danger" @click="removeTask(i)"><Icon name="trash" :size="13" /></button>
               <span v-if="statusBadge(task.last_status)" :style="{ fontSize: '11px', padding: '2px 8px', borderRadius: '10px', background: statusBadge(task.last_status).color + '22', color: statusBadge(task.last_status).color }">
                 {{ $t(statusBadge(task.last_status).label) }}{{ task.last_run ? ' · ' + task.last_run : '' }}
               </span>

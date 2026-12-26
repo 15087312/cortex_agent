@@ -1379,3 +1379,28 @@ it('清空待办按钮 → DELETE /management/todos 并清空本地列表', asyn
   expect(w.vm.todos).toHaveLength(0)
   w.unmount()
 })
+
+it('点击停止生成保留已流式输出的正文，且右侧面板互斥打开', async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+  const w = mount(Chat, { global: { plugins: [createTestPinia(), router] } })
+  await router.isReady()
+  await flushPromises()
+  const session = useSessionStore()
+  const chat = useChatStore()
+  session.sessionId = 's1'
+  chat.markProcessing('s1', true)
+  chat.appendStreamChunk({ content: '已生成的一段回答', data: { identity_name: '总指挥' } })
+  expect(chat.streamTail?.content).toBe('已生成的一段回答')
+  chat.stop()
+  expect(chat.streamTail).toBeNull()
+  expect(chat.messages.some(m => m.role === 'assistant' && m.content.includes('已生成的一段回答'))).toBe(true)
+
+  // 右侧面板互斥
+  w.vm.toggleSidePanel('context')
+  expect(w.vm.showContext).toBe(true)
+  expect(w.vm.showTodos).toBe(false)
+  w.vm.toggleSidePanel('todos')
+  expect(w.vm.showTodos).toBe(true)
+  expect(w.vm.showContext).toBe(false)
+  w.unmount()
+})

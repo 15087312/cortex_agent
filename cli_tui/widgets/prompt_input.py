@@ -23,12 +23,12 @@ class PromptInput(TextArea):
     def __init__(self, state: AppState):
         super().__init__(
             text="",
-            placeholder="输入消息… (/) 命令, Ctrl+C 退出",
+            placeholder="输入消息… (Enter 发送, Shift+Enter/Ctrl+J 换行, / 命令, Ctrl+C 退出)",
         )
         self._state = state
         self._history_index = -1
         self._approval_mode = False
-        self._original_placeholder = "输入消息… (/) 命令, Ctrl+C 退出"
+        self._original_placeholder = "输入消息… (Enter 发送, Shift+Enter/Ctrl+J 换行, / 命令, Ctrl+C 退出)"
 
 # @link:block FnCliTuiWidgetsPromptInputOnMount_b135ea = Structure
     def on_mount(self):
@@ -37,6 +37,19 @@ class PromptInput(TextArea):
 
 # @link:block FnCliTuiWidgetsPromptInputOnKey_9ffd33 = Structure
     async def _on_key(self, event: events.Key) -> None:
+        # 让屏幕级命令建议优先消费上下/Tab/Esc/Enter
+        try:
+            sug = self.screen._suggestions if hasattr(self.screen, "_suggestions") else None
+        except Exception:
+            sug = None
+        if sug is not None and "visible" in getattr(sug, "classes", ()) and event.key in ("up", "down", "tab", "escape", "enter"):
+            return
+        if event.key in ("ctrl+j", "shift+enter", "alt+enter"):
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
+            self._resize_to_content()
+            return
         if event.key == "enter":
             event.stop()
             event.prevent_default()

@@ -84,6 +84,7 @@ async def submit_authored_plugin(req: AuthoredPluginRequest):
         "status": "mounted",
         "tools": sorted(mount.tools),
         "capabilities": sorted(mount.capabilities),
+        "ports": sorted(mount.ports),
         "trial_ran": req.trial is not None,
     }}
 
@@ -111,6 +112,7 @@ async def get_authored_plugin(name: str):
         "mounted": mount is not None,
         "tools": sorted(mount.tools) if mount else [],
         "capabilities": sorted(mount.capabilities) if mount else [],
+        "ports": sorted(mount.ports) if mount else [],
     }}
 
 

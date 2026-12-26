@@ -32,7 +32,7 @@ async def test_maybe_summarize_counts_full_long_message_not_500_char_prefix(monk
     )
     runner._summarize = AsyncMock(return_value="精炼后的更早总结")
     persisted = []
-    runner._persist_context_summary = lambda s, uid, uat="": persisted.append((s, uid, uat))
+    runner._persist_context_summary = lambda s, uid, uat="", **kw: persisted.append((s, uid, uat))
 
     # 单条长消息 8000 字符（若按旧逻辑 [:500] 截断只会估 ~250 token，根本不会触发 1000 阈值）
     m_old = ChatMessage(role="user", content="超长内容" * 2000, db_id="msg-1", db_created_at="2026-12-03T10:00:00")

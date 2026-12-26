@@ -15,6 +15,8 @@ const events = ref([])
 const total = ref(0)
 const filter = ref({ type: '', keyword: '' })
 const showCreate = ref(false)
+const creating = ref(false)
+const loading = ref(false)
 const newEvent = ref({ fact: '', keywords: '', importance: 0.5, event_type: 'fact' })
 const detailEvent = ref(null)
 const viewMode = ref('list')
@@ -32,7 +34,10 @@ const groupedByDate = computed(() => {
 onMounted(loadData)
 
 async function loadData() {
-  try { const r = await endpoints.memoryEvents(50, filter.value.type, filter.value.keyword); events.value = r.data.events || []; total.value = r.data.total || 0 } catch {}
+  loading.value = true
+  try { const r = await endpoints.memoryEvents(50, filter.value.type, filter.value.keyword); events.value = r.data.events || []; total.value = r.data.total || 0 }
+  catch { toast.show(t('memory.loadFailed'), 'error') }
+  finally { loading.value = false }
 }
 async function handleDelete(id) {
   if (!(await confirm(t('memory.confirmDelete')))) return
@@ -42,7 +47,24 @@ async function handleClear() {
   if (!(await confirm(t('memory.confirmClearAll')))) return
   try { await endpoints.clearMemory(); toast.show(t('memory.cleared'), 'success'); loadData() } catch { toast.show(t('memory.clearFailed'), 'error') }
 }
-async function handleCreate() { if (!newEvent.value.fact) { toast.show(t('memory.enterContent'), 'error'); return }; try { await endpoints.createMemoryEvent({ fact: newEvent.value.fact, keywords: newEvent.value.keywords, importance: Number(newEvent.value.importance) || 0.5, event_type: newEvent.value.event_type }); toast.show(t('memory.created'), 'success'); showCreate.value = false; loadData() } catch { toast.show(t('memory.createFailed'), 'error') } }
+async function handleCreate() {
+  const fact = newEvent.value.fact.trim()
+  if (!fact) { toast.show(t('memory.enterContent'), 'error'); return }
+  if (creating.value) return
+  creating.value = true
+  const rawImp = newEvent.value.importance
+  const importance = (rawImp !== '' && rawImp !== null && rawImp !== undefined && Number.isFinite(Number(rawImp)))
+    ? Number(rawImp)
+    : 0.5
+  try {
+    await endpoints.createMemoryEvent({ fact, keywords: newEvent.value.keywords, importance, event_type: newEvent.value.event_type })
+    toast.show(t('memory.created'), 'success')
+    showCreate.value = false
+    newEvent.value = { fact: '', keywords: '', importance: 0.5, event_type: 'fact' }
+    loadData()
+  } catch { toast.show(t('memory.createFailed'), 'error') }
+  finally { creating.value = false }
+}
 async function handleDetail(id) { try { const r = await endpoints.memoryEvent(id); detailEvent.value = r.data } catch { toast.show(t('memory.loadFailed'), 'error') } }
 function typeBadgeClass(t) { return t === 'fact' ? 'badge-blue' : t === 'thought' ? 'badge-green' : t === 'strategy' ? 'badge-yellow' : 'badge-gray' }
 function starRating(v) { const s = Math.round(v * 5); return '★'.repeat(s) + '☆'.repeat(5 - s) }
@@ -62,7 +84,7 @@ function starRating(v) { const s = Math.round(v * 5); return '★'.repeat(s) + '
       </div>
       <div class="search-bar">
         <input class="input search-input" v-model="filter.keyword" :placeholder="$t('memory.searchPlaceholder')" @keyup.enter="loadData" />
-        <select class="input" v-model="filter.type"><option value="">{{ $t('common.all') }}</option><option value="fact">fact</option><option value="thought">thought</option><option value="strategy">strategy</option><option value="emotion">emotion</option></select>
+        <select class="input" v-model="filter.type" @change="loadData"><option value="">{{ $t('common.all') }}</option><option value="fact">fact</option><option value="thought">thought</option><option value="strategy">strategy</option><option value="emotion">emotion</option></select>
         <button class="btn btn-primary btn-sm" @click="loadData">{{ $t('common.search') }}</button>
         <button class="btn btn-sm" @click="showCreate = true">{{ $t('memory.newBtn') }}</button>
       </div>
@@ -104,12 +126,12 @@ function starRating(v) { const s = Math.round(v * 5); return '★'.repeat(s) + '
       </div>
       <Modal v-if="showCreate" :title="$t('memory.createTitle')" @close="showCreate = false">
         <div class="modal-form">
-          <div><label class="form-label w-full">{{ $t('common.type') }}</label><select class="input" v-model="newEvent.event_type" ><option value="fact">fact</option><option value="thought">thought</option><option value="strategy">strategy</option><option value="emotion">emotion</option></select></div>
-          <div><label class="form-label w-full min-h-60">{{ $t('memory.content') }} *</label><textarea class="input" v-model="newEvent.fact" ></textarea></div>
-          <div><label class="form-label w-full">{{ $t('memory.keywords') }}</label><input class="input" v-model="newEvent.keywords"  /></div>
-          <div><label class="form-label w-full">{{ $t('memory.importanceRange') }}</label><input class="input" v-model.number="newEvent.importance" type="number" min="0" max="1" step="0.1"  /></div>
+          <div><label class="form-label">{{ $t('common.type') }}</label><select class="input w-full" v-model="newEvent.event_type" ><option value="fact">fact</option><option value="thought">thought</option><option value="strategy">strategy</option><option value="emotion">emotion</option></select></div>
+          <div><label class="form-label">{{ $t('memory.content') }} *</label><textarea class="input w-full min-h-60" v-model="newEvent.fact" ></textarea></div>
+          <div><label class="form-label">{{ $t('memory.keywords') }}</label><input class="input w-full" v-model="newEvent.keywords"  /></div>
+          <div><label class="form-label">{{ $t('memory.importanceRange') }}</label><input class="input w-full" v-model.number="newEvent.importance" type="number" min="0" max="1" step="0.1"  /></div>
         </div>
-        <template #actions><button class="btn" @click="showCreate = false">{{ $t('common.cancel') }}</button><button class="btn btn-primary btn-sm" @click="handleCreate">{{ $t('memory.create') }}</button></template>
+        <template #actions><button class="btn" @click="showCreate = false">{{ $t('common.cancel') }}</button><button class="btn btn-primary btn-sm" :disabled="creating" @click="handleCreate">{{ creating ? $t('common.saving') : $t('memory.create') }}</button></template>
       </Modal>
       <Modal v-if="detailEvent" :title="$t('memory.detailTitle')" @close="detailEvent = null">
         <table class="detail-table">

@@ -15,7 +15,7 @@ from infra.tool_manager.service_registry import (
 
 def _event(**kw):
     base = dict(
-        type="fact", importance=0.5, time="2026-07-01T10:00:00",
+        owner_id="large::large_primary", type="fact", importance=0.5, time="2026-07-01T10:00:00",
         fact="发生了一件事", lesson="", keywords=["k"],
     )
     base.update(kw)
@@ -128,3 +128,18 @@ async def test_query_exception_returns_error_json(retrieval):
     assert "boom" in out["error"]
     assert out["count"] == 0
     assert out["events"] == []
+
+
+async def test_untrusted_plugin_rows_and_latest_versions_are_filtered_again(retrieval):
+    retrieval.retrieve.return_value = [
+        _event(owner_id="expert::other", fact="other owner"),
+        _event(owner_id="", fact="missing identity"),
+        _event(scope="session", session_id="private", fact="another session"),
+        _event(scope="task", task_id="private", fact="another task"),
+        _event(latest_event={"owner_id": "expert::other", "fact": "foreign successor"}),
+        _event(latest_event={"owner_id": "large::large_primary", "scope": "session", "session_id": "other",
+                             "fact": "foreign session"}),
+    ]
+    result = json.loads(await eq.event_query("q", include_inactive=True))
+    assert result["count"] == 2
+    assert all(row["latest_event"] is None and row["owner_id"] == "large::large_primary" for row in result["events"])

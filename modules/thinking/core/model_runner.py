@@ -13,6 +13,7 @@ ModelRunnerManager 管理所有 runner 的生命周期，监听 probe_start/prob
 核心设计模式：模型不直接调用模型 → 模型调用工具 → 工具操纵探针 → 探针激活模型
 """
 import asyncio
+import sqlite3
 import math
 import os
 import time
@@ -268,12 +269,17 @@ class ModelRunner(
 
         self._task_description = task_description
         self._task_id = task_id or f"task_{uuid.uuid4().hex[:12]}"
+        self._operation_sequence = 0
+        self._operation_namespace = ""
         self._return_to_model_id = return_to_model_id
         self._return_to_session_id = return_to_session_id or self.session_id
         self._running = True
         self._started_at = time.time()
         self._status = "thinking"
         self._status_detail = ""
+        if getattr(self, "_instance_id", ""):
+            from modules.thinking.context.structured_memory import track_instance_work
+            track_instance_work(self, outcome="started")
         self._task = asyncio.create_task(
             self._run_task(),
             name=f"runner_{self.model_id}",
@@ -375,6 +381,24 @@ class ModelRunner(
                             f"[ModelRunner] {self.model_id} 结束清理完成"
                         )
 
+    def _continue_from_wakeup(self, wakeup: str) -> None:
+        """正常领取和进程退出后接管使用同一续跑上下文。"""
+        # 保留原始任务描述，避免唤醒提示词把用户原始问题覆盖掉
+        if not getattr(self, "_original_task_description", ""):
+            self._original_task_description = self._task_description
+        # 重置状态，用唤醒消息重启循环
+        if self._thinker is None:
+            raise RuntimeError("缺少工作流思考器")
+        self._thinker.reset_for_continuation()
+        # 生成智能唤醒提示词：告知当前进度、已完成的委托和选择
+        awakening_prompt = self._build_awakening_prompt(wakeup)
+        self._thinker.add_external_prompt(
+            "【唤醒指令】已收到下级反馈，请结合【原始任务】与【已收到的反馈】立即做出决策。"
+        )
+        self._task_description = (
+            f"【原始任务】\n{self._original_task_description}\n\n{awakening_prompt}"
+        )
+
     # 注意：此方法被 _think_loop 以 await 调用（line 563），
     # 若改为 sync 函数必须同步修改调用处的 await，否则抛出
     # "object NoneType can't be used in 'await' expression"
@@ -428,7 +452,7 @@ class ModelRunner(
                 runner_ref=self,
                 synthesis_fn=None if _gen_overridden else self._generate_synthesis,
             )
-            self._thinker._identity_name = str(getattr(self.identity, "name", "") or "").strip()
+            self._thinker._identity_name = str(getattr(getattr(self, "identity", None), "name", "") or "").strip()
 
         logger.info(
             f"[ModelRunner] {self.model_id} 开始思考循环 "
@@ -445,6 +469,9 @@ class ModelRunner(
         self._wakeup_cycles = 0
         self._wakeup_budget_exhausted = False
         was_cancelled = False
+        owned_checkpoint = None
+        can_release = False
+        cp_manager = None
         try:
             if not self._running:
                 return
@@ -461,6 +488,46 @@ class ModelRunner(
             except Exception as e:
                 logger.warning(f"[ModelRunner] {self.model_id} MessageBus 订阅失败，回退轮询: {e}")
 
+            # 同一个根任务重投时，从挂起点继续等待。新任务不得消费旧任务的结果。
+            recovering = None
+            task_id = getattr(self, "_task_id", "")
+            did = getattr(self, "_delegation_id", "")
+            self._checkpoint_scope = f"runner:{task_id}:{did}" if task_id else ""
+            if self.tier != "expert" and task_id:
+                from modules.thinking.core.workflow_checkpoint import CheckpointStatus, get_checkpoint_manager
+                cp_manager = get_checkpoint_manager()
+                base = f"{self.session_id}_{self.model_id}"
+                saved = cp_manager.get_checkpoint(f"{base}::{self._checkpoint_scope}", strict=True)
+                if saved is None:
+                    legacy = cp_manager.get_checkpoint(base, strict=True)
+                    if legacy and legacy.state.get("task_id") == task_id and legacy.state.get("delegation_id", did) == did:
+                        self._checkpoint_scope = ""
+                        saved = legacy
+                if saved and saved.state.get("task_id") == task_id and saved.state.get("pending_delegations"):
+                    self._thinker._pending_delegations = saved.state["pending_delegations"]
+                    self._thinker.history_thoughts = list(saved.state.get("history_thoughts") or [])
+                    self._origin_task_id = saved.state.get("root_task_id") or task_id
+                    self._operation_sequence = int(saved.state.get("operation_sequence", 0))
+                    self._operation_namespace = saved.state.get("operation_namespace") or ""
+                    self._task_description = saved.state.get("task_description") or self._task_description
+                    wakeup_cycles = int(saved.state.get("wakeup_cycles") or 0)
+                    if saved.status == CheckpointStatus.SUSPENDED:
+                        from modules.thinking.core.workflow_orchestration import recover_delegation_pipeline
+                        for key, step in self._thinker._pending_delegations.items():
+                            if key.startswith("pipeline_") and step.get("status") == "pending":
+                                recover_delegation_pipeline(self.session_id, self.model_id, key,
+                                                            self._origin_task_id, cp_manager)
+                        recovering = saved
+                        self._signal_wakeup()
+                    elif saved.status == CheckpointStatus.ACTIVE:
+                        owned_checkpoint = cp_manager.reclaim_runner(saved.checkpoint_id, saved.revision)
+                        if owned_checkpoint is None:
+                            was_cancelled = True
+                            return
+                        can_release = True
+                        wakeup_cycles += 1
+                        self._wakeup_cycles = wakeup_cycles
+                        self._continue_from_wakeup(str(owned_checkpoint.state["last_delegation_result"]))
             while self._running:
                 try:
                     # 增强任务描述（总指挥/主管首轮及唤醒续跑均保留验收与完成标准）
@@ -471,7 +538,9 @@ class ModelRunner(
                         task_desc = self._task_description
 
                     # @link:block RunnerLoop_Think = Think
-                    if wakeup_cycles == 0:
+                    if recovering is not None:
+                        results: list[Any] = []
+                    elif wakeup_cycles == 0:
                         results = await self._thinker.continuous_think(task_desc)
                     else:
                         results = await self._thinker.continuous_think(task_desc, clear_pending=False)
@@ -496,8 +565,9 @@ class ModelRunner(
                     await self._notify_failure_to_parent(str(e)[:300])
                     break
 
-                # 写入最终结果
-                await self._write_final_result()
+                # 已挂起任务不重复提交上一次生成的结果。
+                if recovering is None:
+                    await self._write_final_result()
 
                 # @link:block RunnerLoop_Guard = Guard
                 # 专家：单次执行后立即退出
@@ -518,32 +588,36 @@ class ModelRunner(
                     break
 
                 # 工作流检查点挂起落盘（防止进程重启后委托上下文丢失）
-                _waiting_did = ""
-                _cp_mgr = None
-                try:
-                    from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
-                    _cp_mgr = get_checkpoint_manager()
-                    _pending_map = getattr(self._thinker, "_pending_delegations", None) or {}
-                    # §130 制作经验：隔离键必须用完整 session_id（同前缀会话会碰撞串台）；优先选取真实 pending 委托
-                    _waiting_did = next(
-                        (
-                            k for k, v in _pending_map.items()
-                            if isinstance(v, dict) and v.get("status") == "pending"
-                        ),
-                        "",
-                    ) or f"deleg_{self.session_id}"
-                    _cp_mgr.suspend(
-                        session_id=self.session_id,
-                        model_id=self.model_id,
-                        node_id="control",
-                        state={
-                            "task_description": self._task_description,
-                            "history_thoughts": list(getattr(self._thinker, "history_thoughts", []) or []),
-                        },
-                        waiting_delegation_id=_waiting_did,
-                    )
-                except Exception as _cp_err:
-                    logger.warning(f"[ModelRunner] 工作流检查点挂起保存失败: {_cp_err}")
+                from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
+                cp_manager = cp_manager or get_checkpoint_manager()
+                pending_map = getattr(self._thinker, "_pending_delegations", None) or {}
+                waiting_id = next((
+                    k for k, v in pending_map.items() if isinstance(v, dict) and v.get("status") == "pending"
+                ), "") or f"deleg_{self.session_id}"
+                if recovering is not None:
+                    waiting_id = recovering.waiting_delegation_id or waiting_id
+                    owned_checkpoint, recovering = recovering, None
+                else:
+                    try:
+                        owned_checkpoint = cp_manager.suspend(
+                            session_id=self.session_id, model_id=self.model_id, node_id="control",
+                            state={
+                                "task_id": task_id, "delegation_id": did, "root_task_id": getattr(self, "_origin_task_id", "") or task_id,
+                                "task_description": self._task_description, "wakeup_cycles": wakeup_cycles,
+                                "operation_sequence": getattr(self, "_operation_sequence", 0),
+                                "operation_namespace": getattr(self, "_operation_namespace", ""),
+                                "pending_delegations": pending_map,
+                                "history_thoughts": list(getattr(self._thinker, "history_thoughts", []) or []),
+                            },
+                            waiting_delegation_id=waiting_id, scope=self._checkpoint_scope,
+                            expected_revision=owned_checkpoint.revision if owned_checkpoint else 0,
+                        )
+                        can_release = True
+                    except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                        logger.error("[ModelRunner] 无法取得检查点，停止本次执行: %s", exc)
+                        owned_checkpoint = None
+                        was_cancelled = True
+                        break
 
                 # 等待超时由工具（continue_thinking wait_seconds）自行设置，拒绝 bool/NaN/inf/越界值
                 wait_timeout = 300.0
@@ -558,13 +632,31 @@ class ModelRunner(
                 except (TypeError, ValueError, OverflowError) as _swallowed_err:
                     logger.warning(f"[_think_loop] 忽略非法 wait_seconds: {_swallowed_err}")
                 progress_interval = self.PROGRESS_INTERVAL
-                wakeup = await self._wait_for_wakeup_event(
-                    timeout=wait_timeout,
-                    progress_interval=progress_interval,
-                )
+                self._wait_checkpoint = owned_checkpoint
+                self._final_delivery = None
+                try:
+                    wakeup = await self._wait_for_wakeup_event(
+                        timeout=wait_timeout, progress_interval=progress_interval,
+                    )
+                finally:
+                    owned_checkpoint = self._wait_checkpoint
+                    self._wait_checkpoint = None
+                if owned_checkpoint is None:
+                    was_cancelled = True
+                    break
+                waiting_id = owned_checkpoint.waiting_delegation_id or waiting_id
                 if not self._running:
                     break
                 if wakeup is None:
+                    # 超时也须赢得同一版本的领取，否则会与已完成的执行者重复回传。
+                    owned_checkpoint = cp_manager.resume(
+                        waiting_id, "等待委托结果超时", checkpoint_id=owned_checkpoint.checkpoint_id,
+                        expected_revision=owned_checkpoint.revision,
+                    )
+                    if owned_checkpoint is None:
+                        was_cancelled = True
+                        break
+                    can_release = True
                     _pending = getattr(self._thinker, "_pending_delegations", None) or {}
                     _failed_n = 0
                     for _k, _v in _pending.items():
@@ -581,30 +673,28 @@ class ModelRunner(
                     await self._notify_timeout_to_parent()
                     break
 
-                # 唤醒工作流检查点
-                if _cp_mgr is not None and _waiting_did:
-                    try:
-                        _cp_mgr.resume(_waiting_did, str(wakeup)[:500])
-                    except Exception as _cp_err:
-                        logger.warning(f"[ModelRunner] 工作流检查点唤醒失败: {_cp_err}")
+                # 只有领取成功者可以继续生成、发送回执或清理检查点。
+                try:
+                    owned_checkpoint = cp_manager.resume(
+                        waiting_id, str(wakeup), checkpoint_id=owned_checkpoint.checkpoint_id,
+                        expected_revision=owned_checkpoint.revision,
+                        pending_delegations=getattr(self._thinker, "_pending_delegations", {}) or {},
+                    )
+                except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                    logger.error("[ModelRunner] 检查点领取失败，保留挂起版本: %s", exc)
+                    owned_checkpoint = None
+                if owned_checkpoint is None:
+                    was_cancelled = True
+                    break
 
+                can_release = True
+                if self._final_delivery is not None:
+                    from modules.thinking.communication.interface import get_message_bus_port
+                    await get_message_bus_port().ack(self._final_delivery)
+                    self._final_delivery = None
                 wakeup_cycles += 1
                 self._wakeup_cycles = wakeup_cycles
-                # 保留原始任务描述，避免唤醒提示词把用户原始问题覆盖掉
-                if not getattr(self, "_original_task_description", ""):
-                    self._original_task_description = self._task_description
-
-                # 重置状态，用唤醒消息重启循环
-                self._thinker.reset_for_continuation()
-
-                # 生成智能唤醒提示词：告知当前进度、已完成的委托和选择
-                awakening_prompt = self._build_awakening_prompt(wakeup)
-                self._thinker.add_external_prompt(
-                    "【唤醒指令】已收到下级反馈，请结合【原始任务】与【已收到的反馈】立即做出决策。"
-                )
-                self._task_description = (
-                    f"【原始任务】\n{self._original_task_description}\n\n{awakening_prompt}"
-                )
+                self._continue_from_wakeup(str(wakeup))
         except asyncio.CancelledError:
             was_cancelled = True
             raise
@@ -621,13 +711,11 @@ class ModelRunner(
             self._wakeup_event = None
             self._wakeup_loop = None
 
-            # 无论正常结束还是被显式取消，均清理本轮会话临时检查点，防止死 SUSPENDED 检查点残留
-            try:
-                from modules.thinking.core.workflow_checkpoint import get_checkpoint_manager
-                get_checkpoint_manager().delete_checkpoint(f"{self.session_id}_{self.model_id}")
-            except Exception as e:
-                logger.warning(f"[ModelRunner] 清理检查点失败 session={self.session_id} model={self.model_id}: {e}")
+            if cp_manager is not None and owned_checkpoint is not None and can_release:
+                cp_manager.delete_checkpoint(owned_checkpoint.checkpoint_id,
+                                             expected_revision=owned_checkpoint.revision)
 
+            # @link:block RunnerLoop_Emit = Emit
             if not was_cancelled:
                 # 通知 orchestrator 思考已完成
                 await self._notify_thinking_complete()
@@ -1010,7 +1098,7 @@ class ModelRunner(
                         model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
                         has_resume_checkpoint=_has_cp if is_failed_output else False,
                     )
-                    append_message(
+                    reply = append_message(
                         session_id=self.session_id,
                         instance_id=_inst_id,
                         sender_id=_inst_id,
@@ -1024,6 +1112,10 @@ class ModelRunner(
                         delegation_id=getattr(self, "_delegation_id", "") or "",
                         metadata={"failed": bool(is_failed_output)},
                     )
+                    if (is_failed_output or self._count_pending_delegations() == 0) and isinstance(reply, dict):
+                        from modules.thinking.context.structured_memory import track_instance_work
+                        track_instance_work(self, outcome="failed" if is_failed_output else "done",
+                                            message_id=str(reply.get("id") or ""))
                 except Exception as _inst_err:
                     logger.warning(f"[ModelRunner] 连续实例终态回写失败: {_inst_err}")
 
@@ -1120,7 +1212,11 @@ class ModelRunner(
         # 消费待转发的引导（侧效应：转发给 ContinuousThinker）
         self._consume_guidance()
 
-        messages = await self._check_messages()
+        self._reading_prompt_messages = True
+        try:
+            messages = await self._check_messages()
+        finally:
+            self._reading_prompt_messages = False
 
         # Blackboard 切片 — 包含目标/计划/委托/专家发现/系统观察/共享记忆
         # 轮次范围：可由 read_context 工具调用指定（默认近 10 轮）
@@ -1218,6 +1314,8 @@ class ModelRunner(
         - 剔除本轮 user（本轮问题由 _build_prompt 的【当前任务】承载）。
         """
         # 每次加载都重置，避免上一次加载的摘要残留到别的会话/模式
+        self._summary_history_gap = False
+        self._source_message_id = ""
         self._loaded_context_summary = ""
         self._loaded_context_summary_until_id = ""
         self._loaded_context_summary_until_created_at = ""
@@ -1254,19 +1352,20 @@ class ModelRunner(
                         after_created_at = state.get("summarized_until_created_at") or None
                         after_id = state.get("summarized_until_id") or ""
 
-            if after_created_at or after_id:
+            if cfg.get("mode") in ("ratio", "tokens"):
                 rows = load_dialog_from_db(
-                    self.session_id,
+                    self.session_id, limit=0,
                     after_created_at=after_created_at,
                     after_id=after_id,
                 )
             else:
-                # 无摘要水位线时保持旧调用签名，兼容测试/外部 monkeypatch
+                # 条数模式保留设置中的读取上限。
                 rows = load_dialog_from_db(self.session_id)
             question = str(getattr(self, "_current_question", "") or "").strip()
             if rows and question and str(rows[-1].get("role", "")).lower() == "user":
                 last = str(rows[-1].get("content", "") or "").strip()
                 if last == question or last.endswith(question):
+                    self._source_message_id = str(rows[-1].get("id") or "")
                     rows = rows[:-1]
             out = []
             for m in rows:
@@ -1825,7 +1924,10 @@ class ModelRunner(
         timeout_s = max(1.0, float(getattr(self, "THINK_TIMEOUT", 60.0) or 60.0))
         return await asyncio.wait_for(_invoke(), timeout=timeout_s)
 
-    def _record_delegation_chain(self, role: str, task: str, probe_id: str, target_tier: str, wait_seconds: Optional[int] = None) -> None:
+    def _record_delegation_chain(
+        self, role: str, task: str, probe_id: str, target_tier: str,
+        wait_seconds: Optional[int] = None, origin_task_id: str = "",
+    ) -> None:
         """把本次委托写入黑板委托链（含调用方/返回者/父委托/根任务），随黑板落库"""
         try:
             bb = getattr(self, "blackboard", None)
@@ -1840,7 +1942,7 @@ class ModelRunner(
                 parent_delegation_id=getattr(self, "_delegation_id", ""),
                 return_to_model_id=self.model_id,
                 return_to_session_id=getattr(self, "_return_to_session_id", self.session_id),
-                origin_task_id=getattr(self, "_origin_task_id", "") or self._task_id,
+                origin_task_id=origin_task_id or getattr(self, "_origin_task_id", "") or self._task_id,
                 probe_id=probe_id or "",
                 target_tier=target_tier,
             )

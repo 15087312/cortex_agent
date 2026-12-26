@@ -2,14 +2,21 @@
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { endpoints, request } from '@/api.js'
+import { useToastStore } from '@/stores/toast.js'
 import Icon from '@/components/Icon.vue'
 import TrajectoryTimeline from '@/components/TrajectoryTimeline.vue'
 import { useI18n } from 'vue-i18n'
 
 const router = useRouter()
+const toast = useToastStore()
 const { t } = useI18n()
 const loading = ref(true)
 const apiStatus = ref('-')
+const apiStatusDisplay = computed(() =>
+  apiStatus.value === 'healthy' ? t('dashboard.healthy')
+    : apiStatus.value === 'degraded' ? t('dashboard.degraded')
+      : apiStatus.value
+)
 const dash = ref(null)
 const libs = ref([])
 const sessions = ref([])
@@ -47,7 +54,7 @@ async function loadData() {
       endpoints.sessions().catch(() => null),
     ])
     dash.value = d?.data || null
-    apiStatus.value = health?.data?.status === 'healthy' ? t('dashboard.healthy') : health?.data?.status || '-'
+    apiStatus.value = health?.data?.status || '-'
     libs.value = libsR?.data?.libs || []
     sessions.value = sess?.data || []
   } catch {} finally { loading.value = false }
@@ -117,7 +124,11 @@ function formatBody(s) {
 }
 function copyApiBody(s) {
   const text = s || ''
-  navigator.clipboard?.writeText(text).catch(() => {})
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast.show(t('common.copied'), 'success'))
+      .catch(() => toast.show(t('common.failed'), 'error'))
+  }
 }
 
 // ── 会话轨迹（DSH 式）：选会话 → 看该会话完整思考/工具时间线 ──
@@ -220,10 +231,10 @@ function openTrajectory(sid) {
       <div class="health-grid">
         <div class="health-card" @click="router.push('/chat')" :title="$t('dashboard.enterChat')">
           <div class="health-ring">
-            <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: apiStatus === $t('dashboard.healthy') ? 0 : 94 }"/></svg>
+            <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: apiStatus === 'healthy' ? 0 : 94 }"/></svg>
             <div class="ring-label"><Icon name="message" :size="18" /></div>
           </div>
-          <div class="health-name">API {{ apiStatus }}</div>
+          <div class="health-name">API {{ apiStatusDisplay }}</div>
         </div>
         <div class="health-card">
           <div class="health-ring">
@@ -348,7 +359,7 @@ function openTrajectory(sid) {
           <span>{{ $t('dashboard.apiLog', { count: apiReq.total }) }}</span>
           <div class="dash-filter-bar">
             <select v-model="apiReqFilter.method" @change="applyApiFilter" class="input w-90">
-              <option value="">{{ $t('dashboard.allMethods') }}</option><option value="POST">POST</option><option value="GET">GET</option>
+              <option value="">{{ $t('dashboard.allMethods') }}</option><option value="POST">POST</option><option value="GET">GET</option><option value="PUT">PUT</option><option value="DELETE">DELETE</option><option value="PATCH">PATCH</option>
             </select>
             <select v-model="apiReqFilter.status" @change="applyApiFilter" class="input w-100">
               <option value="">{{ $t('dashboard.allStatuses') }}</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option>

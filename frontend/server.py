@@ -228,7 +228,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                         if not chunk:
                             break
                         chunks.put(chunk)
-                except (http.client.HTTPException, OSError, ValueError, TypeError) as e:
+                except (http.client.HTTPException, OSError, ValueError, TypeError, AttributeError) as e:
                     # 浏览器主动断连触发 finally 关闭 resp/conn 时，HTTPResponse.read1
                     # 可能因 fp 已被置空抛出 AttributeError("'NoneType' object has no attribute 'close'")，
                     # 属于正常收尾，不再向已断开的浏览器发送错误帧或打印误报警告。
@@ -277,12 +277,14 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                     self.wfile.flush()
                 except OSError as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入 502 终止帧失败: %s", _exc)
-        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as e:
+        except Exception as e:
+            import logging as _logging
+            _logging.getLogger(__name__).debug("[_proxy_sse] 代理异常: %s", e)
             try:
                 self.wfile.write(f'event: error\ndata: {{"error":"proxy: {e}"}}\n\n'.encode())
                 self.wfile.flush()
             except OSError as _exc:
-                import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 写入代理异常帧失败: %s", _exc)
+                _logging.getLogger(__name__).debug("[_proxy_sse] 写入代理异常帧失败: %s", _exc)
         finally:
             closing.set()
             # 关闭上游 = 让后端 ASGI 感知断连并取消生成器（桌宠队列任务随之取消）。
@@ -294,17 +296,17 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             if up_sock is not None:
                 try:
                     up_sock.shutdown(socket.SHUT_RDWR)
-                except OSError as _exc:
+                except Exception as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] shutdown 上游 socket 跳过: %s", _exc)
             if resp is not None:
                 try:
                     resp.close()
-                except (OSError, AttributeError) as _exc:
+                except Exception as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游响应失败: %s", _exc)
             if conn is not None:
                 try:
                     conn.close()
-                except (OSError, AttributeError) as _exc:
+                except Exception as _exc:
                     import logging as _logging; _logging.getLogger(__name__).debug("[_proxy_sse] 关闭上游连接失败: %s", _exc)
 
     def _proxy_normal(self, method, port, path, body):
@@ -363,7 +365,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             if key.lower() not in ('host', 'content-length', 'connection'):
                 req.add_header(key, value)
         try:
-            response = urllib.request.urlopen(req, timeout=3)
+            response = urllib.request.urlopen(req, timeout=30)
             self.send_response(response.status)
             self.send_header('Access-Control-Allow-Origin', '*')
             for key, value in response.headers.items():
@@ -382,14 +384,16 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as e:
             # 后端不可达/超时：统一 JSON 502，并附带终止性（Content-Length 明确），
             # 让前端 catch 到错误而不是挂起
+            payload = json.dumps({
+                "success": False,
+                "error": {"code": "BACKEND_UNREACHABLE", "message": f"后端不可用: {e}"}
+            }).encode()
             self.send_response(502)
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
-            self.wfile.write(json.dumps({
-                "success": False,
-                "error": {"code": "BACKEND_UNREACHABLE", "message": f"后端不可用: {e}"}
-            }).encode())
+            self.wfile.write(payload)
 
     def _proxy_audio(self, path):
         port = _resolve_backend_port()

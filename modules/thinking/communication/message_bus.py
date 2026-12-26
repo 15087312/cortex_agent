@@ -10,15 +10,19 @@
 
 替代 GlobalContextPool 的通信角色（数据存储角色保留）。
 """
+import json
 import time
 import uuid
 import asyncio
 import threading
 from enum import Enum
+from pathlib import Path
 from typing import Dict, List, Optional, Any, Callable
 from dataclasses import dataclass, field
 from collections import defaultdict, deque
 
+from infra.runtime_sqlite import runtime_path
+from modules.thinking.communication.durable_queue import DurableQueue
 from utils.logger import setup_logger
 
 logger = setup_logger("message_bus")
@@ -55,6 +59,9 @@ class Message:
     timestamp: float = field(default_factory=time.time)
     ttl: float = DEFAULT_TTL               # 过期时间 (秒)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    delivery_token: str = ""  # 仅一次领取有效，不从发送者元数据读取
+    delivery_attempt: int = 0
+    acknowledges: tuple[str, str] | None = None  # 服务端内部的委托确认，不序列化
 
 # @link:block FnModulesThinkingCommunicationMessageBusPostInit_5839d9 = Structure
     def __post_init__(self):
@@ -80,11 +87,41 @@ class Message:
         }
 
 
+def _delivery_key(msg: Message) -> str:
+    """同一委托的进度提醒和最终结果分别去重。普通用户输入复用固定 probe_id，只走内存。"""
+    data = msg.content if isinstance(msg.content, dict) else {}
+    action = data.get("action") if msg.msg_type == MessageType.SYSTEM else ""
+    if action == "probe_started" and data.get("probe_id") == "probe_user_input":
+        return ""
+    if action == "thinking_result" and data.get("timeout"):
+        return ""  # 进度提醒和最终结果不能共享去重键
+    if action in ("probe_started", "thinking_result"):
+        kind = action
+    elif msg.msg_type in (MessageType.TASK_ASSIGN, MessageType.TASK_RESULT,
+                          MessageType.EXPERT_DISPATCH, MessageType.EXPERT_RESULT):
+        kind = msg.msg_type.value
+    else:
+        return ""
+    identity = (msg.metadata.get("dedup_key") or data.get("delegation_id") or data.get("probe_id")
+                or msg.correlation_id or data.get("task_id") or msg.msg_id)
+    return json.dumps([kind, identity], ensure_ascii=False)
+
+
+def _restore(body: dict) -> Message:
+    return Message(**{**body, "msg_type": MessageType(body["msg_type"])})
+
+
 class ModelMessageBus:
     """模型消息总线"""
 
 # @link:block FnModulesThinkingCommunicationMessageBusInit_cd8d86 = Structure
-    def __init__(self):
+    def __init__(self, db_path: str | Path | None = None, *, lease_seconds: float = 30.0,
+                 max_attempts: int = 5, retry_delay: float = 1.0):
+        self.db_path = runtime_path(db_path)
+        self.lease_seconds = max(0.01, float(lease_seconds))
+        self._max_attempts = max_attempts
+        self._retry_delay = max(0.0, float(retry_delay))
+        self._durable: DurableQueue | None = None
         # 消息队列: recipient_id → deque[Message]
         self._queues: Dict[str, deque] = defaultdict(lambda: deque(maxlen=MAX_QUEUE_SIZE))
         # 响应等待: correlation_id → asyncio.Future
@@ -99,6 +136,7 @@ class ModelMessageBus:
         self._event_emitters: Dict[str, Optional[Callable[[Dict[str, Any]], None]]] = {}
 
         # 异步锁（事件循环变化时自动重建）
+        self.__lock_loop_id: int | None
         try:
             self.__lock_loop_id = id(asyncio.get_running_loop())
         except RuntimeError:
@@ -199,6 +237,32 @@ class ModelMessageBus:
     # 发送
     # ------------------------------------------------------------------
 
+    def _queue(self) -> DurableQueue:
+        if self._durable is None:
+            self._durable = DurableQueue(self.db_path, self.lease_seconds, self._max_attempts)
+        return self._durable
+
+    def _counts(self, recipient: str | None = None) -> dict[str, int]:
+        return self._queue().ready_counts(recipient) if self.db_path.is_file() else {}
+
+    async def ack(self, message: Message) -> bool:
+        """处理成功且持久化后才确认，旧令牌、重复确认均返回 False。"""
+        return bool(message.delivery_token and self._queue().complete(message.msg_id, message.delivery_token))
+
+    async def nack(self, message: Message, *, delay: float | None = None) -> bool:
+        """失败退回，默认指数退避。到达尝试上限后保留为死信。"""
+        if delay is None:
+            delay = min(60.0, self._retry_delay * 2 ** min(10, max(0, message.delivery_attempt - 1)))
+        return bool(message.delivery_token and self._queue().complete(
+            message.msg_id, message.delivery_token, retry_after=delay,
+        ))
+
+    async def renew(self, message: Message) -> bool:
+        return bool(message.delivery_token and self._queue().renew(message.msg_id, message.delivery_token))
+
+    def delivery_status(self, msg_id: str) -> dict:
+        return self._queue().status(msg_id) if self.db_path.is_file() else {}
+
     # @link:block BusSend = Write · Emit
     async def send(self, message: Message) -> str:
         """发送消息到指定接收者
@@ -207,7 +271,17 @@ class ModelMessageBus:
             msg_id
         """
         async with self.lock:
-            self._queues[message.recipient].append(message)
+            key = _delivery_key(message)
+            if key:
+                body = {**message.to_dict(), "content": message.content, "ttl": message.ttl}
+                # 持久消息不沿用聊天的五分钟 TTL，仅接受派发方显式指定的工作期限。
+                ttl = message.content.get("ttl_seconds") if isinstance(message.content, dict) else None
+                expires = message.timestamp + float(ttl) if ttl else None
+                msg_id, inserted = self._queue().enqueue(body, key, expires, message.acknowledges)
+                if not inserted:
+                    return msg_id
+            else:
+                self._queues[message.recipient].append(message)
             self._stats["sent"] += 1
 
         logger.debug(
@@ -316,14 +390,15 @@ class ModelMessageBus:
     # ------------------------------------------------------------------
 
     # @link:block BusReceive = Retrieve
-    async def receive(self, recipient_id: str, limit: int = 10) -> List[Message]:
+    async def receive(self, recipient_id: str, limit: int = 10, *, include_durable: bool = True,
+                      delegation_ids: tuple[str, ...] | None = None) -> List[Message]:
         """接收消息（推荐用于 async 上下文）"""
         async with self.lock:
-            queue = self._queues.get(recipient_id)
-            if queue is None:
-                return []
             messages = []
-            for _ in range(min(limit, len(queue))):
+            if include_durable and self.db_path.is_file():
+                messages = [_restore(row) for row in self._queue().receive(recipient_id, limit, delegation_ids=delegation_ids)]
+            queue = self._queues.get(recipient_id, deque())
+            for _ in range(min(limit - len(messages), len(queue))):
                 msg = queue.popleft()
                 if not msg.expired:
                     messages.append(msg)
@@ -346,7 +421,9 @@ class ModelMessageBus:
         async with self.lock:
             queue = self._queues.get(recipient_id, deque())
             messages = []
-            for msg in list(queue)[:limit]:
+            if self.db_path.is_file():
+                messages = [_restore(row) for row in self._queue().receive(recipient_id, limit, peek=True)]
+            for msg in list(queue)[:max(0, limit - len(messages))]:
                 if not msg.expired:
                     messages.append(msg)
             return messages
@@ -355,18 +432,19 @@ class ModelMessageBus:
     async def peek_all(self) -> Dict[str, List[Message]]:
         """查看所有队列的消息（非破坏性）"""
         async with self.lock:
-            result = {}
+            result = {rid: [_restore(row) for row in self._queue().receive(rid, n, peek=True)]
+                      for rid, n in self._counts().items()}
             for rid, queue in self._queues.items():
                 msgs = [msg for msg in list(queue) if not msg.expired]
                 if msgs:
-                    result[rid] = msgs
+                    result.setdefault(rid, []).extend(msgs)
             return result
 
 # @link:block FnModulesThinkingCommunicationMessageBusListRecipients_5bf3aa = Structure
     async def list_recipients(self) -> List[str]:
         """列出所有已知的接收者ID"""
         async with self.lock:
-            return list(self._queues.keys())
+            return list(dict.fromkeys([*self._queues, *self._counts()]))
 
     # ------------------------------------------------------------------
     # 订阅
@@ -377,6 +455,10 @@ class ModelMessageBus:
         """订阅消息 — 当有新消息时回调"""
         async with self.lock:
             self._subscriptions[recipient_id].append(callback)
+            self._queues.setdefault(recipient_id, deque(maxlen=MAX_QUEUE_SIZE))
+            pending = bool(self._counts(recipient_id))
+        if pending:
+            await self.notify_subscribers(recipient_id)
         logger.debug(f"[消息总线] 订阅: {recipient_id} (回调数: {len(self._subscriptions[recipient_id])})")
 
 # @link:block FnModulesThinkingCommunicationMessageBusUnsubscribe_1af6c2 = Structure
@@ -455,15 +537,15 @@ class ModelMessageBus:
     async def get_queue_size(self, recipient_id: str = None) -> int:
         if recipient_id:
             async with self.lock:
-                return len(self._queues.get(recipient_id, deque()))
+                return len(self._queues.get(recipient_id, deque())) + self._counts(recipient_id).get(recipient_id, 0)
         async with self.lock:
-            return sum(len(q) for q in self._queues.values())
+            return sum(len(q) for q in self._queues.values()) + sum(self._counts().values())
 
 # @link:block FnModulesThinkingCommunicationMessageBusGetStats_672ded = Structure
     async def get_stats(self) -> dict:
         async with self.lock:
             stats = dict(self._stats)
-        stats["queue_count"] = len(self._queues)
+        stats["queue_count"] = len(await self.list_recipients())
         stats["pending_responses"] = len(self._pending_responses)
         stats["subscription_count"] = sum(len(v) for v in self._subscriptions.values())
         stats["total_queued"] = await self.get_queue_size()

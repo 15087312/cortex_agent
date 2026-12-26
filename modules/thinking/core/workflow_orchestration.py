@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from modules.thinking.core.workflow_checkpoint import (
+    CheckpointConflict,
     CheckpointStatus,
     WorkflowCheckpoint,
     WorkflowCheckpointManager,
@@ -46,6 +49,7 @@ class DelegationWorkflowOrchestrator:
         target_role: str,
         task_desc: str,
         scope: str = "",
+        expected_revision: int | None = None,
     ) -> WorkflowCheckpoint:
         """上级模型发起委托时，保存现场并挂起"""
         state_to_save = dict(state)
@@ -61,7 +65,7 @@ class DelegationWorkflowOrchestrator:
             node_id=current_node_id,
             state=state_to_save,
             waiting_delegation_id=delegation_id,
-            scope=scope,
+            scope=scope, expected_revision=expected_revision,
         )
         logger.info(
             f"[Orchestrator] 会话[{session_id[:8]}] 模型 {model_id} 已挂起，"
@@ -75,6 +79,7 @@ class DelegationWorkflowOrchestrator:
         delegation_id: str,
         result_content: str,
         source_model_id: str = "",
+        *, checkpoint_id: str | None = None, expected_revision: int | None = None,
     ) -> Optional[WorkflowCheckpoint]:
         """专家完成任务产生结果时，精准唤醒挂起的工作流"""
         delegation_payload = {
@@ -85,7 +90,7 @@ class DelegationWorkflowOrchestrator:
         }
         cp = self.checkpoint_mgr.resume(
             waiting_delegation_id=delegation_id,
-            delegation_result=delegation_payload,
+            delegation_result=delegation_payload, checkpoint_id=checkpoint_id, expected_revision=expected_revision,
         )
         if cp:
             logger.info(
@@ -362,6 +367,7 @@ class _PipelineStepNode(StreamingNode):
             },
         )
         res = await self._runner._execute_single_step(self._step_index, prior)
+        await self._runner._commit_step([*prior, res])
         await ctx.emit(
             EventType.TOOL_RESULT,
             {
@@ -434,6 +440,9 @@ class DelegationPipelineRunner:
         self._task: Optional[asyncio.Task] = None
         self._current_probe_id: str = ""
         self._completed_probe_ids: set = set()
+        self._step_delivery: Any = None
+        self._checkpoint: WorkflowCheckpoint | None = None
+        self._recovery: WorkflowCheckpoint | None = None
         self._stopped_probe_ids: set = set()
         self._step_results: List[PipelineStepResult] = []
         self._projector: Any = None
@@ -583,6 +592,32 @@ class DelegationPipelineRunner:
                 _stop_err,
             )
 
+    def _initial_state(self) -> dict[str, Any]:
+        return {
+            "pipeline_id": self.pipeline_id, "role_chain": self.role_chain, "root_task_id": self.origin_task_id,
+            "executor_pid": os.getpid(), "steps": [asdict(step) for step in self.steps], "step_results": [],
+            "task_id": self.task_id, "caller_tier": self.caller_tier, "on_error": self.on_error,
+            "return_to_session_id": self.return_to_session_id, "parent_delegation_id": self.parent_delegation_id,
+            "workdir": self.workdir,
+        }
+
+    def _persist_progress(self, **updates: Any) -> None:
+        cp = self._checkpoint
+        if not cp:
+            return
+        self._checkpoint = None  # 写失败时不再允许回传、清理或领取旧版本。
+        self._checkpoint = self._checkpoint_mgr.suspend(
+            cp.session_id, cp.model_id, cp.node_id, {**cp.state, **updates}, self.pipeline_id,
+            scope=f"pipeline:{self.pipeline_id}", expected_revision=cp.revision,
+        )
+
+    async def _commit_step(self, results: list[PipelineStepResult]) -> None:
+        """先持久化整步结果，再 ACK。后续步骤可超出任意一次领取租约。"""
+        self._persist_progress(step_results=[asdict(res) for res in results], pending_step=None)
+        if self._step_delivery is not None:
+            await self._get_bus().ack(self._step_delivery)
+            self._step_delivery = None
+
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationExecuteSingleStep_b24a58 = Structure
     async def _execute_single_step(
         self,
@@ -615,66 +650,52 @@ class DelegationPipelineRunner:
                 "pipeline_step_index": step_index,
                 "pipeline_total_steps": len(self.steps),
                 "workdir": getattr(self, "workdir", "") or "",
-                "_budget_charged": True,
             },
         )
 
         # 按步骤原子扣减会话级全局预算；启动失败/异常时退还，避免未执行步骤白烧预算
         from modules.thinking.core.delegation_budget import get_session_budget
         _budget = get_session_budget(self.session_id)
-        _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
-            self.origin_task_id, is_rework_or_resume=False, count=1
-        )
-        if not _ok_b:
-            err = f"【预算已耗尽】{_b_err}"
-            self._project_step(step_index, "failed", {"error": err})
-            return PipelineStepResult(
-                index=step_index,
-                role=step.role,
-                success=False,
-                error=err,
-                source_tier=step.target_tier,
-                elapsed_s=time.time() - started_at,
-            )
-
-        adapter = self._get_adapter()
-        try:
-            dlg_result = await adapter.delegate(request)
-        except Exception as _dlg_exc:
-            logger.warning(
-                "[Pipeline:%s] 启动 Step %d (%s) 委托异常，已退还预算: %s: %s",
-                self.pipeline_id,
-                step_index + 1,
-                step.role,
-                type(_dlg_exc).__name__,
-                _dlg_exc,
-                exc_info=True,
-            )
-            _budget.refund(self.origin_task_id, counted_as_rework=_counted_rw, count=1)
-            err = f"启动角色「{step.role}」异常: {_dlg_exc}"
-            self._project_step(step_index, "failed", {"error": err})
-            return PipelineStepResult(
-                index=step_index,
-                role=step.role,
-                success=False,
-                error=err,
-                source_tier=step.target_tier,
-                elapsed_s=time.time() - started_at,
-            )
-        if not dlg_result.success:
-            _budget.refund(self.origin_task_id, counted_as_rework=_counted_rw, count=1)
-            err = dlg_result.error or f"启动角色「{step.role}」失败"
-            self._project_step(step_index, "failed", {"error": err})
-            return PipelineStepResult(
-                index=step_index,
-                role=step.role,
-                success=False,
-                error=err,
-                source_tier=step.target_tier,
-                elapsed_s=time.time() - started_at,
-            )
-
-        probe_id = dlg_result.probe_id or dlg_result.metadata.get("probe_id", "") or step_task_id
+        pending = self._checkpoint.state.get("pending_step") if self._checkpoint else None
+        if pending:
+            started_at = float(pending["started_at"])
+            probe_id = pending["probe_id"]
+            _reservation = pending["reservation_id"]
+            sent = pending["sent"]
+            # 进程可能在队列提交之后、更新检查点之前退出。
+            if not sent:
+                sent = bool(self._get_bus().delivery_status(f"dispatch:{probe_id}"))
+        else:
+            _reservation, reason = _budget.reserve(self.origin_task_id)
+            if not _reservation:
+                err = f"【预算已耗尽】{reason}"
+                self._project_step(step_index, "failed", {"error": err})
+                return PipelineStepResult(step_index, step.role, False, error=err, source_tier=step.target_tier,
+                                          elapsed_s=time.time() - started_at)
+            probe_id = f"probe_pipeline_{uuid.uuid4().hex}"
+            sent = False
+            pending = {"probe_id": probe_id, "reservation_id": _reservation, "started_at": started_at, "sent": False}
+            try:
+                self._persist_progress(pending_step=pending)
+            except (sqlite3.Error, OSError, RuntimeError, ValueError):
+                _budget.cancel_unsent(_reservation)
+                raise
+        if not sent:
+            request.budget_reservation = _reservation
+            request.dispatch_id = probe_id
+            try:
+                dlg_result = await self._get_adapter().delegate(request)
+                error = "" if dlg_result.success else (dlg_result.error or "派发失败")
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            if error:
+                _budget.cancel_unsent(_reservation)
+                err = f"启动角色「{step.role}」失败: {error}"
+                self._project_step(step_index, "failed", {"error": err})
+                return PipelineStepResult(step_index, step.role, False, error=err, source_tier=step.target_tier,
+                                          elapsed_s=time.time() - started_at)
+            probe_id = dlg_result.probe_id or dlg_result.metadata.get("probe_id", "") or probe_id
+            self._persist_progress(pending_step={**pending, "probe_id": probe_id, "sent": True})
         self._current_probe_id = probe_id
         if self._cancelled:
             await self._stop_active_probe(probe_id, reason="接力工作流已取消")
@@ -731,6 +752,8 @@ class DelegationPipelineRunner:
                 if not matched:
                     continue
 
+                if getattr(msg, "delivery_token", ""):
+                    self._step_delivery = msg
                 self._completed_probe_ids.add(probe_id)
                 if self._current_probe_id == probe_id:
                     self._current_probe_id = ""
@@ -815,7 +838,7 @@ class DelegationPipelineRunner:
                     return _next
 
                 engine.add_conditional_edge(f"step_{i}", _route)
-        engine.set_entry_point("step_0")
+        engine.set_entry_point(f"step_{len(self._step_results)}")
         return engine
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationRun_368a5a = Structure
@@ -827,40 +850,47 @@ class DelegationPipelineRunner:
             await bus.subscribe(self.mailbox_id, self._on_bus_message)
         self._init_projector()
 
-        final_state: Dict[str, Any] = {
-            "pipeline_id": self.pipeline_id,
-            "step_results": [],
-            "aborted": False,
-        }
         scoped_cp_id = ""
         try:
+            recovery = self._recovery
+            if recovery:
+                self._step_results = [PipelineStepResult(**row) for row in recovery.state["step_results"]]
+                self._completed_probe_ids.update(res.probe_id for res in self._step_results if res.probe_id)
+            previous = self._step_results[-1] if self._step_results else None
+            final_state: Dict[str, Any] = {
+                "pipeline_id": self.pipeline_id, "step_results": list(self._step_results),
+                "aborted": bool(previous and not previous.success and self.on_error != "continue"),
+                "last_source_model_id": previous.source_model_id if previous else "",
+                "last_source_tier": previous.source_tier if previous else "",
+            }
             cp = self._orchestrator.suspend_for_delegation(
-                session_id=self.session_id,
-                model_id=self.caller_model_id,
-                current_node_id="delegate_pipeline",
-                state={"pipeline_id": self.pipeline_id, "role_chain": self.role_chain},
-                delegation_id=self.pipeline_id,
-                target_role=self.role_chain,
+                session_id=self.session_id, model_id=self.caller_model_id, current_node_id="delegate_pipeline",
+                state={**recovery.state, "executor_pid": os.getpid()} if recovery else self._initial_state(),
+                delegation_id=self.pipeline_id, target_role=self.role_chain,
                 task_desc=f"接力工作流 ({len(self.steps)} 步): {self.role_chain}",
-                scope=f"pipeline:{self.pipeline_id}",
+                scope=f"pipeline:{self.pipeline_id}", expected_revision=recovery.revision if recovery else 0,
             )
-            scoped_cp_id = getattr(cp, "checkpoint_id", "")
-        except Exception as e:
-            logger.warning(
-                "[Pipeline:%s] 检查点挂起失败 (非致命): %s: %s",
-                self.pipeline_id,
-                type(e).__name__,
-                e,
-            )
+            self._checkpoint = cp
+            scoped_cp_id = cp.checkpoint_id
+        except (sqlite3.Error, OSError, RuntimeError, ValueError):
+            await bus.unsubscribe(self._bus_addr, self._on_bus_message)
+            if self._bus_addr != self.mailbox_id:
+                await bus.unsubscribe(self.mailbox_id, self._on_bus_message)
+            _unregister_pipeline(self.pipeline_id)
+            raise
 
         try:
             try:
-                engine = self._build_workflow_engine()
-                async for ev in engine.run_stream(final_state):
-                    if ev.event == EventType.WORKFLOW_END.value:
-                        fs = ev.payload.get("final_state")
-                        if isinstance(fs, dict):
-                            final_state = fs
+                if (len(self._step_results) < len(self.steps) and not final_state["aborted"]
+                        and not (recovery and recovery.status == CheckpointStatus.ACTIVE)):
+                    engine = self._build_workflow_engine()
+                    async for ev in engine.run_stream(final_state):
+                        if ev.event == EventType.NODE_ERROR.value:
+                            raise RuntimeError(ev.payload.get("error") or "接力步骤异常")
+                        if ev.event == EventType.WORKFLOW_END.value:
+                            fs = ev.payload.get("final_state")
+                            if isinstance(fs, dict):
+                                final_state = fs
             except asyncio.CancelledError:
                 self._cancelled = True
                 logger.info(f"[Pipeline:{self.pipeline_id}] 接力工作流任务被取消")
@@ -886,6 +916,10 @@ class DelegationPipelineRunner:
                     logger.warning("[run] 取消订阅消息总线失败: %s", _exc)
                 _unregister_pipeline(self.pipeline_id)
 
+            if self._checkpoint is None:
+                scoped_cp_id = ""
+                raise CheckpointConflict("接力工作流未能持久化进度")
+            cp = self._checkpoint
             results: List[PipelineStepResult] = list(final_state.get("step_results") or [])
             self._step_results = results
             aborted = bool(final_state.get("aborted"))
@@ -896,19 +930,23 @@ class DelegationPipelineRunner:
             last_model = str(final_state.get("last_source_model_id") or "") or self.mailbox_id
             last_tier = str(final_state.get("last_source_tier") or (self.steps[-1].target_tier if self.steps else "supervisor"))
 
-            try:
-                self._orchestrator.resume_from_delegation(
-                    delegation_id=self.pipeline_id,
-                    result_content=report,
-                    source_model_id=last_model,
-                )
-            except Exception as e:
-                logger.warning(
-                    "[Pipeline:%s] 检查点唤醒失败 (非致命): %s: %s",
-                    self.pipeline_id,
-                    type(e).__name__,
-                    e,
-                )
+            if recovery and recovery.state.get("last_delegation_result"):
+                report = recovery.state["last_delegation_result"]["result"]
+                aborted = bool(recovery.state.get("report_failed"))
+            self._persist_progress(report_failed=bool(aborted or self._cancelled))
+            if not self._checkpoint:
+                scoped_cp_id = ""
+                raise CheckpointConflict("接力工作流未能保存报告状态")
+            cp = self._checkpoint
+            claimed = self._orchestrator.resume_from_delegation(
+                delegation_id=self.pipeline_id, result_content=report, source_model_id=last_model,
+                checkpoint_id=scoped_cp_id, expected_revision=cp.revision,
+            )
+            if claimed is None:
+                scoped_cp_id = ""
+                logger.info("[Pipeline:%s] 此版本已由其他执行者领取，跳过重复回传", self.pipeline_id)
+                return report
+            cp = claimed
 
             # 一次性唤醒最初发起接力的上级模型（总指挥或主管）
             try:
@@ -946,15 +984,18 @@ class DelegationPipelineRunner:
                     f"({len(results)}/{len(self.steps)} 步)"
                 )
             except Exception as e:
+                # 未确认提交时保留包含最终报告的检查点供核对。
+                scoped_cp_id = ""
                 logger.warning(f"[Pipeline:{self.pipeline_id}] 回传上级失败: {e}")
+                raise
 
             return report
         finally:
             if self._current_probe_id:
                 await asyncio.shield(self._stop_active_probe(reason="接力工作流结束/取消兜底"))
-            if scoped_cp_id:
+            if scoped_cp_id and self._checkpoint is not None:
                 try:
-                    self._checkpoint_mgr.delete_checkpoint(scoped_cp_id)
+                    self._checkpoint_mgr.delete_checkpoint(scoped_cp_id, expected_revision=cp.revision)
                 except Exception as _cp_del_err:
                     logger.warning(
                         "[Pipeline:%s] 清理检查点失败 (cp=%s): %s: %s",
@@ -1008,6 +1049,35 @@ def cancel_session_pipelines(session_id: str, reason: str = "会话结束") -> i
     for r in targets:
         r.cancel(reason=reason)
     return len(targets)
+
+
+def recover_delegation_pipeline(
+    session_id: str, model_id: str, pipeline_id: str, root_task_id: str,
+    checkpoint_mgr: WorkflowCheckpointManager, *, bus: Any = None, delegation_adapter: Any = None,
+) -> DelegationPipelineRunner | None:
+    """只从当前父任务明确等待的接力 ID 接管，避免扫描并启动不相关任务。"""
+    from infra.runtime_sqlite import owner_alive
+
+    if pipeline_id in _active_pipelines:
+        return None
+    cp = checkpoint_mgr.get_checkpoint(f"{session_id}_{model_id}::pipeline:{pipeline_id}", strict=True)
+    if (not cp or cp.node_id != "delegate_pipeline" or not cp.state.get("steps")
+            or cp.state.get("root_task_id") != root_task_id or cp.state.get("pipeline_id") != pipeline_id
+            or cp.status not in (CheckpointStatus.SUSPENDED, CheckpointStatus.ACTIVE)
+            or owner_alive(int(cp.state.get("executor_pid", 0)))):
+        return None
+    state = cp.state
+    runner = DelegationPipelineRunner(
+        session_id=session_id, caller_model_id=model_id, caller_tier=state["caller_tier"],
+        steps=[PipelineStep(**row) for row in state["steps"]], on_error=state["on_error"],
+        task_id=state["task_id"], parent_delegation_id=state["parent_delegation_id"],
+        return_to_session_id=state["return_to_session_id"], workdir=state["workdir"],
+        origin_task_id=root_task_id, pipeline_id=pipeline_id, checkpoint_mgr=checkpoint_mgr,
+        bus=bus, delegation_adapter=delegation_adapter,
+    )
+    runner._recovery = cp
+    runner.start()
+    return runner
 
 
 # @link:block FnModulesThinkingCoreWorkflowOrchestrationStartDelegationPipeline_136c4c = Structure

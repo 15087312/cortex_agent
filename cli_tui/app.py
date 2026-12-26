@@ -17,10 +17,13 @@ class AICLIApp(App):
     ]
 
 # @link:block FnCliTuiAppInit_fd4592 = Structure
-    def __init__(self, api_url: str = "http://localhost:8080", api_key: str = ""):
+    def __init__(self, api_url: str = "http://localhost:8080", api_key: str = "", model: str | None = None):
         super().__init__()
         self.api_url = api_url
+        self.model = model
         self.app_state = AppState(api_url=api_url)
+        if model:
+            self.app_state.model = model
         self.ws_client = WSClient(api_url=api_url, api_key=api_key)
         self.api_client = APIClient(api_url=api_url, api_key=api_key)
 

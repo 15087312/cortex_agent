@@ -218,6 +218,7 @@ class Ctx:
         们统一到「每轮冻结一次视图」是另一个量级的改动，不在这一层里顺手做。后
         果要写清楚：运行中途卸载插件，剩下的工具调用会解析回内置实现。
         """
+        self._check_open()
         logger.info(f"[plugin] {self.path}: 挂上工具 {name}")
         self.effect(
             ToolRegistry.provide(
@@ -234,6 +235,7 @@ class Ctx:
         负责挂时效。infra 工具层的反向依赖本来就被这个端口切断，插件换实现同样
         不该让 infra 反过来 import modules。
         """
+        self._check_open()
         logger.info(f"[plugin] {self.path}: 接管能力 {name}")
         self.effect(service_registry.provide_capability(name, provider))
 
@@ -250,6 +252,7 @@ class Ctx:
         名字必须是点号名（不是就直接报错）：两套表按名字形状分工，写成蛇形名的话端口
         表里多一条永远没人 ``resolve`` 的死登记，插件作者却会以为换掉了实现。
         """
+        self._check_open()
         if "." not in name:
             raise ValueError(
                 f"{name} 不是横切端口名（点号名，如 security.tool_gate）；"
@@ -307,13 +310,14 @@ async def unmount(ctx: Ctx) -> None:
 
 # @link:block FnModulesSharedPluginApiMounted_08e2b5 = Structure
 @asynccontextmanager
-async def mounted(plugin: Plugin, *, root: Optional[Ctx] = None, name: Optional[str] = None):
+async def mounted(plugin: Plugin, *, root: Optional[Ctx] = None, name: Optional[str] = None,
+                  takeover: bool = False):
     """在一个代码块期间装上插件，出块必卸。
 
     块体抛异常也要卸。需要活过本次挂载的运行自己开 ``tool_scope()`` 并往里
     绑定，这样它的绑定住在那个帧里，而不是住在被卸载重写的注册表里。
     """
-    ctx = await install(plugin, root=root, name=name)
+    ctx = await install(plugin, root=root, name=name, takeover=takeover)
     try:
         yield ctx
     finally:

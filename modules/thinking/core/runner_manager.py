@@ -8,6 +8,7 @@ ModelRunnerManager — 多模型 Runner 生命周期与探针命令管理器
 """
 from sqlalchemy.exc import SQLAlchemyError
 import asyncio
+import sqlite3
 import json
 import re as _re
 import threading
@@ -61,6 +62,7 @@ class ModelRunnerManager:
         self._lock = threading.RLock()  # 保护 _runners / _count_by_tier / _probe_map
         self._probe_map: Dict[str, str] = {}  # probe_id → model_id (用于 probe_stop O(1) 查找)
         self._bus = get_message_bus_port()
+        self._draining = False
         self._listen_task: Optional[asyncio.Task] = None
         self._running = False
         self._message_event = asyncio.Event()  # 消息到达唤醒
@@ -93,6 +95,7 @@ class ModelRunnerManager:
         resume_from_delegation_id: str = "",
         instance_id: str = "",
         display_name: str = "",
+        project_id: str = "default",
     ) -> Optional[str]:
         """创建并启动一个 ModelRunner"""
         reservation: Optional[_RunnerReservation] = None
@@ -234,6 +237,7 @@ class ModelRunnerManager:
                     logger.warning(f"[ModelRunnerManager] 解析默认工作区失败: {type(_wd_err).__name__}: {_wd_err}")
                     _wd = ""
             runner.workdir = _wd
+            runner.project_id = project_id or "default"
             if _wd:
                 logger.info(f"[ModelRunnerManager] {model_id} 工作区锚定: {_wd}")
 
@@ -638,7 +642,10 @@ class ModelRunnerManager:
                 )
 
                 if action == "probe_started":
-                    await self._handle_probe_started(content)
+                    if getattr(msg, "delivery_token", ""):
+                        await self._dispatch_delivery(msg, content)
+                    else:
+                        await self._handle_probe_started(content)
                     handled += 1
                 elif action == "probe_stopped":
                     await self._handle_probe_stopped(content)
@@ -650,8 +657,45 @@ class ModelRunnerManager:
         if handled:
             logger.debug(f"[ModelRunnerManager] probe 命令处理完成: {handled} 条")
 
+    async def _dispatch_delivery(self, msg: Any, content: Dict[str, Any]) -> None:
+        """委托在运行期间续租，最终回传与 ACK 由总线在同一事务内提交。"""
+        if content.get("return_to_session_id", self.session_id) != self.session_id:
+            await self._bus.nack(msg)
+            return
+        try:
+            model_id = await self._handle_probe_started(content, delivery=msg)
+        except Exception:
+            await self._bus.nack(msg)
+            raise
+        if not model_id:
+            return
+        runner = self._runners.get(model_id)
+        task = getattr(runner, "_task", None)
+        if runner is None or not task:
+            await self._bus.nack(msg)
+            return
+        runner._dispatch_receipt = (msg.msg_id, msg.delivery_token)
+        runner._dispatch_message = msg
+
+        async def hold_lease():
+            try:
+                while not task.done():
+                    await asyncio.sleep(max(0.005, self._bus.lease_seconds / 3))
+                    if task.done() or not await self._bus.renew(msg):
+                        if not task.done() and self._bus.delivery_status(msg.msg_id).get("status") != "acked":
+                            task.cancel()
+                        return
+            except asyncio.CancelledError:
+                return
+            except (sqlite3.Error, OSError, RuntimeError) as exc:
+                logger.error("[ModelRunnerManager] 委托续租失败: %s", exc)
+                task.cancel()
+
+        heartbeat = asyncio.create_task(hold_lease())
+        task.add_done_callback(lambda _: heartbeat.cancel())
+
     # @link:block FnModulesThinkingCoreModelRunnerHandleProbeStarted_bc552a = Structure
-    async def _handle_probe_started(self, content: Dict[str, Any]) -> None:
+    async def _handle_probe_started(self, content: Dict[str, Any], *, delivery: Any = None) -> Optional[str]:
         """处理 probe_started 命令"""
         identity_key = content.get("identity_key", "")
         task_description = content.get("task_description", "")
@@ -671,11 +715,11 @@ class ModelRunnerManager:
         display_name = str(content.get("display_name", "") or "").strip()
 
         if return_to_session_id and return_to_session_id != self.session_id:
-            return
+            return None
 
         if not identity_key or not task_description:
             logger.warning(f"[ModelRunnerManager] probe_started 参数不完整: {content}")
-            return
+            return None
 
         model_id = await self.start_runner(
             identity_key,
@@ -694,12 +738,14 @@ class ModelRunnerManager:
             resume_from_delegation_id=resume_from_delegation_id,
             instance_id=instance_id,
             display_name=display_name,
+            project_id=str(content.get("project_id") or "default"),
         )
         if model_id:
             logger.info(
                 f"[ModelRunnerManager] probe → runner 已激活: "
                 f"probe={probe_id} → runner={model_id}"
             )
+            return model_id
         else:
             logger.warning(
                 f"[ModelRunnerManager] probe → runner 创建失败: "
@@ -713,10 +759,11 @@ class ModelRunnerManager:
                 )
                 from modules.thinking.communication.addressing import return_bus_addr
 
-                bus = get_message_bus_port()
+                bus = self._bus if delivery else get_message_bus_port()
                 await bus.send(
                     Message(
                         msg_type=MessageType.SYSTEM,
+                        acknowledges=(delivery.msg_id, delivery.delivery_token) if delivery else None,
                         sender="model_runner_manager",
                         recipient=return_bus_addr(
                             return_to_model_id or "orchestrator",
@@ -740,6 +787,9 @@ class ModelRunnerManager:
                 )
             except Exception as e:
                 logger.error(f"[ModelRunnerManager] 回传委托失败信号失败: {e}")
+                if delivery:
+                    raise
+        return None
 
     # @link:block FnModulesThinkingCoreModelRunnerHandleProbeStopped_652ee6 = Structure
     async def _handle_probe_stopped(self, content: Dict[str, Any]) -> None:
@@ -750,6 +800,9 @@ class ModelRunnerManager:
             model_id = self._probe_map.get(probe_id, "")
 
         if model_id and model_id in self.get_active_runners():
+            delivery = getattr(self._runners.get(model_id), "_dispatch_message", None)
+            if delivery is not None:
+                await self._bus.ack(delivery)
             await self.stop_runner(model_id)
             logger.info(
                 f"[ModelRunnerManager] probe_stopped: {probe_id} → {model_id}"

@@ -132,18 +132,13 @@ export function parseMarkdownSegments(text) {
 
 // ── 复制功能（兼容 PyQt6）──
 
-export function copyCodeBlock(text) {
-  if (navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(text)
-  }
-  // 桌面壳 fallback：textarea + execCommand
+function _fallbackCopy(text) {
   try {
     const ta = document.createElement('textarea')
     ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.left = '-9999px'
-    ta.style.top = '-9999px'
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;width:1px;height:1px'
     document.body.appendChild(ta)
+    ta.focus()
     ta.select()
     const ok = document.execCommand('copy')
     document.body.removeChild(ta)
@@ -151,4 +146,12 @@ export function copyCodeBlock(text) {
   } catch (e) {
     return Promise.reject(e)
   }
+}
+
+export function copyCodeBlock(text) {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => _fallbackCopy(text))
+  }
+  // 桌面壳 fallback：textarea + execCommand
+  return _fallbackCopy(text)
 }

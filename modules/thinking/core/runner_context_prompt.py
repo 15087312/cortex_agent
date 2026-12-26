@@ -64,6 +64,9 @@ class RunnerContextPromptMixin:
                 turn=turn,
                 base_len=base_len,
             )
+            checkpoint["operation_sequence"] = int(getattr(self, "_operation_sequence", 0))
+            checkpoint["operation_namespace"] = str(getattr(self, "_operation_namespace", "") or did)
+            checkpoint["root_task_id"] = str(getattr(self, "_origin_task_id", "") or getattr(self, "_task_id", ""))
             self._resume_context = checkpoint
             bb = getattr(self, "blackboard", None)
             if bb is not None:
@@ -98,12 +101,9 @@ class RunnerContextPromptMixin:
 
 # @link:block FnModulesThinkingCoreModelRunnerMaybeSummarizeContext_eceb28 = Structure
     async def _maybe_summarize_context(self, messages: list, user_prompt: str) -> bool:
-        """上下文占用超阈值时，调当前模型做一次总结并注入下轮
+        """超过阈值时分段压缩较早的历史，保留最近完整轮次。
 
-        当累计估算 token 超过 CHAT_SUMMARY_TRIGGER_TOKENS（默认32000）时，
-        调用模型对当前上下文做自动总结，并将摘要与当前任务合并后继续。
-        所有 token 控制以模型配置的输入上下文长度为上限，不硬裁剪。
-        总结后 messages 替换为【摘要 + 原任务】，返回 True。
+        所有分段及归并成功后才替换消息。出现历史缺口时不更新持久化水位线。
         """
         try:
             if not messages:
@@ -177,7 +177,7 @@ class RunnerContextPromptMixin:
                 split = user_indexes[-keep_turns]
                 old_messages = dialog_body[:split]
                 recent_messages = dialog_body[split:]
-            elif previous_summary:
+            elif previous_summary and len(dialog_body) == 1 and user_indexes:
                 # 已有摘要 + 只剩本轮 user：没有新的更早对话可总结。
                 # 只有摘要本身把上下文顶爆时才压缩摘要本身（极端情况）。
                 old_messages = []
@@ -188,7 +188,19 @@ class RunnerContextPromptMixin:
                 old_messages = dialog_body
                 recent_messages = [ChatMessage(role="user", content=user_prompt)]
 
+            # 保存实际送入摘要器的连续区间，在提交事务内防止并发编辑、乱序覆盖。
+            base = (str(getattr(self, "_loaded_context_summary_until_id", "") or ""), previous_summary)
+            covered = [(str(m.db_id), m.role, m.content or "") for m in old_messages if getattr(m, "db_id", "")]
             summary = await self._summarize(old_messages, previous_summary=previous_summary)
+            if summary and summary.strip():
+                from modules.thinking.context.rolling_summary import verify_coverage
+                model = getattr(getattr(getattr(self, "instance", None), "client", None), "model_name", "")
+                try:
+                    summary = verify_coverage(summary, old_messages, previous_summary, window,
+                                              model if isinstance(model, str) else "")
+                except ValueError:
+                    logger.warning("[ModelRunner] 历史关键条款覆盖核验未通过")
+                    summary = ""
             if not summary or not summary.strip():
                 logger.warning(f"[ModelRunner] {self.model_id} 自动总结失败，回退到预算裁剪")
                 self._trim_messages_to_budget(messages)
@@ -230,9 +242,11 @@ class RunnerContextPromptMixin:
                 until_created_at = str(
                     getattr(self, "_loaded_context_summary_until_created_at", "") or ""
                 )
-            self._persist_context_summary(
-                summary.strip(), until_id, until_created_at,
-            )
+            if not getattr(self, "_summary_history_gap", False):
+                self._persist_context_summary(summary.strip(), until_id, until_created_at,
+                                              expected_base=base, covered=covered)
+            else:
+                logger.warning("[ModelRunner] 本轮曾裁掉未总结的历史，保留数据库原水位线")
             logger.info(
                 f"[ModelRunner] 上下文总结压缩完成: 旧消息 {len(old_messages)} 条 → 摘要, "
                 f"水位线={until_id[:12] or '-'}, 保留最近 "
@@ -262,6 +276,9 @@ class RunnerContextPromptMixin:
             # 若开头落到孤立的 tool 消息上，跳过前置孤立 tool 消息保证 tool_calls/tool 配对合法
             while trimmed_body and getattr(trimmed_body[0], "role", "") == "tool":
                 trimmed_body.pop(0)
+            if any(getattr(m, "db_id", "") for m in body[:len(body) - len(trimmed_body)]):
+                # 本轮再次压缩也不能越过被临时丢弃的 DB 消息。
+                self._summary_history_gap = True
             messages[:] = ([base] if base is not None else []) + trimmed_body
             logger.info(f"[ModelRunner] 摘要失败，已按预算兜底裁剪: {len(rows)} → {len(trimmed_body)} 条")
         except Exception as e:
@@ -269,57 +286,17 @@ class RunnerContextPromptMixin:
 
 # @link:block FnModulesThinkingCoreModelRunnerSummarize_68ad10 = Structure
     async def _summarize(self, messages: list, previous_summary: str = "") -> str:
-        """调当前模型对已有工具循环上下文做精炼总结，返回摘要文本。
-
-        previous_summary：上一轮已持久化的滚动摘要。有值时要求模型把旧摘要
-        与新增历史合并，避免跨轮重复总结同一段历史。
-        """
+        """只有完整覆盖旧摘要和所有新增历史后才返回非空摘要。"""
         try:
-            from infra.model.base_model import ChatMessage as _CM
-            text = "\n".join(
-                f"[{m.role}] {(m.content or '')[:2000]}" for m in messages
-            )
-            if previous_summary.strip():
-                prompt = (
-                    "你是一个上下文总结器。请把【已有摘要】和【新增历史】合并成一份新的精炼摘要：\n"
-                    "1. 已完成的目标和关键结论\n"
-                    "2. 尚未完成的任务和下一步\n"
-                    "3. 重要的工具调用结果\n"
-                    "要求：保留关键事实、决定和未完成事项，去掉无关细节；不要重复已有摘要里已经写过的内容；"
-                    "简洁优先，一段话即可（可以是一行），直接输出总结，不要客套。\n\n"
-                    f"【已有摘要】\n{previous_summary.strip()}\n\n"
-                    f"【新增历史】\n{text or '（无新增历史，仅压缩已有摘要）'}"
-                )
-            else:
-                prompt = (
-                    "你是一个上下文总结器。以下是一段更早的对话/工具调用历史，请精炼总结：\n"
-                    "1. 已完成的目标和关键结论\n"
-                    "2. 尚未完成的任务和下一步\n"
-                    "3. 重要的工具调用结果\n"
-                    "要求：保留关键事实、决定和未完成事项，去掉无关细节；简洁优先，一段话即可（可以是一行），直接输出总结，不要客套。\n\n"
-                    f"上下文历史：\n{text}"
-                )
+            from modules.thinking.context.rolling_summary import summarize_history
             client = getattr(self.instance, "client", None)
             if client is None:
                 return ""
-            if hasattr(client, "chat_stream"):
-                resp = await client.chat_stream(
-                    messages=[_CM(role="user", content=prompt)],
-                    max_tokens=client.max_tokens,
-                )
-            else:
-                resp = await client.chat(
-                    messages=[_CM(role="user", content=prompt)],
-                    max_tokens=client.max_tokens,
-                )
-            msg = getattr(resp, "message", None)
-            if msg is not None:
-                self.activity.touch("summarize")
-                return getattr(msg, "content", "") or ""
-            self.activity.touch("summarize")
-            return ""
+            return await summarize_history(
+                client, messages, previous_summary, int(self.context_window_size), self.activity.touch,
+            )
         except Exception as e:
-            logger.warning(f"[ModelRunner] {self.model_id} 总结调用失败: {e}")
+            logger.warning("[ModelRunner] %s 总结调用失败 (%s)", self.model_id, type(e).__name__)
             return ""
 
 # @link:block FnModulesThinkingCoreModelRunnerRecordContextSummary_c65b1d = Structure
@@ -340,7 +317,8 @@ class RunnerContextPromptMixin:
 
 # @link:block FnModulesThinkingCoreModelRunnerPersistContextSummary_3ca8d7 = Structure
     def _persist_context_summary(self, summary: str, until_id: str,
-                                 until_created_at: str = "") -> None:
+                                 until_created_at: str = "", *, expected_base: tuple[str, str],
+                                 covered: list[tuple[str, str, str]]) -> None:
         """持久化滚动摘要 + 水位线，供下一轮直接复用，避免重读/重总结。
 
         只在阈值口径（ratio/tokens）下持久化；messages 条数口径仍走原逻辑。
@@ -357,6 +335,7 @@ class RunnerContextPromptMixin:
                 session_id=self.session_id,
                 summary=summary,
                 summarized_until_id=until_id,
+                expected_base=expected_base, covered=covered,
                 summarized_until_created_at=until_created_at,
                 mode=cfg.get("mode", ""),
                 context_window=int(self.context_window_size or 0),
@@ -367,7 +346,11 @@ class RunnerContextPromptMixin:
                 self._loaded_context_summary = summary
                 self._loaded_context_summary_until_id = until_id
                 self._loaded_context_summary_until_created_at = until_created_at
+            else:
+                self._summary_history_gap = True
+                logger.warning("[ModelRunner] 原文、摘要基线已变动或写入失败，保留当前水位线")
         except Exception as e:
+            self._summary_history_gap = True
             logger.warning(f"[ModelRunner] 滚动摘要持久化失败 (非致命): {type(e).__name__}: {e}")
 
 # @link:block FnModulesThinkingCoreModelRunnerVisibleToolWhitelist_d1c71f = Structure
@@ -524,7 +507,7 @@ class RunnerContextPromptMixin:
                 from modules.thinking.core import model_runner as _mr
                 _ctx_map = getattr(_mr, "_session_extra_context", None)
                 _sid = getattr(self, "session_id", None)
-                if _sid is not None and callable(getattr(_ctx_map, "get", None)):
+                if _sid is not None and _ctx_map is not None and callable(getattr(_ctx_map, "get", None)):
                     extra_context = _ctx_map.get(_sid, "") or ""
             except (ImportError, TypeError) as _ctx_err:
                 logger.warning(f"[ModelRunner] 会话附加上下文读取失败: {type(_ctx_err).__name__}: {_ctx_err}")
@@ -532,6 +515,7 @@ class RunnerContextPromptMixin:
             if extra_context:
                 extra_context = extra_context.rstrip() + "\n\n---\n\n"
             full = extra_context + conversation_header + result + self._build_knowledge_prompt_section() + non_core_section
+            full += self._build_memory_prompt_section()
             logger.debug(f"[ModelRunner] 系统提示词: {len(full)} 字符 (对话历史 {len(conversation_header)} + 系统 {len(result)} + 非核心工具)")
             return full
         except Exception as e:
@@ -544,7 +528,17 @@ class RunnerContextPromptMixin:
                 fallback_mode = "plan"
             safety_fallback = self._build_fallback_safety_prompt(mode=fallback_mode)
             personality = getattr(getattr(self, "identity", None), "personality", "") or ""
-            return f"{safety_fallback}\n\n{personality}" if personality else safety_fallback
+            fallback = f"{safety_fallback}\n\n{personality}" if personality else safety_fallback
+            return fallback + self._build_memory_prompt_section()
+
+    def _build_memory_prompt_section(self) -> str:
+        """每次从当前身份重新加载，不沿用断点或上一模型缓存。"""
+        try:
+            from modules.thinking.context.structured_memory import build_memory_section, runner_memory_context
+            return build_memory_section(runner_memory_context(self), self.context_window_size)
+        except (AttributeError, RuntimeError, ValueError, TypeError) as exc:
+            logger.warning("[ModelRunner] 结构化记忆不可用，跳过注入 (%s)", type(exc).__name__)
+            return ""
 
     def _build_fallback_safety_prompt(self, mode: str = "") -> str:
         """PromptComposer 异常时的保底安全与验收规则（容错读取 base.yaml，失败则用硬编码最小底线）。"""
@@ -919,6 +913,11 @@ class RunnerContextPromptMixin:
                     model_id="" if _resume_from_did else str(getattr(self, "model_id", "") or ""),
                 )
                 if merged:
+                    if isinstance(_resume_ctx, dict):
+                        self._operation_sequence = int(_resume_ctx.get("operation_sequence", 0))
+                        self._operation_namespace = str(_resume_ctx.get("operation_namespace") or _resume_from_did)
+                        if _resume_ctx.get("root_task_id"):
+                            self._origin_task_id = str(_resume_ctx["root_task_id"])
                     messages = merged
                     logger.info(
                         f"[ModelRunner] {self.model_id} 从断点续思考（合并恢复"
@@ -1030,7 +1029,14 @@ class RunnerContextPromptMixin:
             if bus is None:
                 return []
             # 接收本模型的消息（非阻塞）——按 session 隔离地址读，避免串台
-            raw = await bus.receive(self._get_bus_addr())
+            # 常规提示词只取聊天。需要提交到检查点的结果由唤醒循环领取。
+            if getattr(self, "_reading_prompt_messages", False) and hasattr(bus, "delivery_status"):
+                raw = await bus.receive(self._get_bus_addr(), include_durable=False)
+            elif getattr(self, "_wait_checkpoint", None) is not None and hasattr(bus, "delivery_status"):
+                ids = tuple((getattr(self._thinker, "_pending_delegations", {}) or {}).keys())
+                raw = await bus.receive(self._get_bus_addr(), delegation_ids=ids)
+            else:
+                raw = await bus.receive(self._get_bus_addr())
             self._msg_check_failed = False
             if not raw:
                 return []
@@ -1040,6 +1046,7 @@ class RunnerContextPromptMixin:
                     "sender": m.sender if hasattr(m, 'sender') else m.get("sender", ""),
                     "content": m.content if hasattr(m, 'content') else m.get("content", ""),
                     "msg_type": str(m.msg_type.value) if hasattr(m, 'msg_type') else str(m.get("msg_type", "")),
+                    **({"_delivery": m} if getattr(m, "delivery_token", "") else {}),
                 }
                 for m in messages
             ]

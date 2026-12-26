@@ -54,6 +54,11 @@ export const useSensitiveSetupStore = defineStore('sensitiveSetup', () => {
 
   function closeWizard() {
     wizardOpen.value = false
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(FIRST_RUN_DISMISSED_KEY, '1')
+      }
+    } catch {}
   }
 
   async function applyAll(payload, ownerSamples = [], idempotencyKey = '') {
@@ -104,13 +109,13 @@ export const useSensitiveSetupStore = defineStore('sensitiveSetup', () => {
         return
       }
     } catch {}
-    const st = await fetchStatus()
+    let st = null
+    for (let i = 0; i < 5; i++) {
+      st = await fetchStatus()
+      if (st !== null) break
+      await new Promise(r => setTimeout(r, Math.min(500 * (i + 1), 2000)))
+    }
     if (st?.requires_setup) {
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(FIRST_RUN_DISMISSED_KEY, '1')
-        }
-      } catch {}
       openWizard('credentials')
     }
   }

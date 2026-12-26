@@ -12,9 +12,9 @@ onUnmounted(() => health.stop())
   <div class="status-bar">
     <div class="status-item">
       <span class="status-dot" :class="health.status"></span>
-      <span>{{ health.status === 'healthy' ? $t('statusbar.healthy') : health.status === 'degraded' ? $t('statusbar.degraded') : $t('statusbar.disconnected') }}</span>
+      <span>{{ health.status === 'healthy' ? $t('statusbar.healthy') : health.status === 'degraded' ? $t('statusbar.degraded') : health.status === 'checking' ? $t('statusbar.checking') : $t('statusbar.disconnected') }}</span>
     </div>
-    <div class="status-item"><span>{{ health.moduleCount }}</span></div>
+    <div class="status-item" :title="$t('statusbar.modulesTitle')"><span>{{ health.moduleCount }}</span></div>
     <div class="spacer"></div>
     <div class="status-item"><span>{{ health.backendText }}</span></div>
   </div>

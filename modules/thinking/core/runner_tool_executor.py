@@ -44,6 +44,11 @@ class RunnerToolExecutorMixin:
         def _get_bus_addr(self) -> str: ...
         async def _handle_ask_user_intent(self, question: str, options: list, context: str) -> str: ...
         def _handle_create_agent(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_spawn_agent(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_list_agents(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_talk_to_agent(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_inspect_agent(self, args: Dict[str, Any]) -> str: ...
+        async def _handle_resume_agent(self, args: Dict[str, Any]) -> str: ...
         async def _handle_inspect_delegation(self, args: Dict[str, Any]) -> str: ...
         async def _handle_mode_change_request(self, reason: str, suggested: str) -> str: ...
         def _handle_narrow_my_tools(self, args: Dict[str, Any]) -> str: ...
@@ -186,7 +191,7 @@ class RunnerToolExecutorMixin:
                         cont_val = raw_cont.strip().lower() == "true"
                     else:
                         cont_val = bool(raw_cont)
-                    ctrl = {"continue": cont_val}
+                    ctrl: dict[str, Any] = {"continue": cont_val}
                     if "wait_seconds" in args and args["wait_seconds"] is not None:
                         raw_ws = args["wait_seconds"]
                         try:
@@ -561,8 +566,8 @@ class RunnerToolExecutorMixin:
                         metadata={
                             "parent_delegation_id": getattr(self, "_delegation_id", ""),
                             "origin_task_id": _origin_tid,
+                            "project_id": getattr(self, "project_id", "default"),
                             "workdir": _wd,
-                            "_budget_charged": True,
                         },
                     )
                     # 5 秒合并窗口：同一 (role, task) 在窗口内重复调用 → 直接复用首次结果，
@@ -581,22 +586,23 @@ class RunnerToolExecutorMixin:
                         from modules.thinking.core.delegation_budget import get_session_budget
                         _budget = get_session_budget(getattr(self, "session_id", ""))
                         _is_rework = bool(getattr(self, "_wakeup_cycles", 0) > 0)
-                        _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+                        _reservation, _b_err = _budget.reserve(
                             _origin_tid, is_rework_or_resume=_is_rework, count=1
                         )
-                        if not _ok_b:
+                        if not _reservation:
                             logger.warning(f"[ModelRunner] {self.model_id} 委托预算耗尽: {_b_err}")
                             return (
                                 f"【预算已耗尽】{_b_err}。\n"
                                 f"禁止继续委托或返工，请基于已有核验证据汇总并调用 continue_thinking(continue=false, result_summary=...) 如实收口。"
                             )
+                        request.budget_reservation = _reservation
                         try:
                             dlg_result = await ProbeDelegationAdapter().delegate(request)
                         except Exception:
-                            _budget.refund(_origin_tid, counted_as_rework=_counted_rw, count=1)
+                            _budget.cancel_unsent(_reservation)
                             raise
                         if not dlg_result.success:
-                            _budget.refund(_origin_tid, counted_as_rework=_counted_rw, count=1)
+                            _budget.cancel_unsent(_reservation)
                         else:
                             self._delegate_coalesce[coalesce_key] = (time.time(), dlg_result)
                         # 清理过期窗口项（保守，避免无限增长）
@@ -859,43 +865,54 @@ class RunnerToolExecutorMixin:
                             ctx_parts.append(self._format_messages_for_context(msgs[-10:]))
                         dialog_ctx = "\n".join(ctx_parts)
                         # 构建服务端可信记忆访问上下文（供安全门与执行器共享，绝不信任模型参数）
-                        from infra.memory_scope import (
-                            MemoryAccessContext,
-                            build_canonical_owner_id,
-                            memory_access_context,
-                            normalize_caller_tier,
+                        from infra.memory_scope import memory_access_context
+                        from modules.thinking.context.structured_memory import runner_memory_context
+                        _caller_mem_ctx = runner_memory_context(self)
+                        if tc.name == "todo":
+                            tool_args["session_id"] = self.session_id
+                        # 模型重试会生成新 tool_call_id。以已持久化的任务/委托和步骤序号标识同一次操作。
+                        task_id = str(getattr(self, "_task_id", "") or "")
+                        root_task_id = _caller_mem_ctx.task_id or task_id
+                        self._operation_sequence = int(getattr(self, "_operation_sequence", 0)) + 1
+                        step_id = str(getattr(tc, "id", "") or "").strip() or f"{self.model_id}:{turn}:{self._operation_sequence}"
+                        if root_task_id:
+                            namespace = (
+                                getattr(self, "_operation_namespace", "")
+                                or getattr(self, "_resume_from_delegation_id", "")
+                                or getattr(self, "_delegation_id", "") or task_id
+                            )
+                            self._operation_namespace = namespace
+                            step_id = f"{namespace}:{self._operation_sequence}"
+                        tool_request = ToolCallRequest(
+                            tool_name=tc.name, params=tool_args, caller_role=self.tier,
+                            caller_model_id=self.model_id, source="model_runner",
+                            metadata={
+                                "session_id": self.session_id,
+                                "root_task_id": root_task_id,
+                                "step_id": step_id,
+                                "archive_original": mask_enabled,
+                                "artifact_root": str(masker.artifact_root),
+                                "_caller_context": _caller_mem_ctx,
+                            },
                         )
-                        _norm_tier = normalize_caller_tier(self.tier) or self.tier
-                        _inst_id = str(getattr(self, "_instance_id", "") or "").strip()
-                        _ident_id = _inst_id or str(getattr(self, "model_id", "") or "").strip()
-                        _caller_mem_ctx = MemoryAccessContext(
-                            caller_tier=_norm_tier,
-                            caller_model_id=str(getattr(self, "model_id", "") or "").strip(),
-                            caller_role=str(getattr(self.identity, "role", "") or "").strip(),
-                            caller_owner_id=build_canonical_owner_id(_norm_tier, _ident_id),
-                            caller_instance_id=_inst_id,
-                            session_id=str(getattr(self, "session_id", "") or "").strip(),
-                            source="model_runner",
-                            scope="global",
-                            identity_name=str(getattr(self.identity, "name", "") or "").strip(),
-                            model_name=str(getattr(self.identity, "model_name", "") or "").strip(),
-                            task_id=str(
-                                getattr(self, "_origin_task_id", "")
-                                or getattr(self, "_task_id", "")
-                                or ""
-                            ).strip(),
-                        )
+                        preflight = None
                         try:
-                            with memory_access_context(_caller_mem_ctx):
-                                allowed, reason = await gate.check(
-                                    tool_name=tc.name,
-                                    tool_params=tool_args,
-                                    caller_tier=self.tier,
-                                    caller_model_id=self.model_id,
-                                    dialog_context=dialog_ctx,
-                                    caller_role=getattr(self.identity, "role", ""),
-                                    session_id=self.session_id,
+                            # 已受理或待核对的操作不需要再请求用户批准。所有真正派发都必须通过安全门。
+                            if callable(getattr(type(mcp), "check_receipt", None)):
+                                preflight = await asyncio.wait_for(
+                                    asyncio.to_thread(mcp.check_receipt, tool_request), timeout=self.TOOL_CALL_TIMEOUT,
                                 )
+                            if preflight is None:
+                                with memory_access_context(_caller_mem_ctx):
+                                    allowed, reason = await gate.check(
+                                        tool_name=tc.name,
+                                        tool_params=tool_args,
+                                        caller_tier=self.tier,
+                                        caller_model_id=self.model_id,
+                                        dialog_context=dialog_ctx,
+                                        caller_role=getattr(self.identity, "role", ""),
+                                        session_id=self.session_id,
+                                    )
                         except Exception as gate_err:
                             # Gate 异常 → 硬停，报错到 TUI
                             error_msg = f"安全门控异常，停止执行: {gate_err}"
@@ -906,7 +923,19 @@ class RunnerToolExecutorMixin:
                                 )
                             raise RuntimeError(error_msg) from gate_err
 
-                        if not allowed:
+                        if preflight is not None:
+                            if preflight.success:
+                                result = json.dumps(preflight.result, ensure_ascii=False)
+                            else:
+                                _tool_status = "error"
+                                operation_id = preflight.metadata.get("operation_id", "")
+                                _tool_error = str(preflight.error or "无法核对操作回执")
+                                if operation_id:
+                                    _tool_error += f" (operation_id={operation_id})"
+                                result = f"[错误: {_tool_error}]"
+                                if self.tier == "expert":
+                                    expert_errors.append(f"{tc.name}: {_tool_error}")
+                        elif not allowed:
                             _tool_status = "denied"
                             _tool_error = str(reason or "安全门控拒绝")
                             result = (
@@ -919,29 +948,6 @@ class RunnerToolExecutorMixin:
                                 f"tool={tc.name} reason={reason}"
                             )
                         else:
-                            # todo 工具：服务端强制锚定当前会话（不允许模型覆写 session_id 串会话）
-                            if tc.name == "todo":
-                                tool_args["session_id"] = self.session_id
-                            # event_query / deep_recall / memory_manage 不再改写 tool_args，
-                            # 而是通过受信任的 _caller_context 由服务端强制裁决，防止模型覆写绕过。
-                            step_id = (
-                                str(getattr(tc, "id", "") or "").strip()
-                                or f"{self.model_id}:{getattr(self, '_current_round', 0)}:{tc.name}"
-                            )
-                            tool_request = ToolCallRequest(
-                                tool_name=tc.name,
-                                params=tool_args,
-                                caller_role=self.tier,
-                                caller_model_id=self.model_id,
-                                source="model_runner",
-                                metadata={
-                                    "session_id": self.session_id,
-                                    "step_id": step_id,
-                                    "archive_original": mask_enabled,
-                                    "artifact_root": str(masker.artifact_root),
-                                    "_caller_context": _caller_mem_ctx,
-                                },
-                            )
                             # 同步 MCP execute 会阻塞事件循环（工具可能耗时 20-30s），
                             # 导致 WebSocket 无法处理 ping 而断开。用 to_thread 避免阻塞。
                             #
@@ -990,7 +996,7 @@ class RunnerToolExecutorMixin:
                                     result=None,
                                     error=(
                                         f"执行超时（>{self.TOOL_CALL_TIMEOUT:.0f}s），已中止等待。"
-                                        "请缩小范围/减少输出后重试，或换用其他工具。"
+                                        f"步骤 {step_id} 的操作可能仍在执行，请先核对回执，禁止重复发送。"
                                     ),
                                 )
                             finally:
@@ -1014,6 +1020,9 @@ class RunnerToolExecutorMixin:
                                     self._push_todo_update()
                             else:
                                 error_msg = mcp_result.error or f"MCP 执行失败（无错误信息）: {tc.name}"
+                                op_id = (getattr(mcp_result, "metadata", None) or {}).get("operation_id")
+                                if op_id:
+                                    error_msg += f" (operation_id={op_id})"
                                 result = f"[错误: {error_msg}]"
                                 if _tool_status == "ok":
                                     _tool_status = "error"

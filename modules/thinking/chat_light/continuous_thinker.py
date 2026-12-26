@@ -322,7 +322,9 @@ class ContinuousThinker:
                 scope="global",
             )
             decision = resolve_memory_access("read", requested_owner_id="", ctx=light_ctx)
-            light_owners = decision.allowed_owner_ids if decision.allowed else ("large::large_primary",)
+            if not decision.allowed or not decision.allowed_owner_ids:
+                return ""
+            light_owners = decision.allowed_owner_ids
 
             parts = []
 
@@ -350,7 +352,7 @@ class ContinuousThinker:
                 retrieval = get_event_retrieval()
                 try:
                     global_events = await retrieval.retrieve(
-                        query, max_results=10, owner_ids=light_owners,
+                        query, max_results=10, owner_ids=light_owners, session_id=session_id,
                     )
                 except TypeError:
                     global_events = await retrieval.retrieve(
@@ -365,6 +367,9 @@ class ContinuousThinker:
                     for i, ev in enumerate(global_events, 1):
                         date = str(ev.time or "")[:10] or "未知日期"
                         lines.append(f"  [{i}] (日期={date}, 重要性={ev.importance:.0%}) {ev.fact}")
+                        latest = getattr(ev, "latest_event", None)
+                        if latest:
+                            lines.append(f"     后续记录（{latest['status']}）{latest['fact']}")
                         if ev.lesson:
                             lines.append(f"     经验: {ev.lesson}")
                     parts.append("\n".join(lines))

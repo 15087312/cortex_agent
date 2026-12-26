@@ -79,8 +79,10 @@ class SessionRepository:
                 ident = str(meta.get("identity_name") or "")
                 if ident != owner_id:
                     continue
-                out.append(self._message_dict(r))  # 在 session 内读取所有字段，避免 detached
-            return out[-limit:] if limit > 0 else out
+                out.append({**self._message_dict(r), "session_id": r.session_id})
+                if 0 < limit <= len(out):
+                    break
+            return out
 
 # @link:block FnModulesDatabaseSessionRepoGetMemoryExtractState_cd7863 = Structure
     def get_memory_extract_state(self, owner_id: str) -> Dict[str, Any]:
@@ -122,13 +124,14 @@ class SessionRepository:
             return int(row.pending_count or 0)
 
 # @link:block FnModulesDatabaseSessionRepoResetMemoryExtractCount_a6f787 = Structure
-    def reset_memory_extract_count(self, owner_id: str, last_message_id: str = "") -> None:
+    def reset_memory_extract_count(self, owner_id: str, last_message_id: str = "",
+                                   *, processed: int | None = None) -> None:
         """总结完成后清零计数（可同时推进水位线）。"""
         with self._session() as s:
             row = s.query(MemoryExtractState).filter_by(owner_id=owner_id).first()
             if not row:
                 return
-            row.pending_count = 0
+            row.pending_count = 0 if processed is None else max(0, (row.pending_count or 0) - processed)
             if last_message_id:
                 row.last_message_id = last_message_id
             row.last_extract_time = _utcnow()
@@ -547,13 +550,55 @@ class SessionRepository:
             logger.debug(f"[SessionRepo] 读取上下文摘要失败 (非致命): {e}")
             return None
 
+    @staticmethod
+    def _matches_summary_input(s, session_id: str, current, expected_base: tuple[str, str],
+                               covered: list[tuple[str, str, str]], until_id: str, until_time) -> bool:
+        """短写事务内核对摘要基线及按序的完整输入。模型推理期间不占用数据库锁。"""
+        base_id, base_text = expected_base
+        if current is None:
+            if base_id or base_text:
+                return False
+        elif (current.summarized_until_id or "", current.summary.strip()) != (base_id, base_text.strip()):
+            return False
+        if not covered:
+            return bool(current and base_id == until_id and current.summarized_until_created_at == until_time)
+        if not until_id or covered[-1][0] != until_id or not until_time:
+            return False
+        rows = s.query(ChatMessage).filter_by(session_id=session_id)
+        if base_id:
+            anchor = rows.filter_by(id=base_id).first()
+            if not anchor:
+                return False
+            rows = rows.filter(or_(
+                ChatMessage.created_at > anchor.created_at,
+                and_(ChatMessage.created_at == anchor.created_at, ChatMessage.id > base_id),
+            ))
+        rows = rows.filter(or_(
+            ChatMessage.created_at < until_time,
+            and_(ChatMessage.created_at == until_time, ChatMessage.id <= until_id),
+        )).order_by(ChatMessage.created_at, ChatMessage.id)
+        seen = 0
+        for row in rows.yield_per(128):
+            if row.role in ("thought", "process", "mental") or not (row.content or "").strip():
+                continue
+            role = str(row.role or "").strip().lower()
+            role = role if role in ("user", "system") else "assistant" if role else "user"
+            if seen >= len(covered) or covered[seen] != (row.id, role, row.content):
+                return False
+            if row.id == until_id and row.created_at != until_time:
+                return False
+            seen += 1
+        return seen == len(covered)
+
 # @link:block FnModulesDatabaseSessionRepoSaveContextSummary_fe26cc = Structure
     def save_context_summary(self, session_id: str, summary: str,
                              summarized_until_id: str = "",
                              summarized_until_created_at=None,
                              mode: str = "", context_window: int = 0,
-                             compress_ratio: str = "", model_id: str = "") -> bool:
-        """保存/更新会话滚动摘要（按 session_id 唯一，upsert）。"""
+                             compress_ratio: str = "", model_id: str = "", *,
+                             expected_base: tuple[str, str] | None = None,
+                             covered: list[tuple[str, str, str]] | None = None) -> bool:
+        """Runner 提交时同时验证旧摘要、连续区间及每条原文，拒绝并发编辑后的过期结果。"""
         if not session_id or not (summary or "").strip():
             return False
         try:
@@ -564,9 +609,15 @@ class SessionRepository:
                 except (TypeError, ValueError):
                     anchor_dt = None
             with self._session() as s:
+                if expected_base is not None:
+                    s.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 row = s.query(SessionContextSummary).filter_by(
                     session_id=session_id
                 ).first()
+                if expected_base is not None and not self._matches_summary_input(
+                    s, session_id, row, expected_base, covered or [], summarized_until_id, anchor_dt,
+                ):
+                    return False
                 if row is None:
                     row = SessionContextSummary(session_id=session_id)
                     s.add(row)

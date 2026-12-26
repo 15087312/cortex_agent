@@ -61,7 +61,8 @@ class ToolPanel(Static):
             table.add_row(ts, f"[{t_color}]{tool}[/{t_color}]", status, latency, detail)
 
         # 统计
-        lines = [table]
+        from rich.console import Group
+        renderables = [table]
         if s.tool_stats["total"]:
             avg = s.avg_latency_ms
             by_tool = {}
@@ -81,10 +82,10 @@ class ToolPanel(Static):
             for tool, counts in sorted(by_tool.items()):
                 c = TOOL_COLORS.get(tool, "blue")
                 stats_lines.append(f"  [{c}]{tool}[/{c}]: {counts['total']}")
-            lines.append("\n".join(stats_lines))
+            renderables.append("\n".join(stats_lines))
 
         return Panel(
-            "\n".join(lines),
+            Group(*renderables),
             title="[bold]🔧 工具调用[/bold]",
             border_style="cyan",
         )

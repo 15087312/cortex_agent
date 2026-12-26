@@ -1,6 +1,8 @@
 <script setup>
 import { ref, onUnmounted } from 'vue'
 import { copyCodeBlock } from '@/utils/markdown.js'
+import { useToastStore } from '@/stores/toast.js'
+import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
 
 const props = defineProps({
@@ -11,6 +13,13 @@ const props = defineProps({
 
 const copied = ref(false)
 let resetTimer = null
+const { t } = useI18n()
+
+function _showCopyError() {
+  try {
+    useToastStore().show(t('chat.copyFailed'), 'error')
+  } catch {}
+}
 
 onUnmounted(() => {
   clearTimeout(resetTimer)
@@ -23,7 +32,7 @@ async function handleCopy() {
     clearTimeout(resetTimer)
     resetTimer = setTimeout(() => { copied.value = false }, 2000)
   } catch {
-    // 复制失败静默处理
+    _showCopyError()
   }
 }
 </script>

@@ -800,7 +800,7 @@ def test_load_structured_history_error_returns_empty(monkeypatch):
     r = _runner(tier="large")
     r.session_id = "s1"
     import modules.thinking.context.dialog_memory as dm
-    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid: (_ for _ in ()).throw(RuntimeError("db down")))
+    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid, **kwargs: (_ for _ in ()).throw(RuntimeError("db down")))
     assert r._load_structured_history() == []
 
 
@@ -845,7 +845,7 @@ def test_load_structured_history_drops_current_user(monkeypatch):
         {"role": "large", "content": "旧回答"},
         {"role": "user", "content": "当前问题"},
     ]
-    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid: list(rows))
+    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid, **kwargs: list(rows))
     monkeypatch.setattr(dm, "budget_trim", lambda items: list(items))
     history = r._load_structured_history()
     assert [(m.role, m.content) for m in history] == [
@@ -869,7 +869,7 @@ def test_load_structured_history_assistant_name_from_identity(monkeypatch):
         {"role": "supervisor", "content": "主管答", "identity_name": "代码主管"},
         {"role": "assistant", "content": "裸答", "identity_name": ""},
     ]
-    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid: list(rows))
+    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid, **kwargs: list(rows))
     monkeypatch.setattr(dm, "budget_trim", lambda items: list(items))
     history = r._load_structured_history()
     assert [(m.role, m.name) for m in history] == [
@@ -895,7 +895,7 @@ def test_load_structured_history_name_disabled_by_config(monkeypatch):
         {"role": "user", "content": "问题"},
         {"role": "expert", "content": "专家答", "identity_name": "实现专家"},
     ]
-    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid: list(rows))
+    monkeypatch.setattr(dm, "load_dialog_from_db", lambda sid, **kwargs: list(rows))
     monkeypatch.setattr(dm, "budget_trim", lambda items: list(items))
     history = r._load_structured_history()
     assert history[1].role == "assistant"
@@ -1630,7 +1630,7 @@ async def test_generate_with_tools_update_persona_end_to_end(monkeypatch):
 
 
 async def test_generate_with_tools_memory_manage_injects_owner(monkeypatch):
-    """主对话调 memory_manage：自动注入 scope=global 与调用方身份 owner_id"""
+    """主对话调 memory_manage：从服务端元数据读取规范化身份，模型参数不承担鉴权"""
     _stub_composer(monkeypatch)
     r, mcp = _tool_runner(
         monkeypatch, tier="large",
@@ -1645,8 +1645,11 @@ async def test_generate_with_tools_memory_manage_injects_owner(monkeypatch):
     out = await r._generate_with_tools("system", "user", client)
     assert out == "已记住"
     req = mcp.execute.call_args.args[0]
-    assert req.params["scope"] == "global"
-    assert req.params["owner_id"] == "总指挥"  # _runner 默认 identity.name
+    ctx = req.metadata["_caller_context"]
+    assert ctx.scope == "global"
+    assert ctx.caller_owner_id == "large::large_primary"
+    assert ctx.identity_name == "总指挥"
+    assert "scope" not in req.params and "owner_id" not in req.params
     assert req.params["fact"] == "记住这件事"
 
 

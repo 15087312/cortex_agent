@@ -193,10 +193,13 @@ describe('Orchestration.vue', () => {
     expect(post.body.personas).toEqual({ chief: '人设内容' })
   })
 
-  it('应用预设 PUT /apply', async () => {
+  it('应用预设 PUT /apply（经确认弹窗）', async () => {
     const reqs = mockApi()
     const w = await mountOrch()
-    await w.vm.applyPreset('p1')
+    const p = w.vm.applyPreset('p1')
+    await new Promise((r) => setTimeout(r, 10))
+    resolveDialog(true)
+    await p
     await new Promise((r) => setTimeout(r, 30))
     expect(reqs.some((r) => r.url.includes('/persona-presets/p1/apply') && r.method === 'PUT')).toBe(true)
   })
@@ -300,13 +303,19 @@ describe('Orchestration.vue', () => {
     expect(w.vm.hasAll(agent, 'blacklist')).toBe(false)
   })
 
-  it('clearCustom / clearOverride 清空并保存', async () => {
+  it('clearCustom / clearOverride 清空并保存（经确认弹窗）', async () => {
     const reqs = mockApi()
     const w = await mountOrch()
     w.vm.drafts['chief'] = '要清除的人设'
     w.vm.overrides['chief'] = '要清除的覆盖'
-    await w.vm.clearCustom(w.vm.agents[0])
-    await w.vm.clearOverride(w.vm.agents[0])
+    const p1 = w.vm.clearCustom(w.vm.agents[0])
+    await new Promise((r) => setTimeout(r, 10))
+    resolveDialog(true)
+    await p1
+    const p2 = w.vm.clearOverride(w.vm.agents[0])
+    await new Promise((r) => setTimeout(r, 10))
+    resolveDialog(true)
+    await p2
     await new Promise((r) => setTimeout(r, 20))
     expect(w.vm.drafts['chief']).toBe('')
     expect(w.vm.overrides['chief']).toBe('')

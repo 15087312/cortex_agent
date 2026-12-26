@@ -25,6 +25,8 @@ class RunnerWakeupMixin:
         _thinker: Any
         _wakeup_event: Any
         _wakeup_loop: Any
+        _wait_checkpoint: Any
+        _final_delivery: Any
         model_id: str
         session_id: str
         tier: str
@@ -122,10 +124,16 @@ class RunnerWakeupMixin:
             remaining = max(min(deadline - time.time(), next_progress_at - time.time()), 0.01)
 
             try:
-                await _asyncio.wait_for(event.wait(), timeout=remaining)
+                await _asyncio.wait_for(event.wait(), timeout=min(remaining, 1.0))
                 signaled = True
             except _asyncio.TimeoutError:
+                # 另一个进程写入或租约过期不会触发本进程回调。
                 signaled = False
+                from modules.thinking.communication.interface import get_message_bus_port
+                durable_bus = get_message_bus_port()
+                get_size = getattr(durable_bus, "get_queue_size", None)
+                if hasattr(durable_bus, "delivery_status") and _inspect.iscoroutinefunction(get_size):
+                    signaled = await get_size(self._get_bus_addr()) > 0
 
             if not self._running:
                 return None
@@ -153,6 +161,16 @@ class RunnerWakeupMixin:
                             # 超时提醒只是唤醒上级，不代表委托已完成/失败：
                             # 子模型仍在运行，真正结果稍后还会到，保持 pending 状态。
                             _is_timeout = bool(content.get("timeout"))
+                            delivery = m.get("_delivery")
+                            if delivery and self._thinker:
+                                # 可靠队列中的旧结果不能走单 pending 猜测兜底，更不能唤醒同地址的新任务。
+                                pending = getattr(self._thinker, "_pending_delegations", {}) or {}
+                                if delegation_id not in pending:
+                                    continue
+                                if pending[delegation_id].get("status") in ("completed", "failed"):
+                                    from modules.thinking.communication.interface import get_message_bus_port
+                                    await get_message_bus_port().ack(delivery)
+                                    continue
                             _is_failed = bool(content.get("failed"))
                             if self._thinker and delegation_id and not _is_timeout:
                                 matched = self._thinker._process_delegation_response(
@@ -232,6 +250,30 @@ class RunnerWakeupMixin:
                             # 有待处理委托时，等所有委托都完成才唤醒（并行场景）；
                             # 无 pending 委托时直接唤醒（单委托或非委托场景）。
                             pending_count = self._count_pending_delegations()
+                            delivery = m.get("_delivery")
+                            cp = getattr(self, "_wait_checkpoint", None)
+                            if delivery and cp is not None:
+                                if pending_count > 0:
+                                    from modules.thinking.core.workflow_checkpoint import CheckpointConflict, get_checkpoint_manager
+                                    from modules.thinking.communication.interface import get_message_bus_port
+                                    pending = self._thinker._pending_delegations
+                                    next_id = next(key for key, detail in pending.items()
+                                                   if detail.get("status") == "pending")
+                                    # 并行委托每收到一个结果就更新挂起快照，提交后才确认该消息。
+                                    self._wait_checkpoint = None
+                                    try:
+                                        self._wait_checkpoint = get_checkpoint_manager().suspend(
+                                            cp.session_id, cp.model_id, cp.node_id,
+                                            {**cp.state, "pending_delegations": pending},
+                                            next_id, scope=getattr(self, "_checkpoint_scope", ""),
+                                            expected_revision=cp.revision,
+                                        )
+                                    except CheckpointConflict:
+                                        await get_message_bus_port().nack(delivery)
+                                        return None
+                                    await get_message_bus_port().ack(delivery)
+                                else:
+                                    self._final_delivery = delivery
                             if pending_count > 0:
                                 # 还有未完成的委托，继续等待
                                 logger.info(
@@ -264,7 +306,7 @@ class RunnerWakeupMixin:
 
                 # limit=10 批量取消息防饥饿：若真实队列仍有未读消息（例如前 10 条为广播噪声、第 11 条是 thinking_result），
                 # 立即置位 event 连续消费；对仅返回单条 mock 列表的测试桩按 len(msgs)>=10 降级，绝不死循环。
-                if self._running and time.time() < deadline and consecutive_drains < 100:
+                if msgs and self._running and time.time() < deadline and consecutive_drains < 100:
                     has_more = False
                     try:
                         from modules.thinking.communication.interface import get_message_bus_port
@@ -601,6 +643,7 @@ class RunnerWakeupMixin:
                     self._return_to_session_id or self.session_id,
                 ),
                 content=payload,
+                acknowledges=getattr(self, "_dispatch_receipt", None) if budget_exhausted else None,
             ))
             logger.info(
                 f"[ModelRunner] {self.model_id} 委托等待超时，已激活上一级 {self._return_to_model_id}"
@@ -630,6 +673,7 @@ class RunnerWakeupMixin:
                     self._return_to_model_id,
                     self._return_to_session_id or self.session_id,
                 ),
+                acknowledges=getattr(self, "_dispatch_receipt", None),
                 content={
                     "action": "thinking_result",
                     "result": f"【下级执行失败】{self.model_id} 运行异常：{error}",

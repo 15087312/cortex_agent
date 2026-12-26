@@ -167,14 +167,18 @@ class TestEventStoreCRUD:
             self.store.save_event(_make_event(fact=f"事件{i}"))
         assert self.store.count_events() == 3
 
-    def test_upsert_on_duplicate_id(self):
+    def test_duplicate_id_rejected_and_correction_appends(self):
         ev = _make_event(id="fixed_id", fact="原始内容")
         self.store.save_event(ev)
         ev2 = _make_event(id="fixed_id", fact="更新内容")
-        self.store.save_event(ev2)
-        got = self.store.get_event("fixed_id")
-        assert got.fact == "更新内容"
+        with pytest.raises(ValueError, match="不可覆盖"):
+            self.store.save_event(ev2)
         assert self.store.count_events() == 1
+        replacement = self.store.correct_fact("fixed_id", fact=ev2.fact)
+        got = self.store.get_event("fixed_id")
+        assert got.fact == "原始内容" and got.status == "superseded"
+        assert got.superseded_by == replacement and self.store.get_event(replacement).fact == "更新内容"
+        assert self.store.count_events() == 2
 
 
 # ===========================================================================
@@ -414,14 +418,14 @@ class TestScoringFormula:
         assert high_score > low_score
 
     def test_recency_decay(self):
-        """刚访问的事件应比很久前访问的得分高"""
+        """控制内容长度和入库时间后，旧事即使刚被访问也不能重置遗忘曲线。"""
         now = datetime.now(timezone.utc)
         ev_recent = _make_event(
-            fact="最近", last_accessed=now.isoformat(), importance=0.5
+            fact="最近", time=now.isoformat(), event_time=now.isoformat(), importance=0.5
         )
         ev_old = _make_event(
-            fact="很久前",
-            last_accessed=(now - timedelta(days=365)).isoformat(),
+            fact="旧事", time=now.isoformat(), event_time=(now - timedelta(days=365)).isoformat(),
+            last_accessed=now.isoformat(),
             importance=0.5,
         )
 
@@ -429,7 +433,7 @@ class TestScoringFormula:
             [(ev_recent, 0.5), (ev_old, 0.5)], now
         )
         recent_score = next(s for ev, s in scored if ev.fact == "最近")
-        old_score = next(s for ev, s in scored if ev.fact == "很久前")
+        old_score = next(s for ev, s in scored if ev.fact == "旧事")
         assert recent_score > old_score
 
     def test_access_count_boost(self):

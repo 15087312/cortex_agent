@@ -109,7 +109,15 @@ def test_recall_memories_with_history(mem_store, tmp_path, monkeypatch):
     import modules.database.session_repo as sr
     monkeypatch.setattr(sr, "get_session_repo", lambda: repo)
     from modules.memory.event_store import MemoryEvent
-    mem_store.save_event(MemoryEvent(fact="过去的事件", importance=0.8, keywords=["事件"]))
+    # 当前主角色默认仅查自身。相同关键词的 shared 和失效记录均不得注入。
+    for fact, owner, status in [
+        ("过去的事件", "large::large_primary", "active"),
+        ("共享的事件", "shared", "active"),
+        ("已撤销的事件", "large::large_primary", "revoked"),
+    ]:
+        mem_store.save_event(MemoryEvent(
+            fact=fact, importance=0.8, keywords=["事件"], owner_id=owner, status=status,
+        ))
     from modules.memory.event_retrieval import EventRetrieval
     ret = EventRetrieval()
     ret._store = mem_store
@@ -120,7 +128,8 @@ def test_recall_memories_with_history(mem_store, tmp_path, monkeypatch):
     t = _thinker()
     # _recall_memories 从 DB 判断历史（黑板已删除）
     out = asyncio.run(t._recall_memories("事件", "s1"))
-    assert "曾经发生的事" in out
+    assert "曾经发生的事" in out and "过去的事件" in out
+    assert "共享的事件" not in out and "已撤销的事件" not in out
 
 
 def test_extract_memory_disabled(monkeypatch):

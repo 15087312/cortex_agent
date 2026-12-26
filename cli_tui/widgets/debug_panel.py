@@ -52,6 +52,11 @@ class DebugPanel(Static):
                 )
             )
 
+        from rich.console import Group
+        renderables = []
+        if lines:
+            renderables.append("\n".join(lines))
+
         events = s.debug_events[-6:]
         if events:
             table = Table(box=box.SIMPLE, show_header=True, header_style="bold", expand=True)
@@ -61,11 +66,10 @@ class DebugPanel(Static):
             for ev in events:
                 ts = datetime.fromtimestamp(ev.get("timestamp", 0)).strftime("%H:%M:%S")
                 table.add_row(ts, ev.get("phase", "-"), str(ev.get("content", ""))[:40])
-            lines.append("")
-            lines.append(str(table))
+            renderables.append(table)
 
         return Panel(
-            "\n".join(lines) if lines else "[dim]暂无调试信息[/dim]",
+            Group(*renderables) if renderables else "[dim]暂无调试信息[/dim]",
             title="[bold]🧪 调试[/bold]",
             border_style="magenta",
         )

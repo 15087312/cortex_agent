@@ -6,9 +6,9 @@
 本项目不做插件安全，所以「插件能碰到什么」没有声明可查——这份表是从源码的
 import/调用关系算出来的，不是人写的。它按「今天能不能真的接管」分三档：
 
-- 端口 71 个（业务 53 / 门面 18）：有人经端口取用 71 个，**死端口 0 个**
-- 候选缝隙 183 处：单例访问器 67 处，端口优先访问器 79 处，端口包装的对象 35 处，import 期快照 3 处
-- ✅ 已可接管（端口在用、无人硬 import）：**121 处**
+- 端口 73 个（业务 55 / 门面 18）：有人经端口取用 73 个，**死端口 0 个**
+- 候选缝隙 187 处：单例访问器 67 处，端口优先访问器 81 处，端口包装的对象 37 处，import 期快照 3 处
+- ✅ 已可接管（端口在用、无人硬 import）：**123 处**
 - ❌ 还没有端口、又被别的文件硬 import：**13 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**3 处**
 - 只在类型标注里点名、行为不绕过的：2 处（见文末附表）
@@ -22,6 +22,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `blackboard_query` | 业务 | `_blackboard_query` | （对象）`modules.database.blackboard_repo:query_observations` | `infra/tool_manager/tools/blackboard_history.py` | 在用 |
 | `causal_graph` | 业务 | `_causal_graph` | （对象）`modules.memory.causal_graph:CausalGraph`, （对象）`modules.memory.causal_graph:CausalGraph._builtin_instance` | `infra/tool_manager/tools/causal_graph_edit.py`, `infra/tool_manager/tools/memory_manage.py`, `modules/memory/causal_graph.py` | 在用 |
 | `cdp_scanner` | 业务 | `_cdp_scanner` | `infra.data_process.core.cdp_scanner:_default_cdp_scanner` | `infra/data_process/core/cdp_scanner.py` | 在用 |
+| `collab_store` | 业务 | `_collab_store` | （对象）`modules.memory.collab_store:default_collab_store` | `infra/tool_manager/tools/memory_manage.py`, `modules/thinking/context/structured_memory.py` | 在用 |
 | `compression_engine` | 业务 | `_compression_engine` | `modules.thinking.context.compression:_default_compression_engine` | `modules/thinking/context/compression.py` | 在用 |
 | `conscience` | 业务 | `_conscience` | `modules.thinking.conscience:_default_conscience` | `modules/thinking/conscience.py` | 在用 |
 | `context_controller` | 业务 | `_context_controller` | `modules.thinking.context.controller:_default_context_controller` | `modules/thinking/context/controller.py` | 在用 |
@@ -61,6 +62,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `skill_manager` | 业务 | `_skill_manager` | （对象）`modules.thinking.skills:_default_skill_manager` | `infra/tool_manager/tools/create_skill.py`, `infra/tool_manager/tools/skill_tools.py`, `modules/thinking/chat_light/continuous_thinker.py`, `modules/thinking/skills/__init__.py` | 在用 |
 | `skydive_screen_capture` | 业务 | `_skydive_screen_capture` | （对象）`modules.desktop_pet.skydive_runtime.screen_understand:skydive_capture_screen` | `infra/tool_manager/tools/perception_tools.py` | 在用 |
 | `skydive_screen_understand` | 业务 | `_skydive_screen_understand` | （对象）`modules.desktop_pet.skydive_runtime.screen_understand:skydive_vision_understand` | `infra/tool_manager/tools/perception_tools.py` | 在用 |
+| `state_store` | 业务 | `_state_store` | （对象）`modules.memory.state_store:default_state_store` | `infra/tool_manager/tools/memory_manage.py`, `modules/thinking/context/structured_memory.py` | 在用 |
 | `task_manager` | 业务 | `_task_manager` | `modules.thinking.scheduled_tasks:_default_task_manager` | `modules/thinking/scheduled_tasks.py` | 在用 |
 | `thinking_system` | 业务 | `_thinking_system` | `modules.thinking.api_stream:_default_thinking_system` | `modules/thinking/api_stream.py` | 在用 |
 | `tool_permission_controller` | 业务 | `_tool_permission_controller` | `modules.security_system.tool_permission_controller:_default_tool_permission_controller` | `modules/security_system/tool_permission_controller.py` | 在用 |
@@ -133,7 +135,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.mcp.factory:_default_server_manager` | 访问器 | `mcp_server_manager` | — | — |
 | `infra.mcp.factory:get_mcp_tool_service` | 端口访问器 | `mcp_tool_service` | 3 | — |
 | `infra.mcp.factory:get_server_manager` | 端口访问器 | `mcp_server_manager` | 2 | — |
-| `infra.memory_scope:resolve_memory_access` | 端口访问器 | `security.memory_access_policy` | 6 | — |
+| `infra.memory_scope:resolve_memory_access` | 端口访问器 | `security.memory_access_policy` | 7 | — |
 | `infra.model.base_model:consume_turn_images_for_tier` | 端口访问器 | `turn_images` | 2 | — |
 | `infra.security_gate:get_control_tools` | 端口访问器 | `thinking.control_tools` | 3 | — |
 | `infra.security_gate:get_identities` | 端口访问器 | `security.identities` | 1 | — |
@@ -184,6 +186,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.management.api_log_store:ApiLogStore.get_instance` | 端口访问器 | `api_log_store` | 2 | — |
 | `modules.memory.causal_graph:CausalGraph._builtin_instance` | 端口包装 | `causal_graph` | — | — |
 | `modules.memory.causal_graph:CausalGraph.get_instance` | 端口访问器 | `causal_graph` | 6 | — |
+| `modules.memory.collab_store:default_collab_store` | 端口包装 | `collab_store` | — | — |
 | `modules.memory.embedding:EmbeddingEngine` | 端口包装 | `embedding_engine` | — | 2 |
 | `modules.memory.embedding:EmbeddingEngine._builtin_instance` | 端口包装 | `embedding_engine` | — | — |
 | `modules.memory.embedding:get_embedding_engine` | 端口访问器 | `embedding_engine` | 8 | — |
@@ -193,15 +196,14 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.memory.event_retrieval:_default_event_retrieval` | 端口包装 | `event_retrieval` | — | — |
 | `modules.memory.event_retrieval:get_event_retrieval` | 端口访问器 | `event_retrieval` | 3 | — |
 | `modules.memory.event_store:EventStore._builtin_instance` | 端口包装 | `event_store` | — | — |
-| `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 11 | — |
+| `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 13 | — |
+| `modules.memory.state_store:default_state_store` | 端口包装 | `state_store` | — | — |
 | `modules.output_system.tts:_default_tts_output_dir` | 访问器 | `tts_output_dir` | — | — |
 | `modules.output_system.tts:get_tts_output_dir` | 端口访问器 | `tts_output_dir` | 1 | — |
 | `modules.security_system.api:_default_security_api` | 访问器 | `security_api` | — | — |
 | `modules.security_system.api:get_security_api` | 端口访问器 | `security_api` | 2 | — |
-| `modules.security_system.interface:_default_security_port` | 访问器 | `security_port` | — | — |
-| `modules.security_system.interface:get_security_port` | 端口访问器 | `security_port` | 1 | — |
 
-（本表列前 80 行，共 121 处。）
+（本表列前 80 行，共 123 处。）
 
 ## ❌ 二、还没有端口的特权核心
 
@@ -249,7 +251,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 |---|---|---|---|---|
 | `modules.management.api_log_store:ApiLogStore` | 端口包装 | `api_log_store` | `api/main.py` | — |
 | `modules.memory.causal_graph:CausalGraph` | 端口包装 | `causal_graph` | `config/settings.py` | 2 |
-| `modules.memory.event_store:EventStore` | 端口包装 | `event_store` | `config/settings.py` | 3 |
+| `modules.memory.event_store:EventStore` | 端口包装 | `event_store` | `config/settings.py` | 5 |
 
 （本表列前 60 行，共 3 处。）
 
@@ -266,7 +268,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 （本表列前 60 行，共 2 处。）
 
-其余 46 处不进表：没有硬 import 的读者，
+其余 48 处不进表：没有硬 import 的读者，
 也没有「在用的端口」——要么是模块内部自己的封装，要么端口注册了却没人经端口取。
 口径限制见生成器 docstring：端口名要写成字面量；第三方、局部同名遮蔽等
 解析不出来源的引用不算读者。

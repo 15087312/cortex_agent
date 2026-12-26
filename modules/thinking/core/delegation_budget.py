@@ -1,14 +1,16 @@
-"""会话级全局委托与返工预算控制（SessionDelegationBudget）。
-
-防止通过换新 ModelRunner、反复 resume_delegation / resume_agent 或超长接力链
-绕过单实例 MAX_WAKEUP_CYCLES 造成无限循环与成本失控。
-"""
+"""根任务与会话双重委托预算。进程内只缓存连接配置，所有决策从 SQLite 读取。"""
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
+import time
+import uuid
 from collections import OrderedDict
-from typing import Any, Dict, Tuple
+from pathlib import Path
+from typing import Any
+
+from infra.runtime_sqlite import RuntimeStore, runtime_path
 
 MAX_TRACKED_SESSIONS = 256
 
@@ -39,116 +41,166 @@ def max_pipeline_role_repeats() -> int:
     return _env_positive_int("CORTEX_MAX_PIPELINE_ROLE_REPEATS", 2)
 
 
-class SessionDelegationBudget:
-    """单会话共享的线程安全委托与返工预算计数器。"""
 
-    def __init__(self, session_id: str = "") -> None:
-        self.session_id = session_id
-        self._lock = threading.Lock()
-        self._total_delegations: int = 0
-        self._rework_depth: Dict[str, int] = {}
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS delegation_limits (
+    root_task_id TEXT PRIMARY KEY,
+    quota INTEGER NOT NULL, max_rework INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delegation_charges (
+    reservation_id TEXT PRIMARY KEY,
+    root_task_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    units INTEGER NOT NULL CHECK(units>=0), rework INTEGER NOT NULL,
+    probe_id TEXT UNIQUE, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS charges_by_root ON delegation_charges(root_task_id);
+CREATE INDEX IF NOT EXISTS charges_by_session ON delegation_charges(session_id);
+"""
 
-    def _limits(self) -> Tuple[int, int]:
-        return max_session_delegations(), max_task_rework_depth()
+
+class SessionDelegationBudget(RuntimeStore):
+    """同一事务内校验会话总量、根任务总量和返工深度。清缓存不清账。"""
+
+    def __init__(
+        self, session_id: str = "", *, db_path: str | Path | None = None, quota: int | None = None,
+    ) -> None:
+        self.session_id = str(session_id or "").strip()
+        self._quota = quota
+        super().__init__(db_path, _SCHEMA)
+
+    def _root(self, origin_task_id: str) -> str:
+        return str(origin_task_id or "").strip() or f"session:{self.session_id}"
+
+    def _limits(self) -> tuple[int, int, int]:
+        total = max_session_delegations()
+        root = _env_positive_int("CORTEX_MAX_ROOT_DELEGATIONS", total)
+        if self._quota is not None:  # 隔离评测使用场景自身的固定预算
+            total = root = self._quota
+        return total, root, max_task_rework_depth()
+
+    def _usage(self, conn: sqlite3.Connection, root: str) -> dict[str, int]:
+        _, quota, max_rework = self._limits()
+        limits = conn.execute("SELECT quota,max_rework FROM delegation_limits WHERE root_task_id=?", (root,)).fetchone()
+        if limits:
+            quota, max_rework = min(quota, limits[0]), min(max_rework, limits[1])
+        used, depth = conn.execute(
+            """SELECT COALESCE(SUM(units),0),COALESCE(SUM(units*rework),0)
+               FROM delegation_charges WHERE root_task_id=?""", (root,),
+        ).fetchone()
+        return {"quota": quota, "consumed": used, "rework_count": depth, "max_rework": max_rework}
+
+    def _session_total(self, conn: sqlite3.Connection) -> int:
+        return int(conn.execute(
+            "SELECT COALESCE(SUM(units),0) FROM delegation_charges WHERE session_id=?", (self.session_id,),
+        ).fetchone()[0])
+
+    def _check(self, conn: sqlite3.Connection, root: str, rework: bool, n: int) -> str:
+        total, _, _ = self._limits()
+        current = self._session_total(conn)
+        if current + n > total:
+            return f"会话总委托次数已达上限（当前 {current}/{total}，本次请求 {n} 次）"
+        usage = self._usage(conn, root)
+        if usage["consumed"] + n > usage["quota"]:
+            return f"根任务 {root} 委托次数已达上限（当前 {usage['consumed']}/{usage['quota']}）"
+        if rework and usage["rework_count"] + n > usage["max_rework"]:
+            return f"任务 {root} 返工/续跑深度已达上限（当前 {usage['rework_count']}/{usage['max_rework']}）"
+        return ""
 
     def can_consume(
-        self,
-        origin_task_id: str = "",
-        *,
-        is_rework_or_resume: bool = False,
-        count: int = 1,
-    ) -> Tuple[bool, str]:
-        """只读预检（不扣费），用于 delegate_pipeline 启动前预检整条链步数。"""
-        n = max(1, int(count))
-        max_total, max_rework = self._limits()
-        task_key = str(origin_task_id or "").strip()
-        with self._lock:
-            if self._total_delegations + n > max_total:
-                return (
-                    False,
-                    f"会话总委托次数已达上限（当前 {self._total_delegations}/{max_total}，本次请求 {n} 次）",
-                )
-            if is_rework_or_resume and task_key:
-                cur_rw = self._rework_depth.get(task_key, 0)
-                if cur_rw + n > max_rework:
-                    return (
-                        False,
-                        f"任务 {task_key} 返工/续跑深度已达上限（当前 {cur_rw}/{max_rework}）",
-                    )
-        return True, ""
+        self, origin_task_id: str = "", *, is_rework_or_resume: bool = False, count: int = 1,
+    ) -> tuple[bool, str]:
+        with self.connect() as conn:
+            reason = self._check(conn, self._root(origin_task_id), is_rework_or_resume, max(1, int(count)))
+            return not reason, reason
+
+    def reserve(
+        self, origin_task_id: str = "", *, is_rework_or_resume: bool = False, count: int = 1,
+    ) -> tuple[str, str]:
+        """原子预扣，返回仅限本次调用的预扣 ID 和失败原因。"""
+        root, n = self._root(origin_task_id), max(1, int(count))
+        with self.connect(write=True) as conn:
+            reason = self._check(conn, root, is_rework_or_resume, n)
+            if reason:
+                return "", reason
+            _, quota, max_rework = self._limits()
+            conn.execute("INSERT OR IGNORE INTO delegation_limits VALUES (?,?,?)", (root, quota, max_rework))
+            token = uuid.uuid4().hex
+            conn.execute(
+                """INSERT INTO delegation_charges(reservation_id,root_task_id,session_id,units,rework,created_at)
+                   VALUES (?,?,?,?,?,?)""", (token, root, self.session_id, n, int(is_rework_or_resume), time.time()),
+            )
+            return token, ""
 
     def try_consume_delegation(
-        self,
-        origin_task_id: str = "",
-        *,
-        is_rework_or_resume: bool = False,
-        count: int = 1,
-    ) -> Tuple[bool, str, bool]:
-        """原子预扣委托预算；返回 (ok, error_reason, counted_as_rework)。"""
-        n = max(1, int(count))
-        max_total, max_rework = self._limits()
-        task_key = str(origin_task_id or "").strip()
-        with self._lock:
-            if self._total_delegations + n > max_total:
-                return (
-                    False,
-                    f"会话总委托次数已达上限（当前 {self._total_delegations}/{max_total}，本次请求 {n} 次）",
-                    False,
-                )
-            counted_rw = False
-            if is_rework_or_resume and task_key:
-                cur_rw = self._rework_depth.get(task_key, 0)
-                if cur_rw + n > max_rework:
-                    return (
-                        False,
-                        f"任务 {task_key} 返工/续跑深度已达上限（当前 {cur_rw}/{max_rework}）",
-                        False,
-                    )
-                self._rework_depth[task_key] = cur_rw + n
-                counted_rw = True
-            self._total_delegations += n
-            return True, "", counted_rw
+        self, origin_task_id: str = "", *, is_rework_or_resume: bool = False, count: int = 1,
+    ) -> tuple[bool, str, bool]:
+        """兼容旧端口。真实派发使用 reserve，将预扣凭证绑定到唯一委托。"""
+        token, reason = self.reserve(origin_task_id, is_rework_or_resume=is_rework_or_resume, count=count)
+        return bool(token), reason, bool(token and is_rework_or_resume)
 
-    def refund(
-        self,
-        origin_task_id: str = "",
-        *,
-        counted_as_rework: bool = False,
-        count: int = 1,
-    ) -> None:
-        """派发失败或异常时退还已预扣的预算。"""
-        n = max(1, int(count))
-        task_key = str(origin_task_id or "").strip()
-        with self._lock:
-            self._total_delegations = max(0, self._total_delegations - n)
-            if counted_as_rework and task_key and task_key in self._rework_depth:
-                nxt = max(0, self._rework_depth[task_key] - n)
-                if nxt == 0:
-                    self._rework_depth.pop(task_key, None)
-                else:
-                    self._rework_depth[task_key] = nxt
+    def bind_probe(self, reservation_id: str, origin_task_id: str, probe_id: str, *,
+                   rework: bool = False, resume_same: bool = False) -> bool:
+        """一次性绑定后，即使进程崩溃或 ACK 丢失，已派发额度也不能被普通退款回收。"""
+        if not reservation_id or not probe_id:
+            return False
+        with self.connect(write=True) as conn:
+            return conn.execute(
+                """UPDATE delegation_charges SET probe_id=? WHERE reservation_id=? AND session_id=?
+                   AND root_task_id=? AND units=1 AND (probe_id IS NULL OR (? AND probe_id=?)) AND rework>=?""",
+                (probe_id, reservation_id, self.session_id, self._root(origin_task_id), resume_same, probe_id, int(rework)),
+            ).rowcount == 1
+
+    def root_for_delegation(self, probe_id: str) -> str:
+        if not probe_id:
+            return ""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT root_task_id FROM delegation_charges WHERE probe_id=? AND units>0", (probe_id,),
+            ).fetchone()
+            return row[0] if row else ""
+
+    def cancel_unsent(self, reservation_id: str, probe_id: str | None = None) -> None:
+        """仅派发器确认发送失败时携带原凭证与原 probe_id 撤销绑定。重复退款无效。"""
+        with self.connect(write=True) as conn:
+            conn.execute(
+                """UPDATE delegation_charges SET units=0 WHERE reservation_id=? AND session_id=? AND probe_id IS ?""",
+                (reservation_id, self.session_id, probe_id),
+            )
+
+    def refund(self, origin_task_id: str = "", *, counted_as_rework: bool = False, count: int = 1) -> None:
+        """兼容未绑定的旧预扣。不能跨会话、跨任务或退还已经交给派发器的额度。"""
+        remaining = max(0, int(count))
+        with self.connect(write=True) as conn:
+            rows = conn.execute(
+                """SELECT reservation_id,units FROM delegation_charges WHERE session_id=? AND root_task_id=?
+                   AND rework=? AND units>0 AND probe_id IS NULL ORDER BY rowid DESC""",
+                (self.session_id, self._root(origin_task_id), int(counted_as_rework)),
+            ).fetchall()
+            for token, units in rows:
+                if not remaining:
+                    break
+                amount = min(remaining, units)
+                conn.execute("UPDATE delegation_charges SET units=units-? WHERE reservation_id=?", (amount, token))
+                remaining -= amount
 
     def is_exhausted(self, origin_task_id: str = "") -> bool:
-        """当前会话总委托或指定任务返工深度是否已触顶。"""
-        max_total, max_rework = self._limits()
-        task_key = str(origin_task_id or "").strip()
-        with self._lock:
-            if self._total_delegations >= max_total:
-                return True
-            if task_key and self._rework_depth.get(task_key, 0) >= max_rework:
-                return True
-            return False
+        return not self.can_consume(origin_task_id, is_rework_or_resume=bool(origin_task_id))[0]
 
-    def snapshot(self) -> Dict[str, Any]:
-        max_total, max_rework = self._limits()
-        with self._lock:
-            return {
-                "session_id": self.session_id,
-                "total_delegations": self._total_delegations,
-                "max_session_delegations": max_total,
-                "rework_depth": dict(self._rework_depth),
-                "max_task_rework_depth": max_rework,
-            }
+    def root_snapshot(self, origin_task_id: str) -> dict[str, int]:
+        with self.connect() as conn:
+            state = self._usage(conn, self._root(origin_task_id))
+            return {k: state[k] for k in ("quota", "consumed", "rework_count")}
+
+    def snapshot(self) -> dict[str, Any]:
+        total, _, max_rework = self._limits()
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT root_task_id, SUM(units*rework) FROM delegation_charges
+                   WHERE root_task_id IN (SELECT root_task_id FROM delegation_charges WHERE session_id=?)
+                   GROUP BY root_task_id HAVING SUM(units*rework)>0""", (self.session_id,),
+            ).fetchall()
+            return {"session_id": self.session_id, "total_delegations": self._session_total(conn),
+                    "max_session_delegations": total, "rework_depth": dict(rows), "max_task_rework_depth": max_rework}
 
 
 _session_budgets: "OrderedDict[str, SessionDelegationBudget]" = OrderedDict()
@@ -156,13 +208,13 @@ _budgets_lock = threading.Lock()
 
 
 def get_session_budget(session_id: str) -> SessionDelegationBudget:
-    """按 session_id 获取共享预算实例；空 session_id 返回临时独立实例避免测试互染。"""
+    """按 session_id 获取共享预算入口。丢弃实例、进程重启都不影响账本。"""
     sid = str(session_id or "").strip()
     if not sid:
         return SessionDelegationBudget("")
     with _budgets_lock:
         budget = _session_budgets.get(sid)
-        if budget is not None:
+        if budget is not None and budget.path == runtime_path():
             _session_budgets.move_to_end(sid)
             return budget
         budget = SessionDelegationBudget(sid)

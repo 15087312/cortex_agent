@@ -1,5 +1,6 @@
 """probe_tools / adapters 扩展测试：深度回忆 / 中途回复 / 端口适配器"""
 import asyncio
+from infra.memory_scope import MemoryAccessContext, memory_access_context
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,7 +33,8 @@ def test_deep_recall_success(monkeypatch):
     import asyncio as _a
     loop = _a.new_event_loop()
     monkeypatch.setattr(_a, "get_event_loop", lambda: loop)
-    out = pt.deep_recall("项目延期原因")
+    with memory_access_context(MemoryAccessContext("expert", "writer", session_id="s", task_id="t")):
+        out = pt.deep_recall("项目延期原因")
     assert out["success"] is True
     assert out["causal_chains"] == 2
     assert out["supporting_events"] == 3
@@ -49,7 +51,8 @@ def test_deep_recall_failure(monkeypatch):
     monkeypatch.setattr("modules.memory.depth_recall.DepthRecallScheduler", lambda: scheduler)
     loop = asyncio.new_event_loop()
     monkeypatch.setattr(asyncio, "get_event_loop", lambda: loop)
-    out = pt.deep_recall("无关")
+    with memory_access_context(MemoryAccessContext("expert", "writer", session_id="s", task_id="t")):
+        out = pt.deep_recall("无关")
     assert out["success"] is False
     assert "no_anchor" in out["error"]
     loop.close()
@@ -59,7 +62,8 @@ def test_deep_recall_exception(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("boom")
     monkeypatch.setattr("modules.memory.depth_recall.DepthRecallScheduler", boom)
-    out = pt.deep_recall("q")
+    with memory_access_context(MemoryAccessContext("expert", "writer", session_id="s", task_id="t")):
+        out = pt.deep_recall("q")
     assert out["success"] is False
 
 

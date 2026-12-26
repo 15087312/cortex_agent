@@ -68,4 +68,18 @@ describe('DialogHost', () => {
     await w.find('.modal-overlay').trigger('click')
     await expect(p).resolves.toBe(false)
   })
+
+  it('prompt 弹窗展示提示文案，IME 合成中按 Enter 不提前提交', async () => {
+    const w = mount(DialogHost, { global: { plugins: [createTestPinia()] } })
+    const prompt = usePrompt()
+    const p = prompt('输入新标题', '旧标题')
+    await w.vm.$nextTick()
+    expect(w.find('h3').text()).toBe('输入新标题')
+    const input = w.find('input')
+    await input.setValue('半成品')
+    await input.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(dialogState().visible).toBe(true)
+    await input.trigger('keydown', { key: 'Enter', isComposing: false })
+    await expect(p).resolves.toBe('半成品')
+  })
 })

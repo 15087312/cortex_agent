@@ -132,22 +132,43 @@ const tiers = {
   vision: '视觉模型', asr: '语音识别', tts: '语音合成',
 }
 let timer
+let countdownTimer
+const unlockRemainingSec = ref(0)
 let entryId = 0
 function lockInputs() {
   entryId++
   clearTimeout(timer)
+  clearInterval(countdownTimer)
+  unlockRemainingSec.value = 0
   unlocked.value = false
   largeKey.value = petKey.value = ''
   for (const item of Object.values(extra.value)) item.key = ''
 }
 onBeforeUnmount(lockInputs)
+function _onWizardKeydown(e) {
+  if (e.key === 'Escape' && store.wizardOpen) {
+    e.stopPropagation()
+    store.closeWizard()
+  }
+}
+watch(() => store.wizardOpen, (open) => {
+  if (open) window.addEventListener('keydown', _onWizardKeydown)
+  else window.removeEventListener('keydown', _onWizardKeydown)
+}, { immediate: true })
+onBeforeUnmount(() => window.removeEventListener('keydown', _onWizardKeydown))
 async function unlock() {
   const current = ++entryId
   try {
     await endpoints.credentialTicket(true)
     if (current !== entryId || !store.wizardOpen) return
     unlocked.value = true
+    unlockRemainingSec.value = 55
     clearTimeout(timer)
+    clearInterval(countdownTimer)
+    countdownTimer = setInterval(() => {
+      if (unlockRemainingSec.value > 0) unlockRemainingSec.value--
+      else clearInterval(countdownTimer)
+    }, 1000)
     timer = setTimeout(() => {
       lockInputs()
       toast.show('录入已超时，未提交的密钥已清空', 'warning')
@@ -389,8 +410,8 @@ async function submitApply() {
   const samples = hasReadySamples.value ? ownerSamples.value.filter(Boolean) : []
   try {
     const payload = buildPayload()
-    lockInputs()
     const res = await store.applyAll(payload, samples)
+    lockInputs()
     submitSuccess.value = res
     toast.show('敏感配置已统一应用', 'success')
   } catch (e) {
@@ -439,6 +460,9 @@ function permLabel(state) {
           <p v-else-if="!https">录入密钥请使用桌面客户端或本机 HTTPS 页面。普通 HTTP 页面无法输入新密钥。</p>
           <div v-else>
             <button type="button" class="btn" data-test="unlock" @click="unlock">开启 55 秒安全录入</button>
+            <span v-if="unlocked && unlockRemainingSec > 0" style="margin-left:10px;font-size:12px;color:var(--warning);font-weight:600">
+              剩余 {{ unlockRemainingSec }} 秒（超时自动清空）
+            </span>
             <p>开启后将停止 Skydive，暂停截屏和工具调用 65 秒。超时会清空未提交的密钥。</p>
           </div>
           <div class="ssw-card">
@@ -698,7 +722,7 @@ function permLabel(state) {
           下一步
         </button>
         <button
-          v-else
+          v-else-if="!submitSuccess"
           type="button"
           class="btn btn-primary"
           data-test="wizard-apply-btn"
@@ -706,6 +730,15 @@ function permLabel(state) {
           @click="submitApply"
         >
           {{ store.applying ? '应用中...' : '确认并一次性应用' }}
+        </button>
+        <button
+          v-else
+          type="button"
+          class="btn btn-primary"
+          data-test="wizard-done-btn"
+          @click="store.closeWizard()"
+        >
+          完成
         </button>
       </div>
     </div>

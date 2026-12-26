@@ -224,6 +224,7 @@ class EventReducer:
         instance_id: str = "",
         model_name: str = "",
         task_id: str = "",
+        source_refs: Optional[List[Dict[str, str]]] = None,
     ) -> List[MemoryEvent]:
         """分析对话并生成记忆事件 + 因果图，同时判断已有经验是否被确认/反驳。
 
@@ -291,6 +292,11 @@ class EventReducer:
 
         for ev in events:
             ev.session_id = session_id
+            if source_refs:
+                ev.source_refs = list(source_refs)
+                ev.source_message_id = source_refs[-1].get("message_id", "")
+                ev.event_time = source_refs[-1].get("time", "")
+                ev.session_id = source_refs[-1].get("session_id") or session_id
             ev.owner_id = owner_id  # 标记所属规范标识
             ev.role_id = resolved_role_id or ev.role_id
             ev.instance_id = resolved_instance_id or ev.instance_id
@@ -341,7 +347,8 @@ class EventReducer:
             try:
                 existing = store.list_events(limit=500)
                 for e in existing:
-                    if (getattr(e, "owner_id", "") or "") == owner_id:
+                    if (getattr(e, "owner_id", "") == owner_id and getattr(e, "scope", "owner") == "owner"
+                            and not getattr(e, "version", 0)):
                         fh = getattr(e, "fact_hash", "") or compute_fact_hash(getattr(e, "fact", ""))
                         if fh and fh not in fallback_hash_map:
                             fallback_hash_map[fh] = e
@@ -405,7 +412,8 @@ class EventReducer:
                             )
                             for hit_id, sim in hits:
                                 old_ev = store.get_event(hit_id)
-                                if old_ev is not None and old_ev.owner_id == owner_id:
+                                if (old_ev is not None and old_ev.owner_id == owner_id
+                                        and not getattr(old_ev, "version", 0) and getattr(old_ev, "scope", "owner") == "owner"):
                                     semantic_candidates.append((old_ev, float(sim)))
                 except (OSError, RuntimeError, ValueError, TypeError) as exc:
                     logger.debug("[EventReducer] 语义去重检索跳过: %s", exc)

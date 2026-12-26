@@ -922,11 +922,14 @@ class MultiModelOrchestrator:
             bus = get_message_bus()
             try:
                 if runner_manager and blackboard:
+                    root_id = str(getattr(turn_context, "turn_id", "") or uuid.uuid4().hex)
+                    command = self._build_probe_started_content(user_input, session_id or "", skill_id)
+                    command.update(task_id=root_id, origin_task_id=root_id)
                     probe_start_msg = Message(
                         msg_type=MessageType.SYSTEM,
                         sender="orchestrator",
                         recipient=runner_manager_channel(str(session_id)),
-                        content=self._build_probe_started_content(user_input, session_id or "", skill_id),
+                        content=command,
                     )
                     await bus.send(probe_start_msg)
                     logger.info(f"[编排器] 直接激活大模型: session={str(session_id)[:8]}")

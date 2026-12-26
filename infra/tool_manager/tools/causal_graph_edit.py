@@ -32,6 +32,8 @@ def _clean_events_of_nodes(removed_ids: set) -> int:
         logger.warning("事件存储能力未注册，跳过事件因果关联清理")
         return 0
     store = factory()
+    if callable(getattr(type(store), "unlink_causal_nodes", None)):
+        return store.unlink_causal_nodes(removed_ids)
     cleaned = 0
     for ev in store.list_events(limit=1000):
         ids = [x for x in (ev.causal_node_ids or []) if x not in removed_ids]

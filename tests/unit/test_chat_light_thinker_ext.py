@@ -93,7 +93,8 @@ async def test_recall_deep_and_shallow(monkeypatch):
     from modules.memory.event_store import MemoryEvent
 
     class FakeRetrieval:
-        async def retrieve(self, query, max_results=10):
+        async def retrieve(self, query, max_results=10, *, owner_ids, session_id):
+            assert "large::large_primary" in owner_ids and session_id
             return [MemoryEvent(fact="发生过的事件", lesson="经验教训", time="2026-01-01T00:00:00", importance=0.8)]
 
     deep_result = MagicMock()

@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, computed } from 'vue'
-import { endpoints } from '@/api.js'
+import { request, formatApiError } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useConfirm } from '@/composables/useDialog.js'
 import { useI18n } from 'vue-i18n'
@@ -34,9 +34,8 @@ const forcedName = computed(() => {
 
 async function loadForced() {
   try {
-    const r = await fetch('/api/management/skills/forced', { headers: { Accept: 'application/json' } })
-    const d = await r.json()
-    if (d.success) {
+    const d = await request('GET', '/management/skills/forced')
+    if (d?.success) {
       forcedSkill.value = d?.data?.forced_skill || ''
       forcedSel.value = forcedSkill.value
     }
@@ -47,35 +46,25 @@ async function saveForced() {
   if (!forcedSel.value) return
   forcedSaving.value = true
   try {
-    const r = await fetch('/api/management/skills/forced', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ skill_id: forcedSel.value }),
-    })
-    const d = await r.json()
-    if (d.success) {
+    const d = await request('PUT', '/management/skills/forced', { skill_id: forcedSel.value })
+    if (d?.success) {
       forcedSkill.value = d?.data?.forced_skill || ''
       toast.show(t('skills.forcedToast', { name: d?.data?.skill?.name || forcedSel.value }), 'success')
     } else toast.show(t('skills.setFailed') + ': ' + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('skills.setFailed'), 'error') }
+  } catch (e) { toast.show(t('skills.setFailed') + ': ' + formatApiError(e, ''), 'error') }
   finally { forcedSaving.value = false }
 }
 
 async function clearForced() {
   forcedSaving.value = true
   try {
-    const r = await fetch('/api/management/skills/forced', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ skill_id: '' }),
-    })
-    const d = await r.json()
-    if (d.success) {
+    const d = await request('PUT', '/management/skills/forced', { skill_id: '' })
+    if (d?.success) {
       forcedSkill.value = ''
       forcedSel.value = ''
       toast.show(t('skills.forcedCleared'), 'success')
     } else toast.show(t('skills.clearFailed') + ': ' + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('skills.clearFailed'), 'error') }
+  } catch (e) { toast.show(t('skills.clearFailed') + ': ' + formatApiError(e, ''), 'error') }
   finally { forcedSaving.value = false }
 }
 
@@ -92,8 +81,8 @@ async function loadData() {
   loading.value = true
   try {
     const [sr, ar] = await Promise.all([
-      fetch('/api/management/skills', { headers: { Accept: 'application/json' } }).then((r) => r.json()).catch(() => null),
-      fetch('/api/management/orchestration', { headers: { Accept: 'application/json' } }).then((r) => r.json()).catch(() => null),
+      request('GET', '/management/skills').catch(() => null),
+      request('GET', '/management/orchestration').catch(() => null),
     ])
     skills.value = sr?.data?.skills || []
     agents.value = ar?.data?.agents || []
@@ -105,8 +94,7 @@ async function loadData() {
 async function loadRoleSkills() {
   if (!roleSel.value) { roleSkills.value = []; return }
   try {
-    const r = await fetch('/api/management/config/role-skills/' + encodeURIComponent(roleSel.value), { headers: { Accept: 'application/json' } })
-    const d = await r.json()
+    const d = await request('GET', '/management/config/role-skills/' + encodeURIComponent(roleSel.value))
     roleSkills.value = d?.data?.skills || []
   } catch { roleSkills.value = [] }
 }
@@ -114,15 +102,10 @@ async function loadRoleSkills() {
 async function saveRoleSkills() {
   if (!roleSel.value) return
   try {
-    const r = await fetch('/api/management/config/role-skills/' + encodeURIComponent(roleSel.value), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ skills: roleSkills.value }),
-    })
-    const d = await r.json()
-    if (d.success) toast.show(t('skills.roleSkillsSaved'), 'success')
+    const d = await request('PUT', '/management/config/role-skills/' + encodeURIComponent(roleSel.value), { skills: roleSkills.value })
+    if (d?.success) toast.show(t('skills.roleSkillsSaved'), 'success')
     else toast.show(t('common.saveFailed') + ': ' + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('common.saveFailed'), 'error') }
+  } catch (e) { toast.show(t('common.saveFailed') + ': ' + formatApiError(e, ''), 'error') }
 }
 
 function openNew() {
@@ -162,48 +145,47 @@ async function submit() {
   body.tool_rules = tr
   saving.value = editing.value || 'new'
   try {
-    const r = await fetch('/api/management/skills' + (editing.value ? '/' + encodeURIComponent(editing.value) : ''), {
-      method: editing.value ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(editing.value ? body : { id: form.value.id, ...body }),
-    })
-    const d = await r.json()
-    if (d.success) { toast.show(editing.value ? t('skills.updated') : t('skills.created'), 'success'); showForm.value = false; await loadData() }
+    const d = await request(
+      editing.value ? 'PUT' : 'POST',
+      '/management/skills' + (editing.value ? '/' + encodeURIComponent(editing.value) : ''),
+      editing.value ? body : { id: form.value.id, ...body },
+    )
+    if (d?.success) { toast.show(editing.value ? t('skills.updated') : t('skills.created'), 'success'); showForm.value = false; await loadData() }
     else toast.show(t('skills.failedPrefix') + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('common.failed'), 'error') }
+  } catch (e) { toast.show(t('skills.failedPrefix') + formatApiError(e, t('common.failed')), 'error') }
   finally { saving.value = '' }
 }
 
-async function toggleEnabled(s) {
-  const next = !s.enabled
+async function toggleEnabled(s, ev) {
+  const prev = !!s.enabled
+  const next = !prev
   try {
-    const r = await fetch('/api/management/skills/' + encodeURIComponent(s.id) + '/enabled', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next }),
-    })
-    const d = await r.json()
-    if (d.success) s.enabled = next
-    else toast.show(t('skills.failedPrefix') + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('common.failed'), 'error') }
+    const d = await request('PUT', '/management/skills/' + encodeURIComponent(s.id) + '/enabled', { enabled: next })
+    if (d?.success) s.enabled = next
+    else {
+      if (ev?.target) ev.target.checked = prev
+      toast.show(t('skills.failedPrefix') + (d.error?.message || ''), 'error')
+    }
+  } catch (e) {
+    if (ev?.target) ev.target.checked = prev
+    toast.show(t('skills.failedPrefix') + formatApiError(e, t('common.failed')), 'error')
+  }
 }
 
 async function removeSkill(s) {
   if (!(await confirm(t('skills.confirmDelete', { name: s.name })))) return
   try {
-    const r = await fetch('/api/management/skills/' + encodeURIComponent(s.id), { method: 'DELETE' })
-    const d = await r.json()
-    if (d.success) { toast.show(t('skills.deleted'), 'success'); await loadData() }
+    const d = await request('DELETE', '/management/skills/' + encodeURIComponent(s.id))
+    if (d?.success) { toast.show(t('skills.deleted'), 'success'); await loadData() }
     else toast.show(t('skills.deleteFailed') + ': ' + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('skills.deleteFailed'), 'error') }
+  } catch (e) { toast.show(t('skills.deleteFailed') + ': ' + formatApiError(e, ''), 'error') }
 }
 
 async function reloadSkills() {
   try {
-    const r = await fetch('/api/management/skills/reload', { method: 'POST' })
-    const d = await r.json()
-    if (d.success) { toast.show(t('skills.reloaded', { count: d.data.count }), 'success'); await loadData() }
-  } catch (e) { toast.show(t('skills.reloadFailed'), 'error') }
+    const d = await request('POST', '/management/skills/reload')
+    if (d?.success) { toast.show(t('skills.reloaded', { count: d.data.count }), 'success'); await loadData() }
+  } catch (e) { toast.show(t('skills.reloadFailed') + ': ' + formatApiError(e, ''), 'error') }
 }
 
 onMounted(loadData)
@@ -219,6 +201,7 @@ onMounted(loadData)
         <button class="btn btn-sm btn-primary" @click="openNew"><Icon name="plus" :size="14" /> {{ $t('skills.newSkill') }}</button>
       </div>
     </div>
+    <div v-if="loading" class="page-body"><div class="empty-state loading-state">{{ $t('common.loading') }}</div></div>
     <div class="page-body" v-show="!loading">
       <!-- 全局强制技能：所有对话必须使用该技能（注入提示词，不可切换/停用） -->
       <div class="card" :style="{ border: forcedSkill ? '1px solid #d29922' : '', marginBottom: '12px' }">
@@ -256,7 +239,7 @@ onMounted(loadData)
                   <span v-if="!s.enabled" class="badge badge-disabled">{{ $t('skills.disabled') }}</span>
                 </div>
                 <label class="toggle-switch" @click.stop :title="$t('skills.toggleHint')">
-                  <input type="checkbox" :checked="s.enabled" @change="toggleEnabled(s)" />
+                  <input type="checkbox" :checked="s.enabled" @change="toggleEnabled(s, $event)" />
                   <span class="toggle-slider"></span>
                 </label>
               </div>
@@ -294,7 +277,7 @@ onMounted(loadData)
               <span>{{ skillOf(selected).name }}（{{ selected }}）</span>
               <div class="btn-group">
                 <button class="btn btn-sm" @click="openEdit(selected)"><Icon name="pencil" :size="12" /> {{ $t('common.edit') }}</button>
-                <button class="btn btn-sm danger" @click="removeSkill(skillOf(selected))"><Icon name="trash" :size="12" /> {{ $t('common.delete') }}</button>
+                <button class="btn btn-sm btn-danger" @click="removeSkill(skillOf(selected))"><Icon name="trash" :size="12" /> {{ $t('common.delete') }}</button>
               </div>
             </div>
             <div class="detail-section">
@@ -315,7 +298,7 @@ onMounted(loadData)
                   <option value="">{{ $t('skills.selectRole') }}</option>
                   <option v-for="a in agents" :key="a.role" :value="a.role">{{ a.name }}（{{ a.role }}）</option>
                 </select>
-                <button class="btn btn-sm btn-primary" @click="saveRoleSkills">{{ $t('skills.saveWhitelist') }}</button>
+                <button class="btn btn-sm btn-primary" :disabled="!roleSel" @click="saveRoleSkills">{{ $t('skills.saveWhitelist') }}</button>
               </div>
             </div>
             <div v-if="roleSel" class="role-grid">

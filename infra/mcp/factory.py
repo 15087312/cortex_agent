@@ -76,11 +76,11 @@ def _default_mcp_tool_service() -> MCPToolService:
                 server_mgr = get_server_manager()
                 provider = CombinedToolProvider(server_mgr)
                 executor = CombinedToolExecutor(server_mgr)
-                from .tool_service import AllowAllToolPermission
+                from .tool_service import ControllerPermission
                 _service = MCPToolService(
                     provider=provider,
                     executor=executor,
-                    permission=AllowAllToolPermission(),
+                    permission=ControllerPermission(),
                 )
                 # 仅在已运行的持久事件循环上调度 MCP 启动，保留强引用避免 Task 被 GC；
                 # 无运行循环时绝不调用 asyncio.run()（临时循环结束即关闭会导致所有 transport 绑定到死循环）

@@ -17,7 +17,7 @@ max_weak_evidence = 6
 calls = ["think_fn", "think_once", "think", "llm.invoke", "continuous_think", "_execute_multi_model_thinking", "_review_output", "_run_periodic_check", "_check_impl", "_client.chat", "initialize_system", "start_backend", "chat_stream", "run", "_think", "model", "_model", "_check_llm_review", "_check_high_risk"]
 
 [atoms.Retrieve]
-calls = ["retrieve", "_build_prompt", "build_prompt", "get_event_retrieval", "recall", "_recall_memories", "_recall_knowledge", "read_edit_history", "_run_expert_pipeline", "_match_skill", "receive", "receive_text", "embed", "_vector_search", "_causal_search", "_rank_and_filter", "_get_session_conversation", "fetchone", "fetchall", "get_recent_messages", "get_session_metadata", "_build_context", "_load_model", "s.query", "_collect_generic", "_get_caller_permissions", "is_tool_available", "urlopen", "parse_event", "list_tools", "call_tool", "push_sessions", "_port_in_use", "from_pretrained"]
+calls = ["retrieve", "collaboration", "_build_prompt", "build_prompt", "get_event_retrieval", "recall", "_recall_memories", "_recall_knowledge", "read_edit_history", "_run_expert_pipeline", "_match_skill", "receive", "receive_text", "embed", "_vector_search", "_causal_search", "_rank_and_filter", "_get_session_conversation", "_source_message_from_refs", "fetchone", "fetchall", "get_recent_messages", "get_session_metadata", "_build_context", "_load_model", "s.query", "_collect_generic", "_get_caller_permissions", "is_tool_available", "urlopen", "parse_event", "list_tools", "call_tool", "push_sessions", "_port_in_use", "from_pretrained"]
 # 低区分度调用名：可作 E002 的证据，但不会被算作「多余 Retrieve 证据」产生 W010。
 # 依据 docs/CHECKER_AUDIT.md F1：`ctx.get()` / `fut.result()` 是局部查表与并发等待，
 # 不是检索；放进 calls 会让全仓一半 block 误报 W010。
@@ -50,7 +50,7 @@ requires_branch = true
 no_evidence = true
 
 [atoms.Write]
-calls = ["set_working_memory", "record_step", "notebook.append", "write", "save", "_write_final_result", "_save_partial_result", "_dialog_entries.append", "commit", "_save_event_inner", "save_event", "_save_pair", "save_pair", "s.add", "setup_asyncio_handler", "create_engine", "_touch_edge", "add_history", "touch_event", "makedirs", "addHandler", "persist", "_persist_message"]
+calls = ["set_working_memory", "record_step", "notebook.append", "write", "save", "_write_final_result", "_save_partial_result", "_dialog_entries.append", "commit", "_save_event_inner", "_write_event", "_insert_event", "save_event", "_save_pair", "save_pair", "s.add", "setup_asyncio_handler", "create_engine", "_touch_edge", "add_history", "touch_event", "makedirs", "addHandler", "persist", "_persist_message"]
 
 [atoms.Emit]
 calls = ["_notify_thinking_complete", "_notify_return_target", "notify", "_emit_event", "notify_subscribers", "_try_outreach", "generate_and_push", "stream_output", "distribute", "_push_to_ws", "set_exception_handler", "send_json_from_thread", "send_json", "push_screen", "install_screen", "put_nowait", "put"]

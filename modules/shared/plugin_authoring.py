@@ -359,6 +359,8 @@ async def load_authored(store: "AuthoredPluginStore") -> List[Mount]:
             mounts.append(
                 await mount_source(name=row["name"], source=row["source"], replace=True)
             )
+            if row.get("status") != "ok" or row.get("error"):
+                store.set_state(row["name"], status="ok", error="")
         except Exception as exc:  # noqa: BLE001 — 一个插件的失败不该致命
             store.set_state(row["name"], status="failed", error=failure(exc)["error"])
             logger.warning(f"[plugin] 自制插件 {row['name']} 未能挂载: {exc}")
@@ -483,6 +485,7 @@ class AuthoredPluginStore:
                     raise
         except Exception as e:
             logger.warning(f"[plugin] 自制插件存储写入失败: {e}")
+            raise
 
 # @link:block FnModulesSharedPluginAuthoringUpsert_bf296e = Structure
     def upsert(self, name: str, source: str) -> None:

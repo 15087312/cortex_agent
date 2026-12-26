@@ -153,7 +153,7 @@ class WSClient:
                         logger.debug("Failed to parse WS message as JSON: %s", e)
                         event = {"type": "error", "content": str(msg.data)[:200]}
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                    event = {"type": "error", "content": "连接已关闭"}
+                    await self._incoming.put({"type": "error", "content": "连接已关闭"})
                     break
 
                 if event:

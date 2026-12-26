@@ -1,6 +1,9 @@
 """
 工具 API - 工具管理和调用接口
 """
+import asyncio
+import hashlib
+
 from fastapi import APIRouter, HTTPException, Body, Path, Query, Header, Depends
 from typing import Dict, Any, Optional
 
@@ -106,24 +109,40 @@ async def get_tool_status():
     }
 
 
+async def _checked_call(
+    tool_name: str, params: dict[str, Any], role: str, key: str | None, *, sync: bool,
+) -> dict[str, Any]:
+    """HTTP 只允许指定幂等键。身份、分区、审批结果与执行状态全部由服务端提供。"""
+    ctx = _build_api_caller_context(role)
+    metadata: dict[str, Any] = {"_caller_context": ctx}
+    if isinstance(key, str):
+        key = key.strip()
+        if not key or len(key) > 256 or not key.isprintable():
+            raise HTTPException(status_code=400, detail="无效的 Idempotency-Key")
+        metadata["operation_id"] = "api_" + hashlib.sha256(f"{ctx.caller_owner_id}:{key}".encode()).hexdigest()
+        preflight = await asyncio.to_thread(tool_manager.check_receipt, tool_name, params, ctx, metadata)
+        if preflight is not None:
+            return {"success": True, "data": preflight}
+
+    await _security_gate_check(tool_name, params, role)
+    kwargs = {"caller_role": ctx.caller_tier, "caller_model_id": ctx.caller_model_id, "metadata": metadata}
+    if sync:
+        result = await asyncio.to_thread(tool_manager.call_tool_sync, tool_name, params, **kwargs)
+    else:
+        result = await tool_manager.call_tool(tool_name, params, **kwargs)
+    return {"success": True, "data": result}
+
+
 # @link:block FnInfraToolManagerApiCallTool_92691b = Structure
 @router.post("/call")
 async def call_tool(
     tool_name: str = Body(..., description="工具名称"),
     params: Dict[str, Any] = Body(default={}, description="工具参数"),
     caller_role: str = Depends(require_tool_auth),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ):
     """调用工具（经过安全门检查）"""
-    await _security_gate_check(tool_name, params, caller_role)
-    api_ctx = _build_api_caller_context(caller_role)
-    result = await tool_manager.call_tool(
-        tool_name,
-        params,
-        caller_role=api_ctx.caller_tier,
-        caller_model_id=api_ctx.caller_model_id,
-        metadata={"_caller_context": api_ctx},
-    )
-    return {"success": True, "data": result}
+    return await _checked_call(tool_name, params, caller_role, idempotency_key, sync=False)
 
 
 # @link:block FnInfraToolManagerApiCallToolSync_7a8cde = Structure
@@ -132,20 +151,10 @@ async def call_tool_sync(
     tool_name: str = Body(..., description="工具名称"),
     params: Dict[str, Any] = Body(default={}, description="工具参数"),
     caller_role: str = Depends(require_tool_auth),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ):
     """同步调用工具（经过安全门检查，放线程池避免阻塞事件循环）"""
-    import asyncio
-    await _security_gate_check(tool_name, params, caller_role)
-    api_ctx = _build_api_caller_context(caller_role)
-    result = await asyncio.to_thread(
-        tool_manager.call_tool_sync,
-        tool_name,
-        params,
-        caller_role=api_ctx.caller_tier,
-        caller_model_id=api_ctx.caller_model_id,
-        metadata={"_caller_context": api_ctx},
-    )
-    return {"success": True, "data": result}
+    return await _checked_call(tool_name, params, caller_role, idempotency_key, sync=True)
 
 
 # @link:block FnInfraToolManagerApiCallFromJson_c359bd = Structure
@@ -153,15 +162,19 @@ async def call_tool_sync(
 async def call_from_json(
     json_str: str = Body(..., description="JSON格式的工具调用"),
     auth_role: str = Depends(require_tool_auth),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ):
     """从JSON调用工具（经过安全门检查）"""
-    import asyncio
     _role_rank = {"expert": 0, "supervisor": 1, "commander": 2}
     try:
         import json
         parsed = json.loads(json_str) if isinstance(json_str, str) else json_str
+        if not isinstance(parsed, dict):
+            raise ValueError("工具调用必须是对象")
         tool_name = parsed.get("tool_name") or parsed.get("name", "")
         params = parsed.get("params") or parsed.get("arguments", {})
+        if not isinstance(tool_name, str) or not tool_name or not isinstance(params, dict):
+            raise ValueError("工具名或参数无效")
         raw_role = parsed.get("caller_role", auth_role)
         # 禁止 JSON 体提权超过请求头已认证角色
         if raw_role in _EXTERNAL_ALLOWED_ROLES and _role_rank.get(raw_role, 0) <= _role_rank.get(auth_role, 0):
@@ -170,17 +183,7 @@ async def call_from_json(
             caller_role = auth_role
     except (ImportError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid JSON format")
-    await _security_gate_check(tool_name, params, caller_role)
-    api_ctx = _build_api_caller_context(caller_role)
-    result = await asyncio.to_thread(
-        tool_manager.call_tool_sync,
-        tool_name,
-        params,
-        caller_role=api_ctx.caller_tier,
-        caller_model_id=api_ctx.caller_model_id,
-        metadata={"_caller_context": api_ctx},
-    )
-    return {"success": True, "data": result}
+    return await _checked_call(tool_name, params, caller_role, idempotency_key, sync=True)
 
 
 # @link:block FnInfraToolManagerApiGetToolEvents_3571e7 = Structure

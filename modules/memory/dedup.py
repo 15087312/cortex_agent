@@ -87,6 +87,8 @@ def build_source_ref(ev: MemoryEvent) -> Dict[str, str]:
         val = str(getattr(ev, key, "") or "").strip()
         if val:
             ref[key] = val
+    if ev.source_message_id:
+        ref["message_id"] = ev.source_message_id
     return ref
 
 

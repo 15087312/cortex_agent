@@ -119,11 +119,11 @@ class REPL(Screen):
         Binding("ctrl+up", "history_back", "历史回退", show=False),
         Binding("ctrl+down", "history_forward", "历史前进", show=False),
         Binding("escape", "stop_thinking", "停止思考", show=True, priority=True),
-        Binding("ctrl+y", "retry_last", "重试", show=True, priority=True),
-        Binding("ctrl+a", "approve_security", "批准", show=True, priority=True),
-        Binding("ctrl+d", "reject_security", "拒绝", show=True, priority=True),
+        Binding("ctrl+y", "retry_last", "重试", show=True),
+        Binding("ctrl+a", "approve_security", "批准", show=True),
+        Binding("ctrl+d", "reject_security", "拒绝", show=True),
         Binding("ctrl+c", "app_quit", "退出", show=True, priority=True),
-        Binding("ctrl+x", "cancel_and_reset", "取消", show=True, priority=True),
+        Binding("ctrl+x", "cancel_and_reset", "取消", show=True),
         Binding("shift+tab", "cycle_execution_mode", "切换模式", show=True),
     ]
 
@@ -206,6 +206,9 @@ class REPL(Screen):
 # @link:block FnCliTuiScreensReplOnTextAreaChanged_2b828c = Structure
     def on_text_area_changed(self, event: TextArea.Changed):
         """输入变化时更新命令建议"""
+        if getattr(self, "_suppress_suggestions_once", False):
+            self._suppress_suggestions_once = False
+            return
         text = event.text_area.text
         if not self._suggestions:
             return
@@ -219,19 +222,20 @@ class REPL(Screen):
     @work
     async def _connect_ws(self):
         ok = await self.ws.connect()
+        # 无论首次是否成功，始终注册持久回调，保证后续自动重连仍能收到消息
+        self.ws._event_callbacks.clear()
+        self.ws.on_event(self._persistent_ws_callback)
         if ok:
             self.state.connected = True
             self.state.session_id = self.ws.session_id or ""
             self.notify("已连接到后端", severity="information", timeout=2)
             # 同步执行模式
-            self._sync_execution_mode()
-            # 注册持久事件回调 (只注册一次，避免回调累积)
-            self.ws._event_callbacks.clear()
-            self.ws.on_event(self._persistent_ws_callback)
+            await self._sync_execution_mode()
             # 启动后台监听，空闲时也能接收服务端主动推送（如主动搭话）
             self.ws.start_background_listener()
         else:
-            self.notify("无法连接到后端服务", severity="error", timeout=5)
+            self.state.connected = False
+            self.notify(f"无法连接到后端服务 ({self.ws.api_url})，请确认后端已启动或检查 --api-key", severity="error", timeout=6)
 
     # @link:block WsDispatch
     def _apply_runner_snapshot(self, data: dict):
@@ -488,6 +492,8 @@ class REPL(Screen):
             widget.refresh()
         for widget in self.query("ToolPanel"):
             widget.refresh()
+        for widget in self.query("DebugPanel"):
+            widget.refresh()
         for widget in self.query("StatusLine"):
             widget.refresh()
 
@@ -734,9 +740,12 @@ class REPL(Screen):
             if self._suggestions._filtered and self._suggestions._selected_index < len(self._suggestions._filtered):
                 cmd = self._suggestions._filtered[self._suggestions._selected_index]
                 input_widget = self.query_one(PromptInput)
+                self._suppress_suggestions_once = True
                 input_widget.text = cmd.name + " "
                 input_widget.cursor_location = (0, len(cmd.name) + 1)
                 self._suggestions._dismiss()
+                input_widget.focus()
+            event.stop()
             event.prevent_default()
         elif event.key == "escape":
             self._suggestions._dismiss()
@@ -744,6 +753,7 @@ class REPL(Screen):
                 self.query_one(PromptInput).focus()
             except Exception as e:
                 logger.debug("Could not refocus input after escape: %s", e)
+            event.stop()
             event.prevent_default()
 
 # @link:block FnCliTuiScreensReplOnPromptInputSubmitted_107868 = Structure
@@ -769,6 +779,7 @@ class REPL(Screen):
 
         input_widget = self.query_one(PromptInput)
         input_widget.text = ""
+        input_widget._resize_to_content()
         input_widget.reset_history()
 
         # 安全审查响应拦截（文本输入兜底 — ApprovalSelect 优先）
@@ -776,9 +787,9 @@ class REPL(Screen):
             review = self.state.pending_security_review
             self.state.pending_security_review = None
             self.state.thinking_hint = ""
-            # 移除审批组件
-            for w in self.query("ApprovalSelect"):
-                w.remove()
+            # 隐藏审批组件（不销毁 DOM，确保后续审批可复用）
+            if self._approval_widget:
+                self._approval_widget.remove_class("visible")
             approved = text.lower() in ("y", "yes", "是", "批准", "允许", "approve")
             ml = self._ml
             if ml:
@@ -891,7 +902,10 @@ class REPL(Screen):
     # @link:block CmdDispatch
     def _handle_command(self, text: str):
         cmd = find_command(text)
-        if not cmd or cmd.action == "exit":
+        if not cmd:
+            self.notify(f"未知命令: {text}（输入 /help 查看可用命令）", severity="warning", timeout=3)
+            return
+        if cmd.action == "exit":
             self._do_exit()
         elif cmd.action == "help":
             self.app.push_screen("help")
@@ -1337,7 +1351,10 @@ class REPL(Screen):
 
 # @link:block FnCliTuiScreensReplActionStopThinking_16caec = Structure
     def action_stop_thinking(self):
-        """ESC 键处理 — 暂停当前思考"""
+        """ESC 键处理 — 优先关闭审批/建议框，否则暂停当前思考"""
+        if self._approval_widget and "visible" in getattr(self._approval_widget, "classes", ()):
+            self._approval_widget.action_cancel()
+            return
         # 如果建议框可见，ESC 只关闭建议框
         if self._suggestions and self._suggestions.styles.display != "none":
             self._suggestions._dismiss()
@@ -1388,7 +1405,10 @@ class REPL(Screen):
                 if self._paused_state.get("thinking_hint"):
                     pause_info += f"\n  [dim]状态: {self._paused_state['thinking_hint']}[/dim]"
                 if self._paused_state.get("active_experts"):
-                    experts = ", ".join(self._paused_state["active_experts"][:3])
+                    experts = ", ".join(
+                        (e.get("name") or e.get("role") or str(e)) if isinstance(e, dict) else str(e)
+                        for e in self._paused_state["active_experts"][:3]
+                    )
                     pause_info += f"\n  [dim]活跃专家: {experts}[/dim]"
                 pause_info += (
                     "\n  [dim]Ctrl+Y 重试上次请求  |  直接输入新内容继续[/dim]"
@@ -1426,14 +1446,23 @@ class REPL(Screen):
             self.notify(f"未知模式: {mode}，可选: plan/edit/yolo/control", severity="warning", timeout=3)
             return
 
-        self.state.execution_mode = mode
+        prev_mode = self.state.execution_mode
         # 同步发送到后端
+        ok = False
         try:
-            await asyncio.wait_for(self.api.update_config("EXECUTION_MODE", mode), timeout=5.0)
+            res = await asyncio.wait_for(self.api.update_config("EXECUTION_MODE", mode), timeout=5.0)
+            ok = bool(res) if res is not None else True
         except asyncio.TimeoutError:
-            self.notify("模式切换超时（后端无响应），本地已切换", severity="warning", timeout=3)
+            self.notify("模式切换超时（后端无响应）", severity="warning", timeout=3)
+            return
         except (TimeoutError, OSError, RuntimeError, ValueError) as e:
             self.notify(f"模式切换失败: {e}", severity="error", timeout=3)
+            return
+        if not ok:
+            self.state.execution_mode = prev_mode
+            self.notify("模式切换失败（后端拒绝或鉴权失败）", severity="error", timeout=3)
+            return
+        self.state.execution_mode = mode
         _LABELS = {"plan": "📋 Plan (只读)", "edit": "✏️ Edit (确认)", "yolo": "🚀 YOLO (宽松)", "control": "🎛️ Control (审批)"}
         self.notify(f"✓ 执行模式: {_LABELS[mode]}", severity="information", timeout=2)
 

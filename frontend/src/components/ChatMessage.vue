@@ -13,7 +13,7 @@ const props = defineProps({
   isStreaming: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['copy', 'delete', 'edit', 'approve', 'answer-intent'])
+const emit = defineEmits(['copy', 'delete', 'edit', 'approve', 'answer-intent', 'retry'])
 const { t } = useI18n()
 
 const isUser = computed(() => props.message.role === 'user')
@@ -91,6 +91,12 @@ function submitIntent() {
   if (!val) return
   emit('answer-intent', props.message.requestId, val)
 }
+
+function onIntentEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  submitIntent()
+}
 </script>
 
 <template>
@@ -126,7 +132,7 @@ function submitIntent() {
             class="input"
             style="flex:1;min-width:160px"
             :placeholder="$t('chatMessage.answerPlaceholder')"
-            @keydown.enter.prevent="submitIntent"
+            @keydown.enter="onIntentEnter"
           />
           <button class="btn btn-sm btn-primary" @click="submitIntent">{{ $t('common.submit') }}</button>
         </div>
@@ -195,8 +201,11 @@ function submitIntent() {
         <div class="message-bubble" :class="{ 'bubble-error': message.error, 'bubble-proactive': !isUser && message.proactive }">
           <!-- 用户消息：纯文本与附件 -->
           <div v-if="isUser">
-            <div v-if="message.images && message.images.length" class="user-attachments">
-              <img v-for="(src, i) in message.images" :key="i" :src="src" class="user-attachment-img" />
+            <div v-if="(message.images && message.images.length) || (message.files && message.files.length)" class="user-attachments">
+              <img v-for="(src, i) in (message.images || [])" :key="'img-' + i" :src="src" class="user-attachment-img" />
+              <span v-for="(fname, fi) in (message.files || [])" :key="'file-' + fi" class="chat-attachment-file" style="border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-tertiary)">
+                <Icon name="file" :size="12" /> {{ fname }}
+              </span>
             </div>
             <div v-if="message.content" v-html="userHtml"></div>
           </div>
@@ -219,8 +228,10 @@ function submitIntent() {
         <div v-if="!typing && !isStreaming" class="message-actions">
           <button class="msg-action" @click="emit('copy', index)" :title="$t('common.copy')"><Icon name="copy" :size="13" /></button>
           <button v-if="message.id" class="msg-action" @click="emit('edit', index)" :title="$t('common.edit')"><Icon name="pencil" :size="13" /></button>
+          <button v-if="message.sendFailed || (!isUser && message.error)" class="msg-action" @click="emit('retry', index)" :title="$t('chatMessage.retrySend')"><Icon name="refresh" :size="13" /></button>
           <button class="msg-action danger" @click="emit('delete', index)" :title="$t('common.delete')"><Icon name="trash" :size="13" /></button>
-          <span v-if="message.role === 'user' && !message.id" class="msg-saving" :title="$t('chatMessage.waitingSave')">{{ $t('chatMessage.saving') }}</span>
+          <span v-if="message.role === 'user' && message.sendFailed" class="msg-saving" style="color:var(--danger)">{{ $t('chatMessage.sendFailed') }}</span>
+          <span v-else-if="message.role === 'user' && !message.id" class="msg-saving" :title="$t('chatMessage.waitingSave')">{{ $t('chatMessage.saving') }}</span>
         </div>
       </div>
     </template>

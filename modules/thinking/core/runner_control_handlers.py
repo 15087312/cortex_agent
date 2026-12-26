@@ -361,10 +361,11 @@ class RunnerControlHandlersMixin:
             ).strip()
             from modules.thinking.core.delegation_budget import get_session_budget
             _budget = get_session_budget(getattr(self, "session_id", ""))
-            _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+            origin_tid = _budget.root_for_delegation(did) or origin_tid
+            _reservation, _b_err = _budget.reserve(
                 origin_tid, is_rework_or_resume=True, count=1
             )
-            if not _ok_b:
+            if not _reservation:
                 return f"【预算已耗尽】{_b_err}。禁止继续续跑，请基于已有结果如实汇总并收口。"
 
             request = DelegationRequest(
@@ -382,17 +383,18 @@ class RunnerControlHandlersMixin:
                     "parent_delegation_id": d.get("parent_delegation_id", "") or getattr(self, "_delegation_id", ""),
                     "origin_task_id": origin_tid,
                     "resume_from_delegation_id": did,
+                    "project_id": getattr(self, "project_id", "default"),
                     "workdir": _workdir,
-                    "_budget_charged": True,
                 },
             )
+            request.budget_reservation = _reservation
             try:
                 dlg_result = await ProbeDelegationAdapter().delegate(request)
             except Exception:
-                _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
+                _budget.cancel_unsent(_reservation)
                 raise
             if not dlg_result.success:
-                _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
+                _budget.cancel_unsent(_reservation)
                 return f"【继续失败】{dlg_result.error}"
             new_probe = dlg_result.metadata.get("probe_id", "")
             target_tier = dlg_result.metadata.get("target_tier", "")
@@ -415,6 +417,7 @@ class RunnerControlHandlersMixin:
                     role=role,
                     task=final_task,
                     probe_id=new_probe,
+                    origin_task_id=origin_tid,
                     target_tier=target_tier,
                     wait_seconds=wait_seconds,
                 )
@@ -748,19 +751,21 @@ class RunnerControlHandlersMixin:
         is_rework = bool(resume_from_delegation_id or msg_kind == "resume")
         from modules.thinking.core.delegation_budget import get_session_budget
         _budget = get_session_budget(getattr(self, "session_id", ""))
-        _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
+        if resume_from_delegation_id:
+            origin_tid = _budget.root_for_delegation(resume_from_delegation_id) or origin_tid
+        _reservation, _b_err = _budget.reserve(
             origin_tid, is_rework_or_resume=is_rework, count=1
         )
-        if not _ok_b:
+        if not _reservation:
             return False, "", f"【预算已耗尽】{_b_err}"
 
         meta: Dict[str, Any] = {
             "parent_delegation_id": getattr(self, "_delegation_id", ""),
             "origin_task_id": origin_tid,
             "instance_id": inst_id,
+            "project_id": getattr(self, "project_id", "default"),
             "display_name": display_name,
             "workdir": _wd,
-            "_budget_charged": True,
         }
         if resume_from_delegation_id:
             meta["resume_from_delegation_id"] = resume_from_delegation_id
@@ -778,13 +783,14 @@ class RunnerControlHandlersMixin:
             workdir=_wd,
             metadata=meta,
         )
+        request.budget_reservation = _reservation
         try:
             dlg_result = await ProbeDelegationAdapter().delegate(request)
         except Exception:
-            _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
+            _budget.cancel_unsent(_reservation)
             raise
         if not dlg_result.success:
-            _budget.refund(origin_tid, counted_as_rework=_counted_rw, count=1)
+            _budget.cancel_unsent(_reservation)
             return False, "", dlg_result.error or "派发失败"
 
         probe_id = dlg_result.metadata.get("probe_id", "")
@@ -816,6 +822,7 @@ class RunnerControlHandlersMixin:
                 role=role,
                 task=f"[{display_name}] {task}",
                 probe_id=probe_id,
+                origin_task_id=origin_tid,
                 target_tier=target_tier,
                 wait_seconds=wait_seconds,
             )

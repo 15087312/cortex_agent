@@ -6,7 +6,7 @@ import { useChatStore } from '@/stores/chat.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useWsStore } from '@/ws/store.js'
-import { endpoints, request } from '@/api.js'
+import { endpoints, request, formatApiError } from '@/api.js'
 import { useConfirm, usePrompt } from '@/composables/useDialog.js'
 import ChatMessage from '@/components/ChatMessage.vue'
 import ChatInput from '@/components/ChatInput.vue'
@@ -141,11 +141,20 @@ function onMessagesScroll() {
 // ── 标题行内编辑 ──
 const editingTitle = ref(false)
 const titleDraft = ref('')
+const titleInputRef = ref(null)
 
 function startEditTitle() {
   if (!session.sessionId) return
   editingTitle.value = true
   titleDraft.value = session.currentTitle
+  nextTick(() => {
+    titleInputRef.value?.focus()
+    titleInputRef.value?.select?.()
+  })
+}
+function onTitleEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  commitTitle()
 }
 async function commitTitle() {
   editingTitle.value = false
@@ -269,11 +278,29 @@ function closeNativeRiskPrivatePane() {
   try { window.prompt('cortex:risk-private-close', '') } catch {}
 }
 
+function toggleSidePanel(name) {
+  if (name === 'context') {
+    const next = !showContext.value
+    showContext.value = next
+    if (next) { showTodos.value = false; showRiskBoard.value = false; showRiskPrivate.value = false }
+  } else if (name === 'todos') {
+    const next = !showTodos.value
+    showTodos.value = next
+    if (next) { showContext.value = false; showRiskBoard.value = false; showRiskPrivate.value = false }
+  } else if (name === 'riskBoard') {
+    const next = !showRiskBoard.value
+    showRiskBoard.value = next
+    if (next) { showContext.value = false; showTodos.value = false; showRiskPrivate.value = false }
+  }
+}
+
 function handleOpenRiskBoard(runId) {
   if (runId) activeRiskRunId.value = runId
   else if (!activeRiskRunId.value && chat.riskRuns.length) {
     activeRiskRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
   }
+  showContext.value = false
+  showTodos.value = false
   showRiskPrivate.value = false
   showRiskBoard.value = true
 }
@@ -528,8 +555,11 @@ function scrollBottom(force = false) {
     if (!force && el.scrollHeight - el.scrollTop - el.clientHeight > 120) return
 
     if (!force) {
+      const prevBehavior = el.style.scrollBehavior
+      el.style.scrollBehavior = 'auto'
       el.scrollTop = el.scrollHeight
       isNearBottom.value = true
+      el.style.scrollBehavior = prevBehavior
       return
     }
 
@@ -630,10 +660,22 @@ onMounted(async () => {
 
 // KeepAlive 初次挂载也会触发 onActivated，首次加载交给上面的带重试请求。
 let firstActivation = true
-onActivated(() => {
-  if (firstActivation) firstActivation = false
-  else session.loadSessions()
-  if (session.sessionId && chat.messages.length) scrollBottom(true)
+onActivated(async () => {
+  if (firstActivation) {
+    firstActivation = false
+  } else {
+    session.loadSessions()
+    const qsid = route.query?.session ? String(route.query.session) : ''
+    if (qsid && qsid !== session.sessionId) {
+      try {
+        await chat.switchToSession(qsid)
+        renderLimit.value = RENDER_LIMIT
+        scrollBottom(true)
+        return
+      } catch {}
+    }
+  }
+  if (session.sessionId && chat.messages.length && isNearBottom.value) scrollBottom(true)
 })
 
 onDeactivated(() => {
@@ -665,16 +707,54 @@ onUnmounted(() => {
   if (watchTimer) clearInterval(watchTimer)
 })
 
-function handleSend({ text, attachments, webSearch, skillId }) {
+async function handleSend({ text, attachments, webSearch, skillId }) {
   // 有待审批/待回答时输入区被接管：先处理横幅，避免消息插到等待中间
   if (chat.processing || chat.hasPendingRequest) return
-  chat.sendMessage(text, attachments, webSearch, skillId || '')
   const images = (attachments || [])
     .filter(a => a && String(a.type || '').startsWith('image/'))
     .map(a => a.data)
-  chat.addMessage({ role: 'user', content: text, images })
+  const files = (attachments || [])
+    .filter(a => a && !String(a.type || '').startsWith('image/'))
+    .map(a => a.name || 'file')
+  const userMsg = { role: 'user', content: text, images, files, _rawAttachments: attachments || [], _webSearch: !!webSearch, _skillId: skillId || '' }
+  chat.addMessage(userMsg)
   chat.hint = t('chat.thinking')
-  scrollBottom()
+  scrollBottom(true)
+  const ok = await chat.sendMessage(text, attachments, webSearch, skillId || '')
+  if (ok === false) {
+    userMsg.sendFailed = true
+    toast.show(t('chatMessage.sendFailed'), 'error')
+  }
+}
+
+async function handleRetryMessage(idx) {
+  const msg = chat.messages[idx]
+  if (!msg || chat.processing) return
+  if (msg.role === 'user' && msg.sendFailed) {
+    msg.sendFailed = false
+    chat.hint = t('chat.thinking')
+    const ok = await chat.sendMessage(msg.content || '', msg._rawAttachments || [], !!msg._webSearch, msg._skillId || '')
+    if (ok === false) {
+      msg.sendFailed = true
+      toast.show(t('chatMessage.sendFailed'), 'error')
+    }
+    return
+  }
+  if (msg.role === 'assistant' && msg.error) {
+    // 找到前一条用户消息重发
+    for (let i = idx - 1; i >= 0; i--) {
+      const prev = chat.messages[i]
+      if (prev?.role === 'user') {
+        handleSend({
+          text: prev.content || '',
+          attachments: prev._rawAttachments || [],
+          webSearch: !!prev._webSearch,
+          skillId: prev._skillId || '',
+        })
+        return
+      }
+    }
+  }
 }
 
 async function handleNewSession() {
@@ -701,13 +781,29 @@ async function handleSessionSelect(sid) {
 }
 
 async function handleSessionDelete(sid) {
-  // 批量删除完成（SessionList 已处理），仅刷新会话列表
+  // 批量删除完成（SessionList 已处理），刷新列表并检查当前会话是否已被删
   if (!sid) {
     await session.loadSessions()
+    const list = Array.isArray(session.sessions) ? session.sessions : []
+    if (session.sessionId && list.length && !list.some(s => s.session_id === session.sessionId)) {
+      const deadSid = session.sessionId
+      try { ws.wsClient.disconnect(deadSid) } catch {}
+      chat.finalizeSession(deadSid)
+      await chat.switchToSession(list[0].session_id)
+      renderLimit.value = RENDER_LIMIT
+      scrollBottom(true)
+    }
     return
   }
   if (!(await confirm(t('chat.confirmDeleteSession')))) return
-  await session.deleteSession(sid)
+  try {
+    await session.deleteSession(sid)
+  } catch (e) {
+    toast.show(t('chat.deleteFailed') + ': ' + formatApiError(e, ''), 'error')
+    return
+  }
+  try { ws.wsClient.disconnect(sid) } catch {}
+  chat.finalizeSession(sid)
   if (sid === session.sessionId) {
     showRiskPrivate.value = false
     activePrivateRunId.value = ''
@@ -792,13 +888,14 @@ async function handleClearTodos() {
     if (r?.success === false) throw new Error(r?.error?.message || 'failed')
     chat.clearTodos()
   } catch (e) {
-    toast.show(t('chat.todoClearFailed') + ': ' + String(e?.message || e), 'error')
+    toast.show(t('chat.todoClearFailed') + ': ' + formatApiError(e, t('common.failed')), 'error')
   }
 }
 
 async function handleClearChat() {
   if (chat.messages.length === 0) return
   if (!(await confirm(t('chat.confirmClear')))) return
+  if (chat.processing) chat.stop()
   chat.clearMessages()
   try {
     if (session.sessionId) {
@@ -823,6 +920,7 @@ function handleAnswerIntent(requestId, answer) {
       :sessions="session.sessions"
       :activeId="session.sessionId"
       :collapsed="sessionListCollapsed"
+      :processingIds="(Array.isArray(session.sessions) ? session.sessions : []).filter(s => chat.isProcessingSession(s.session_id)).map(s => s.session_id)"
       @update:collapsed="v => sessionListCollapsed = v"
       @select="handleSessionSelect"
       @delete="handleSessionDelete"
@@ -836,11 +934,12 @@ function handleAnswerIntent(requestId, answer) {
           <span v-if="!editingTitle" class="chat-header-title" :class="{ editable: !!session.sessionId }" @click="startEditTitle">{{ session.currentTitle }}</span>
           <input
             v-else
+            ref="titleInputRef"
             v-model="titleDraft"
             class="edit-title-input"
             maxlength="50"
             @blur="commitTitle"
-            @keydown.enter="commitTitle"
+            @keydown.enter="onTitleEnter"
             @keydown.esc="editingTitle = false"
           />
           <ModelSelector :session-id="session.sessionId" />
@@ -853,10 +952,10 @@ function handleAnswerIntent(requestId, answer) {
             class="chat-ctx-chip"
             :class="{ warn: contextPct >= 70, danger: contextPct >= 90 }"
             :title="$t('chat.contextChipTitle', { pct: contextPct })"
-            @click="showContext = !showContext"
+            @click="toggleSidePanel('context')"
           ><Icon name="activity" :size="13" /> {{ contextPctLabel }}</button>
-          <button class="chat-btn-icon" :class="{ active: showContext }" @click="showContext = !showContext" :title="$t('chat.contextButton')"><Icon name="database" :size="15" /></button>
-          <button class="chat-btn-icon" :class="{ active: showRiskBoard }" @click="showRiskBoard = !showRiskBoard" v-if="session.sessionId" :title="$t('riskBoard.title')"><Icon name="message" :size="15" /></button>
+          <button class="chat-btn-icon" :class="{ active: showContext }" @click="toggleSidePanel('context')" :title="$t('chat.contextButton')"><Icon name="database" :size="15" /></button>
+          <button class="chat-btn-icon" :class="{ active: showRiskBoard }" @click="toggleSidePanel('riskBoard')" v-if="session.sessionId" :title="$t('riskBoard.title')"><Icon name="message" :size="15" /></button>
           <button
             class="chat-btn-icon"
             :class="{ active: showRiskPrivate }"
@@ -865,9 +964,8 @@ function handleAnswerIntent(requestId, answer) {
             :title="$t('riskPrivate.title')"
             @click="toggleRiskPrivateSidePane"
           ><Icon name="lock" :size="15" /></button>
-          <button class="chat-btn-icon" @click="showTodos = !showTodos" :title="$t('chat.todoList')"><Icon name="list" :size="15" /></button>
+          <button class="chat-btn-icon" :class="{ active: showTodos }" @click="toggleSidePanel('todos')" :title="$t('chat.todoList')"><Icon name="list" :size="15" /></button>
           <button class="chat-btn-icon" @click="showSettings = true" v-if="session.sessionId" :title="$t('chat.sessionSettingsTitle')"><Icon name="settings" :size="15" /></button>
-          <button class="chat-btn-icon" @click="chat.stop()" v-if="chat.processing" :title="$t('chat.stop')"><Icon name="square" :size="15" /></button>
           <button class="chat-btn-icon" @click="handleClearChat" :title="$t('chat.clearChat')"><Icon name="trash" :size="15" /></button>
         </div>
       </div>
@@ -884,10 +982,6 @@ function handleAnswerIntent(requestId, answer) {
             <div class="quick-action" @click="handleSend({ text: $t('chat.quickCodeText'), attachments: [] })">{{ $t('chat.quickCode') }}</div>
           </div>
         </div>
-
-        <!-- 思考循环状态面板：大循环（指挥→主管→专家）/ 连续思考 / 工具循环 -->
-        <ThinkingStatusPanel v-if="chat.processing && chat.runners.length" :runners="chat.runners" :elapsed="chat.elapsed" :context-tokens="contextTokens" :context-window-size="contextWindowSize" />
-
 
         <!-- 运行轨迹（未落位）：历史回放的工具/委托等中间步骤 -->
         <div v-if="detachedTraces.length" class="chat-traces">
@@ -918,6 +1012,7 @@ function handleAnswerIntent(requestId, answer) {
             @copy="handleCopyMessage"
             @delete="handleDeleteMessage"
             @edit="handleEditMessage"
+            @retry="handleRetryMessage"
             @approve="handleApprove"
             @answer-intent="handleAnswerIntent"
           />
@@ -967,6 +1062,7 @@ function handleAnswerIntent(requestId, answer) {
         />
 
         <!-- 正在等待 AI 回复：显示在最后一条用户消息下方 -->
+        <ThinkingStatusPanel v-if="chat.processing && chat.runners.length" :runners="chat.runners" :elapsed="chat.elapsed" :context-tokens="contextTokens" :context-window-size="contextWindowSize" />
         <ThinkingIndicator v-if="showThinkingWaiting" :label="chat.elapsed ? $t('chat.thinkingElapsed', { elapsed: chat.elapsed }) : $t('chat.thinkingState')" />
       </div>
 
@@ -983,7 +1079,7 @@ function handleAnswerIntent(requestId, answer) {
         </button>
       </transition>
 
-      <ChatInput :processing="chat.processing" :blocked="chat.hasPendingRequest" :hint="chat.hint" @send="handleSend" @toast="(t) => toast.show(t.message, t.type)">
+      <ChatInput :session-id="session.sessionId" :processing="chat.processing" :blocked="chat.hasPendingRequest" :hint="chat.hint" @send="handleSend" @toast="(t) => toast.show(t.message, t.type)">
         <template #actions>
           <button v-if="chat.processing" class="btn btn-sm btn-stop" @click="chat.stop()"><Icon name="stop" :size="14" /> {{ $t('chat.stop') }}</button>
         </template>

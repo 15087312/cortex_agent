@@ -70,6 +70,9 @@ class DelegationRequest:
     # 工作区：下级执行命令/读写文件的默认目录（绝对路径）。空=继承当前上下文。
     workdir: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # 仅在服务端传递一次性预扣凭证，不写入模型可见消息。
+    budget_reservation: str = field(default="", repr=False)
+    dispatch_id: str = field(default="", repr=False)
 
 
 @dataclass
@@ -135,8 +138,8 @@ class ProbeDelegationAdapter:
                     error=f"未知的身份模板: {identity_key}",
                 )
 
-            probe_id = f"probe_{target_tier}_{identity_key}_{uuid.uuid4().hex[:6]}"
-            task_id = request.task_id or f"task_{uuid.uuid4().hex[:8]}"
+            probe_id = request.dispatch_id or f"probe_{target_tier}_{identity_key}_{uuid.uuid4().hex}"
+            task_id = request.task_id or f"task_{uuid.uuid4().hex}"
 
             # 委托链传播：父委托 / 根任务 / 断点续跑源委托 / 连续角色实例标识
             parent_delegation_id = (request.metadata or {}).get("parent_delegation_id", "") or ""
@@ -154,25 +157,16 @@ class ProbeDelegationAdapter:
                     f"委托未指定 wait_seconds，使用兜底超时 {think_timeout}s"
                 )
 
-            # 会话级全局预算兜底：调用方未预扣时在此原子预扣，防止直接调 Adapter 绕过预算
-            _meta = request.metadata or {}
-            _charged_here = False
-            _counted_rw = False
-            _budget = None
-            if not _meta.get("_budget_charged"):
-                from modules.thinking.core.delegation_budget import get_session_budget
-                _budget = get_session_budget(request.session_id)
-                _ok_b, _b_err, _counted_rw = _budget.try_consume_delegation(
-                    origin_task_id,
-                    is_rework_or_resume=bool(resume_from_delegation_id),
-                    count=1,
-                )
-                if not _ok_b:
-                    return DelegationResult(success=False, error=f"【预算已耗尽】{_b_err}")
-                _charged_here = True
+            from modules.thinking.core.delegation_budget import get_session_budget
 
+            budget = get_session_budget(request.session_id)
+            if resume_from_delegation_id:
+                origin_task_id = budget.root_for_delegation(resume_from_delegation_id) or origin_task_id
+            if request.budget_reservation and not (request.metadata or {}).get("origin_task_id") and not request.task_id:
+                origin_task_id = f"session:{request.session_id}"
             bus = get_message_bus()
             msg = Message(
+                msg_id=f"dispatch:{probe_id}",
                 msg_type=MessageType.SYSTEM,
                 sender=request.caller_model_id or "delegation_adapter",
                 recipient=runner_manager_channel(request.session_id),
@@ -182,6 +176,7 @@ class ProbeDelegationAdapter:
                     "target_tier": target_tier,
                     "identity_key": identity_key,
                     "instance_id": instance_id,
+                    "project_id": str((request.metadata or {}).get("project_id") or "default"),
                     "display_name": display_name,
                     "task_description": build_delegation_payload(request.task),
                     "task_full_length": len(str(request.task or "")),
@@ -199,12 +194,28 @@ class ProbeDelegationAdapter:
                     "workdir": (request.workdir or "").strip(),
                 },
             )
+            token = request.budget_reservation
+            rework = bool(resume_from_delegation_id)
+            if not token:
+                token, reason = budget.reserve(origin_task_id, is_rework_or_resume=rework)
+                if not token:
+                    return DelegationResult(success=False, error=f"【预算已耗尽】{reason}")
+            if not budget.bind_probe(token, origin_task_id, probe_id, rework=rework,
+                                     resume_same=bool(request.dispatch_id)):
+                return DelegationResult(success=False, error="委托预算凭证无效或已使用")
             try:
                 await bus.send(msg)
             except Exception:
-                if _charged_here and _budget is not None:
-                    _budget.refund(origin_task_id, counted_as_rework=_counted_rw, count=1)
-                raise
+                # 订阅者有可能在入队成功后出错。已入队的任务仍会被领取，不能退款。
+                if not callable(getattr(type(bus), "delivery_status", None)):
+                    raise
+                state = bus.delivery_status(msg.msg_id)
+                if not state:
+                    budget.cancel_unsent(token, probe_id)
+                    raise
+                if (not isinstance(state, dict) or state.get("msg_id") != msg.msg_id
+                        or state.get("status") not in ("ready", "inflight", "acked")):
+                    raise
 
             return DelegationResult(
                 success=True,

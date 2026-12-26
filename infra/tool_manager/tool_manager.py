@@ -157,6 +157,27 @@ class ToolManager:
 
         return event
 
+    @staticmethod
+    def _with_receipt(result: Any) -> Dict[str, Any]:
+        response = result.to_legacy_dict()
+        fields = ("operation_id", "operation_status", "ack_ref", "idempotent_replay")
+        metadata = getattr(result, "metadata", None) or {}
+        if isinstance(metadata, dict) and metadata.get("operation_status"):
+            response["receipt"] = {key: metadata[key] for key in fields if key in metadata}
+        return response
+
+    def check_receipt(self, name: str, params: dict, ctx: Any, metadata: dict) -> Optional[Dict[str, Any]]:
+        from infra.mcp.types import ToolCallRequest
+
+        service = self._get_mcp_service()
+        if not callable(getattr(type(service), "check_receipt", None)):
+            return {"success": False, "error": "工具服务不支持持久回执，未发送", "result": None}
+        result = service.check_receipt(ToolCallRequest(
+            tool_name=name, params=params, caller_role=ctx.caller_tier,
+            caller_model_id=ctx.caller_model_id, metadata=metadata, source="tool_api",
+        ))
+        return self._with_receipt(result) if result is not None else None
+
 # @link:block FnInfraToolManagerToolManagerCallMcpSync_45b1ca = Structure
     def _call_mcp_sync(self, tool_name: str, params: Dict[str, Any],
                        caller_role: str, caller_model_id: str = "",
@@ -184,6 +205,8 @@ class ToolManager:
             latency_ms=result.latency_ms,
             source=source,
         )
+        if getattr((metadata or {}).get("_caller_context"), "source", "") == "tool_api":
+            return self._with_receipt(result)
         return result.to_legacy_dict()
 
 # @link:block FnInfraToolManagerToolManagerCallTool_6e1b7d = Structure

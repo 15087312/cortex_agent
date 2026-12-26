@@ -133,6 +133,8 @@ class MCPStdioTransport:
         self._tools_cache: List[MCPToolDef] = []
         self._connected = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._stop_event: Optional[asyncio.Event] = None
+        self._runner_task: Optional[asyncio.Task] = None
 
     # @link:block StdioSubmit = Guard
     def _submit_on_loop(self, coro_factory) -> Any:
@@ -149,20 +151,35 @@ class MCPStdioTransport:
         fut = asyncio.run_coroutine_threadsafe(coro_factory(), self._loop)
         return fut.result(timeout=self._timeout)
 
-    # @link:block StdioConnect
-    async def connect(self) -> bool:
-        """启动子进程并建立 MCP 连接，保持 session 活跃直到 close()"""
+    async def _teardown_contexts(self) -> None:
+        """关闭 session/stdio 上下文（必须在进入它们的同一个 Task 内调用）。"""
+        self._connected = False
+        self._tools_cache = []
+        try:
+            if self._session_ctx:
+                await self._session_ctx.__aexit__(None, None, None)
+        except Exception as e:
+            logger.warning(f"MCP session 关闭失败，连接可能残留 {self.server_name}: {e}")
+        try:
+            if self._stdio_ctx:
+                await self._stdio_ctx.__aexit__(None, None, None)
+        except Exception as e:
+            logger.warning(f"MCP stdio 关闭失败，子进程/管道可能残留 {self.server_name}: {e}")
+        self._session = None
+        self._session_ctx = None
+        self._stdio_ctx = None
+
+    async def _run_session(self, ready_future: asyncio.Future, stop_event: asyncio.Event) -> None:
+        """独立生命周期 Task：确保 stdio_client / ClientSession 的 __aenter__ 与 __aexit__ 在同一 Task。"""
         try:
             from mcp.client.stdio import stdio_client
             from mcp import StdioServerParameters, ClientSession
 
-            self._loop = asyncio.get_running_loop()
             params = StdioServerParameters(
                 command=self._command,
                 args=self._args,
                 env=self._env or None,
             )
-            # 手动管理 async with，不退出 context → session 持续存活
             self._stdio_ctx = stdio_client(params)
             self._read, self._write = await self._stdio_ctx.__aenter__()
 
@@ -188,11 +205,36 @@ class MCPStdioTransport:
                 f"[MCP] 连接成功: {self.server_name} "
                 f"({len(self._tools_cache)} tools)"
             )
-            return True
+            if not ready_future.done():
+                ready_future.set_result(True)
+            await stop_event.wait()
+        except asyncio.CancelledError:
+            if not ready_future.done():
+                ready_future.set_result(False)
+            raise
         except Exception as e:
             logger.error(f"[MCP] 连接失败 {self.server_name}: {e}")
+            if not ready_future.done():
+                ready_future.set_result(False)
+        finally:
+            await self._teardown_contexts()
+
+    # @link:block StdioConnect
+    async def connect(self) -> bool:
+        """启动子进程并建立 MCP 连接，保持 session 活跃直到 close()"""
+        if self._runner_task is not None:
             await self.close()
-            return False
+        self._loop = asyncio.get_running_loop()
+        self._stop_event = asyncio.Event()
+        ready_future: asyncio.Future = self._loop.create_future()
+        self._runner_task = self._loop.create_task(
+            self._run_session(ready_future, self._stop_event),
+            name=f"mcp-stdio-{self.server_name}",
+        )
+        ok = await ready_future
+        if not ok:
+            await self.close()
+        return ok
 
     # @link:block StdioList
     async def list_tools(self) -> List[MCPToolDef]:
@@ -259,6 +301,36 @@ class MCPStdioTransport:
         """关闭连接，清理子进程和 session 资源"""
         self._connected = False
         self._tools_cache = []
+        runner = self._runner_task
+        stop_event = self._stop_event
+        self._runner_task = None
+        self._stop_event = None
+
+        if runner is not None:
+            current_loop = asyncio.get_running_loop()
+            if stop_event is not None:
+                if self._loop is None or current_loop is self._loop:
+                    stop_event.set()
+                elif not self._loop.is_closed():
+                    self._loop.call_soon_threadsafe(stop_event.set)
+            try:
+                if not runner.done():
+                    if self._loop is None or current_loop is self._loop:
+                        await runner
+                    elif not self._loop.is_closed():
+                        await asyncio.to_thread(
+                            self._submit_on_loop,
+                            lambda: asyncio.shield(runner),
+                        )
+            except Exception as e:
+                logger.warning(f"MCP 生命周期任务关闭异常 {self.server_name}: {e}")
+            self._session = None
+            self._session_ctx = None
+            self._stdio_ctx = None
+            logger.info(f"[MCP] 已断开: {self.server_name}")
+            return
+
+        # 兼容未通过 connect() 直接注入上下文的调用（如部分单元测试）
         try:
             if self._session_ctx:
                 if self._loop is None or asyncio.get_running_loop() is self._loop:
@@ -306,6 +378,8 @@ class MCPSseTransport:
         self._tools_cache: List[MCPToolDef] = []
         self._connected = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._stop_event: Optional[asyncio.Event] = None
+        self._runner_task: Optional[asyncio.Task] = None
 
 # @link:block FnInfraMcpTransportSubmitOnLoop_3fe1cc = Structure
     def _submit_on_loop(self, coro_factory) -> Any:
@@ -316,14 +390,30 @@ class MCPSseTransport:
         fut = asyncio.run_coroutine_threadsafe(coro_factory(), self._loop)
         return fut.result(timeout=self._timeout)
 
-    # @link:block SseConnect
-    async def connect(self) -> bool:
-        """连接远程 SSE MCP server"""
+    async def _teardown_contexts(self) -> None:
+        """关闭 session/sse 上下文（必须在进入它们的同一个 Task 内调用）。"""
+        self._connected = False
+        self._session = None
+        self._tools_cache = []
+        try:
+            if self._session_ctx:
+                await self._session_ctx.__aexit__(None, None, None)
+        except Exception as e:
+            logger.warning(f"MCP-SSE session 关闭失败，连接可能残留 {self.server_name}: {e}")
+        try:
+            if self._sse_ctx:
+                await self._sse_ctx.__aexit__(None, None, None)
+        except Exception as e:
+            logger.warning(f"MCP-SSE 连接关闭失败，连接可能残留 {self.server_name}: {e}")
+        self._session_ctx = None
+        self._sse_ctx = None
+
+    async def _run_session(self, ready_future: asyncio.Future, stop_event: asyncio.Event) -> None:
+        """独立生命周期 Task：确保 sse_client / ClientSession 的 __aenter__ 与 __aexit__ 在同一 Task。"""
         try:
             from mcp.client.sse import sse_client
             from mcp import ClientSession
 
-            self._loop = asyncio.get_running_loop()
             self._sse_ctx = sse_client(url=self._url)
             self._read, self._write = await self._sse_ctx.__aenter__()
 
@@ -348,11 +438,36 @@ class MCPSseTransport:
                 f"[MCP-SSE] 连接成功: {self.server_name} "
                 f"({len(self._tools_cache)} tools)"
             )
-            return True
+            if not ready_future.done():
+                ready_future.set_result(True)
+            await stop_event.wait()
+        except asyncio.CancelledError:
+            if not ready_future.done():
+                ready_future.set_result(False)
+            raise
         except Exception as e:
             logger.error(f"[MCP-SSE] 连接失败 {self.server_name}: {e}")
+            if not ready_future.done():
+                ready_future.set_result(False)
+        finally:
+            await self._teardown_contexts()
+
+    # @link:block SseConnect
+    async def connect(self) -> bool:
+        """连接远程 SSE MCP server"""
+        if self._runner_task is not None:
             await self.close()
-            return False
+        self._loop = asyncio.get_running_loop()
+        self._stop_event = asyncio.Event()
+        ready_future: asyncio.Future = self._loop.create_future()
+        self._runner_task = self._loop.create_task(
+            self._run_session(ready_future, self._stop_event),
+            name=f"mcp-sse-{self.server_name}",
+        )
+        ok = await ready_future
+        if not ok:
+            await self.close()
+        return ok
 
     # @link:block SseList
     async def list_tools(self) -> List[MCPToolDef]:
@@ -416,6 +531,34 @@ class MCPSseTransport:
         self._connected = False
         self._session = None
         self._tools_cache = []
+        runner = self._runner_task
+        stop_event = self._stop_event
+        self._runner_task = None
+        self._stop_event = None
+
+        if runner is not None:
+            current_loop = asyncio.get_running_loop()
+            if stop_event is not None:
+                if self._loop is None or current_loop is self._loop:
+                    stop_event.set()
+                elif not self._loop.is_closed():
+                    self._loop.call_soon_threadsafe(stop_event.set)
+            try:
+                if not runner.done():
+                    if self._loop is None or current_loop is self._loop:
+                        await runner
+                    elif not self._loop.is_closed():
+                        await asyncio.to_thread(
+                            self._submit_on_loop,
+                            lambda: asyncio.shield(runner),
+                        )
+            except Exception as e:
+                logger.warning(f"MCP-SSE 生命周期任务关闭异常 {self.server_name}: {e}")
+            self._session_ctx = None
+            self._sse_ctx = None
+            return
+
+        # 兼容未通过 connect() 直接注入上下文的调用（如部分单元测试）
         try:
             if self._session_ctx:
                 if self._loop is None or asyncio.get_running_loop() is self._loop:
@@ -467,6 +610,8 @@ class MCPStreamableHttpTransport:
         self._tools_cache: List[MCPToolDef] = []
         self._connected = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._stop_event: Optional[asyncio.Event] = None
+        self._runner_task: Optional[asyncio.Task] = None
 
 # @link:block FnInfraMcpTransportSubmitOnLoop_c52282 = Structure
     def _submit_on_loop(self, coro_factory) -> Any:
@@ -477,48 +622,71 @@ class MCPStreamableHttpTransport:
         fut = asyncio.run_coroutine_threadsafe(coro_factory(), self._loop)
         return fut.result(timeout=self._timeout)
 
-# @link:block FnInfraMcpTransportConnect_796045 = Structure
-    async def connect(self) -> bool:
-        """连接 StreamableHTTP MCP server，失败时尝试 SSE 降级"""
+    async def _teardown_contexts(self) -> None:
+        """关闭 session/http/sse 上下文（必须在进入它们的同一个 Task 内调用）。"""
+        self._connected = False
+        self._session = None
+        self._tools_cache = []
         try:
-            from mcp import ClientSession
+            if self._session_ctx:
+                await self._session_ctx.__aexit__(None, None, None)
+        except Exception as _swallowed_err:
+            logger.warning(f"[close] MCP 资源关闭失败，句柄可能残留: {_swallowed_err}")
+        try:
+            if self._ctx:
+                await self._ctx.__aexit__(None, None, None)
+        except Exception as _swallowed_err:
+            logger.warning(f"[close] MCP 资源关闭失败，句柄可能残留: {_swallowed_err}")
+        try:
+            # mcp 2.x 不会关闭外部传入的 http_client → 自己关，避免连接泄漏
+            if self._http_client is not None:
+                await self._http_client.aclose()
+        except Exception as _swallowed_err:
+            logger.warning(f"[close] 关闭 http client 失败，连接可能泄漏: {_swallowed_err}")
+        self._session_ctx = None
+        self._ctx = None
+        self._http_client = None
 
-            self._loop = asyncio.get_running_loop()
-            self._ctx, self._http_client = _open_streamable_http(self._url, self._headers)
-            # 1.x 返回 3 元组（带 get_session_id），2.x 只有 2 元组
-            self._read, self._write, *_ = await self._ctx.__aenter__()
-
-            self._session_ctx = ClientSession(self._read, self._write)
-            self._session = await self._session_ctx.__aenter__()
-
-            await self._session.initialize()
-            self._connected = True
-
-            tools_result = await self._session.list_tools()
-            self._tools_cache = [
-                MCPToolDef(
-                    name=t.name,
-                    description=t.description or "",
-                    input_schema=_tool_input_schema(t),
-                    server_name=self.server_name,
-                    annotations=_tool_annotations(t),
-                )
-                for t in tools_result.tools
-            ]
-            logger.info(
-                f"[MCP-HTTP] {self.server_name} 已连接，工具数={len(self._tools_cache)}"
-            )
-            return True
-        except Exception as e:
-            logger.warning(f"[MCP-HTTP] {self.server_name} 连接失败，尝试 SSE 降级: {e}")
-            # 先清理半开的 StreamableHTTP 上下文与 httpx 客户端，避免泄漏
-            await self.close()
-            # 抄 Cherry getTransportCandidates：405/404 时自动切 SSE
+    async def _run_session(self, ready_future: asyncio.Future, stop_event: asyncio.Event) -> None:
+        """独立生命周期 Task：确保 streamable_http / sse / ClientSession 的 __aenter__ 与 __aexit__ 在同一 Task。"""
+        try:
             try:
+                from mcp import ClientSession
+
+                self._ctx, self._http_client = _open_streamable_http(self._url, self._headers)
+                # 1.x 返回 3 元组（带 get_session_id），2.x 只有 2 元组
+                self._read, self._write, *_ = await self._ctx.__aenter__()
+
+                self._session_ctx = ClientSession(self._read, self._write)
+                self._session = await self._session_ctx.__aenter__()
+
+                await self._session.initialize()
+                self._connected = True
+
+                tools_result = await self._session.list_tools()
+                self._tools_cache = [
+                    MCPToolDef(
+                        name=t.name,
+                        description=t.description or "",
+                        input_schema=_tool_input_schema(t),
+                        server_name=self.server_name,
+                        annotations=_tool_annotations(t),
+                    )
+                    for t in tools_result.tools
+                ]
+                logger.info(
+                    f"[MCP-HTTP] {self.server_name} 已连接，工具数={len(self._tools_cache)}"
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f"[MCP-HTTP] {self.server_name} 连接失败，尝试 SSE 降级: {e}")
+                # 在同一 Task 内先清理半开的 StreamableHTTP 上下文与 httpx 客户端，避免泄漏
+                await self._teardown_contexts()
+                # 抄 Cherry getTransportCandidates：405/404 时自动切 SSE
                 from mcp.client.sse import sse_client
                 from mcp import ClientSession
 
-                self._loop = asyncio.get_running_loop()
                 self._ctx = sse_client(url=self._url, headers=self._headers or None)
                 self._read, self._write = await self._ctx.__aenter__()
                 self._session_ctx = ClientSession(self._read, self._write)
@@ -537,11 +705,37 @@ class MCPStreamableHttpTransport:
                     for t in tools_result.tools
                 ]
                 logger.info(f"[MCP-HTTP→SSE] {self.server_name} 降级成功，工具数={len(self._tools_cache)}")
-                return True
-            except Exception as e2:
-                logger.error(f"[MCP-HTTP] {self.server_name} 连接+降级均失败: {e2}")
-                await self.close()
-                return False
+
+            if not ready_future.done():
+                ready_future.set_result(True)
+            await stop_event.wait()
+        except asyncio.CancelledError:
+            if not ready_future.done():
+                ready_future.set_result(False)
+            raise
+        except Exception as e2:
+            logger.error(f"[MCP-HTTP] {self.server_name} 连接+降级均失败: {e2}")
+            if not ready_future.done():
+                ready_future.set_result(False)
+        finally:
+            await self._teardown_contexts()
+
+# @link:block FnInfraMcpTransportConnect_796045 = Structure
+    async def connect(self) -> bool:
+        """连接 StreamableHTTP MCP server，失败时尝试 SSE 降级"""
+        if self._runner_task is not None:
+            await self.close()
+        self._loop = asyncio.get_running_loop()
+        self._stop_event = asyncio.Event()
+        ready_future: asyncio.Future = self._loop.create_future()
+        self._runner_task = self._loop.create_task(
+            self._run_session(ready_future, self._stop_event),
+            name=f"mcp-http-{self.server_name}",
+        )
+        ok = await ready_future
+        if not ok:
+            await self.close()
+        return ok
 
 # @link:block FnInfraMcpTransportListTools_693612 = Structure
     async def list_tools(self) -> List[MCPToolDef]:
@@ -591,25 +785,36 @@ class MCPStreamableHttpTransport:
         self._connected = False
         self._session = None
         self._tools_cache = []
-        try:
-            if self._session_ctx:
-                await self._session_ctx.__aexit__(None, None, None)
-        except Exception as _swallowed_err:
-            logger.warning(f"[close] MCP 资源关闭失败，句柄可能残留: {_swallowed_err}")
-        try:
-            if self._ctx:
-                await self._ctx.__aexit__(None, None, None)
-        except Exception as _swallowed_err:
-            logger.warning(f"[close] MCP 资源关闭失败，句柄可能残留: {_swallowed_err}")
-        try:
-            # mcp 2.x 不会关闭外部传入的 http_client → 自己关，避免连接泄漏
-            if self._http_client is not None:
-                await self._http_client.aclose()
-        except Exception as _swallowed_err:
-            logger.warning(f"[close] 关闭 http client 失败，连接可能泄漏: {_swallowed_err}")
-        self._session_ctx = None
-        self._ctx = None
-        self._http_client = None
+        runner = self._runner_task
+        stop_event = self._stop_event
+        self._runner_task = None
+        self._stop_event = None
+
+        if runner is not None:
+            current_loop = asyncio.get_running_loop()
+            if stop_event is not None:
+                if self._loop is None or current_loop is self._loop:
+                    stop_event.set()
+                elif not self._loop.is_closed():
+                    self._loop.call_soon_threadsafe(stop_event.set)
+            try:
+                if not runner.done():
+                    if self._loop is None or current_loop is self._loop:
+                        await runner
+                    elif not self._loop.is_closed():
+                        await asyncio.to_thread(
+                            self._submit_on_loop,
+                            lambda: asyncio.shield(runner),
+                        )
+            except Exception as e:
+                logger.warning(f"[close] MCP-HTTP 生命周期任务关闭异常 {self.server_name}: {e}")
+            self._session_ctx = None
+            self._ctx = None
+            self._http_client = None
+            return
+
+        # 兼容未通过 connect() 直接注入上下文的调用（如部分单元测试）
+        await self._teardown_contexts()
 
 # @link:block FnInfraMcpTransportIsConnected_eb7eda = Structure
     @property

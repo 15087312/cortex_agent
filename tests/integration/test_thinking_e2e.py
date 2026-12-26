@@ -356,11 +356,14 @@ async def test_resume_delegation_e2e(e2e_env, monkeypatch):
     assert "probe_resumed_1" in d["progress"]
 
 async def test_tool_loop_context_summary_e2e(e2e_env, monkeypatch):
-    """端到端：工具循环内 90% 上下文自动总结（调当前模型）并注入下轮，摘要落黑板"""
+    """端到端：工具循环达到阈值后调当前模型总结并注入下轮，摘要落黑板"""
     env = e2e_env
     manager, blackboard = env["manager"], env["blackboard"]
 
-    # large：小窗口（context_length=2 → 阈值 1，任何上下文都触发总结）
+    # 降低触发阈值，给真实摘要提示和返回值留出预算。两 token 窗口应拒绝生成摘要。
+    from config.settings import settings
+    monkeypatch.setattr(settings, "CONTEXT_LIMIT_MODE", "tokens")
+    monkeypatch.setattr(settings, "CHAT_CONTEXT_MAX_TOKENS", 64)
     # chat_stream 统一走：先被 _summarize 调用（返回摘要），再被主循环调用（返回结束指令）
     large_client = MagicMock()
     large_client.supports_native_tools = True
@@ -381,7 +384,7 @@ async def test_tool_loop_context_summary_e2e(e2e_env, monkeypatch):
         )]),
     )
     _patch_factory(monkeypatch, {"large": large_client, "expert": expert_client},
-                   context_length={"large": 2, "expert": 100000})
+                   context_length={"large": 32000, "expert": 100000})
 
     await manager.start_listening()
     await _start_large(manager)

@@ -12,8 +12,8 @@ EventRetrieval — 事件检索（纯向量语义检索 + 因果图扩散）
 因子说明（全部严格有界于 [0, 1]）:
   semantic   - 真实余弦相似度（内积，clamp 到 0~1），低于 MIN_SEMANTIC_SIMILARITY 直接过滤
   importance - 离散等级: critical=1.0, high=0.70, medium=0.40, low=0.15, trivial=0.03
-  recency    - exp(-λ * days)，以 max(time, last_helpful_at) 为基准，纯曝光不重置遗忘曲线
-  utility    - 有界饱和函数：0.80 * max(0, h/(h+3) - 0.6*u/(u+3)) + 0.20 * e/(e+10) ∈ [0, 1]
+  recency    - exp(-λ * days)，以 max(event_time 或 time, last_helpful_at) 为基准，纯曝光不重置遗忘曲线
+  utility    - 有界饱和函数：0.80 * max(0, h/(h+3) - 0.6*u/(u+3)) + 0.20 * e/(e+10)，曝光次数 e 以 20 为上限
                （区分“真实帮助任务成功”与“被动检索曝光”，抑制马太效应）
   frequency  - 有界饱和函数：m / (m + 5) ∈ [0, 1)
   content_bonus - 1.0 + 0.05*min(len,200)/100 + 0.10*has_lesson ∈ [1.0, 1.20]
@@ -29,6 +29,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
+from infra.memory_lifecycle import effective_status
 from modules.memory.event_store import EventStore, MemoryEvent
 from modules.memory.embedding import EmbeddingEngine, get_embedding_engine
 from utils.logger import setup_logger
@@ -49,7 +50,7 @@ TYPE_DECAY_LAMBDA = {
 SCORE_WEIGHTS = {
     "semantic": 0.60,     # 语义相关（主导）
     "importance": 0.15,   # 重要性（LLM 离散标注）
-    "recency": 0.10,      # 最近被访问
+    "recency": 0.10,      # 最近事件或有效反馈
     "utility": 0.08,      # 被检索次数
     "frequency": 0.07,    # 话题被提及次数
 }
@@ -62,6 +63,7 @@ MIN_SEMANTIC_SIMILARITY = 0.30
 MAX_CONTENT_BONUS = 1.20          # 1.0 + 0.05*(200/100) + 0.10*1 = 1.20
 K_HELPFUL = 3.0                   # 有帮助反馈半饱和次数
 K_UNHELPFUL = 3.0                 # 负向反馈半饱和次数
+MAX_EXPOSURES = 20               # 此后访问不再提高分数
 K_EXPOSURE = 10.0                 # 被动曝光半饱和次数
 K_MENTION = 5.0                   # 话题提及半饱和次数
 MAX_EXPOSURE_PRIOR = 0.20         # 纯曝光在 utility 中最高占比（硬封顶，避免自强化）
@@ -78,6 +80,18 @@ def _normalize_owner_ids(owner_id: Any) -> Optional[set]:
         return {s} if s else None
     out = {str(x).strip() for x in owner_id if x is not None and str(x).strip()}
     return out or None
+
+
+def _scope_args(session_id: str, task_id: str, include_inactive: bool) -> dict:
+    return {k: v for k, v in {
+        "session_id": session_id, "task_id": task_id, "include_inactive": include_inactive,
+    }.items() if v}
+
+
+def _visible(event: MemoryEvent, session_id: str, task_id: str) -> bool:
+    scope = getattr(event, "scope", "owner")
+    return (scope == "owner" or (scope == "session" and bool(session_id) and event.session_id == session_id)
+            or (scope == "task" and bool(task_id) and event.task_id == task_id))
 
 
 def _matches_owner(ev_owner: Any, owner_set: set, include_shared: bool) -> bool:
@@ -165,6 +179,9 @@ class EventRetrieval:
         start_time: str = "",
         end_time: str = "",
         include_shared: bool = False,
+        include_inactive: bool = False,
+        session_id: str = "",
+        task_id: str = "",
     ) -> List[MemoryEvent]:
         """根据查询检索最相关的记忆事件
 
@@ -176,9 +193,10 @@ class EventRetrieval:
             types: 可选，只返回指定类型
             owner_id: 可选，只返回指定模型所有者的记忆
                       "large_primary" / "large_coder" / "supervisor_xx" / "expert_xx"
-                      "large" 开头的表示 Large 系列总指挥（可看全部记忆）
+                      本方法只接受上游权限裁决的确切范围，不按模型名推断跨身份权限。
             start_time: 可选，只返回该时间之后的事件（ISO "2026-07-01" 或完整 ISO）
             end_time: 可选，只返回该时间之前的事件（同上，含当天）
+            include_inactive: 显式历史回溯，仍受 owner 和语义门槛约束
 
         流程:
         1. 向量语义搜索（唯一召回通路）
@@ -198,14 +216,17 @@ class EventRetrieval:
         # 0.5 授权与元条件预过滤（先限定 owner 与授权范围，再做 FAISS 检索，防他者挤爆 Top-K）
         allowed_event_ids: Optional[List[str]] = None
         store = self._get_store()
-        if (allowed_owners is not None or types or min_importance > 0) and hasattr(store, "list_event_ids_filtered"):
-            allowed_event_ids = store.list_event_ids_filtered(
-                owner_ids=allowed_owners,
-                types=types,
-                min_importance=min_importance,
-            )
-            if not allowed_event_ids:
-                return []
+        if not callable(getattr(store, "list_event_ids_filtered", None)):
+            self.logger.warning("存储端不支持授权范围预过滤，已跳过向量检索")
+            return []
+        allowed_event_ids = store.list_event_ids_filtered(
+            owner_ids=allowed_owners,
+            types=types,
+            **_scope_args(session_id, task_id, include_inactive),
+            min_importance=min_importance,
+        )
+        if not allowed_event_ids:
+            return []
 
         # @link:block Mem_Search = Retrieve
         # 1. 授权范围内向量语义搜索（唯一主通路）
@@ -221,6 +242,7 @@ class EventRetrieval:
             owner_ids=allowed_owners,
             types=types,
             min_importance=min_importance,
+            include_inactive=include_inactive, session_id=session_id, task_id=task_id,
         )
         causal_results = self._compute_similarities(query_embedding, causal_events)
 
@@ -232,7 +254,9 @@ class EventRetrieval:
 
         # 4. 逐条打分
         now = datetime.now(timezone.utc)
-        scored = self._calculate_all_scores(list(merged.values()), now)
+        candidates = [(ev, sim) for ev, sim in merged.values()
+                      if _visible(ev, session_id, task_id) and (include_inactive or effective_status(ev, now) == "active")]
+        scored = self._calculate_all_scores(candidates, now)
 
         # @link:block Mem_Filter = Guard
         # 5. type 过滤 + 重要性过滤 + 时间范围过滤 + 授权 owner 二次守卫
@@ -244,9 +268,9 @@ class EventRetrieval:
         # 时间范围过滤
         if start_time or end_time:
             scored = [(ev, s) for ev, s in scored
-                      if self._in_time_range(ev.time, start_time, end_time)]
+                      if self._in_time_range(getattr(ev, "event_time", "") or ev.time, start_time, end_time)]
 
-        # owner_id / owner_ids 二次守卫（兼容未实现 list_event_ids_filtered 的测试 mock store）
+        # owner_id / owner_ids 二次守卫
         if allowed_owners is not None:
             owner_set = set(allowed_owners)
             scored = [(ev, s) for ev, s in scored if _matches_owner(ev.owner_id, owner_set, include_shared)]
@@ -255,7 +279,7 @@ class EventRetrieval:
         # 6. 归一化 + 阈值 + 排序 + 截断
         top_events = self._rank_and_filter(scored, threshold, max_results)
 
-        return top_events
+        return self._annotate(top_events, session_id, task_id)
 
 # @link:block FnModulesMemoryEventRetrievalAllocateQuotas_8d4a17 = Structure
     @staticmethod
@@ -289,6 +313,9 @@ class EventRetrieval:
         owner_id: Any = None,
         owner_ids: Optional[Sequence[str]] = None,
         include_shared: bool = False,
+        include_inactive: bool = False,
+        session_id: str = "",
+        task_id: str = "",
     ) -> List[MemoryEvent]:
         """按主题配比多路检索合并。
 
@@ -324,13 +351,16 @@ class EventRetrieval:
             return []
         store = self._get_store()
         allowed_event_ids: Optional[List[str]] = None
-        if (allowed_owners is not None or types) and hasattr(store, "list_event_ids_filtered"):
-            allowed_event_ids = store.list_event_ids_filtered(
-                owner_ids=allowed_owners,
-                types=types,
-            )
-            if not allowed_event_ids:
-                return []
+        if not callable(getattr(store, "list_event_ids_filtered", None)):
+            self.logger.warning("存储端不支持授权范围预过滤，已跳过向量检索")
+            return []
+        allowed_event_ids = store.list_event_ids_filtered(
+            owner_ids=allowed_owners,
+            types=types,
+            **_scope_args(session_id, task_id, include_inactive),
+        )
+        if not allowed_event_ids:
+            return []
 
         embedder = self._get_embedder()
         per_topic: Dict[str, List[Tuple[MemoryEvent, float]]] = {}
@@ -347,6 +377,9 @@ class EventRetrieval:
                 top_k=max(target * 2, 6),
                 allowed_event_ids=allowed_event_ids,
             )
+            vector_results = [(ev, sim) for ev, sim in vector_results
+                              if _visible(ev, session_id, task_id)
+                              and (include_inactive or effective_status(ev, now) == "active")]
             scored = self._calculate_all_scores(vector_results, now)
             if types:
                 ts = set(t.lower() for t in types)
@@ -386,7 +419,14 @@ class EventRetrieval:
 
         # 最终排序按真实相关性；配额只在"选谁"上生效，不在"怎么排"上生效
         selected.sort(key=lambda item: item[1], reverse=True)
-        return self._rank_and_filter(selected, threshold, target)
+        return self._annotate(self._rank_and_filter(selected, threshold, target), session_id, task_id)
+
+    def _annotate(self, events: List[MemoryEvent], session_id: str, task_id: str) -> List[MemoryEvent]:
+        annotate = getattr(self._get_store(), "annotate_latest", None)
+        if annotate:
+            for event in events:
+                annotate(event, session_id=session_id, task_id=task_id)
+        return events
 
     # ------------------------------------------------------------------
     # 评分引擎
@@ -408,7 +448,7 @@ class EventRetrieval:
     @classmethod
     def _recency_reference_time(cls, ev: MemoryEvent) -> str:
         """计算遗忘曲线基准时间：仅创建时间与真实有效反馈时间可刷新新鲜度，纯曝光不刷新。"""
-        created = str(getattr(ev, "time", "") or "").strip()
+        created = str(getattr(ev, "event_time", "") or getattr(ev, "time", "") or "").strip()
         helpful_at = str(getattr(ev, "last_helpful_at", "") or "").strip()
         if created and helpful_at:
             dt_c = cls._parse_dt(created)
@@ -456,6 +496,7 @@ class EventRetrieval:
             )
             helpful_gain = helpful_c / (helpful_c + K_HELPFUL)
             unhelpful_penalty = unhelpful_c / (unhelpful_c + K_UNHELPFUL)
+            exposure_c = min(exposure_c, MAX_EXPOSURES)
             exposure_prior = MAX_EXPOSURE_PRIOR * (exposure_c / (exposure_c + K_EXPOSURE))
             utility = max(
                 0.0,
@@ -530,12 +571,9 @@ class EventRetrieval:
         """向量语义搜索（支持按授权 allowed_event_ids 在 FAISS 侧预过滤）"""
         store = self._get_store()
         if allowed_event_ids is not None:
-            try:
-                results = store.search_by_vector(
-                    query_embedding, top_k=top_k, allowed_event_ids=allowed_event_ids
-                )
-            except TypeError:
-                results = store.search_by_vector(query_embedding, top_k=top_k)
+            results = store.search_by_vector(
+                query_embedding, top_k=top_k, allowed_event_ids=allowed_event_ids
+            )
         else:
             results = store.search_by_vector(query_embedding, top_k=top_k)
         if not results:
@@ -577,6 +615,9 @@ class EventRetrieval:
         types: Optional[Sequence[str]] = None,
         min_importance: float = 0.0,
         limit: int = 200,
+        include_inactive: bool = False,
+        session_id: str = "",
+        task_id: str = "",
     ) -> List[MemoryEvent]:
         """因果关系检索：通过因果图边关系 + SQLite 因果关联索引找授权候选（无 500 条截断）"""
         try:
@@ -607,15 +648,14 @@ class EventRetrieval:
                     types=types,
                     min_importance=min_importance,
                     limit=limit,
+                    **_scope_args(session_id, task_id, include_inactive),
                 )
 
-            # 兼容未实现索引表的测试 Mock store
+            if owner_ids is not None or session_id or task_id:
+                return []  # 不能让旧接口先扫描未授权记录。
             all_events = store.list_events(limit=500)
-            owner_set = set(owner_ids) if owner_ids is not None else None
             candidates = []
             for ev in all_events:
-                if owner_set is not None and ev.owner_id not in owner_set:
-                    continue
                 if ev.causal_node_ids and set(ev.causal_node_ids) & node_ids:
                     candidates.append(ev)
 

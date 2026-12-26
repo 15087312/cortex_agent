@@ -352,3 +352,18 @@ def test_invalidate_cache_all_and_by_query(graph, store):
     assert "q2:2" in scheduler._hot_cache
     scheduler.invalidate_cache()
     assert scheduler._hot_cache == {}
+
+
+async def test_cache_and_authorized_candidates_are_isolated_by_session_and_task(graph, store):
+    nodes = _make_chain(graph, ["根因A", "结果B"])
+    owner = "expert::writer"
+    for scope in ("session", "task"):
+        for ref in ("current", "other"):
+            store.add_event(fact=scope + ref, scope=scope, owner_id=owner, keywords=["结果B"],
+                            causal_node_ids=[nodes["结果B"].id], **{scope + "_id": ref})
+    scheduler = DepthRecallScheduler(graph=graph, tree=CausalTree(graph), store=store, retrieval=FakeRetrieval([]))
+    for ref in ("current", "other", "current"):
+        result = await scheduler.deep_recall("为什么结果B", owner_ids=[owner], session_id=ref, task_id=ref)
+        assert {event.fact for event in result.supporting_events} == {"session" + ref, "task" + ref}
+    assert len(scheduler._hot_cache) == 2
+    assert (await scheduler.deep_recall("为什么结果B", owner_ids=[owner])).fallback

@@ -389,3 +389,57 @@ def test_provided_tool_reaches_the_model_visibility_funnel():
     finally:
         asyncio.run(unmount(ctx))
     assert "visible_probe" not in _api_names()
+
+
+def test_closed_ctx_does_not_leak_global_bindings():
+    from infra import ports
+
+    ctx = ROOT.child("closed_leak_probe")
+    asyncio.run(ctx.aclose())
+
+    with pytest.raises(RuntimeError):
+        ctx.provide_tool("leaked_tool", lambda: 1, description="不应泄漏")
+    assert ToolRegistry.get_tool("leaked_tool") is None
+
+    with pytest.raises(RuntimeError):
+        ctx.provide_capability("leaked_cap", lambda: 1)
+    assert not service_registry.has_capability("leaked_cap")
+
+    with pytest.raises(RuntimeError):
+        ctx.provide_port("leaked.port", lambda: 1)
+    assert "leaked.port" not in ports.snapshot()
+
+
+def test_service_registry_provide_restores_none_value():
+    service_registry.register_capability("nullable_cap", None)
+    undo = service_registry.provide_capability("nullable_cap", lambda: "temp")
+    assert service_registry.get_capability("nullable_cap")() == "temp"
+    undo()
+    assert service_registry.has_capability("nullable_cap")
+    assert service_registry.get_capability("nullable_cap") is None
+
+
+def test_mounted_supports_takeover():
+    class _First(Plugin):
+        name = "first_takeover"
+
+        def apply(self, ctx):
+            ctx.provide_tool("shared_probe", lambda: "first", description="first")
+
+    class _Second(Plugin):
+        name = "second_takeover"
+
+        def apply(self, ctx):
+            ctx.provide_tool("shared_probe", lambda: "second", description="second")
+
+    async def _go():
+        first_ctx = await install(_First())
+        try:
+            async with mounted(_Second(), takeover=True):
+                assert ToolRegistry.get_func("shared_probe")() == "second"
+            assert ToolRegistry.get_func("shared_probe")() == "first"
+        finally:
+            await unmount(first_ctx)
+
+    asyncio.run(_go())
+    assert ToolRegistry.get_tool("shared_probe") is None

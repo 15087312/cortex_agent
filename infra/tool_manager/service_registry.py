@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable, Dict
 
 from utils.logger import get_logger
@@ -21,6 +22,7 @@ logger = get_logger(__name__)
 
 # 能力名 → 提供者（工厂 callable，惰性调用返回实际服务）
 _capabilities: Dict[str, Callable[..., Any]] = {}
+_capabilities_lock = threading.RLock()
 
 
 # @link:block FnInfraToolManagerServiceRegistryRegisterCapability_9cc5b9 = Structure
@@ -30,30 +32,35 @@ def register_capability(name: str, provider: Callable[..., Any]) -> None:
     重复注册会覆盖旧实现（用于测试 mock 或热替换）。装配层的注册是不可逆的
     import/启动副作用；需要「随作用域生灭」的接管走 :func:`provide_capability`。
     """
-    _capabilities[name] = provider
+    with _capabilities_lock:
+        _capabilities[name] = provider
     logger.debug(f"[capability] 已注册: {name}")
 
 
 # @link:block FnInfraToolManagerServiceRegistryGetCapability_018059 = Structure
 def get_capability(name: str) -> Any:
     """获取业务能力。未注册返回 None（调用方负责降级提示）。"""
-    return _capabilities.get(name)
+    with _capabilities_lock:
+        return _capabilities.get(name)
 
 
 # @link:block FnInfraToolManagerServiceRegistryHasCapability_78e032 = Structure
 def has_capability(name: str) -> bool:
-    return name in _capabilities
+    with _capabilities_lock:
+        return name in _capabilities
 
 
 # @link:block FnInfraToolManagerServiceRegistryRegisteredNames_488f78 = Structure
 def registered_names() -> tuple:
-    return tuple(sorted(_capabilities.keys()))
+    with _capabilities_lock:
+        return tuple(sorted(_capabilities.keys()))
 
 
 # @link:block FnInfraToolManagerServiceRegistryUnregisterCapability_b362bc = Structure
 def unregister_capability(name: str) -> None:
     """注销能力（主要供测试清理使用）。"""
-    _capabilities.pop(name, None)
+    with _capabilities_lock:
+        _capabilities.pop(name, None)
 
 
 # @link:block FnInfraToolManagerServiceRegistryProvideCapability_f222b1 = Structure
@@ -67,20 +74,22 @@ def provide_capability(name: str, provider: Callable[..., Any]) -> Callable[[], 
 
     撤销按身份判断：若这个端口后来又被别处接管，本次撤销什么都不做。
     """
-    had = name in _capabilities
-    previous = _capabilities.get(name)
-    _capabilities[name] = provider
+    with _capabilities_lock:
+        had = name in _capabilities
+        previous = _capabilities.get(name)
+        _capabilities[name] = provider
     logger.info(
         f"[capability] 接管端口: {name}" + ("（遮蔽原实现）" if had else "（新端口）")
     )
 
 # @link:block FnInfraToolManagerServiceRegistryUndo_6aaf49 = Structure
     def undo() -> None:
-        if _capabilities.get(name) is not provider:
-            return
-        if had and previous is not None:
-            _capabilities[name] = previous
-        else:
-            _capabilities.pop(name, None)
+        with _capabilities_lock:
+            if _capabilities.get(name) is not provider:
+                return
+            if had:
+                _capabilities[name] = previous
+            else:
+                _capabilities.pop(name, None)
 
     return undo

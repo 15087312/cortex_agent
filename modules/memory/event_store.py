@@ -12,11 +12,14 @@ import sqlite3
 import sys
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Collection, Dict, Iterator, List, Optional, Sequence, Tuple, cast
 
 from config.settings import settings
+from infra.memory_lifecycle import MEMORY_STATUSES, is_current, parse_valid_until
+from modules.memory.event_journal import migrate_journal, related_events, scope_filter
 from utils.faiss_lock import faiss_file_lock
 from utils.logger import setup_logger
 
@@ -24,6 +27,14 @@ logger = setup_logger("event_store")
 
 # 解释器关闭期 builtins 可能已被清空，open 查找会抛 NameError（__del__ 落盘链路上）
 _open = open
+
+# 生命周期必须在 SQL LIMIT / FAISS Top-K 之前过滤。空期限免去 Python 回调。
+_NO_SESSION_OVERRIDE = """(e.version=0 OR e.scope!='owner' OR NOT EXISTS (
+    SELECT 1 FROM events local WHERE local.owner_id=e.owner_id AND local.scope='session'
+      AND local.session_id=? AND local.state_key=e.state_key AND local.version>0
+      AND substr(local.event_type,1,instr(local.event_type,'.'))=substr(e.event_type,1,instr(e.event_type,'.'))
+))"""
+_ACTIVE = "live_status = 'active' AND (valid_until = '' OR memory_current(valid_until))"
 
 
 @dataclass
@@ -66,11 +77,24 @@ class MemoryEvent:
     fact_hash: str = ""                           # 归一化全文 SHA-256（O(1) 精确去重）
     conflict_with: List[str] = field(default_factory=list)    # 语义高相似但结论冲突的已有事件 ID
     source_refs: List[Dict[str, str]] = field(default_factory=list)  # 来源追溯（会话/任务/模型）
+    status: str = "active"
+    superseded_by: str = ""
+    valid_until: str = ""
+    source_message_id: str = ""
+    event_time: str = ""  # 事实发生时间。time 仍为写入时间。
+    scope: str = "owner"  # owner / session / task
+    event_type: str = "fact.recorded"
+    state_key: str = ""
+    version: int = 0
+    state_value: Any = None
+    latest_event: Optional[Dict[str, Any]] = None  # 授权范围内的查询附注，不写回
 
 # @link:block FnModulesMemoryEventStoreToDict_8886aa = Structure
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
         d.pop("embedding", None)
+        d.pop("latest_event", None)
+        d["state_value"] = json.dumps(self.state_value, ensure_ascii=False)
         d["keywords"] = json.dumps(self.keywords, ensure_ascii=False)
         d["causal_node_ids"] = json.dumps(self.causal_node_ids, ensure_ascii=False)
         d["conflict_with"] = json.dumps(self.conflict_with, ensure_ascii=False)
@@ -115,6 +139,16 @@ class MemoryEvent:
             fact_hash=str(row.get("fact_hash", "") or ""),
             conflict_with=_parse_json_list(row.get("conflict_with", "[]")),
             source_refs=_parse_json_list(row.get("source_refs", "[]")),
+            status=row.get("live_status", row.get("status", "active")),
+            superseded_by=row.get("successor_id", row.get("superseded_by")) or "",
+            source_message_id=row.get("source_message_id") or "",
+            event_time=row.get("event_time") or row.get("time") or "",
+            scope=row.get("scope") or "owner",
+            event_type=row.get("event_type") or "fact.recorded",
+            state_key=row.get("state_key") or "",
+            version=int(row.get("version") or 0),
+            state_value=json.loads(row.get("state_value") or "null"),
+            valid_until=row.get("valid_until") or "",
         )
 
 
@@ -187,6 +221,7 @@ class EventStore:
         if self._conn is None:
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
             self._conn.row_factory = sqlite3.Row
+            self._conn.create_function("memory_current", 1, is_current)
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._init_db()
         else:
@@ -194,7 +229,7 @@ class EventStore:
             if not os.path.exists(self._db_path):
                 try:
                     self._conn.close()
-                except (OSError, ValueError) as _swallowed_err:
+                except (sqlite3.Error, OSError, ValueError, RuntimeError) as _swallowed_err:
                     logger.debug(f"[_get_conn] ignored Exception: {_swallowed_err}")
                 self._conn = None
                 return self._get_conn()
@@ -223,9 +258,13 @@ class EventStore:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_time ON events(time)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_importance ON events(importance DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_type ON events(type)")
         conn.commit()
-        self._migrate_schema(conn)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._migrate_schema(conn)
+            migrate_journal(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_type ON events(type)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_active ON events(status, owner_id, valid_until)")
         # 迁移后再建索引（确保字段已存在）
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner ON events(owner_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_owner_fact_hash ON events(owner_id, fact_hash)")
@@ -257,6 +296,15 @@ class EventStore:
     def _migrate_schema(self, conn: sqlite3.Connection):
         """增量迁移旧表，添加新字段"""
         existing = {row["name"] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+        for name, default in (("thought", ""), ("lesson", ""), ("keywords", "[]")):
+            if name not in existing:
+                conn.execute(f"ALTER TABLE events ADD COLUMN {name} TEXT DEFAULT '{default}'")
+        if "status" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        if "superseded_by" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN superseded_by TEXT NOT NULL DEFAULT ''")
+        if "valid_until" not in existing:
+            conn.execute("ALTER TABLE events ADD COLUMN valid_until TEXT NOT NULL DEFAULT ''")
         if "type" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN type TEXT DEFAULT 'fact'")
         if "last_accessed" not in existing:
@@ -292,7 +340,6 @@ class EventStore:
             conn.execute("ALTER TABLE events ADD COLUMN model_name TEXT DEFAULT ''")
         if "task_id" not in existing:
             conn.execute("ALTER TABLE events ADD COLUMN task_id TEXT DEFAULT ''")
-        conn.commit()
 
     @staticmethod
     def _backfill_fact_hashes(conn: sqlite3.Connection) -> None:
@@ -348,11 +395,56 @@ class EventStore:
     # CRUD
     # ------------------------------------------------------------------
 
+    @contextmanager
+    def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        """共享同一把锁与连接。写事务在读取版本前就取得 SQLite 写锁。"""
+        with self._write_lock:
+            conn = self._get_conn()
+            if write:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+            else:
+                yield conn
+
+    @contextmanager
+    def audit_change(self, event: MemoryEvent, *, index: bool = True) -> Iterator[sqlite3.Connection]:
+        """业务变更和对应事件一同提交，只有已提交事件可以进入向量索引。"""
+        with self.connection(write=True) as conn:
+            yield conn
+            self._write_event(conn, event)
+        if index:
+            with self._write_lock:
+                self._index_event(event)
+
     # @link:block MemSave = Write
     def save_event(self, event: MemoryEvent) -> str:
         """保存事件到 SQLite，并自动向量化写入 FAISS"""
+        if event.event_type != "fact.recorded" or event.version or event.state_key or event.state_value is not None:
+            raise ValueError("结构化状态变更必须通过 StateStore 写入")
+        with self.connection(write=True) as conn:
+            old = self.get_event(event.id) if event.id else None
+            if old:
+                # 兼容旧调用者显式关闭事实。只追加失效关系，拒绝旧副本覆盖或重新激活。
+                if old.version or old.status != "active" or event.status not in MEMORY_STATUSES:
+                    raise ValueError("已有事件不可覆盖")
+                before, after = old.to_dict(), event.to_dict()
+                for key in ("causal_node_ids", "status", "superseded_by"):
+                    before.pop(key)
+                    after.pop(key)
+                if before != after:
+                    raise ValueError("已有事件不可覆盖")
+                if event.status == "active":
+                    if event.superseded_by != old.superseded_by:
+                        raise ValueError("不可改写替代关系")
+                    self._link_nodes(conn, old.id, old.causal_node_ids, event.causal_node_ids)
+                    return old.id
+                conn.execute("INSERT INTO event_retirements VALUES (?,?,?)",
+                             (old.id, event.status, event.superseded_by))
+                return old.id
+            self._write_event(conn, event)
         with self._write_lock:
-            return self._save_event_inner(event)
+            return self._index_event(event)
 
 # @link:block FnModulesMemoryEventStoreAddEvent_087336 = Structure
     def add_event(self, *, fact: str, thought: str = "", lesson: str = "",
@@ -360,7 +452,10 @@ class EventStore:
                   type: str = "fact", owner_id: str = "shared", session_id: str = "",
                   causal_node_ids: Optional[List[str]] = None,
                   role_id: str = "", instance_id: str = "",
-                  model_name: str = "", task_id: str = "") -> str:
+                  model_name: str = "", task_id: str = "", valid_until: str = "",
+                  status: str = "active", superseded_by: str = "",
+                  source_message_id: str = "", event_time: str = "", scope: str = "owner",
+                  source_refs: Optional[List[Dict[str, str]]] = None) -> str:
         """新增一条记忆事件（构建 MemoryEvent 后走 save_event，含自动向量化与四维身份归属）。
 
         供工具层调用：工具不需要 import MemoryEvent，只传字段即可。
@@ -379,18 +474,44 @@ class EventStore:
             task_id=str(task_id or "").strip(),
             session_id=session_id or "",
             causal_node_ids=list(causal_node_ids or []),
+            status=status, superseded_by=superseded_by, valid_until=valid_until,
+            source_message_id=source_message_id, event_time=event_time, scope=scope,
+            source_refs=list(source_refs or []),
         )
+        if source_refs is None:
+            from modules.memory.dedup import build_source_ref
+            ref = build_source_ref(event)
+            if ref:
+                event.source_refs.append(ref)
         return self.save_event(event)
 
+    @staticmethod
+    def _source_message_from_refs(event: MemoryEvent) -> str:
+        return next((str(ref["message_id"]) for ref in event.source_refs or []
+                     if isinstance(ref, dict) and ref.get("message_id")), "")
+
     # @link:block MemSaveInner
-    def _save_event_inner(self, event: MemoryEvent) -> str:
-        """内部保存逻辑（无锁，调用方需持有锁）"""
+    @staticmethod
+    def _write_event(conn: sqlite3.Connection, event: MemoryEvent) -> None:
+        """只写 SQLite，事务归调用者管理。"""
         # @link:block MemSaveInner_Guard = Guard
+        if event.status not in MEMORY_STATUSES:
+            raise ValueError("未知的记忆事件状态")
+        if event.scope not in ("owner", "session", "task") or (
+            event.scope == "session" and not event.session_id.strip()
+        ) or (event.scope == "task" and not event.task_id.strip()):
+            raise ValueError("事件作用域或对应 ID 无效")
+        if event.event_time:
+            parse_valid_until(event.event_time)
+        # @link:block MemSaveInner_Retrieve = Retrieve
+        if not event.source_message_id:
+            event.source_message_id = EventStore._source_message_from_refs(event)
         if not event.id:
             event.id = uuid.uuid4().hex[:12]
         if not event.time:
             now = datetime.now(timezone.utc)
             event.time = now.isoformat()
+        event.event_time = event.event_time or event.time
         if not event.last_accessed:
             event.last_accessed = event.time
         if not event.fact_hash and event.fact:
@@ -398,15 +519,19 @@ class EventStore:
             event.fact_hash = compute_fact_hash(event.fact)
 
         # @link:block MemSaveInner_Write = Write
-        conn = self._get_conn()
+        EventStore._insert_event(conn, event)
+
+    @staticmethod
+    def _insert_event(conn: sqlite3.Connection, event: MemoryEvent) -> None:
         conn.execute(
-            """INSERT OR REPLACE INTO events
+            """INSERT INTO events
                (id, fact, thought, lesson, keywords, importance, time, session_id,
                 type, last_accessed, access_count, mention_count,
                 exposure_count, helpful_count, unhelpful_count, last_helpful_at,
                 owner_id, role_id, instance_id, model_name, task_id,
-                causal_node_ids, fact_hash, conflict_with, source_refs)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                causal_node_ids, fact_hash, conflict_with, source_refs, status, superseded_by, valid_until,
+                source_message_id, event_time, scope, event_type, state_key, version, state_value)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 event.id,
                 event.fact,
@@ -433,17 +558,23 @@ class EventStore:
                 event.fact_hash or "",
                 json.dumps(event.conflict_with or [], ensure_ascii=False),
                 json.dumps(event.source_refs or [], ensure_ascii=False),
+                event.status,
+                event.superseded_by or "",
+                event.valid_until or "",
+                event.source_message_id, event.event_time, event.scope, event.event_type,
+                event.state_key, event.version, json.dumps(event.state_value, ensure_ascii=False, allow_nan=False),
             ),
         )
-        conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event.id,))
+        conn.executemany("INSERT OR IGNORE INTO event_conflicts VALUES (?,?)",
+                         [(event.id, other) for other in event.conflict_with if other and other != event.id])
         if event.causal_node_ids:
             conn.executemany(
                 "INSERT OR IGNORE INTO event_causal_nodes (event_id, node_id) VALUES (?, ?)",
                 [(event.id, str(nid).strip()) for nid in event.causal_node_ids if str(nid or "").strip()],
             )
-        conn.commit()
 
-        # @link:block MemSaveInner_Embed = Retrieve
+    def _index_event(self, event: MemoryEvent) -> str:
+        # @link:block MemIndex_Embed = Retrieve
         # 自动向量化 — 确保每个事件都有 FAISS 向量
         if event.embedding is None:
             try:
@@ -643,7 +774,7 @@ class EventStore:
         with self._write_lock:
             conn = self._get_conn()
             row = conn.execute(
-                "SELECT * FROM events WHERE owner_id = ? AND fact_hash = ? ORDER BY time DESC LIMIT 1",
+                f"SELECT * FROM memory_events WHERE owner_id = ? AND scope='owner' AND version=0 AND fact_hash = ? AND {_ACTIVE} ORDER BY time DESC LIMIT 1",
                 (oid, fh),
             ).fetchone()
             return MemoryEvent.from_dict(dict(row)) if row is not None else None
@@ -678,7 +809,7 @@ class EventStore:
             if v:
                 conds.append(f"{col} = ?")
                 args.append(v)
-        sql = "SELECT * FROM events"
+        sql = "SELECT * FROM memory_events"
         if conds:
             sql += " WHERE " + " AND ".join(conds)
         sql += " ORDER BY time DESC LIMIT ?"
@@ -692,20 +823,49 @@ class EventStore:
     def get_event(self, event_id: str) -> Optional[MemoryEvent]:
         with self._write_lock:
             conn = self._get_conn()
-            row = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            row = conn.execute("SELECT * FROM memory_events WHERE id = ?", (event_id,)).fetchone()
             if row is None:
                 return None
             return MemoryEvent.from_dict(dict(row))
+
+    def correct_fact(self, event_id: str, *, fact: str | None = None, keywords: list[str] | None = None,
+                     importance: float | None = None, event_type: str | None = None) -> str:
+        """更正普通事实。检查当前版本、追加原始事件、记录替代关系在同一事务中完成。"""
+        from infra.memory_lifecycle import effective_status
+
+        with self.connection(write=True) as conn:
+            original = self.get_event(event_id)
+            if not original:
+                raise KeyError(event_id)
+            if original.version or effective_status(original) != "active":
+                raise ValueError("只能更正当前有效的普通事实，结构化状态须按键写入新版本")
+            replacement = MemoryEvent(
+                fact=fact if fact is not None else original.fact,
+                keywords=keywords if keywords is not None else original.keywords,
+                importance=importance if importance is not None else original.importance,
+                type=event_type if event_type is not None else original.type,
+                thought=original.thought, lesson=original.lesson, role_id=original.role_id,
+                instance_id=original.instance_id, owner_id=original.owner_id, session_id=original.session_id,
+                task_id=original.task_id, scope=original.scope, valid_until=original.valid_until,
+                causal_node_ids=original.causal_node_ids, event_time=original.event_time,
+                source_refs=[*original.source_refs, {"event_id": event_id, "source": "management.correction"}],
+                source_message_id=original.source_message_id, conflict_with=[event_id],
+            )
+            self._write_event(conn, replacement)
+            conn.execute("INSERT INTO event_retirements VALUES (?,'superseded',?)", (event_id, replacement.id))
+        with self._write_lock:
+            return self._index_event(replacement)
 
 # @link:block FnModulesMemoryEventStoreDeleteEvent_fb5899 = Structure
     def delete_event(self, event_id: str) -> bool:
         with self._write_lock:
             conn = self._get_conn()
-            conn.execute("DELETE FROM event_causal_nodes WHERE event_id = ?", (event_id,))
-            cur = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            # 逻辑删除普通事件，不能靠删除新版本使旧授权复活。
+            cur = conn.execute("INSERT OR IGNORE INTO event_removals SELECT id FROM memory_events "
+                               "WHERE id=? AND version=0", (event_id,))
             conn.commit()
             deleted = cur.rowcount > 0
-            if deleted and (self._faiss_index is not None or os.path.exists(self._faiss_index_path)):
+            if deleted:
                 try:
                     self.remove_embedding(event_id)
                 except (sqlite3.Error, OSError, RuntimeError) as e:
@@ -717,7 +877,7 @@ class EventStore:
         with self._write_lock:
             conn = self._get_conn()
             rows = conn.execute(
-                "SELECT * FROM events ORDER BY time DESC LIMIT ? OFFSET ?",
+                "SELECT * FROM memory_events ORDER BY time DESC LIMIT ? OFFSET ?",
                 (limit, offset),
             ).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
@@ -726,7 +886,7 @@ class EventStore:
     def count_events(self) -> int:
         with self._write_lock:
             conn = self._get_conn()
-            row = conn.execute("SELECT COUNT(*) as cnt FROM events").fetchone()
+            row = conn.execute("SELECT COUNT(*) as cnt FROM memory_events").fetchone()
             return row["cnt"] if row else 0
 
 # @link:block FnModulesMemoryEventStoreSearchByTime_038518 = Structure
@@ -748,7 +908,7 @@ class EventStore:
             if end_time:
                 conds.append("time <= ?")
                 args.append(end_time)
-            sql = "SELECT * FROM events"
+            sql = "SELECT * FROM memory_events"
             if conds:
                 sql += " WHERE " + " AND ".join(conds)
             sql += " ORDER BY time DESC LIMIT ?"
@@ -756,12 +916,116 @@ class EventStore:
             rows = conn.execute(sql, args).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
 
+    def events_are_active(self, event_ids: Sequence[str], *, session_id: str = "", task_id: str = "") -> bool:
+        """缓存只保存结果副本，复用前按 ID 一次检查数据库中的实际状态。"""
+        ids = tuple(set(event_ids))
+        if not ids:
+            return True
+        placeholders = ",".join("?" for _ in ids)
+        visible, args = scope_filter(session_id, task_id)
+        if session_id:
+            visible += " AND " + _NO_SESSION_OVERRIDE
+            args.append(session_id)
+        with self.connection() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) FROM memory_events e WHERE id IN ({placeholders}) AND {_ACTIVE} AND {visible}",
+                (*ids, *args),
+            ).fetchone()
+            return row[0] == len(ids)
+
+    def unlink_causal_nodes(self, removed: Collection[str]) -> int:
+        """只修改关联索引，不重写事件的事实、归属或有效性。"""
+        if not removed:
+            return 0
+        removed_set = set(removed)
+        with self.connection(write=True) as conn:
+            rows = conn.execute(
+                """SELECT id,causal_node_ids FROM events WHERE id IN
+                   (SELECT event_id FROM event_causal_nodes WHERE node_id IN (SELECT value FROM json_each(?)))""",
+                (json.dumps(list(removed_set)),),
+            ).fetchall()
+            for event_id, raw_ids in rows:
+                ids = [nid for nid in json.loads(raw_ids or "[]") if nid not in removed_set]
+                conn.execute("UPDATE events SET causal_node_ids=? WHERE id=?", (json.dumps(ids), event_id))
+            conn.executemany("DELETE FROM event_causal_nodes WHERE node_id=?", [(nid,) for nid in removed_set])
+            return len(rows)
+
+    def link_causal_nodes(self, event_id: str, node_ids: Collection[str]) -> bool:
+        """只更新关联列，防止过时的检索结果整行写回并复活已关闭的事件。"""
+        with self.connection(write=True) as conn:
+            row = conn.execute(
+                f"SELECT causal_node_ids FROM memory_events WHERE id=? AND {_ACTIVE}", (event_id,),
+            ).fetchone()
+            if not row:
+                return False
+            self._link_nodes(conn, event_id, json.loads(row[0] or "[]"), node_ids)
+            return True
+
+    @staticmethod
+    def _link_nodes(conn: sqlite3.Connection, event_id: str, previous: Collection[str], nodes: Collection[str]):
+        merged = sorted(set(previous).union(nodes))
+        conn.execute("UPDATE events SET causal_node_ids=? WHERE id=?", (json.dumps(merged), event_id))
+        conn.executemany(
+            "INSERT OR IGNORE INTO event_causal_nodes(event_id, node_id) VALUES (?, ?)",
+            [(event_id, node_id) for node_id in merged],
+        )
+
+    def annotate_latest(self, event: MemoryEvent, *, session_id: str = "", task_id: str = "") -> None:
+        """为命中的历史证据补充同键最新版本或冲突项。无需最新事件已完成向量化。"""
+        from infra.memory_lifecycle import effective_status
+        with self.connection() as conn:
+            if event.version:
+                namespace = event.event_type.partition(".")[0]
+                row = conn.execute("""
+                    SELECT * FROM memory_events WHERE owner_id=? AND version>0 AND state_key=?
+                      AND substr(event_type,1,instr(event_type,'.')-1)=?
+                      AND (scope='owner' OR (scope='session' AND session_id=?))
+                    ORDER BY scope='session' DESC, version DESC LIMIT 1
+                """, (event.owner_id, event.state_key, namespace, session_id)).fetchone()
+                if not row:
+                    return
+                latest = MemoryEvent.from_dict(dict(row))
+            else:
+                if not event.conflict_with and not event.superseded_by and not conn.execute(
+                    "SELECT 1 FROM event_conflicts WHERE other_id=? LIMIT 1", (event.id,)
+                ).fetchone():
+                    return
+                rows = related_events(conn, event.id, event.owner_id, session_id, task_id)
+                related = {row["id"]: MemoryEvent.from_dict(dict(row)) for row in rows}
+                event.conflict_with = [eid for eid in event.conflict_with if eid in related]
+                if event.superseded_by not in related:
+                    event.superseded_by = ""
+                if not related:
+                    return
+                def order(item: MemoryEvent):
+                    try:
+                        return parse_valid_until(item.event_time), item.time, item.id
+                    except (ValueError, TypeError):
+                        return datetime.min.replace(tzinfo=timezone.utc), item.time, item.id
+                latest = max(related.values(), key=order)
+                # 显式后继优先于事件时间，永不因循环关系无限追溯。
+                seen = set()
+                while latest.superseded_by in related and latest.id not in seen:
+                    seen.add(latest.id)
+                    latest = related[latest.superseded_by]
+            if latest.id != event.id:
+                event.latest_event = {
+                    "event_id": latest.id, "event_time": latest.event_time, "event_type": latest.event_type,
+                    "scope": latest.scope, "source_message_id": latest.source_message_id,
+                    "owner_id": latest.owner_id, "session_id": latest.session_id, "task_id": latest.task_id,
+                    "version": latest.version, "status": effective_status(latest),
+                    "valid_until": latest.valid_until, "fact": latest.fact,
+                }
+
     def list_event_ids_filtered(
         self,
         *,
         owner_ids: Optional[Sequence[str]] = None,
         types: Optional[Sequence[str]] = None,
         min_importance: float = 0.0,
+        include_inactive: bool = False,
+        session_id: str = "",
+        task_id: str = "",
     ) -> List[str]:
         """在 SQLite 侧按授权 owner 集合、类型与重要性预过滤，返回授权事件 ID 列表。"""
         conds: List[str] = []
@@ -782,7 +1046,15 @@ class EventStore:
         if min_importance > 0:
             conds.append("importance >= ?")
             args.append(float(min_importance))
-        sql = "SELECT id FROM events"
+        visible, identifiers = scope_filter(session_id, task_id)
+        conds.append(visible)
+        args.extend(identifiers)
+        if not include_inactive:
+            conds.append(_ACTIVE)
+            if session_id:
+                conds.append(_NO_SESSION_OVERRIDE)
+                args.append(session_id)
+        sql = "SELECT id FROM memory_events e"
         if conds:
             sql += " WHERE " + " AND ".join(conds)
         with self._write_lock:
@@ -798,6 +1070,9 @@ class EventStore:
         types: Optional[Sequence[str]] = None,
         min_importance: float = 0.0,
         limit: int = 200,
+        include_inactive: bool = False,
+        session_id: str = "",
+        task_id: str = "",
     ) -> List[MemoryEvent]:
         """按因果节点 ID 关联表索引检索授权事件（无 500 条全局事件截断限制）。"""
         cleaned_nodes = [str(n).strip() for n in node_ids if str(n).strip()]
@@ -824,8 +1099,16 @@ class EventStore:
         if min_importance > 0:
             conds.append("e.importance >= ?")
             args.append(float(min_importance))
+        visible, identifiers = scope_filter(session_id, task_id)
+        conds.append(visible)
+        args.extend(identifiers)
+        if not include_inactive:
+            conds.append(_ACTIVE)
+            if session_id:
+                conds.append(_NO_SESSION_OVERRIDE)
+                args.append(session_id)
         sql = (
-            "SELECT DISTINCT e.* FROM events e "
+            "SELECT DISTINCT e.* FROM memory_events e "
             "INNER JOIN event_causal_nodes ecn ON e.id = ecn.event_id "
             "WHERE " + " AND ".join(conds) +
             " ORDER BY e.importance DESC, e.time DESC LIMIT ?"
@@ -926,6 +1209,8 @@ class EventStore:
 # @link:block FnModulesMemoryEventStoreRemoveEmbedding_9c73aa = Structure
     def remove_embedding(self, event_id: str):
         """从 FAISS 移除向量（重建索引，低频操作）"""
+        if self._faiss_index is None and not os.path.exists(self._faiss_index_path):
+            return
         # 跨实例锁：覆盖 读-改-写 全过程，防止与其他实例的写竞争
         with faiss_file_lock(self._faiss_index_path):
             self._remove_embedding_inner(event_id)
@@ -963,7 +1248,7 @@ class EventStore:
             self._id_map = new_id_map
             self._id_to_pos = {eid: i for i, eid in enumerate(new_id_map)}
             self._save_faiss()
-        except (sqlite3.Error, ImportError, OSError) as e:
+        except (sqlite3.Error, ImportError, OSError, RuntimeError) as e:
             self.logger.warning(f"[EventStore] 移除向量失败: {e}")
 
     def _sync_id_to_pos(self) -> None:
@@ -1068,6 +1353,7 @@ class EventStore:
         keywords: List[str],
         limit: int = 20,
         owner_ids: Optional[Sequence[str]] = None,
+        *, session_id: str = "", task_id: str = "",
     ) -> List[MemoryEvent]:
         """精确关键词匹配（支持按 owner_ids 预过滤）"""
         if not keywords:
@@ -1087,11 +1373,16 @@ class EventStore:
                 o_ph = ",".join("?" for _ in cleaned_owners)
                 owner_clause = f" AND e.owner_id IN ({o_ph})"
                 args.extend(cleaned_owners)
+            visible, identifiers = scope_filter(session_id, task_id)
+            if session_id:
+                visible += " AND " + _NO_SESSION_OVERRIDE
+                identifiers.append(session_id)
+            args.extend(identifiers)
             args.append(limit)
             rows = conn.execute(
-                f"SELECT DISTINCT e.* FROM events e "
-                f"WHERE EXISTS (SELECT 1 FROM json_each(e.keywords) AS je "
-                f"               WHERE LOWER(je.value) IN ({placeholders})){owner_clause} "
+                f"SELECT DISTINCT e.* FROM memory_events e "
+                f"WHERE {_ACTIVE} AND EXISTS (SELECT 1 FROM json_each(e.keywords) AS je "
+                f"               WHERE LOWER(je.value) IN ({placeholders})){owner_clause} AND {visible} "
                 f"ORDER BY e.importance DESC, e.time DESC LIMIT ?",
                 args,
             ).fetchall()
@@ -1102,7 +1393,7 @@ class EventStore:
         with self._write_lock:
             conn = self._get_conn()
             rows = conn.execute(
-                "SELECT * FROM events WHERE importance >= ? ORDER BY importance DESC, time DESC LIMIT ?",
+                "SELECT * FROM memory_events WHERE importance >= ? ORDER BY importance DESC, time DESC LIMIT ?",
                 (min_importance, limit),
             ).fetchall()
             return [MemoryEvent.from_dict(dict(r)) for r in rows]
@@ -1114,11 +1405,14 @@ class EventStore:
 # @link:block FnModulesMemoryEventStoreClearAll_e6f3d8 = Structure
     def clear_all(self):
         """清空所有数据（测试用）"""
-        conn = self._get_conn()
-        conn.execute("DELETE FROM event_outcome_log")
-        conn.execute("DELETE FROM event_causal_nodes")
-        conn.execute("DELETE FROM events")
-        conn.commit()
+        with self.connection(write=True) as conn:
+            conn.execute("DELETE FROM event_outcome_log")
+            conn.execute("DELETE FROM event_causal_nodes")
+            for table in ("memory_states", "memory_collab"):
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    conn.execute(f"DELETE FROM {table}")
+            for table in ("event_retirements", "event_removals", "event_conflicts", "events"):
+                conn.execute(f"DELETE FROM {table}")
         self._faiss_index = None
         self._id_map = []
         self._id_to_pos = {}

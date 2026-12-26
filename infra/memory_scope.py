@@ -102,6 +102,9 @@ class MemoryAccessContext:
     owner_aliases: Tuple[str, ...] = ()
     model_name: str = ""
     task_id: str = ""
+    workspace: str = ""
+    project_id: str = "default"
+    source_message_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -210,6 +213,9 @@ def build_context_from_tool_request(request: Any) -> Optional[MemoryAccessContex
         owner_aliases=aliases,
         model_name=model_name,
         task_id=task_id,
+        workspace=str(ctx_dict.get("workspace") or "").strip(),
+        source_message_id=str(ctx_dict.get("source_message_id") or "").strip(),
+        project_id=str(ctx_dict.get("project_id") or "default").strip(),
     )
 
 
@@ -298,6 +304,9 @@ def _fallback_authorize(
         + tuple(a for a in ctx.owner_aliases if a != "shared")
         + ((ctx.identity_name,) if ctx.identity_name and ctx.identity_name != "shared" else ())
     )
+    if ctx.caller_instance_id:
+        raw_id = canonical_self.partition("::")[2]
+        self_aliases = _dedup_tuple((canonical_self, raw_id if raw_id != "shared" else ""))
 
     if action == "write":
         if req_owner == "*":

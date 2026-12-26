@@ -544,6 +544,7 @@ def test_generate_with_tools_no_tools(monkeypatch):
 
 def test_generate_with_tools_expert_final(monkeypatch):
     r = _runner(tier="expert")
+    r.identity.name = "测试专家"  # 过程消息会把身份名写入 JSON 元数据
     r._visible_tool_whitelist = lambda: ["tool_a"]
     r.GENERATE_RETRIES = 1
     r.MAX_CHAT_TOOL_TURNS = 25

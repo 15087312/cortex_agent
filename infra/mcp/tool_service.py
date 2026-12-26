@@ -1,11 +1,18 @@
 """MCP-compatible tool service."""
 from __future__ import annotations
 
+import sqlite3
 import time
+from dataclasses import replace
+from pathlib import Path
 from typing import Dict, List, Optional
 
+from infra.runtime_sqlite import owner_alive
 from utils.logger import setup_logger
 
+from .operation_store import (
+    Observation, OperationReconciler, OperationStore, Receipt, needs_receipt, operation_identity,
+)
 from .ports import ToolEventSinkPort, ToolExecutorPort, ToolPermissionPort, ToolProviderPort
 from .types import ToolCallRequest, ToolCallResult, ToolSpec
 
@@ -28,6 +35,27 @@ class AllowAllToolPermission(ToolPermissionPort):
         return {"allowed": True, "reason": ""}
 
 
+class ControllerPermission(ToolPermissionPort):
+    """生产调用在实际派发前重新读取当前控制器，记忆、模型参数都不能替代授权。"""
+
+    def check(self, request: ToolCallRequest, tool: Optional[ToolSpec]) -> Dict[str, str | bool]:
+        from infra.tool_manager.service_registry import get_capability
+
+        factory = get_capability("tool_permission_controller")
+        if factory is None:
+            return {"allowed": False, "reason": "权限控制器不可用"}
+        controller = factory()
+        meta = request.metadata or {}
+        ctx = meta.get("_caller_context")
+        allowed, reason = controller.check_execution_permission(
+            request.tool_name, request.caller_role, request.caller_model_id,
+            str(ctx.get("caller_role") or "") if isinstance(ctx, dict) else getattr(ctx, "caller_role", ""),
+            session_id=str(meta.get("session_id") or ""),
+        )
+        return {"allowed": allowed, "reason": reason,
+                "policy_version": str(getattr(controller, "policy_version", "") or "")}
+
+
 class MCPToolService:
     """Facade that exposes provider/executor/permission ports as one service."""
 
@@ -38,11 +66,23 @@ class MCPToolService:
         executor: ToolExecutorPort,
         permission: Optional[ToolPermissionPort] = None,
         event_sink: Optional[ToolEventSinkPort] = None,
+        *,
+        operation_db_path: str | Path | None = None,
+        reconciler: OperationReconciler | None = None,
     ):
         self.provider = provider
         self.executor = executor
         self.permission = permission or AllowAllToolPermission()
         self.event_sink = event_sink or NullToolEventSink()
+        self._operation_db_path = operation_db_path
+        self._operations: OperationStore | None = None
+        self.reconciler = reconciler
+
+    @property
+    def operations(self) -> OperationStore:
+        if self._operations is None:
+            self._operations = OperationStore(self._operation_db_path)
+        return self._operations
 
 # @link:block FnInfraMcpToolServiceListTools_f361c3 = Structure
     def list_tools(self, source: Optional[str] = None) -> Dict[str, ToolSpec]:
@@ -105,86 +145,130 @@ class MCPToolService:
                 self.event_sink.record(request, result)
                 return result
 
-            perm = self.permission.check(request, tool)
-            if not perm.get("allowed"):
-                result = ToolCallResult(
-                    success=False,
-                    result=None,
-                    error=f"权限拒绝: {perm.get('reason', '')}",
-                    tool_name=request.tool_name,
-                    source=request.source,
-                )
-                otel_span.set_error(result.error or "permission_denied")
-                self.event_sink.record(request, result)
-                return result
-
-            # 写操作幂等防重：调用方显式携带 idempotency_key 或 (session_id + step_id) 的写/管理类工具
-            from config.settings import settings as _idem_settings
-            from infra.tool_manager.guard_utils import (
-                compute_idempotency_key,
-                get_write_idempotency_guard,
-            )
-
-            idem_key = ""
-            if bool(getattr(_idem_settings, "WRITE_IDEMPOTENCY_ENABLED", True)):
-                req_meta = getattr(request, "metadata", None) or {}
-                explicit_key = str(req_meta.get("idempotency_key") or "").strip()
-                if explicit_key:
-                    idem_key = explicit_key
-                elif req_meta.get("step_id") and (
-                    tool.category in ("mutation", "admin")
-                    or (tool.annotations or {}).get("idempotentHint") is False
-                ):
-                    idem_key = compute_idempotency_key(
-                        session_id=str(req_meta.get("session_id") or ""),
-                        step_id=str(req_meta.get("step_id") or ""),
-                        tool_name=request.tool_name,
-                        arguments=request.params or {},
-                    )
-            idem_guard = get_write_idempotency_guard()
-            is_leader = False
-            if idem_key:
-                hit, cached, is_leader = idem_guard.acquire(idem_key)
-                if hit and isinstance(cached, ToolCallResult):
-                    otel_span.set_attribute("cortex.tool.idempotent_replay", True)
-                    replayed_meta = dict(cached.metadata or {})
-                    replayed_meta["idempotent_replay"] = True
-                    replayed = ToolCallResult(
-                        success=cached.success,
-                        result=cached.result,
-                        error=cached.error,
-                        tool_name=cached.tool_name,
-                        source=cached.source,
-                        latency_ms=0.0,
-                        metadata=replayed_meta,
-                    )
-                    self.event_sink.record(request, replayed)
-                    return replayed
-
-            start = time.time()
-            ttl = int(getattr(_idem_settings, "WRITE_IDEMPOTENCY_TTL_SECONDS", 300))
-            cached_result: Optional[ToolCallResult] = None
-            should_cache = False
-            try:
-                result = self.executor.execute(request)
-                if result.latency_ms <= 0:
-                    result = ToolCallResult(
-                        success=result.success,
-                        result=result.result,
-                        error=result.error,
-                        tool_name=result.tool_name or request.tool_name,
-                        source=result.source or request.source,
-                        latency_ms=(time.time() - start) * 1000,
-                        metadata=result.metadata,
-                    )
-                if idem_key and result.success:
-                    cached_result = result
-                    should_cache = True
-            finally:
-                if idem_key and is_leader:
-                    idem_guard.finish(idem_key, cached_result, cache=should_cache, ttl_seconds=ttl)
+            result = self._dispatch(request, tool)
             otel_span.set_attribute("cortex.tool.success", bool(result.success))
+            if result.metadata.get("idempotent_replay"):
+                otel_span.set_attribute("cortex.tool.idempotent_replay", True)
             if not result.success and result.error:
                 otel_span.set_error(result.error)
             self.event_sink.record(request, result)
             return result
+
+    def _recover(self, receipt: Receipt, tool: ToolSpec) -> Receipt:
+        if receipt.status == "inflight" and owner_alive(receipt.owner_pid):
+            return receipt
+        if receipt.status not in ("inflight", "unknown"):
+            return receipt
+        try:
+            # 不在 SQLite 写事务内访问外部服务。核对器只能由服务端装配。
+            reconciler = self.reconciler
+            if reconciler is None:
+                from infra.tool_manager.service_registry import get_capability
+
+                factory = get_capability("tool_operation_reconciler")
+                if not factory:
+                    return receipt
+                reconciler = factory()
+            if not reconciler:
+                return receipt
+            observed = reconciler(receipt.operation_id, tool)
+        except Exception as exc:
+            logger.warning("[MCP] 回执核对失败 (%s)", type(exc).__name__)
+            return receipt
+        if not isinstance(observed, Observation) or observed.outcome == "unknown":
+            return receipt
+        return self.operations.record(receipt, observed) or self.operations.get(receipt.operation_id) or receipt
+
+    @staticmethod
+    def _reject(request: ToolCallRequest, error: str, outcome: str, operation_id: str = "") -> ToolCallResult:
+        metadata = {"operation_status": outcome}
+        if operation_id:
+            metadata["operation_id"] = operation_id
+        return ToolCallResult(False, error=error, tool_name=request.tool_name, source=request.source, metadata=metadata)
+
+    def _resolve_operation(
+        self, request: ToolCallRequest, tool: ToolSpec,
+    ) -> tuple[Receipt | None, ToolCallResult | None]:
+        """在任何新的审批、派发之前处理已完成或不明确的请求。"""
+        if not needs_receipt(request, tool):
+            return None, None
+        try:
+            operation_id, fingerprint = operation_identity(request, tool)
+            receipt = self.operations.prepare(operation_id, fingerprint, request.tool_name)
+            receipt = self._recover(receipt, tool)
+        except (TypeError, ValueError) as exc:
+            logger.warning("[MCP] 无法确认操作身份 (%s)", type(exc).__name__)
+            return None, self._reject(request, "操作标识与原请求不一致或参数无效，未发送", "blocked")
+        except (sqlite3.Error, OSError, RuntimeError) as exc:
+            logger.warning("[MCP] 无法核实操作 (%s)", type(exc).__name__)
+            return None, self._reject(request, "操作标识冲突或无法核实执行状态，未发送", "blocked")
+        if receipt.status == "accepted":
+            # 即使授权已撤销也可确认是否已受理，回放不能取回原始私有数据。
+            ack = {"operation_id": receipt.operation_id, "operation_status": "accepted", "ack_ref": receipt.ack_ref}
+            return receipt, ToolCallResult(True, result=ack, tool_name=tool.name, source=request.source,
+                                           metadata={**ack, "idempotent_replay": True})
+        if receipt.status not in ("prepared", "not_accepted"):
+            return receipt, self._reject(
+                request, "外部操作结果尚未确认，请按操作 ID 核对，禁止重复发送", "unknown", receipt.operation_id,
+            )
+        return receipt, None
+
+    def check_receipt(self, request: ToolCallRequest) -> ToolCallResult | None:
+        """只核对，不派发。返回 None 仍须完整通过安全门、当前权限及派发前 CAS。"""
+        tool = self.provider.get_tool(request.tool_name)
+        if not tool:
+            return self._reject(request, "工具不存在", "blocked")
+        return self._resolve_operation(request, tool)[1]
+
+    def _dispatch(self, request: ToolCallRequest, tool: ToolSpec) -> ToolCallResult:
+        receipt, resolved = self._resolve_operation(request, tool)
+        if resolved is not None:
+            return resolved
+        metadata = {}
+        operation_id = receipt.operation_id if receipt else ""
+        if receipt:
+            metadata["operation_id"] = operation_id
+            request = replace(request, metadata={**(request.metadata or {}), **metadata,
+                                                   "idempotency_key": operation_id})
+
+        try:
+            if receipt and receipt.status == "not_accepted" and isinstance(self.permission, AllowAllToolPermission):
+                return self._reject(request, "恢复操作必须重新确认当前权限", "denied", operation_id)
+            perm = self.permission.check(request, tool)
+            if perm.get("allowed") is not True:
+                return self._reject(request, f"权限拒绝: {perm.get('reason', '')}", "denied", operation_id)
+            if receipt:
+                receipt = self.operations.begin(receipt, perm)
+                if not receipt:
+                    return self._reject(request, "操作已由其他执行者领取，请核对回执", "unknown", operation_id)
+        except Exception as exc:
+            logger.warning("[MCP] 无法核实权限或领取操作 (%s)", type(exc).__name__)
+            return self._reject(request, "无法核实当前权限或执行状态，未发送", "blocked", operation_id)
+
+        start = time.monotonic()
+        try:
+            result = self.executor.execute(request)
+        except BaseException:
+            if receipt:
+                self.operations.record(receipt, Observation("unknown"))
+            raise
+
+        if receipt:
+            # 一般异常、超时与 success=False 均不能证明服务端从未受理。
+            observed = Observation("accepted", str((result.metadata or {}).get("ack_ref") or "")) if (
+                result.success
+            ) else Observation("unknown")
+            try:
+                committed = self.operations.record(receipt, observed)
+            except (sqlite3.Error, OSError):
+                committed = None
+            if not committed:
+                return self._reject(request, "回执未确认落盘，请核对外部操作，禁止重复发送", "unknown", operation_id)
+            metadata["operation_status"] = committed.status
+            if committed.status == "unknown":
+                return self._reject(request, "外部操作结果未知，请按操作 ID 核对，禁止重复发送", "unknown", operation_id)
+        return replace(
+            result, tool_name=result.tool_name or request.tool_name, source=result.source or request.source,
+            latency_ms=result.latency_ms if result.latency_ms > 0 else (time.monotonic() - start) * 1000,
+            metadata={**(result.metadata or {}), **metadata},
+        )

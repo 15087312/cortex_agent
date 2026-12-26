@@ -57,20 +57,24 @@ const router = createRouter({
  */
 const HEALTH_POLL_INTERVAL = 2000
 const HEALTH_POLL_TIMEOUT = 60000
+let _navGen = 0
 
-async function _waitForBackend() {
+async function _waitForBackend(gen) {
   const deadline = Date.now() + HEALTH_POLL_TIMEOUT
   let hinted = false
   while (Date.now() < deadline) {
+    if (gen !== _navGen) return 'cancelled'
     try {
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 5000)
       const res = await fetch('/api/health', { signal: controller.signal })
       clearTimeout(timeout)
-      if (res.ok) return true
+      if (gen !== _navGen) return 'cancelled'
+      if (res.ok) return 'ready'
     } catch {
       // 网络错误/超时，继续轮询
     }
+    if (gen !== _navGen) return 'cancelled'
     if (!hinted) {
       hinted = true
       try {
@@ -80,10 +84,11 @@ async function _waitForBackend() {
     }
     await new Promise(r => setTimeout(r, HEALTH_POLL_INTERVAL))
   }
-  return false
+  return gen !== _navGen ? 'cancelled' : 'timeout'
 }
 
 router.beforeEach(async (to, from, next) => {
+  const gen = ++_navGen
   const needsCheck = CORTEX_DEPENDENT_PATHS.some(p =>
     to.path === p || to.path.startsWith(p + '/')
   )
@@ -93,8 +98,12 @@ router.beforeEach(async (to, from, next) => {
     return
   }
 
-  const ready = await _waitForBackend()
-  if (ready) {
+  const result = await _waitForBackend(gen)
+  if (result === 'cancelled') {
+    next(false)
+    return
+  }
+  if (result === 'ready') {
     next()
     return
   }

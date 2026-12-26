@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { endpoints } from '@/api.js'
 import { renderMarkdown } from '@/utils/markdown.js'
@@ -57,16 +57,46 @@ function parseShortcut(str) {
 function shortcutMatches(e, sc) {
   if (!sc.key) return false
   if (e.ctrlKey !== sc.ctrl || e.metaKey !== sc.meta || e.altKey !== sc.alt || e.shiftKey !== sc.shift) return false
-  return e.key.toLowerCase() === sc.key
+  if ((e.key || '').toLowerCase() === sc.key) return true
+  // macOS Option+Letter produces special characters (e.g. Option+T -> '†'); fall back to physical e.code
+  if (sc.key.length === 1 && e.code) {
+    if (sc.key >= 'a' && sc.key <= 'z' && e.code === 'Key' + sc.key.toUpperCase()) return true
+    if (sc.key >= '0' && sc.key <= '9' && e.code === 'Digit' + sc.key) return true
+  }
+  return false
 }
 
-// 聚焦对话输入框（真实生效动作）
+function _hasOpenModal() {
+  if (showLegalConsent.value || sensitiveSetupStore.wizardOpen || dialogState().visible) return true
+  if (typeof document !== 'undefined' && document.querySelector?.('.modal-overlay')) return true
+  return false
+}
+
+// 聚焦对话输入框（真实生效动作，切页后等待渲染再聚焦）
 function _focusChat() {
-  router.push('/chat')
-  window.dispatchEvent(new CustomEvent('cortex-focus-input'))
+  const fire = () => window.dispatchEvent(new CustomEvent('cortex-focus-input'))
+  if (router.currentRoute?.value?.path === '/chat') {
+    fire()
+    return
+  }
+  const nav = router.push('/chat')
+  if (nav && typeof nav.then === 'function') {
+    nav.then(() => nextTick(fire)).catch(() => {})
+  } else {
+    fire()
+  }
 }
 
 function onKeydown(e) {
+  if (e.key === 'Escape') {
+    if (dialogState().visible) {
+      resolveDialog(dialogState().type === 'confirm' ? false : null)
+      return
+    }
+    return
+  }
+  if (_hasOpenModal()) return
+
   // 1) 用户配置的快捷键（后端持久化，实时读取）
   const cfgShortcut = configStore.config?.shortcut_keys || configStore.config?.SHORTCUT_KEYS
   if (cfgShortcut) {
@@ -77,15 +107,11 @@ function onKeydown(e) {
       return
     }
   }
-  // 2) 内置默认：Cmd/Ctrl+K 聚焦输入
+  // 2) 内置默认：Cmd/Ctrl+K 聚焦输入（不拦截 Cmd/Ctrl+Shift+K 或 Alt+K）
   const mod = e.ctrlKey || e.metaKey
-  if (mod && (e.key === 'k' || e.key === 'K')) {
+  if (mod && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault()
     _focusChat()
-    return
-  }
-  if (e.key === 'Escape') {
-    if (dialogState().visible) { resolveDialog(null); return }
     return
   }
   if (e.key === '/' && !_isTyping(e.target)) {
@@ -101,10 +127,11 @@ function onKeydown(e) {
 
 // ── 首次启动法律声明确认（纯本地工具，不提供任何 AI 服务）──
 const LEGAL_ACCEPT_KEY = 'cortex_legal_accepted_v1'
+const DEFAULT_LEGAL_NOTICE = (typeof __LEGAL_NOTICE__ === 'string' && __LEGAL_NOTICE__) ? __LEGAL_NOTICE__ : ''
 const showLegalConsent = ref(false)
-const legalConsentContent = ref('')
+const legalConsentContent = ref(DEFAULT_LEGAL_NOTICE)
 const legalConsentHtml = computed(() =>
-  sanitizeHtml(renderMarkdown(legalConsentContent.value || t('settings.general.legalFallback')))
+  sanitizeHtml(renderMarkdown(legalConsentContent.value || DEFAULT_LEGAL_NOTICE || t('settings.general.legalFallback')))
 )
 
 function _shouldShowLegalConsent() {
@@ -118,6 +145,16 @@ function _shouldShowLegalConsent() {
 
 async function openLegalConsentIfNeeded() {
   if (!_shouldShowLegalConsent()) return
+  if (DEFAULT_LEGAL_NOTICE) {
+    legalConsentContent.value = DEFAULT_LEGAL_NOTICE
+    showLegalConsent.value = true
+    endpoints.legal()
+      .then((r) => {
+        if (r?.data?.content) legalConsentContent.value = r.data.content
+      })
+      .catch(() => {})
+    return
+  }
   try {
     const r = await endpoints.legal()
     legalConsentContent.value = r?.data?.content || t('settings.general.legalFallback')
@@ -132,12 +169,15 @@ function acceptLegalConsent() {
     localStorage.setItem(LEGAL_ACCEPT_KEY, '1')
   } catch {}
   showLegalConsent.value = false
+  sensitiveSetupStore.checkFirstRunSetup()
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
-  openLegalConsentIfNeeded()
-  sensitiveSetupStore.checkFirstRunSetup()
+  await openLegalConsentIfNeeded()
+  if (!showLegalConsent.value) {
+    sensitiveSetupStore.checkFirstRunSetup()
+  }
 })
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>

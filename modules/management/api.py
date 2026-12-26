@@ -922,16 +922,29 @@ async def create_event(
 
 # @link:block FnModulesManagementApiGetEvent_962e32 = Structure
 @router.get("/memory/events/{event_id}")
-async def get_event(event_id: str = Path(...)):
-    """获取单个事件详情"""
+async def get_event(event_id: str = Path(...), as_recorded: bool = False):
+    """普通事实默认返回更正后的内容，as_recorded 可回看原始记录。"""
     from modules.memory.event_store import EventStore
     store = EventStore.get_instance()
     ev = store.get_event(event_id)
     if not ev:
         raise AppError(ErrorCode.NOT_FOUND, f"事件 {event_id} 不存在")
+    seen = {event_id}
+    while not as_recorded and not ev.version and ev.status == "superseded" and ev.superseded_by not in seen:
+        newer = store.get_event(ev.superseded_by)
+        if (not newer or newer.version or newer.owner_id != ev.owner_id or newer.scope != ev.scope
+                or newer.session_id != ev.session_id or newer.task_id != ev.task_id):
+            break
+        ev = newer
+        seen.add(ev.id)
+    from infra.memory_lifecycle import effective_status
     return {
         "success": True,
         "data": {
+            "requested_id": event_id, "status": effective_status(ev), "superseded_by": ev.superseded_by,
+            "scope": ev.scope, "source_message_id": ev.source_message_id, "event_time": ev.event_time,
+            "valid_until": ev.valid_until, "source_refs": ev.source_refs, "task_id": ev.task_id,
+            "event_type": ev.event_type, "version": ev.version,
             "id": ev.id, "type": ev.type, "fact": ev.fact,
             "thought": ev.thought, "lesson": ev.lesson,
             "keywords": ev.keywords, "importance": ev.importance,
@@ -954,15 +967,16 @@ async def update_event(
     """更新事件"""
     from modules.memory.event_store import EventStore
     store = EventStore.get_instance()
-    ev = store.get_event(event_id)
-    if not ev:
-        raise AppError(ErrorCode.NOT_FOUND, f"事件 {event_id} 不存在")
-    if fact is not None: ev.fact = fact
-    if keywords is not None: ev.keywords = [k.strip() for k in keywords.split(",") if k.strip()]
-    if importance is not None: ev.importance = importance
-    if event_type is not None: ev.type = event_type
-    store.save_event(ev)
-    return {"success": True, "data": {"id": event_id}}
+    try:
+        new_id = store.correct_fact(
+            event_id, fact=fact, importance=importance, event_type=event_type,
+            keywords=[k.strip() for k in keywords.split(",") if k.strip()] if keywords is not None else None,
+        )
+    except KeyError as exc:
+        raise AppError(ErrorCode.NOT_FOUND, f"事件 {event_id} 不存在") from exc
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
+    return {"success": True, "data": {"id": new_id, "previous_id": event_id}}
 
 
 # @link:block FnModulesManagementApiDeleteEvent_b01536 = Structure

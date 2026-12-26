@@ -164,6 +164,9 @@ def test_message_bus_broadcast_isolates_session_and_skips_orchestrator():
 
     async def _run():
         bus = ModelMessageBus()
+        # 订阅者才是活跃的广播接收者。没有订阅的临时队列在取空后会立即回收。
+        for addr in ("r1@sess_a", "r2@sess_b", "orchestrator@sess_a"):
+            await bus.subscribe(addr, lambda _: None)
         # 预先建立 3 个队列：同会话 runner、异会话 runner、orchestrator 控制通道
         await bus.send(Message(sender="sys", recipient="r1@sess_a", content="init"))
         await bus.send(Message(sender="sys", recipient="r2@sess_b", content="init"))

@@ -70,8 +70,12 @@ async function loadData() {
 async function savePersona(agent) {
   saving.value = agent.role
   try {
-    const d = await request('PUT', '/config/persona/' + encodeURIComponent(agent.role), { value: drafts.value[agent.role] || '' })
-    if (d.success) toast.show(t('orchestration.personaSaved', { name: agent.name }), 'success')
+    const val = drafts.value[agent.role] || ''
+    const d = await request('PUT', '/config/persona/' + encodeURIComponent(agent.role), { value: val })
+    if (d.success) {
+      agent.custom_prompt = val
+      toast.show(t('orchestration.personaSaved', { name: agent.name }), 'success')
+    }
     else toast.show(t('orchestration.saveFailed') + ': ' + (d.error?.message || ''), 'error')
   } catch (e) { toast.show(t('orchestration.saveFailed'), 'error') }
   finally { saving.value = '' }
@@ -80,8 +84,14 @@ async function savePersona(agent) {
 async function saveOverride(agent) {
   saving.value = 'ov_' + agent.role
   try {
-    const d = await request('PUT', '/config/persona/' + encodeURIComponent(agent.role), { value: drafts.value[agent.role] || '', system_override: overrides.value[agent.role] || '' })
-    if (d.success) toast.show(t('orchestration.overrideSaved', { name: agent.name }), 'success')
+    const val = drafts.value[agent.role] || ''
+    const ov = overrides.value[agent.role] || ''
+    const d = await request('PUT', '/config/persona/' + encodeURIComponent(agent.role), { value: val, system_override: ov })
+    if (d.success) {
+      agent.custom_prompt = val
+      agent.system_override = ov
+      toast.show(t('orchestration.overrideSaved', { name: agent.name }), 'success')
+    }
     else toast.show(t('orchestration.saveFailed') + ': ' + (d.error?.message || ''), 'error')
   } catch (e) { toast.show(t('orchestration.saveFailed'), 'error') }
   finally { saving.value = '' }
@@ -90,8 +100,15 @@ async function saveOverride(agent) {
 async function saveRoleTools(agent) {
   saving.value = 'tools_' + agent.role
   try {
-    const d = await request('PUT', '/config/tools/' + encodeURIComponent(agent.role), { tools: toolsCfg.value[agent.role] })
-    if (d.success) toast.show(t('orchestration.toolsSaved', { name: agent.name }), 'success')
+    const nextCfg = {
+      whitelist: [...(toolsCfg.value[agent.role]?.whitelist || [])],
+      blacklist: [...(toolsCfg.value[agent.role]?.blacklist || [])],
+    }
+    const d = await request('PUT', '/config/tools/' + encodeURIComponent(agent.role), { tools: nextCfg })
+    if (d.success) {
+      agent.role_tools = nextCfg
+      toast.show(t('orchestration.toolsSaved', { name: agent.name }), 'success')
+    }
     else toast.show(t('orchestration.saveFailed') + ': ' + (d.error?.message || ''), 'error')
   } catch (e) { toast.show(t('orchestration.saveFailed'), 'error') }
   finally { saving.value = '' }
@@ -106,7 +123,10 @@ async function saveModelParams(agent) {
   if (p.reasoning_effort !== '') body.reasoning_effort = p.reasoning_effort
   try {
     const d = await request('PUT', '/config/model-params/' + encodeURIComponent(agent.role), { params: body })
-    if (d.success) toast.show(t('orchestration.paramsSaved', { name: agent.name }), 'success')
+    if (d.success) {
+      agent.model_params = { ...body }
+      toast.show(t('orchestration.paramsSaved', { name: agent.name }), 'success')
+    }
     else toast.show(t('orchestration.saveFailed') + ': ' + (d.error?.message || ''), 'error')
   } catch (e) { toast.show(t('orchestration.saveFailed'), 'error') }
   finally { saving.value = '' }
@@ -152,8 +172,17 @@ async function saveRoleToolsSel() {
   if (!roleToolSel.value) return
   saving.value = 'role_tools'
   try {
-    const d = await request('PUT', '/config/tools/' + encodeURIComponent(roleToolSel.value), { tools: roleToolCfg.value })
-    if (d.success) toast.show(t('orchestration.roleToolsSaved'), 'success')
+    const nextCfg = {
+      whitelist: [...(roleToolCfg.value.whitelist || [])],
+      blacklist: [...(roleToolCfg.value.blacklist || [])],
+    }
+    const d = await request('PUT', '/config/tools/' + encodeURIComponent(roleToolSel.value), { tools: nextCfg })
+    if (d.success) {
+      const target = agents.value.find((a) => a.role === roleToolSel.value)
+      if (target) target.role_tools = nextCfg
+      if (toolsCfg.value[roleToolSel.value]) toolsCfg.value[roleToolSel.value] = { whitelist: [...nextCfg.whitelist], blacklist: [...nextCfg.blacklist] }
+      toast.show(t('orchestration.roleToolsSaved'), 'success')
+    }
     else toast.show(t('orchestration.saveFailed') + ': ' + (d.error?.message || ''), 'error')
   } catch (e) { toast.show(t('orchestration.saveFailed'), 'error') }
   finally { saving.value = '' }
@@ -185,17 +214,21 @@ async function viewSource(tool) {
 function editAiFromSource() {
   const name = srcModal.value.name
   const info = aiTools.value[name] || {}
+  srcModal.value.open = false
   editingAi.value = name
-  aiForm.value = { tool_name: name, description: info.description || '', code: info.code || '', params: '' }
+  const paramsStr = info.params ? (typeof info.params === 'string' ? info.params : JSON.stringify(info.params)) : ''
+  aiForm.value = { tool_name: name, description: info.description || '', code: info.code || '', params: paramsStr }
   showAiForm.value = true
 }
 
-function clearCustom(agent) {
+async function clearCustom(agent) {
+  if (!(await confirm(t('common.confirmTitle') + ' — ' + agent.name + '?'))) return
   drafts.value[agent.role] = ''
   savePersona(agent)
 }
 
-function clearOverride(agent) {
+async function clearOverride(agent) {
+  if (!(await confirm(t('common.confirmTitle') + ' — ' + agent.name + '?'))) return
   overrides.value[agent.role] = ''
   saveOverride(agent)
 }
@@ -223,8 +256,10 @@ function toggleAll(agent, key) {
 
 function openAiForm(tool) {
   if (tool) {
+    const info = aiTools.value[tool] || {}
     editingAi.value = tool
-    aiForm.value = { tool_name: tool, description: aiTools.value[tool]?.description || '', code: aiTools.value[tool]?.code || '', params: '' }
+    const paramsStr = info.params ? (typeof info.params === 'string' ? info.params : JSON.stringify(info.params)) : ''
+    aiForm.value = { tool_name: tool, description: info.description || '', code: info.code || '', params: paramsStr }
   } else {
     editingAi.value = null
     aiForm.value = { tool_name: '', description: '', code: '', params: '' }
@@ -318,6 +353,7 @@ async function saveCurrentAsPreset() {
 }
 
 async function applyPreset(presetId) {
+  if (!(await confirm(t('common.confirmTitle') + ' — ' + t('orchestration.loadPreset') + '?'))) return
   try {
     const d = await request('PUT', '/management/persona-presets/' + encodeURIComponent(presetId) + '/apply')
     if (d.success) {
@@ -580,7 +616,7 @@ onMounted(() => { loadData(); loadPresets() })
                 <div class="flex gap-2">
                   <button class="btn btn-sm" @click="viewSource(name)"><Icon name="eye" :size="12" /> {{ $t('orchestration.script') }}</button>
                   <button class="btn btn-sm" @click="openAiForm(name)"><Icon name="pencil" :size="12" /> {{ $t('common.edit') }}</button>
-                  <button class="btn btn-sm danger" @click="deleteAiTool(name)"><Icon name="trash" :size="12" /> {{ $t('common.delete') }}</button>
+                  <button class="btn btn-sm btn-danger" @click="deleteAiTool(name)"><Icon name="trash" :size="12" /> {{ $t('common.delete') }}</button>
                 </div>
               </div>
             </div>
@@ -603,7 +639,7 @@ onMounted(() => { loadData(); loadPresets() })
         </div>
       </div>
 
-      <div v-else class="empty-state loading-state">{{ $t('common.loading') }}</div>
+      <div v-if="loading && activeTab !== 'skills' && activeTab !== 'graph'" class="empty-state loading-state">{{ $t('common.loading') }}</div>
     </div>
 
     <!-- 新增 Agent 弹窗 -->

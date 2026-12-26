@@ -2,12 +2,14 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { endpoints } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
+import { useConfirm } from '@/composables/useDialog.js'
 import { formatTime } from '@/utils/format.js'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
 
 const { t } = useI18n()
 const toast = useToastStore()
+const confirm = useConfirm()
 const state = ref({})
 const logs = ref([])
 const labels = { L0: 'level0', L1: 'level1', L2: 'level2', L3: 'level3', L4: 'level4' }
@@ -24,9 +26,19 @@ async function loadData() {
     logs.value = ar?.data?.logs || []
   } catch {}
 }
-async function handleToggle(lv, en) {
+async function handleToggle(lv, en, e) {
+  if (!en) {
+    const ok = await confirm(t('common.confirmTitle') + ' — ' + t('security.' + (labels[lv] || lv)) + '?')
+    if (!ok) {
+      if (e?.target) e.target.checked = true
+      return
+    }
+  }
   try { await endpoints.setSecuritySwitch(lv, en); toast.show(t('security.toggleState', { level: t('security.' + (labels[lv] || lv)), state: t(en ? 'common.enabled' : 'common.disabled') }), 'success'); loadData() }
-  catch { toast.show(t('security.switchFailed'), 'error') }
+  catch {
+    if (e?.target) e.target.checked = !en
+    toast.show(t('security.switchFailed'), 'error')
+  }
 }
 function passed(l) { return l.passed || l.result === true || l.result === '通过' }
 function actionOf(l) { return l.action || l.type || l.event_type || '' }
@@ -57,7 +69,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
           <div v-for="lv in levelOrder" :key="lv" class="pipeline-card" :class="{ ok: !!state[lv] }">
             <span class="security-label">{{ $t('security.' + (labels[lv] || lv)) }}</span>
             <span class="security-spacer"></span>
-            <label class="toggle-switch"><input type="checkbox" :checked="!!state[lv]" @change="handleToggle(lv, !state[lv])" /><span class="toggle-slider"></span></label>
+            <label class="toggle-switch"><input type="checkbox" :checked="!!state[lv]" @change="handleToggle(lv, !state[lv], $event)" /><span class="toggle-slider"></span></label>
           </div>
         </div>
       </div>

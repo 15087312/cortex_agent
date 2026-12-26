@@ -81,7 +81,7 @@ def deep_recall(
 ) -> Dict[str, Any]:
     """执行深度因果回忆（服务端强制权限隔离）"""
     import asyncio
-    from infra.memory_scope import resolve_memory_access
+    from infra.memory_scope import get_memory_access_context, resolve_memory_access
     from modules.memory.depth_recall import DepthRecallScheduler
     from modules.memory.result_fusion import format_deep_recall_result
 
@@ -112,12 +112,14 @@ def deep_recall(
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             tmp_loop = loop
+        ctx = get_memory_access_context()
         coro = scheduler.deep_recall(
             query,
             max_results=max_events,
             depth_level=depth_level,
             owner_ids=None if decision.allow_global else decision.allowed_owner_ids,
             allow_global=decision.allow_global,
+            session_id=ctx.session_id if ctx else "", task_id=ctx.task_id if ctx else "",
         )
         if loop.is_running():
             result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=30)

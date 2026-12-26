@@ -18,20 +18,27 @@ from pathlib import Path
 
 
 # @link:block BootProbe = Loop(Retrieve · Guard · Throttle)
-def _wait_for_server(url: str, timeout: int = 120) -> bool:
-    """启动初期快速探测 /health，初始化较慢时降低轮询频率。"""
+def _wait_for_server(url: str, timeout: int = 120, proc=None) -> bool:
+    """启动初期快速探测 /health，初始化较慢时降低轮询频率；子进程提前退出则立即返回 False。"""
     import urllib.request
     import urllib.error
 
     start = time.monotonic()
+    last_report = 0.0
     req = urllib.request.Request(f"{url}/health", method="GET")
     while (elapsed := time.monotonic() - start) < timeout:
+        if proc is not None and proc.poll() is not None:
+            print(f"✗ 后端进程已提前退出（退出码 {proc.returncode}）", file=sys.stderr)
+            return False
         try:
             with urllib.request.urlopen(req, timeout=min(2, timeout - elapsed)) as resp:
                 if resp.status == 200:
                     return True
         except (urllib.error.URLError, OSError, ConnectionError) as _exc:
             import logging as _logging; _logging.getLogger(__name__).debug("[_wait_for_server] 忽略 (urllib.error.URLError, OSError, ConnectionError): %s", _exc)
+        if elapsed >= 5 and elapsed - last_report >= 5:
+            last_report = elapsed
+            print(f"⏳ 后端初始化中... 已等待 {int(elapsed)}s")
         remaining = timeout - (time.monotonic() - start)
         if remaining <= 0:
             break
@@ -61,6 +68,17 @@ def _get_project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _safe_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "")
+    if not raw or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        print(f"⚠ 环境变量 {name}={raw!r} 不是有效整数，使用默认值 {default}", file=sys.stderr)
+        return default
+
+
 # @link:block FnCortexMainParseArgs_ce6bef = Structure
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -70,14 +88,16 @@ def parse_args():
         epilog="""
 示例:
   cortex                         # 启动后端 + TUI
+  cortex --qt                    # 启动后端 + Qt 桌面客户端
   cortex --port 9000             # 指定后端端口
   cortex --no-tui                # 只启动后端（API 服务模式）
   cortex --api-url http://x:8080 # 连接已有的远程后端
   cortex --api-key my-key        # 指定 API 密钥
         """,
     )
+    parser.add_argument("--version", "-v", action="version", version=f"cortex {_get_cli_version()}")
     parser.add_argument("--port", "-p", type=int,
-                        default=int(os.environ.get("SERVER_PORT", "8080")),
+                        default=_safe_int_env("SERVER_PORT", 8080),
                         help="后端监听端口 (默认: 8080)")
     parser.add_argument("--host", default=os.environ.get("SERVER_HOST", "127.0.0.1"),
                         help="后端监听地址 (默认: 127.0.0.1)")
@@ -89,11 +109,19 @@ def parse_args():
     parser.add_argument("--no-tui", action="store_true",
                         help="只启动后端，不启动 TUI")
     parser.add_argument("--qt", "--desktop", action="store_true",
-                        help="启动后端 + Qt 桌面客户端 (macOS)")
+                        help="启动后端 + Qt 桌面客户端")
     parser.add_argument("--workers", type=int,
-                        default=int(os.environ.get("MAX_WORKERS", "1")),
+                        default=_safe_int_env("MAX_WORKERS", 1),
                         help="后端 worker 数 (默认: 1，限流依赖单进程内存计数，强制最大为 1)")
     return parser.parse_args()
+
+
+def _get_cli_version() -> str:
+    try:
+        from cortex.version import get_version_string
+        return get_version_string()
+    except Exception:
+        return "unknown"
 
 
 # @link:block BootStart = Guard · Tool
@@ -157,6 +185,8 @@ def _launch_qt(args, api_url, backend_proc, cleanup) -> None:
 
     child_env = os.environ.copy()
     child_env["SERVER_PORT"] = str(args.port)
+    if args.api_key:
+        child_env["SIMPLE_API_KEY"] = args.api_key
     if backend_proc is not None and isinstance(getattr(backend_proc, "pid", None), int) and backend_proc.pid > 1:
         # 显式把后端 PID 透传给代理与 Qt 客户端：
         # 1) server.py 的 bind_backend() 立即命中，不再阻塞 2s 等 backend_pid.json；
@@ -285,14 +315,16 @@ def main():
     except Exception as e:
         print(f"⚠ 写入后端端口发现文件失败，前端代理可能连错端口: {e}", file=sys.stderr)
 
-    # 读取后端初始化日志（配置目录创建、WARNING 等）
+    # 读取后端初始化日志（TUI 启动后切换为静默缓冲，避免冲花全屏终端界面）
     import threading
+    _stderr_muted = threading.Event()
 # @link:block FnCortexMainDrainStderr_93dba6 = Structure
     def _drain_stderr(proc):
         try:
             for line in proc.stderr:
-                sys.stderr.write(line.decode(errors="replace"))
-                sys.stderr.flush()
+                if not _stderr_muted.is_set():
+                    sys.stderr.write(line.decode(errors="replace"))
+                    sys.stderr.flush()
         except (ValueError, OSError) as _exc:
             import logging as _logging; _logging.getLogger(__name__).debug("[_drain_stderr] 忽略 (ValueError, OSError): %s", _exc)
     threading.Thread(target=_drain_stderr, args=(backend_proc,), daemon=True).start()
@@ -323,11 +355,11 @@ def main():
 
     # 非 --qt（TUI / --no-tui）：仍需等 /health 确认后端可用
     print("⏳ 等待后端就绪...")
-    if _wait_for_server(api_url, timeout=120):
+    if _wait_for_server(api_url, timeout=120, proc=backend_proc):
         _mark("后端 /health 就绪")  # 关键门闩：这一段通常最慢
         print(f"✓ 后端就绪: {api_url}")
     else:
-        print("✗ 后端启动超时（120s）。请检查：")
+        print("✗ 后端启动失败或超时（120s）。请检查：")
         print("   1. 后端是否异常退出（查看上方日志）")
         print("   2. 视觉模型加载是否过慢（可切换到 API 后端或设 VISION_BACKEND=api）")
         backend_proc.terminate()
@@ -347,9 +379,11 @@ def main():
         except KeyboardInterrupt:
             cleanup()
     else:
+        _stderr_muted.set()
         try:
             launch_tui(args, replace_process=False)
         finally:
+            _stderr_muted.clear()
             cleanup()
 
 

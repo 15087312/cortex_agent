@@ -80,10 +80,10 @@ describe('SessionList', () => {
     expect(w.emitted('delete')[0]).toEqual(['a1'])
   })
 
-  it('右键删除 emit delete', async () => {
+  it('右键不再误触发删除（防止桌面用户右键想重命名/打开时弹出销毁确认）', async () => {
     const w = mountList()
     await w.findAll('.session-item')[0].trigger('contextmenu')
-    expect(w.emitted('delete')[0]).toEqual(['a1'])
+    expect(w.emitted('delete')).toBeUndefined()
   })
 
   it('收起模式显示展开按钮', async () => {

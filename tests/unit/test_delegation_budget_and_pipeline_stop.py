@@ -110,9 +110,10 @@ async def test_cross_runner_global_budget_blocks_bypass_and_refunds_on_failure(m
     blocked_deleg = await sup_a._exec_delegate_tool_calls(delegate_calls=[_tc("tester", "新任务")])
     assert "预算已耗尽" in (blocked_deleg or "")
 
-    # 4) 会话移除（即使 mgr is None 早返回）必须清理预算表
+    # 4) 会话移除只释放缓存，重建与跨会话续跑都必须保持同一根任务的消费。
     await remove_runner_manager("sess_shared")
-    assert get_session_budget("sess_shared").snapshot()["total_delegations"] == 0
+    assert get_session_budget("sess_shared").snapshot()["total_delegations"] == 3
+    assert not get_session_budget("sess_new").can_consume("root_task_1")[0]
 
 
 def test_validate_pipeline_steps_rejects_excessive_role_repeats(monkeypatch):

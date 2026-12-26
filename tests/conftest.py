@@ -77,8 +77,14 @@ def _isolate_local_session_root(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _reset_session_delegation_budgets():
+def _reset_session_delegation_budgets(tmp_path, monkeypatch):
     """每条测试前后重置会话级全局委托预算表，防止共用 session_id='s1' 互相污染。"""
+    monkeypatch.setenv("CORTEX_RUNTIME_DB_PATH", str(tmp_path / "runtime.db"))
+    monkeypatch.setenv("CORTEX_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
+    from modules.thinking.core import workflow_checkpoint as checkpoints
+    from modules.thinking.communication import message_bus as bus
+    monkeypatch.setattr(checkpoints, "_default_checkpoint_manager", None)
+    monkeypatch.setattr(bus, "_message_bus", None)
     try:
         from modules.thinking.core.delegation_budget import clear_all_session_budgets
         clear_all_session_budgets()

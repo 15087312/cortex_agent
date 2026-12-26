@@ -86,10 +86,6 @@ class ApprovalSelect(Widget):
         ("enter", "confirm", "确认"),
         ("escape", "cancel", "取消"),
         ("tab", "toggle_input", "自定义"),
-        # 透传 Screen 级快捷键 — 避免焦点抢占
-        ("ctrl+a", "approve", "批准"),
-        ("ctrl+d", "reject", "拒绝"),
-        ("shift+tab", "cycle_mode", "切换模式"),
     ]
 
     focus_index: reactive[int] = reactive(0)
@@ -208,6 +204,10 @@ class ApprovalSelect(Widget):
         if self.input_mode:
             return  # 输入模式下由 Input 的 on_submit 处理
         value = self.options[self.focus_index]["value"]
+        if value == "custom":
+            self.input_mode = True
+            self._show_input()
+            return
         if self._on_confirm:
             self._on_confirm(value, "")
 
@@ -215,6 +215,8 @@ class ApprovalSelect(Widget):
     def action_cancel(self):
         if self.input_mode:
             self.input_mode = False
+            self._hide_input()
+            self.focus()
             return
         if self._on_cancel:
             self._on_cancel()
@@ -252,14 +254,36 @@ class ApprovalSelect(Widget):
 
 # @link:block FnCliTuiWidgetsApprovalSelectOnKey_ba9a2b = Structure
     def on_key(self, event):
-        """处理数字键直接选择"""
-        event.stop()  # 防止事件冒泡到父 Screen（避免双重处理）
+        """处理方向键、Enter、Tab、Esc 与数字键直接选择"""
         if self.input_mode:
+            if event.key == "escape":
+                event.stop()
+                self.action_cancel()
             return
-        if event.key in ("1", "2", "3", "4", "5", "6", "7", "8", "9"):
+        if event.key == "up":
+            event.stop()
+            self.action_previous()
+        elif event.key == "down":
+            event.stop()
+            self.action_next()
+        elif event.key == "enter":
+            event.stop()
+            self.action_confirm()
+        elif event.key == "tab":
+            event.stop()
+            self.action_toggle_input()
+        elif event.key == "escape":
+            event.stop()
+            self.action_cancel()
+        elif event.key in ("1", "2", "3", "4", "5", "6", "7", "8", "9"):
             idx = int(event.key) - 1
             if 0 <= idx < len(self.options):
+                event.stop()
                 self.focus_index = idx
                 value = self.options[idx]["value"]
+                if value == "custom":
+                    self.input_mode = True
+                    self._show_input()
+                    return
                 if self._on_confirm:
                     self._on_confirm(value, "")

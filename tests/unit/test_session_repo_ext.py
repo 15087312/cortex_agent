@@ -491,3 +491,27 @@ def test_context_summary_cleared_on_delete_and_clear(repo):
     repo.save_context_summary("s1", "摘要2", summarized_until_id=mid2, mode="ratio")
     repo.clear_messages("s1")
     assert repo.get_context_summary("s1") is None
+
+
+def test_summary_commit_requires_complete_unchanged_prefix_and_matching_base(repo):
+    repo.create_session("s")
+    user_id = repo.save_message("s", "user", "旧偏好")
+    repo.save_message("s", "thought", "内部")
+    answer_id = repo.save_message("s", "assistant", "收到")
+    until = repo.get_messages_after("s")[-1]["created_at"]
+    covered = [(user_id, "user", "旧偏好"), (answer_id, "assistant", "收到")]
+    params = dict(summarized_until_id=answer_id, summarized_until_created_at=until, expected_base=("", ""))
+    assert not repo.save_context_summary("s", "跳过首条", covered=covered[1:], **params)
+    assert repo.get_context_summary("s") is None
+    repo.update_message("s", user_id, "撤销权限")
+    assert not repo.save_context_summary("s", "并发编辑前的旧摘要", covered=covered, **params)
+    covered[0] = (user_id, "user", "撤销权限")
+    assert repo.save_context_summary("s", "撤销权限", covered=covered, **params)
+    assert not repo.save_context_summary("s", "并发写入", covered=covered, **params)
+    later = repo.save_message("s", "user", "改用中文")
+    timestamp = repo.get_messages_after("s")[-1]["created_at"]
+    more = dict(summarized_until_id=later, summarized_until_created_at=timestamp, covered=[(later, "user", "改用中文")])
+    assert not repo.save_context_summary("s", "漏掉旧摘要", expected_base=(answer_id, ""), **more)
+    assert repo.save_context_summary("s", "撤销权限，改用中文", expected_base=(answer_id, "撤销权限"), **more)
+    assert repo.get_context_summary("s")["summarized_until_id"] == later
+    assert not repo.save_context_summary("s", "旧窗口迟到", covered=covered, **params)

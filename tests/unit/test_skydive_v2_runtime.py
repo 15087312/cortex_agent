@@ -134,7 +134,9 @@ async def test_guide_mode_never_moves_physical_mouse():
 
 
 def test_user_takeover_monitor_distinguishes_ai_vs_user_within_100ms():
+    """2026-12-24 永久移除鼠标/任意按键自动接管后：仅按 Esc 触发暂停，且 AI 键盘动作期不自触发。"""
     pos = [100, 100]
+    esc_down = [False]
     released = []
     takeovers = []
 
@@ -143,22 +145,29 @@ def test_user_takeover_monitor_distinguishes_ai_vs_user_within_100ms():
         poll_interval=0.02,
         move_threshold_px=10.0,
         cursor_pos_fn=lambda: (pos[0], pos[1]),
-        keyboard_active_fn=lambda: False,
+        keyboard_active_fn=lambda: True,  # 即使传入旧全键盘回调返回 True，也绝不再自动暂停
+        esc_pressed_fn=lambda: esc_down[0],
         release_fn=lambda: released.append(True),
     )
-    assert mon.poll_once() is None  # 建立初始基准
+    assert mon.poll_once() is None
 
-    # AI 自己移动鼠标（在 ai_action_guard 内）→ 不得误触发用户接管
-    with mon.ai_action_guard(expected_pos=(400, 300)):
-        pos[0], pos[1] = 400, 300
-        assert mon.poll_once() is None
+    # 鼠标大幅移动 + 任意非 Esc 键盘活跃 → 永久不再触发自动暂停
+    pos[0], pos[1] = 880, 620
+    assert mon.poll_once() is None
     assert takeovers == []
 
-    # 用户突然把鼠标拉走 → 立即接管并释放按键，延迟远低于 100ms
-    pos[0], pos[1] = 520, 340
+    # AI 自己执行 press("esc")（在 is_keyboard_action=True guard 内）→ 不得误触发自暂停
+    with mon.ai_action_guard(is_keyboard_action=True, grace_seconds=0.0):
+        esc_down[0] = True
+        assert mon.poll_once() is None
+    esc_down[0] = False
+    assert takeovers == []
+
+    # 用户按下 Esc → 立即暂停并释放按键，延迟远低于 100ms
+    esc_down[0] = True
     reason = mon.poll_once()
-    assert reason == "mouse_moved"
-    assert takeovers == ["mouse_moved"]
+    assert reason == "esc_pressed"
+    assert takeovers == ["esc_pressed"]
     assert released == [True]
     assert mon.last_takeover_latency_ms <= 100.0
 
@@ -816,30 +825,26 @@ async def test_p1_01_p1_04_p1_05_p1_07_p1_08_coords_storyboard_takeover_and_reco
     assert step_fb.tier == "fast_vision_fallback"
     assert step_fb.model_meta["fallback_reason"] == "no_deep_planner_configured"
 
-    # 3) P1-07：AI 操作期间用户横向抢鼠标或按键盘，不再存在监听盲区
+    # 3) 2026-12-24 永久移除鼠标/任意键盘自动接管：AI 鼠标操作期间大幅动鼠标或按其它键均不暂停，按 Esc 立刻暂停
     pos = [100, 100]
-    kb = [False]
+    esc_down = [False]
     takeovers = []
     mon = UserTakeoverMonitor(
         on_takeover=takeovers.append,
         corridor_tolerance_px=40.0,
         cursor_pos_fn=lambda: (pos[0], pos[1]),
-        keyboard_active_fn=lambda: kb[0],
+        keyboard_active_fn=lambda: True,
+        esc_pressed_fn=lambda: esc_down[0],
         release_fn=lambda: None,
     )
     mon.poll_once()
     with mon.ai_action_guard(expected_pos=(400, 100), is_keyboard_action=False):
-        # 沿着走廊移动不误触发
-        pos[0], pos[1] = 250, 105
-        assert mon.poll_once() is None
-        # 用户突然把鼠标拉离走廊 → 立刻接管
         pos[0], pos[1] = 250, 260
-        assert mon.poll_once() == "mouse_moved_during_ai"
-        # 用户在 AI 鼠标动作期间敲键盘 → 立刻接管
-        pos[0], pos[1] = 300, 100
-        kb[0] = True
-        assert mon.poll_once() == "keyboard_input_during_ai"
-    assert takeovers == ["mouse_moved_during_ai", "keyboard_input_during_ai"]
+        assert mon.poll_once() is None
+        # AI 鼠标动作期间用户按 Esc → 0 延迟立刻暂停
+        esc_down[0] = True
+        assert mon.poll_once() == "esc_pressed"
+    assert takeovers == ["esc_pressed"]
 
 
 @pytest.mark.asyncio
@@ -1074,8 +1079,9 @@ def test_b2_and_b4_real_middleware_auth_ws_loopback_and_nonblocking_stop(monkeyp
 
 @pytest.mark.asyncio
 async def test_b3_takeover_stops_after_trigger_and_drag_corridor_and_kb_guard():
-    """B3 + 拖拽走廊 + 键盘动作期接管：触发一次后立即停止轮询，拖拽不自打断，纯键盘期动鼠标即接管。"""
+    """Esc 暂停单次触发后自动停机、AI 键盘动作抑制自触发、鼠标位移永不误触发。"""
     pos = [100, 100]
+    esc_down = [False]
     triggers = []
     mon = UserTakeoverMonitor(
         on_takeover=triggers.append,
@@ -1083,34 +1089,31 @@ async def test_b3_takeover_stops_after_trigger_and_drag_corridor_and_kb_guard():
         move_threshold_px=10.0,
         corridor_tolerance_px=40.0,
         cursor_pos_fn=lambda: (pos[0], pos[1]),
-        keyboard_active_fn=lambda: False,
+        keyboard_active_fn=lambda: True,
+        esc_pressed_fn=lambda: esc_down[0],
         release_fn=lambda: None,
     )
-    # 1) 拖拽走廊：起点 (100,100) 到终点 (400,100)，中途在 (250,105) 移动超过 45px 也不误触发
+    # 1) 鼠标拖拽/任意位移不再触发自动暂停
     mon.poll_once()
     with mon.ai_action_guard(corridor_start=(100, 100), corridor_end=(400, 100), is_keyboard_action=False):
-        pos[0], pos[1] = 250, 105
-        assert mon.poll_once() is None
-        pos[0], pos[1] = 400, 100
+        pos[0], pos[1] = 250, 500
         assert mon.poll_once() is None
     assert triggers == []
 
-    # 2) 上次鼠标操作结束后，进入纯键盘动作 guard → 用户轻微动鼠标 20px 必须触发接管
-    with mon.ai_action_guard(expected_pos=None, is_keyboard_action=True):
-        pos[0], pos[1] = 420, 100
-        assert mon.poll_once() == "mouse_moved_during_ai"
-    assert len(triggers) == 1
+    # 2) AI 执行键盘动作（例如 press("esc")）期间抑制自触发，结束后按 Esc 立即触发
+    with mon.ai_action_guard(expected_pos=None, is_keyboard_action=True, grace_seconds=0.0):
+        esc_down[0] = True
+        assert mon.poll_once() is None
+    assert triggers == []
 
-    # 3) 后台循环触发一次接管后自动停机，即使用户持续移动鼠标也不会每 25ms 重复轰炸
-    triggers.clear()
-    pos[0], pos[1] = 500, 500
+    # 3) 后台循环按住 Esc 只触发一次后立即自动停机，绝不每 25ms 重复轰炸
+    esc_down[0] = False
     mon.start()
     await asyncio.sleep(0.03)
-    pos[0], pos[1] = 600, 500
+    esc_down[0] = True
+    await asyncio.sleep(0.08)
     await asyncio.sleep(0.06)
-    pos[0], pos[1] = 700, 500
-    await asyncio.sleep(0.06)
-    assert len(triggers) == 1
+    assert triggers == ["esc_pressed"]
     assert mon._running is False
 
 
@@ -1413,8 +1416,9 @@ async def test_c2_native_window_tuple_roundtrip_across_privacy_browser_ax_and_ph
 
 @pytest.mark.asyncio
 async def test_high_takeover_pause_set_goal_restart_and_two_segment_drag_corridor():
-    """High #1/#2/#3：快指令暂停停 takeover，新目标在 DRIVE 模式重启 takeover，两段式拖拽走廊不误报。"""
+    """快指令暂停停 Esc 监听，新目标在 DRIVE 模式重启 Esc 监听；拖拽期间动鼠标不误报，按 Esc 才暂停。"""
     pos = [50, 50]
+    esc_down = [False]
     triggers = []
     mon = UserTakeoverMonitor(
         on_takeover=triggers.append,
@@ -1422,25 +1426,20 @@ async def test_high_takeover_pause_set_goal_restart_and_two_segment_drag_corrido
         corridor_tolerance_px=40.0,
         cursor_pos_fn=lambda: (pos[0], pos[1]),
         keyboard_active_fn=lambda: False,
+        esc_pressed_fn=lambda: esc_down[0],
         release_fn=lambda: None,
     )
-    # 1) 两段式拖拽走廊：当前鼠标在 (50,50)，拖拽 (300,300)->(600,300)
+    # 1) 拖拽期间无论鼠标移动多远都不触发自动接管，只有按 Esc 才触发暂停
     mon.poll_once()
     with mon.ai_action_guard(corridor_start=(300, 300), corridor_end=(600, 300), is_keyboard_action=False):
-        # 尚未 moveTo(300,300) 前仍在 (50,50) → 不得误报
-        assert mon.poll_once() is None
-        # moveTo 途中 (175,175) → 不得误报
-        pos[0], pos[1] = 175, 175
-        assert mon.poll_once() is None
-        # dragTo 途中 (450,300) → 不得误报
-        pos[0], pos[1] = 450, 300
-        assert mon.poll_once() is None
-        # 用户把鼠标横向拉偏到 (450,500) → 立刻接管
         pos[0], pos[1] = 450, 500
-        assert mon.poll_once() == "mouse_moved_during_ai"
-    assert triggers == ["mouse_moved_during_ai"]
+        assert mon.poll_once() is None
+        esc_down[0] = True
+        assert mon.poll_once() == "esc_pressed"
+    esc_down[0] = False
+    assert triggers == ["esc_pressed"]
 
-    # 2) DRIVE 模式下：快指令「暂停」停 takeover；随后直接下新指令 set_goal 自动重启 takeover
+    # 2) DRIVE 模式下：快指令「暂停」停 Esc 监听；随后直接下新指令 set_goal 自动重启 Esc 监听
     sess = SkydiveSession(goal="", mode=ControlMode.DRIVE)
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(
@@ -1515,26 +1514,25 @@ async def test_p0_watch_alert_respects_allowed_region_crop():
 
 @pytest.mark.asyncio
 async def test_p0_takeover_slow_quartz_query_does_not_block_event_loop():
-    """P0：慢 Quartz 查询在工作线程执行，不得阻塞 asyncio 事件循环与紧急停止。"""
+    """P0：慢 Quartz Esc 查询在工作线程执行，不得阻塞 asyncio 事件循环与紧急停止。"""
     import threading
 
     in_query = threading.Event()
 
-    def slow_cursor():
+    def slow_esc_query():
         in_query.set()
         time.sleep(0.35)
-        return (100, 100)
+        return False
 
     mon = UserTakeoverMonitor(
         on_takeover=lambda _: None,
         poll_interval=0.02,
-        cursor_pos_fn=slow_cursor,
-        keyboard_active_fn=lambda: False,
+        esc_pressed_fn=slow_esc_query,
         release_fn=lambda: None,
     )
     mon.start()
     try:
-        # 等待后台线程进入 slow_cursor，然后验证主事件循环响应耗时远小于 0.35s
+        # 等待后台线程进入 slow_esc_query，然后验证主事件循环响应耗时远小于 0.35s
         await asyncio.sleep(0.03)
         assert in_query.is_set() is True
         t0 = time.monotonic()
@@ -1631,7 +1629,7 @@ def test_p0_privacy_rejects_spaced_fake_chrome_helper_and_enforces_bundle_id():
 
 @pytest.mark.asyncio
 async def test_p0_takeover_stale_worker_after_stop_restart_does_not_close_new_monitor():
-    """P0：stop() 并重新 start() 后，旧一代工作线程迟到返回的结果不得触发接管或关闭新监听。"""
+    """P0：stop() 并重新 start() 后，旧一代 Esc 工作线程迟到返回 True 不得触发暂停或关闭新监听。"""
     import threading
 
     gen1_entered = threading.Event()
@@ -1639,22 +1637,21 @@ async def test_p0_takeover_stale_worker_after_stop_restart_does_not_close_new_mo
     call_count = {"n": 0}
     triggers = []
 
-    def cursor_fn():
+    def esc_fn():
         call_count["n"] += 1
         idx = call_count["n"]
         if idx == 1:
-            return (100, 100)  # gen1 建立基线
+            return False  # gen1 首轮正常
         if idx == 2:
             gen1_entered.set()
             release_gen1.wait(timeout=2.0)
-            return (999, 999)  # 旧线程迟到返回巨大位移，若无 generation 校验将触发接管并关闭新监听
-        return (100, 100)  # gen2 保持静止
+            return True  # 旧线程迟到返回 Esc 按下，若无 generation 校验将触发暂停并关闭新监听
+        return False  # gen2 未按 Esc
 
     mon = UserTakeoverMonitor(
         on_takeover=triggers.append,
         poll_interval=0.015,
-        cursor_pos_fn=cursor_fn,
-        keyboard_active_fn=lambda: False,
+        esc_pressed_fn=esc_fn,
         release_fn=lambda: None,
     )
     mon.start()
@@ -1677,12 +1674,12 @@ async def test_p0_takeover_stale_worker_after_stop_restart_does_not_close_new_mo
         release_gen1.set()
         await asyncio.sleep(0.08)
 
-        # 新监听必须依然活着，未触发虚假接管，基线未被污染为 (999, 999)
+        # 新监听必须依然活着，未触发虚假暂停，_esc_was_down 未被旧结果污染
         assert triggers == []
         assert mon._running is True
         assert mon._task is gen2_task
         assert not gen2_task.done()
-        assert mon._last_pos == (100, 100)
+        assert mon._esc_was_down is False
     finally:
         release_gen1.set()
         mon.stop()
@@ -1760,20 +1757,20 @@ async def test_dispatch_action_always_uses_real_mouse_physical_executor():
 
 @pytest.mark.asyncio
 async def test_p0_takeover_release_stage_stop_restart_does_not_pause_new_session():
-    """P0：在 release_fn 释放键鼠阶段停止并重启监听，旧接管回调绝不能暂停重启后的新会话。"""
+    """P0：在 release_fn 释放键鼠阶段停止并重启 Esc 监听，旧暂停回调绝不能暂停重启后的新会话。"""
     import threading
 
     entered_release = threading.Event()
     allow_release_finish = threading.Event()
-    pos_calls = {"n": 0}
+    esc_calls = {"n": 0}
 
-    def cursor_fn():
-        pos_calls["n"] += 1
-        if pos_calls["n"] == 1:
-            return (100, 100)  # gen1 基线
-        if pos_calls["n"] == 2:
-            return (500, 500)  # gen1 触发接管进入 release_fn
-        return (100, 100)      # gen2 保持静止
+    def esc_fn():
+        esc_calls["n"] += 1
+        if esc_calls["n"] == 1:
+            return False  # gen1 首轮正常
+        if esc_calls["n"] == 2:
+            return True   # gen1 触发 Esc 暂停进入 release_fn
+        return False      # gen2 未按 Esc
 
     def slow_release():
         entered_release.set()
@@ -1792,8 +1789,7 @@ async def test_p0_takeover_release_stage_stop_restart_does_not_pause_new_session
     orch.takeover = UserTakeoverMonitor(
         on_takeover=orch._on_user_takeover,
         poll_interval=0.015,
-        cursor_pos_fn=cursor_fn,
-        keyboard_active_fn=lambda: False,
+        esc_pressed_fn=esc_fn,
         release_fn=slow_release,
     )
     orch.start(auto_run_goal=False, register_global=False)
@@ -2353,28 +2349,31 @@ async def test_skydive_vision_fast_model_blocks_evolve_self():
 
 
 def test_takeover_monitor_non_pausing_still_notifies_debounced():
-    """pause_on_trigger=False 时检测到用户接管仍须回调（带防抖且不停止监听）。"""
+    """pause_on_trigger=False 时检测到 Esc 仍须回调（带上升沿+防抖且不停止监听）。"""
     from modules.desktop_pet.skydive_runtime.takeover import UserTakeoverMonitor
 
     events = []
     releases = []
-    pos = {"xy": (100, 100)}
+    esc = {"down": False}
     mon = UserTakeoverMonitor(
         on_takeover=lambda r: events.append(r),
         pause_on_trigger=False,
-        cursor_pos_fn=lambda: pos["xy"],
-        keyboard_active_fn=lambda: False,
+        esc_pressed_fn=lambda: esc["down"],
         release_fn=lambda: releases.append(True),
     )
     mon._running = True
     assert mon.poll_once() is None
-    pos["xy"] = (220, 220)
-    assert mon.poll_once() == "mouse_moved"
-    assert events == ["mouse_moved"]
+    esc["down"] = True
+    assert mon.poll_once() == "esc_pressed"
+    assert events == ["esc_pressed"]
     assert releases == [True]
-    assert mon._running is True  # seamless 模式不停止监听
-    # 防抖窗口内再次移动不刷屏
-    pos["xy"] = (320, 320)
+    assert mon._running is True  # 非暂停模式不停止监听
+    # 按住不放（未松开）不重复刷屏
+    assert mon.poll_once() is None
+    # 防抖窗口内松开再按也不刷屏
+    esc["down"] = False
+    assert mon.poll_once() is None
+    esc["down"] = True
     assert mon.poll_once() is None
     assert len(events) == 1
 
@@ -2581,15 +2580,23 @@ async def test_streaming_fast_step_command_stream_and_inter_action_cancel():
 
 @pytest.mark.asyncio
 async def test_seamless_takeover_still_nacks_command_stream():
+    """按 Esc 暂停立即 nack 在途命令流；非 Esc 原因（如 mouse_move）永久忽略。"""
     from modules.desktop_pet.skydive_runtime.command_stream import CommandUpdate
     sess = SkydiveSession(goal="nack check", mode=ControlMode.DRIVE, allowed_apps=["Finder"])
     buf = SessionFrameBuffer()
     orch = SkydiveOrchestrator(sess, frame_buffer=buf, seamless_takeover=True, post_action_wait_s=0.0)
+    orch.voice._enable_real_tts = False
     orch.command_stream.apply(
         CommandUpdate(batch_seq=1, command_id="inflight_1", op="begin", command={"action": "click"})
     )
+    # 鼠标移动信号已被永久移除：不得暂停也不得误 nack
     orch._on_user_takeover("mouse_move")
     assert not sess.is_paused
+    assert orch._last_nack is None
+
+    # 仅按 Esc 触发暂停并立刻 nack 取消在途命令
+    orch._on_user_takeover("esc_pressed")
+    assert sess.is_paused
     assert orch._last_nack is not None
     assert "inflight_1" in orch._last_nack["cancelled_command_ids"]
     res = orch.command_stream.recent_results(limit=5)
@@ -2654,6 +2661,7 @@ async def test_streaming_fast_step_local_roi_cancel_fence():
 
 @pytest.mark.asyncio
 async def test_seamless_takeover_stops_inflight_streaming_batch():
+    """流式多步执行途中按 Esc 必须立即暂停并阻断后续步骤。"""
     import time as _time
     from modules.desktop_pet.skydive_runtime.planner import PlanStep
     from modules.desktop_pet.skydive_runtime.vision_stream import ActionFrame
@@ -2667,7 +2675,7 @@ async def test_seamless_takeover_stops_inflight_streaming_batch():
         async def stream_fast_plan(self, **kwargs):
             yield PlanStep(tier="fast", action="click", params={"x": 100, "y": 100}, reason="第一步点击")
             await asyncio.sleep(0.05)
-            yield PlanStep(tier="fast", action="click", params={"x": 200, "y": 200}, reason="第二步应被接管阻断")
+            yield PlanStep(tier="fast", action="click", params={"x": 200, "y": 200}, reason="第二步应被 Esc 阻断")
 
     orch = SkydiveOrchestrator(
         sess,
@@ -2677,13 +2685,14 @@ async def test_seamless_takeover_stops_inflight_streaming_batch():
         physical_executor=PhysicalExecutor(
             execute_fn=lambda f, dec, cancelled: (
                 phys_calls.append(dec.action),
-                orch._on_user_takeover("mouse_move") if len(phys_calls) == 1 else None,
+                orch._on_user_takeover("esc_pressed") if len(phys_calls) == 1 else None,
             )
         ),
         seamless_takeover=True,
         post_action_wait_s=0.0,
         streaming_dispatch=True,
     )
+    orch.voice._enable_real_tts = False
     af = ActionFrame(image=img, window=("Finder", "Desktop", "com.apple.finder"), timestamp=_time.time())
     orch._last_action_frame = af
     orch.vision._last_mock_window = af.window
@@ -2698,7 +2707,7 @@ async def test_seamless_takeover_stops_inflight_streaming_batch():
         auto_execute=True,
         thinking_frames=[],
     )
-    assert not sess.is_paused
+    assert sess.is_paused
     assert sess.generation > gen_before
     assert len(phys_calls) == 1
     assert res is not None and res.get("status") in ("cancelled", "executed")
@@ -3222,6 +3231,74 @@ async def test_initial_plan_turn1_reuse_and_adaptive_revision(tmp_path):
     assert "rev=1" in seen_checklists[1] and "[x] 1. 点击搜索框" in seen_checklists[1]
     assert "rev=2" in seen_checklists[2] and "关闭弹窗" in seen_checklists[2]
     assert sum(1 for ev, _ in events if ev == "task_plan_updated") >= 3
+
+
+@pytest.mark.asyncio
+async def test_falsification_esc_only_pause_never_triggers_on_mouse_or_non_esc_keys():
+    """证伪测试（2026-12-24 永久契约）：
+    1) 鼠标狂动、未标记 EventTap mouse/keyboard、直接误传 mouse_moved/keyboard_input 绝不能暂停会话或播报「检测到你在操作」；
+    2) AI 自己发 press('esc')（ai_action_guard(is_keyboard_action=True) 或带 _AI_EVENT_USER_DATA_TAG）绝不能自暂停；
+    3) 真人按 Esc（poll 或 EventTap，即使在 AI 鼠标点击期间）必须立即暂停并播报「已按 Esc 暂停操作。」。
+    """
+    from modules.desktop_pet.skydive_runtime.takeover import _AI_EVENT_USER_DATA_TAG
+
+    spoken = []
+    pos = [0, 0]
+    esc_down = [False]
+    sess = SkydiveSession(goal="桌面操作", mode=ControlMode.DRIVE)
+    buf = SessionFrameBuffer()
+    orch = SkydiveOrchestrator(
+        sess,
+        frame_buffer=buf,
+        vision_stream=DualPathVisionStream(buf, capture_fn=lambda: (_solid_image((20, 20, 20)), ("Finder", "Desktop"))),
+        planner=HybridPlanner(fast_plan_fn=AsyncMock(return_value={"action": "done", "reason": "ok"})),
+        post_action_wait_s=0.0,
+    )
+    orch.voice._enable_real_tts = False
+    orch.voice._speak_fn = spoken.append
+    orch.takeover = UserTakeoverMonitor(
+        on_takeover=orch._on_user_takeover,
+        poll_interval=0.02,
+        cursor_pos_fn=lambda: (pos[0], pos[1]),
+        keyboard_active_fn=lambda: True,
+        esc_pressed_fn=lambda: esc_down[0],
+        release_fn=lambda: None,
+    )
+    orch.start(auto_run_goal=False, register_global=False)
+    try:
+        gen = orch.takeover.generation
+        # 1) 反例攻击：鼠标剧烈跳变 + EventTap 鼠标/普通按键事件 + 直接注入旧接管原因
+        pos[0], pos[1] = 1440, 900
+        assert orch.takeover.poll_once(gen) is None
+        assert orch.takeover.handle_event_tap("mouse", 0, expected_generation=gen) is None
+        assert orch.takeover.handle_event_tap("keyboard", 0, expected_generation=gen) is None
+        for legacy_reason in ("mouse_moved", "mouse_moved_during_ai", "keyboard_input", "keyboard_input_during_ai"):
+            orch._on_user_takeover(legacy_reason)
+        await asyncio.sleep(0.02)
+        assert sess.is_paused is False
+        assert spoken == []
+
+        # 2) 反例攻击：AI 自身带标签 Esc 与 is_keyboard_action=True 期间未标记 Esc 均不得自暂停
+        assert orch.takeover.handle_event_tap("esc", _AI_EVENT_USER_DATA_TAG, expected_generation=gen) is None
+        with orch.takeover.ai_action_guard(is_keyboard_action=True, grace_seconds=0.0):
+            esc_down[0] = True
+            assert orch.takeover.poll_once(gen) is None
+            assert orch.takeover.handle_event_tap("esc", 0, expected_generation=gen) is None
+        esc_down[0] = False
+        assert sess.is_paused is False
+        assert spoken == []
+
+        # 3) 正向契约：AI 鼠标点击期间，真人通过 EventTap 按下 Esc 立即暂停并播报 Esc 提示
+        with orch.takeover.ai_action_guard(expected_pos=(500, 300), is_keyboard_action=False):
+            assert orch.takeover.handle_event_tap("esc", 0, expected_generation=gen) == "esc_pressed"
+        await asyncio.sleep(0.03)
+        assert sess.is_paused is True
+        assert orch.takeover._running is False
+        assert spoken == ["已按 Esc 暂停操作。"]
+        assert all("检测到你在操作" not in s for s in spoken)
+    finally:
+        orch.stop("test_done")
+
 
 
 

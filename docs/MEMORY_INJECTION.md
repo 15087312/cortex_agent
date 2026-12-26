@@ -2,8 +2,7 @@
 
 **Language / 语言**: [简体中文](./MEMORY_INJECTION.md) | [English](./MEMORY_INJECTION.en.md)
 
-> 本文完整追踪"事件记忆 / 会话记忆从创建到注入 LLM 提示词"的全链路，
-> 供排查记忆相关问题时快速定位。
+> 下文记录早期事件与会话记忆链路。当前的滚动摘要、有效期、版本状态与跨会话交接见[三层记忆架构设计](./THREE_LAYER_MEMORY_DESIGN.md)。
 
 ---
 

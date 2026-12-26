@@ -5,6 +5,11 @@ import { dialogState, resolveDialog } from '@/composables/useDialog.js'
 const state = dialogState()
 const input = ref('')
 const inputRef = ref(null)
+const cancelBtnRef = ref(null)
+
+function isComposing(e) {
+  return !!(e?.isComposing || e?.keyCode === 229)
+}
 
 watch(() => state.visible, async (v) => {
   if (v) {
@@ -13,9 +18,17 @@ watch(() => state.visible, async (v) => {
     if (state.type === 'prompt' && inputRef.value) {
       inputRef.value.focus()
       inputRef.value.select()
+    } else if (state.type === 'confirm' && cancelBtnRef.value) {
+      cancelBtnRef.value.focus()
     }
   }
 })
+
+function onEnter(e) {
+  if (isComposing(e)) return
+  e.preventDefault()
+  ok()
+}
 
 function ok() {
   resolveDialog(state.type === 'prompt' ? input.value : true)
@@ -28,9 +41,17 @@ function cancel() {
 
 <template>
   <div v-if="state.visible" class="modal-overlay" @click.self="cancel">
-    <div class="modal" :style="{ minWidth: state.multiline ? '560px' : (state.type === 'prompt' ? '360px' : '320px') }">
-      <h3>{{ state.title }}</h3>
-      <p v-if="state.type === 'confirm'" style="color:var(--text-secondary);font-size:14px;line-height:1.6;white-space:pre-wrap">{{ state.message }}</p>
+    <div
+      class="modal"
+      role="dialog"
+      aria-modal="true"
+      :style="{ minWidth: state.multiline ? 'min(560px, calc(100vw - 32px))' : (state.type === 'prompt' ? 'min(360px, calc(100vw - 32px))' : 'min(320px, calc(100vw - 32px))'), maxWidth: 'calc(100vw - 32px)' }"
+    >
+      <h3>{{ state.title || (state.type === 'prompt' ? state.message : '') }}</h3>
+      <p
+        v-if="state.type === 'confirm' || (state.type === 'prompt' && state.title && state.message)"
+        style="color:var(--text-secondary);font-size:14px;line-height:1.6;white-space:pre-wrap"
+      >{{ state.message }}</p>
       <textarea
         v-if="state.type === 'prompt' && state.multiline"
         ref="inputRef"
@@ -47,12 +68,12 @@ function cancel() {
         v-model="input"
         class="input"
         style="width:100%;margin:12px 0"
-        @keydown.enter="ok"
+        @keydown.enter="onEnter"
         @keydown.esc="cancel"
       />
       <div v-if="state.type === 'prompt' && state.multiline" class="edit-hint">{{ $t('chat.editMsgHint') }}</div>
       <div class="modal-actions">
-        <button class="btn" @click="cancel">{{ $t('common.cancel') }}</button>
+        <button ref="cancelBtnRef" class="btn" @click="cancel">{{ $t('common.cancel') }}</button>
         <button class="btn" :class="state.type === 'confirm' ? 'btn-danger' : 'btn-primary'" @click="ok">{{ $t('common.confirm') }}</button>
       </div>
     </div>

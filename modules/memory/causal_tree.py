@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set
 
+from infra.memory_lifecycle import effective_status
 from modules.memory.causal_graph import CausalGraph, CausalNode, CausalEdge
 
 from utils.logger import get_logger
@@ -186,7 +187,10 @@ class CausalTree:
         # 检查缓存（带版本校验）
         cache_key = self._get_cache_key("expand_node", node_id=node_id)
         cached = self._get_cached(cache_key, node.version)
-        if cached:
+        store = self._event_store()
+        if cached and hasattr(store, "events_are_active") and store.events_are_active(
+            [item.event_id for item in cached.evidence]
+        ):
             logger.debug(f"[CausalTree] 命中缓存：{node_id}")
             return cached
 
@@ -214,19 +218,23 @@ class CausalTree:
         self._set_cache(cache_key, result, node.version)
         return result
 
+    def _event_store(self):
+        if self._store is not None:
+            return self._store
+        from modules.memory.event_store import EventStore
+        return EventStore.get_instance()
+
 # @link:block FnModulesMemoryCausalTreeCollectEvidence_22f39b = Structure
     def _collect_evidence(self, node_id: str, limit: int) -> List[EvidenceItem]:
-        """收集节点关联的所有具体事件"""
-        if self._store is not None:
-            store = self._store
+        """按节点索引收集当前有效的具体事件。"""
+        store = self._event_store()
+        if hasattr(store, "list_events_by_causal_nodes"):
+            all_events = store.list_events_by_causal_nodes([node_id], limit=limit)
         else:
-            from modules.memory.event_store import EventStore
-            store = EventStore.get_instance()
-
-        all_events = store.list_events(limit=500)
+            all_events = store.list_events(limit=500)
         evidence = []
         for ev in all_events:
-            if node_id in (ev.causal_node_ids or []):
+            if node_id in (ev.causal_node_ids or []) and effective_status(ev) == "active":
                 evidence.append(EvidenceItem(
                     event_id=ev.id,
                     fact=ev.fact,

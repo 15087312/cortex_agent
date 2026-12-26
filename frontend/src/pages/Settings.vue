@@ -1,6 +1,6 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { endpoints } from '@/api.js'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { endpoints, request, formatApiError } from '@/api.js'
 import { renderMarkdown } from '@/utils/markdown.js'
 import { sanitizeHtml } from '@/utils/sanitize.js'
 import { blobToWav16k } from '@/utils/audioWav.js'
@@ -118,16 +118,26 @@ function _bool(v, fallback) {
 }
 function _str(v, fallback) { return v != null ? String(v) : fallback }
 
-/** 保存 Cortex 配置（非敏感配置直接保存；敏感配置统一交由敏感配置向导提交） */
+/** 保存 Cortex 配置（非敏感配置直接保存；敏感配置统一交由敏感配置向导提交；失败回滚） */
 async function saveCfg(k, v) {
   if (SENSITIVE_CONFIG_KEYS.has(String(k || '').toUpperCase())) {
     toast.show('密钥类配置请在安全向导中保存', 'info')
     sensitiveSetup.openWizard('credentials')
     return
   }
+  const hasPrev = Object.prototype.hasOwnProperty.call(configStore.config, k)
+  const prev = configStore.config[k]
   configStore.$patch((state) => { state.config = { ...state.config, [k]: v } })
   try { await configStore.updateConfig(k, v); toast.show(k + ' ' + t('settings.updated'), 'success') }
-  catch (e) { toast.show(t('settings.saveFailed') + ': ' + (e.body?.error?.message || e.status), 'error') }
+  catch (e) {
+    configStore.$patch((state) => {
+      const next = { ...state.config }
+      if (hasPrev) next[k] = prev
+      else delete next[k]
+      state.config = next
+    })
+    toast.show(t('settings.saveFailed') + ': ' + formatApiError(e, ''), 'error')
+  }
 }
 function boolCfg(k, fallback) { return computed({ get: () => _bool(configStore.config[k], fallback), set: (v) => saveCfg(k, v) }) }
 function numCfg(k, fallback) {
@@ -136,11 +146,23 @@ function numCfg(k, fallback) {
     set: (v) => saveCfg(k, Number(v)),
   })
 }
-function txtCfg(k, fallback) { return computed({ get: () => _str(configStore.config[k], fallback), set: (v) => saveCfg(k, v.trim() || '') }) }
+function txtCfg(k, fallback) { return computed({ get: () => _str(configStore.config[k], fallback), set: (v) => saveCfg(k, String(v ?? '').trim() || '') }) }
 function segCfg(k, fallback) { return computed({ get: () => _str(configStore.config[k], fallback), set: (v) => saveCfg(k, v) }) }
 
 const cortexMode = segCfg('CORTEX_MODE', 'agent')
 const execMode = segCfg('EXECUTION_MODE', 'edit')
+const cortexModeOptions = [
+  { value: 'agent', labelKey: 'settings.chat.agentMode', tone: 'info' },
+  { value: 'chatonly', labelKey: 'settings.chat.chatonlyMode', tone: 'neutral' },
+  { value: 'risk', labelKey: 'settings.chat.riskMode', tone: 'purple', dataTest: 'mode-risk-btn' },
+]
+const execModeOptions = [
+  { value: 'plan', labelKey: 'settings.chat.plan', tone: 'info' },
+  { value: 'edit', labelKey: 'common.confirm', tone: 'success' },
+  { value: 'yolo', labelKey: 'settings.chat.yolo', tone: 'warning' },
+  { value: 'control', labelKey: 'settings.chat.control', tone: 'warning' },
+  { value: 'nocheck', labelKey: 'settings.chat.nocheck', tone: 'danger' },
+]
 const userName = txtCfg('USER_NAME', '用户')
 const searchEnginePriority = txtCfg('SEARCH_ENGINE_PRIORITY', '')
 const searxngUrl = txtCfg('SEARXNG_URL', '')
@@ -197,12 +219,17 @@ onMounted(() => {
 /* ── 系统体检（doctor 自检，/api/system/doctor）── */
 const doctor = ref(null)
 const doctorLoading = ref(false)
+const doctorError = ref('')
 async function loadDoctor() {
   doctorLoading.value = true
+  doctorError.value = ''
   try {
     const r = await endpoints.doctor()
     doctor.value = r?.data || null
-  } catch (e) { doctor.value = null }
+  } catch (e) {
+    doctor.value = null
+    doctorError.value = formatApiError(e, t('settings.networkError'))
+  }
   finally { doctorLoading.value = false }
 }
 
@@ -220,17 +247,21 @@ async function showLicensesModal() {
 }
 
 /* ── 法律声明与免责条款（本地工具定位，不提供任何 AI 服务）── */
+const defaultLegalNotice = (typeof __LEGAL_NOTICE__ === 'string' && __LEGAL_NOTICE__) ? __LEGAL_NOTICE__ : ''
 const showLegal = ref(false)
-const legalContent = ref('')
+const legalContent = ref(defaultLegalNotice)
 const legalHtml = computed(() =>
-  sanitizeHtml(renderMarkdown(legalContent.value || t('settings.general.legalFallback')))
+  sanitizeHtml(renderMarkdown(legalContent.value || defaultLegalNotice || t('settings.general.legalFallback')))
 )
 async function showLegalModal() {
+  if (defaultLegalNotice && !legalContent.value) {
+    legalContent.value = defaultLegalNotice
+  }
   try {
     const r = await endpoints.legal()
-    legalContent.value = r?.data?.content || t('settings.general.legalFallback')
+    legalContent.value = r?.data?.content || defaultLegalNotice || t('settings.general.legalFallback')
   } catch (e) {
-    legalContent.value = t('settings.general.legalFallback')
+    legalContent.value = defaultLegalNotice || t('settings.general.legalFallback')
   }
   showLegal.value = true
 }
@@ -429,6 +460,17 @@ async function restoreActiveInstallTask() {
 onUnmounted(() => {
   _installUnmounted = true
   _stopInstallWatchers()
+  if (_speakerRecorder && _speakerRecorder.state !== 'inactive') {
+    try {
+      _speakerRecorder.onstop = null
+      _speakerRecorder.stop()
+    } catch {}
+    _speakerRecorder = null
+  }
+  if (_speakerStream) {
+    try { _speakerStream.getTracks().forEach(tr => tr.stop()) } catch {}
+    _speakerStream = null
+  }
 })
 const debugEnabled = boolCfg('DEBUG', false)
 const loggingEnabled = boolCfg('LOGGING_ENABLED', true)
@@ -601,13 +643,9 @@ async function deleteSpeakerProfile(name) {
 }
 async function openFolder(folder) {
   try {
-    const r = await fetch('/api/management/open-folder', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ folder }),
-    })
-    const d = await r.json()
-    if (!d.success) toast.show(t('settings.openFolderFailed') + ': ' + (d.error?.message || ''), 'error')
-  } catch (e) { toast.show(t('settings.openFolderFailed'), 'error') }
+    const d = await request('POST', '/management/open-folder', { folder })
+    if (d?.success === false) toast.show(t('settings.openFolderFailed') + ': ' + (d.error?.message || ''), 'error')
+  } catch (e) { toast.show(t('settings.openFolderFailed') + ': ' + formatApiError(e, ''), 'error') }
 }
 
 const installingDeps = ref(false)
@@ -878,7 +916,14 @@ const shortcutKeys = computed({
   set: (v) => saveCfg(CK.shortcutKeys, v),
 })
 const editingShortcut = ref(false)
-function startEditShortcut() { editingShortcut.value = true }
+const shortcutInput = ref(null)
+function startEditShortcut() {
+  editingShortcut.value = true
+  nextTick(() => {
+    shortcutInput.value?.focus()
+    shortcutInput.value?.select?.()
+  })
+}
 function saveShortcut() { editingShortcut.value = false }
 
 const storagePath = ref('')
@@ -932,14 +977,26 @@ const advancedKeys = computed(() => Object.keys(configStore.config).filter(k => 
 const SECRET_KEY_PAT = /(^|_)(API_KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD)(_|$)/
 function isSecretKey(k) { return SECRET_KEY_PAT.test(String(k)) }
 async function editConfig(k, v) {
-  const vs = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  if (SENSITIVE_CONFIG_KEYS.has(String(k || '').toUpperCase()) || isSecretKey(k)) {
+    toast.show('密钥类配置请在安全向导中保存', 'info')
+    sensitiveSetup.openWizard('credentials')
+    return
+  }
+  const isObj = v !== null && typeof v === 'object'
+  const vs = isObj ? JSON.stringify(v) : String(v)
   const nv = await prompt(t('settings.editKey', { key: k }), vs)
   if (nv === null) return
   let val = nv
-  if (val === 'true') val = true
+  if (isObj) {
+    try { val = JSON.parse(nv) }
+    catch {
+      toast.show(t('settings.saveFailed') + ': JSON', 'error')
+      return
+    }
+  } else if (val === 'true') val = true
   else if (val === 'false') val = false
   else if (!isNaN(val) && val.trim() !== '') val = Number(val)
-  try { await configStore.updateConfig(k, val); toast.show(k + ' ' + t('settings.updated'), 'success') } catch (e) { toast.show(t('settings.updateFailed') + ': ' + (e.body?.error?.message || e.status), 'error') }
+  try { await configStore.updateConfig(k, val); toast.show(k + ' ' + t('settings.updated'), 'success') } catch (e) { toast.show(t('settings.updateFailed') + ': ' + formatApiError(e, ''), 'error') }
 }
 
 /* ── 人设 ── */
@@ -985,7 +1042,7 @@ onMounted(async () => {
           <div class="settings-group-title">{{ $t('settings.chat.userTitle') }}</div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.chat.userTitle') }}</div><div class="d">{{ $t('settings.chat.userTitleDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-200" v-model="userName" /></div>
+            <div class="setting-ctl"><input class="input w-200" v-model.lazy="userName" /></div>
           </div>
         </div>
         <div class="settings-divider"></div>
@@ -995,10 +1052,31 @@ onMounted(async () => {
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.chat.processing') }}</div></div>
             <div class="setting-ctl">
-              <div class="seg">
-                <button :class="{ on: cortexMode === 'agent' }" @click="cortexMode = 'agent'" :title="$t('settings.chat.agentTitle')">{{ $t('settings.chat.agentMode') }}</button>
-                <button :class="{ on: cortexMode === 'chatonly' }" @click="cortexMode = 'chatonly'" :title="$t('settings.chat.chatonlyTitle')">{{ $t('settings.chat.chatonlyMode') }}</button>
-                <button :class="{ on: cortexMode === 'risk' }" @click="cortexMode = 'risk'" :title="$t('settings.chat.riskTitle')" data-test="mode-risk-btn">{{ $t('settings.chat.riskMode') }}</button>
+              <div class="seg mode-seg">
+                <div v-for="opt in cortexModeOptions" :key="opt.value" class="mode-tip-wrap">
+                  <button
+                    type="button"
+                    :class="{ on: cortexMode === opt.value }"
+                    :data-test="opt.dataTest || undefined"
+                    :aria-describedby="'mode-tip-' + opt.value"
+                    @click="cortexMode = opt.value"
+                  >{{ $t(opt.labelKey) }}</button>
+                  <div :id="'mode-tip-' + opt.value" class="mode-tip-card" :class="'tone-' + opt.tone" role="tooltip">
+                    <div class="mode-tip-head">
+                      <span class="mode-tip-title">{{ $t(opt.labelKey) }}</span>
+                      <span class="mode-tip-badge">{{ $t('settings.chat.modeDetails.' + opt.value + '.badge') }}</span>
+                    </div>
+                    <p class="mode-tip-summary">{{ $t('settings.chat.modeDetails.' + opt.value + '.summary') }}</p>
+                    <div class="mode-tip-row">
+                      <span class="mode-tip-label">{{ $t('settings.chat.modeTip.mechanism') }}</span>
+                      <p>{{ $t('settings.chat.modeDetails.' + opt.value + '.mechanism') }}</p>
+                    </div>
+                    <div class="mode-tip-row">
+                      <span class="mode-tip-label">{{ $t('settings.chat.modeTip.bestFor') }}</span>
+                      <p>{{ $t('settings.chat.modeDetails.' + opt.value + '.bestFor') }}</p>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1011,12 +1089,30 @@ onMounted(async () => {
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.chat.safety') }}</div></div>
             <div class="setting-ctl">
-              <div class="seg">
-                <button :class="{ on: execMode === 'plan' }" @click="execMode = 'plan'" :title="$t('settings.chat.planTitle')">{{ $t('settings.chat.plan') }}</button>
-                <button :class="{ on: execMode === 'edit' }" @click="execMode = 'edit'" :title="$t('settings.chat.confirmTitle')">{{ $t('common.confirm') }}</button>
-                <button :class="{ on: execMode === 'yolo' }" @click="execMode = 'yolo'" :title="$t('settings.chat.yoloTitle')">{{ $t('settings.chat.yolo') }}</button>
-                <button :class="{ on: execMode === 'control' }" @click="execMode = 'control'" :title="$t('settings.chat.controlTitle')">{{ $t('settings.chat.control') }}</button>
-                <button :class="{ on: execMode === 'nocheck' }" @click="execMode = 'nocheck'" :title="$t('settings.chat.nocheckTitle')">{{ $t('settings.chat.nocheck') }}</button>
+              <div class="seg mode-seg">
+                <div v-for="opt in execModeOptions" :key="opt.value" class="mode-tip-wrap">
+                  <button
+                    type="button"
+                    :class="{ on: execMode === opt.value }"
+                    :aria-describedby="'mode-tip-' + opt.value"
+                    @click="execMode = opt.value"
+                  >{{ $t(opt.labelKey) }}</button>
+                  <div :id="'mode-tip-' + opt.value" class="mode-tip-card" :class="'tone-' + opt.tone" role="tooltip">
+                    <div class="mode-tip-head">
+                      <span class="mode-tip-title">{{ $t(opt.labelKey) }}</span>
+                      <span class="mode-tip-badge">{{ $t('settings.chat.modeDetails.' + opt.value + '.badge') }}</span>
+                    </div>
+                    <p class="mode-tip-summary">{{ $t('settings.chat.modeDetails.' + opt.value + '.summary') }}</p>
+                    <div class="mode-tip-row">
+                      <span class="mode-tip-label">{{ $t('settings.chat.modeTip.mechanism') }}</span>
+                      <p>{{ $t('settings.chat.modeDetails.' + opt.value + '.mechanism') }}</p>
+                    </div>
+                    <div class="mode-tip-row">
+                      <span class="mode-tip-label">{{ $t('settings.chat.modeTip.bestFor') }}</span>
+                      <p>{{ $t('settings.chat.modeDetails.' + opt.value + '.bestFor') }}</p>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1049,11 +1145,11 @@ onMounted(async () => {
           <p class="settings-hint">{{ $t('settings.chat.searchHint') }}</p>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.chat.searchPriority') }}</div></div>
-            <div class="setting-ctl"><input class="input w-360" v-model="searchEnginePriority" placeholder="ddg_html,ddg_lite,ddg_api,sogou,bing_cn,baidu" /></div>
+            <div class="setting-ctl"><input class="input w-360" v-model.lazy="searchEnginePriority" placeholder="ddg_html,ddg_lite,ddg_api,sogou,bing_cn,baidu" /></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.chat.searxngUrl') }}</div><div class="d">{{ $t('settings.chat.searxngDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-360" v-model="searxngUrl" placeholder="https://searx.example.com" /></div>
+            <div class="setting-ctl"><input class="input w-360" v-model.lazy="searxngUrl" placeholder="https://searx.example.com" /></div>
           </div>
         </div>
         <div class="settings-divider"></div>
@@ -1242,7 +1338,7 @@ onMounted(async () => {
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voice.language') }}</div></div>
-            <div class="setting-ctl"><input class="input w-120" v-model="voiceLanguage" /></div>
+            <div class="setting-ctl"><input class="input w-120" v-model.lazy="voiceLanguage" /></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.voice.energy') }}</div></div>
@@ -1268,11 +1364,11 @@ onMounted(async () => {
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div><div class="d">{{ $t('settings.voice.emptyOpenAI') }}</div></div>
-              <div class="setting-ctl"><input class="input w-240" v-model="voiceApiUrl" placeholder="https://api.openai.com/v1/audio/transcriptions" /></div>
+              <div class="setting-ctl"><input class="input w-240" v-model.lazy="voiceApiUrl" placeholder="https://api.openai.com/v1/audio/transcriptions" /></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div><div class="d">{{ $t('settings.voice.apiModelDesc') }}</div></div>
-              <div class="setting-ctl"><input class="input w-200" v-model="voiceApiModel" /></div>
+              <div class="setting-ctl"><input class="input w-200" v-model.lazy="voiceApiModel" /></div>
             </div>
           </template>
           <div class="setting-row">
@@ -1407,7 +1503,7 @@ onMounted(async () => {
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div><div class="d">{{ $t('settings.vision.emptyOpenAI') }}</div></div>
-            <div class="setting-ctl"><input class="input w-280" v-model="visionApiUrl" placeholder="https://api.openai.com/v1/chat/completions" /></div>
+            <div class="setting-ctl"><input class="input w-280" v-model.lazy="visionApiUrl" placeholder="https://api.openai.com/v1/chat/completions" /></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.apiKey') }}</div></div>
@@ -1415,11 +1511,11 @@ onMounted(async () => {
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div><div class="d">{{ $t('settings.vision.apiModelDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-240" v-model="visionApiModel" /></div>
+            <div class="setting-ctl"><input class="input w-240" v-model.lazy="visionApiModel" /></div>
           </div>
           <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.model.apiFormat') }}</div><div class="d">{{ $t('settings.vision.apiFormatDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input w-160" v-model="visionApiFormat" placeholder="openai" /></div>
+            <div class="setting-ctl"><input class="input w-160" v-model.lazy="visionApiFormat" placeholder="openai" /></div>
           </div>
         </div>
 
@@ -1492,7 +1588,7 @@ onMounted(async () => {
             <div class="flex-mt">
               <button v-if="!lib.current" class="btn btn-sm" @click="switchLib(lib.name)">{{ $t('settings.memory.switchTo') }}</button>
               <button class="btn btn-sm" @click="renameLib(lib)">{{ $t('settings.memory.rename') }}</button>
-              <button v-if="lib.name !== '默认'" class="btn btn-sm danger" @click="deleteLib(lib)">{{ $t('common.delete') }}</button>
+              <button v-if="lib.name !== '默认'" class="btn btn-sm btn-danger" @click="deleteLib(lib)">{{ $t('common.delete') }}</button>
             </div>
           </div>
         </div>
@@ -1678,7 +1774,9 @@ onMounted(async () => {
           <!-- 汇总与批量选择下载操作栏 -->
           <div class="setting-row">
             <div class="lbl">
-              <div class="d">{{ doctorFailed.length ? $t('settings.doctor.summaryFail', { n: doctorFailed.length }) : $t('settings.doctor.summaryOk') }}</div>
+              <div v-if="doctorError" class="d" style="color:var(--danger)">{{ doctorError }}</div>
+              <div v-else-if="!doctor && doctorLoading" class="d">{{ $t('common.loading') }}</div>
+              <div v-else class="d">{{ doctorFailed.length ? $t('settings.doctor.summaryFail', { n: doctorFailed.length }) : $t('settings.doctor.summaryOk') }}</div>
             </div>
             <div class="setting-ctl">
               <button class="btn btn-sm" :disabled="doctorLoading || isInstallRunning" @click="loadDoctor">{{ $t('settings.doctor.rerun') }}</button>
@@ -1725,15 +1823,15 @@ onMounted(async () => {
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.apiUrl') }}</div><div class="d">{{ $t('settings.vision.emptyOpenAI') }}</div></div>
-              <div class="setting-ctl"><input class="input w-240" v-model="ttsApiUrl" placeholder="https://api.openai.com/v1/audio/speech" /></div>
+              <div class="setting-ctl"><input class="input w-240" v-model.lazy="ttsApiUrl" placeholder="https://api.openai.com/v1/audio/speech" /></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.model.name') }}</div><div class="d">{{ $t('settings.system.ttsApiModelDesc') }}</div></div>
-              <div class="setting-ctl"><input class="input w-200" v-model="ttsApiModel" /></div>
+              <div class="setting-ctl"><input class="input w-200" v-model.lazy="ttsApiModel" /></div>
             </div>
             <div class="setting-row">
               <div class="lbl"><div class="t">{{ $t('settings.system.voice') }}</div><div class="d">{{ $t('settings.system.voiceDesc') }}</div></div>
-              <div class="setting-ctl"><input class="input w-200" v-model="ttsApiVoice" /></div>
+              <div class="setting-ctl"><input class="input w-200" v-model.lazy="ttsApiVoice" /></div>
             </div>
           </template>
         </div>
@@ -2034,4 +2132,79 @@ onMounted(async () => {
 .speaker-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 8px; }
 .speaker-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-inset); font-size: 12px; }
 .speaker-name { font-weight: 500; color: var(--text-primary); }
+
+/* 模式切换按钮悬浮详情卡片 */
+.mode-seg { overflow: visible; }
+.mode-tip-wrap { position: relative; display: inline-flex; }
+.mode-tip-card {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 320px;
+  max-width: min(340px, calc(100vw - 48px));
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-elevated, var(--bg-secondary));
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg, 0 10px 28px rgba(0, 0, 0, 0.2));
+  color: var(--text-primary);
+  text-align: left;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
+}
+.mode-tip-wrap:hover .mode-tip-card,
+.mode-tip-wrap:focus-within .mode-tip-card {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+.mode-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mode-tip-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.mode-tip-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.mode-tip-card.tone-info .mode-tip-badge { background: var(--info-bg, rgba(59, 130, 246, 0.12)); color: var(--info, #3b82f6); }
+.mode-tip-card.tone-success .mode-tip-badge { background: var(--success-bg, rgba(34, 197, 94, 0.12)); color: var(--success, #22c55e); }
+.mode-tip-card.tone-warning .mode-tip-badge { background: var(--warning-bg, rgba(245, 158, 11, 0.14)); color: var(--warning, #d97706); }
+.mode-tip-card.tone-danger .mode-tip-badge { background: var(--danger-bg, rgba(239, 68, 68, 0.14)); color: var(--danger, #ef4444); }
+.mode-tip-card.tone-purple .mode-tip-badge { background: rgba(168, 85, 247, 0.14); color: var(--purple, #a855f7); }
+.mode-tip-summary {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.mode-tip-row { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border-light, var(--border)); }
+.mode-tip-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+.mode-tip-row p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+@media (max-width: 720px) {
+  .mode-tip-card { left: 0; right: auto; }
+}
 </style>

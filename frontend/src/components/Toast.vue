@@ -11,7 +11,11 @@ const toast = useToastStore()
       :key="t.id"
       class="alert"
       :class="'alert-' + t.type"
+      :role="t.type === 'error' ? 'alert' : 'status'"
+      :aria-live="t.type === 'error' ? 'assertive' : 'polite'"
       @click="toast.dismiss(t.id)"
+      @mouseenter="toast.pause(t.id)"
+      @mouseleave="toast.resume(t.id)"
     >
       {{ t.msg }}
     </div>

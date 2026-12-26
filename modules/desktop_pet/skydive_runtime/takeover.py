@@ -1,23 +1,22 @@
-"""用户键鼠优先接管监听（User Takeover Monitor）。
+"""Esc 暂停监听与按住键鼠安全释放（Skydive Pause Monitor）。
 
-参考 Open Skydive 安全机制并修复 AI 操作期盲区（P1-07）：
-- 高频检测用户移动鼠标或键盘输入（默认 25ms 轮询）；
-- AI 执行动作期间不再直接跳过检测：
-  1) 当 AI 仅执行鼠标操作时，用户任意键盘输入仍立刻触发接管；
-  2) 当 AI 移动/拖动鼠标时，监测实时鼠标位置是否显著偏离 AI 预期轨迹走廊，
-     用户反拉或横向抢鼠标会立即触发 `mouse_moved_during_ai` 接管；
-- 同时支持 macOS (Quartz HID) 与 Windows (GetAsyncKeyState) 键盘接管检测；
-- 检测到用户接管时，立即暂停 Skydive 会话并安全释放所有按住的鼠标键/修饰键。
+[2026-12-24 永久移除记录]
+已永久移除“鼠标移动 / 点击 / 拖拽轨迹偏离 / 任意键盘输入自动接管暂停（检测到你在操作，我先暂停。）”机制：
+- 原因：macOS 下 PyAutoGUI/input_controller 注入事件未携带 AI 自标记、瞬移点击归位、
+  Quartz HID 按键时间轮询无法区分 AI 按键与用户输入，以及触控板轻微抖动会持续引发自激误暂停。
+- 现行唯一物理打断机制：仅保留按 Esc 键触发暂停（macOS: kVK_Escape=53；Windows: VK_ESCAPE=0x1B）。
+- 请勿重新启用基于鼠标位移/轨迹走廊或任意按键的自动暂停。
+- 保留 `UserTakeoverMonitor` 类名、历史构造参数与 `ai_action_guard` 接口仅用于调用兼容，
+  以及在 AI 自己执行键盘动作（例如 `press("esc")`）期间短暂抑制 Esc 自触发。
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import math
 import sys
 import threading
 import time
-from typing import Callable, Iterator, Optional, Tuple
+from typing import Any, Callable, Iterator, Optional, Tuple
 
 from utils.logger import setup_logger
 
@@ -25,63 +24,33 @@ logger = setup_logger("skydive_takeover")
 
 # 与 primitives.py 的 AI_EVENT_USER_DATA_TAG 保持一致（field 42 = kCGEventSourceUserData）
 _AI_EVENT_USER_DATA_TAG = 0x534B5944
+# macOS Carbon/Quartz 虚拟键码 kVK_Escape = 0x35 (53)；Windows 虚拟键码 VK_ESCAPE = 0x1B
+_MACOS_VK_ESCAPE = 53
+_WIN_VK_ESCAPE = 0x1B
 
 
-def default_cursor_pos() -> Optional[Tuple[int, int]]:
-    """无侵入读取系统鼠标当前屏幕坐标。"""
-    try:
-        if sys.platform == "darwin":
-            from Quartz import CGEventCreate, CGEventGetLocation
+def default_esc_pressed() -> bool:
+    """仅检测 Esc 键是否被按下（支持 macOS Quartz 与 Windows GetAsyncKeyState）。
 
-            ev = CGEventCreate(None)
-            if ev is None:
-                return None
-            loc = CGEventGetLocation(ev)
-            return int(loc.x), int(loc.y)
-    except (ImportError, OSError, AttributeError, RuntimeError) as _exc:
-        logger.debug("[default_cursor_pos] Quartz 获取光标位置失败，回退 pyautogui: %s", _exc)
-    try:
-        import pyautogui
-
-        p = pyautogui.position()
-        return int(p.x), int(p.y)
-    except Exception as _exc:
-        logger.debug("[default_cursor_pos] pyautogui 获取光标位置失败: %s", _exc)
-        return None
-
-
-# Windows 常见用户主动打断/输入键虚拟键码（Esc/功能/导航/修饰/F1-F12/鼠标键 + 数字 0-9 + 字母 A-Z）
-_WIN_INTERRUPT_VKS = (
-    0x01, 0x02, 0x04, 0x1B, 0x08, 0x09, 0x0D, 0x20, 0x21, 0x22, 0x23, 0x24,
-    0x25, 0x26, 0x27, 0x28, 0x2E, 0x10, 0x11, 0x12, 0x5B, 0x5C,
-    *range(0x70, 0x7C),
-    *range(0x30, 0x3A),
-    *range(0x41, 0x5B),
-)
-
-
-def default_keyboard_active() -> bool:
-    """轻量检测用户是否正在按下常见打断/输入键（支持 macOS 与 Windows，不安装全局钩子）。"""
+    [2026-12-24 永久移除记录]
+    已永久删除鼠标坐标轮询（default_cursor_pos）与全键盘活跃轮询（default_keyboard_active），
+    只检测物理 Esc 键。
+    """
     import os
 
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return False
     try:
         if sys.platform == "darwin":
-            from Quartz import CGEventSourceSecondsSinceLastEventType, kCGEventSourceStateHIDSystemState, kCGEventKeyDown
+            from Quartz import CGEventSourceKeyState, kCGEventSourceStateHIDSystemState
 
-            secs = float(CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventKeyDown))
-            return secs < 0.08
+            return bool(CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, _MACOS_VK_ESCAPE))
         if sys.platform == "win32":
             import ctypes
 
-            user32 = ctypes.windll.user32
-            for vk in _WIN_INTERRUPT_VKS:
-                if user32.GetAsyncKeyState(vk) & 0x8000:
-                    return True
-            return False
+            return bool(ctypes.windll.user32.GetAsyncKeyState(_WIN_VK_ESCAPE) & 0x8000)
     except (ImportError, OSError, AttributeError, RuntimeError) as _exc:
-        logger.debug("[default_keyboard_active] 检测键盘活跃状态失败: %s", _exc)
+        logger.debug("[default_esc_pressed] 检测 Esc 按键状态失败: %s", _exc)
     return False
 
 
@@ -122,27 +91,12 @@ def release_held_inputs() -> None:
     release_specific_inputs(["left", "right", "middle"], list(mod_keys))
 
 
-def _point_to_segment_distance(
-    p: Tuple[int, int],
-    a: Tuple[int, int],
-    b: Tuple[int, int],
-) -> float:
-    """计算点 p 到线段 ab 的最短像素距离（用于判断鼠标是否偏离 AI 移动走廊）。"""
-    ax, ay = float(a[0]), float(a[1])
-    bx, by = float(b[0]), float(b[1])
-    px, py = float(p[0]), float(p[1])
-    dx, dy = bx - ax, by - ay
-    seg_len_sq = dx * dx + dy * dy
-    if seg_len_sq <= 1e-6:
-        return math.hypot(px - ax, py - ay)
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg_len_sq))
-    proj_x = ax + t * dx
-    proj_y = ay + t * dy
-    return math.hypot(px - proj_x, py - proj_y)
-
-
 class UserTakeoverMonitor:
-    """用户鼠标/键盘优先接管监听器（覆盖空闲期与 AI 操作期）。"""
+    """Esc 暂停监听器（保留原类名与签名以兼容现有调用方）。
+
+    [2026-12-24 永久移除记录]
+    已永久移除鼠标位移、拖拽偏离与任意按键自动接管暂停逻辑，仅在用户按下 Esc 键时触发暂停。
+    """
 
     def __init__(
         self,
@@ -154,38 +108,39 @@ class UserTakeoverMonitor:
         pause_on_trigger: bool = True,
         cursor_pos_fn: Optional[Callable[[], Optional[Tuple[int, int]]]] = None,
         keyboard_active_fn: Optional[Callable[[], bool]] = None,
+        esc_pressed_fn: Optional[Callable[[], bool]] = None,
         release_fn: Optional[Callable[[], None]] = None,
     ):
         self._on_takeover = on_takeover
         self._poll_interval = max(0.01, float(poll_interval))
+        # 以下鼠标/全键盘阈值与回调已于 2026-12-24 永久停用，仅保留形参避免破坏既有调用签名
         self._move_threshold = max(2.0, float(move_threshold_px))
         self._corridor_tolerance = max(20.0, float(corridor_tolerance_px))
+        self._cursor_pos_fn = cursor_pos_fn
+        self._keyboard_active_fn = keyboard_active_fn
         self._pause_on_trigger = bool(pause_on_trigger)
-        self._cursor_pos_fn = cursor_pos_fn or default_cursor_pos
-        self._keyboard_active_fn = keyboard_active_fn or default_keyboard_active
+        self._esc_pressed_fn = esc_pressed_fn or default_esc_pressed
         self._release_fn = release_fn or release_held_inputs
 
         self._lock = threading.Lock()
         self._tap_run_loop = None
         self._tap_thread: Optional[threading.Thread] = None
         self._tap_enabled = False
-        self._last_pause_event_ts = 0.0
         self._running = False
         self._generation: int = 0
         self._task: Optional[asyncio.Task] = None
         self._loop_ref: Optional[asyncio.AbstractEventLoop] = None
         self._last_pos: Optional[Tuple[int, int]] = None
         self._ai_busy_depth: int = 0
+        self._ai_kb_busy_depth: int = 0
         self._ai_keyboard_action: bool = False
-        self._ai_pre_pos: Optional[Tuple[int, int]] = None
-        self._ai_start_pos: Optional[Tuple[int, int]] = None
         self._ai_expected_pos: Optional[Tuple[int, int]] = None
-        self._ai_grace_until: float = 0.0
+        self._ai_kb_grace_until: float = 0.0
+        self._esc_was_down: bool = False
         self._triggered_count: int = 0
         self._last_takeover_latency_ms: float = 0.0
         self._last_user_activity_ts: float = 0.0
-        self._ai_guard_stack: List[Tuple[bool, Optional[Tuple[int, int]], Optional[Tuple[int, int]], Optional[Tuple[int, int]]]] = []
-        self._tap_event_queue: Any = None
+        self._ai_guard_stack: list[Tuple[bool, Optional[Tuple[int, int]]]] = []
         self._tap_worker_thread: Optional[threading.Thread] = None
         self._last_notify_ts: float = 0.0
 
@@ -220,11 +175,11 @@ class UserTakeoverMonitor:
             self._last_user_activity_ts = time.monotonic() if now is None else now
 
     def mark_ai_cursor(self, x: int, y: int, *, grace_seconds: float = 0.25) -> None:
-        """AI 移动物理鼠标前后登记预期位置，防止自激误触发接管。"""
+        """保留兼容接口：仅记录预期坐标（鼠标移动自动接管已于 2026-12-24 永久移除）。"""
+        _ = grace_seconds
         with self._lock:
             self._ai_expected_pos = (int(x), int(y))
             self._last_pos = (int(x), int(y))
-            self._ai_grace_until = time.monotonic() + max(0.05, grace_seconds)
 
     @contextlib.contextmanager
     def ai_action_guard(
@@ -236,59 +191,55 @@ class UserTakeoverMonitor:
         corridor_start: Optional[Tuple[int, int]] = None,
         corridor_end: Optional[Tuple[int, int]] = None,
     ) -> Iterator[None]:
-        """包裹 AI 键鼠操作区间：支持「当前位置→起点→终点」两段式拖拽走廊，结束后清空旧预期目标，持续监听用户抢键鼠。"""
-        cur_pos = self._cursor_pos_fn()
-        start_pos = corridor_start if corridor_start is not None else cur_pos
+        """包裹 AI 键鼠操作区间。
+
+        [2026-12-24 永久移除记录]
+        鼠标移动/拖拽走廊接管检测已永久移除；本 guard 仅在 `is_keyboard_action=True` 时
+        短暂抑制 Esc 自触发（防止 AI 自己执行 press("esc") 时触发暂停）。
+        AI 执行鼠标点击/拖拽/滚动期间，`Esc` 仍保持 0 延迟随时可暂停。
+        """
+        _ = corridor_start
         target_end = corridor_end if corridor_end is not None else expected_pos
+        kb_flag = bool(is_keyboard_action)
         with self._lock:
-            self._ai_guard_stack.append(
-                (self._ai_keyboard_action, self._ai_pre_pos, self._ai_start_pos, self._ai_expected_pos)
-            )
+            self._ai_guard_stack.append((self._ai_keyboard_action, self._ai_expected_pos))
             self._ai_busy_depth += 1
-            self._ai_keyboard_action = bool(is_keyboard_action)
-            self._ai_pre_pos = (int(cur_pos[0]), int(cur_pos[1])) if cur_pos is not None else None
-            if start_pos is not None:
-                self._ai_start_pos = (int(start_pos[0]), int(start_pos[1]))
-            if cur_pos is not None:
-                self._last_pos = (int(cur_pos[0]), int(cur_pos[1]))
-            elif start_pos is not None:
-                self._last_pos = (int(start_pos[0]), int(start_pos[1]))
+            if kb_flag:
+                self._ai_kb_busy_depth += 1
+            self._ai_keyboard_action = kb_flag
             if target_end is not None:
                 self._ai_expected_pos = (int(target_end[0]), int(target_end[1]))
-                self._ai_grace_until = time.monotonic() + grace_seconds
             else:
                 self._ai_expected_pos = None
         try:
             yield
         finally:
-            pos = self._cursor_pos_fn()
             with self._lock:
                 self._ai_busy_depth = max(0, self._ai_busy_depth - 1)
+                if kb_flag:
+                    self._ai_kb_busy_depth = max(0, self._ai_kb_busy_depth - 1)
+                    kb_grace = min(max(0.0, float(grace_seconds)), 0.15)
+                    if kb_grace > 0.0:
+                        self._ai_kb_grace_until = max(self._ai_kb_grace_until, time.monotonic() + kb_grace)
                 if self._ai_busy_depth > 0 and self._ai_guard_stack:
-                    prev_kb, prev_pre, prev_start, prev_exp = self._ai_guard_stack.pop()
+                    prev_kb, prev_exp = self._ai_guard_stack.pop()
                     self._ai_keyboard_action = prev_kb
-                    self._ai_pre_pos = prev_pre
-                    self._ai_start_pos = prev_start
                     self._ai_expected_pos = prev_exp
                 elif self._ai_busy_depth == 0:
                     self._ai_guard_stack.clear()
                     self._ai_keyboard_action = False
-                    self._ai_pre_pos = None
-                    self._ai_start_pos = None
-                    # 修复键盘期接管死代码：退出 guard 时清空旧目标，仅在纯鼠标移动后给短暂到达宽限
-                    if is_keyboard_action or target_end is None:
+                    if kb_flag or target_end is None:
                         self._ai_expected_pos = None
-                if pos is not None:
-                    self._last_pos = pos
-                elif target_end is not None:
+                if target_end is not None:
                     self._last_pos = (int(target_end[0]), int(target_end[1]))
-                self._ai_grace_until = time.monotonic() + min(grace_seconds, 0.12)
 
     def poll_once(self, expected_generation: Optional[int] = None) -> Optional[str]:
-        """单次检测；无论 AI 是否正在动作，均实时识别用户接管。
+        """单次 Esc 按键轮询。
 
+        [2026-12-24 永久移除记录]
+        已永久移除鼠标位移、拖拽偏离与任意按键自动接管检测；仅检测用户按下 Esc 键。
         当传入 expected_generation 时，若期间监听已停止或重启（generation 变更），
-        旧工作线程返回的结果将被直接丢弃，绝不污染新监听基线或误关新监听。
+        旧工作线程返回的结果将被直接丢弃，绝不污染新监听状态或误关新监听。
         """
         t0 = time.monotonic()
         with self._lock:
@@ -296,138 +247,42 @@ class UserTakeoverMonitor:
                 not self._running or self._generation != expected_generation
             ):
                 return None
-            ai_busy = self._ai_busy_depth > 0
-            ai_kb = self._ai_keyboard_action
-            ai_pre = self._ai_pre_pos
-            ai_start = self._ai_start_pos
-            in_grace = t0 < self._ai_grace_until
-            expected = self._ai_expected_pos
-            last = self._last_pos
+            ai_kb_suppressed = (self._ai_kb_busy_depth > 0) or (t0 < self._ai_kb_grace_until)
 
-        pos = self._cursor_pos_fn()
+        if ai_kb_suppressed:
+            return None
+
+        esc_down = bool(self._esc_pressed_fn())
 
         def _is_stale() -> bool:
             return expected_generation is not None and (
                 not self._running or self._generation != expected_generation
             )
 
-        if ai_busy:
-            if not ai_kb and self._keyboard_active_fn():
-                with self._lock:
-                    if _is_stale():
-                        return None
-                    self._last_user_activity_ts = time.monotonic()
-                    pause_mode = self._pause_on_trigger
-                    if pause_mode:
-                        self._triggered_count += 1
-                        self._last_takeover_latency_ms = (time.monotonic() - t0) * 1000.0
-                if not pause_mode:
-                    return (
-                        "keyboard_input_during_ai"
-                        if self._notify_non_pausing("keyboard_input_during_ai", expected_generation=expected_generation, t0=t0)
-                        else None
-                    )
-                if self._trigger("keyboard_input_during_ai", expected_generation=expected_generation):
-                    return "keyboard_input_during_ai"
+        with self._lock:
+            if _is_stale():
                 return None
-            if pos is not None and ai_start is not None and expected is not None:
-                dev = _point_to_segment_distance(pos, ai_start, expected)
-                if ai_pre is not None and ai_pre != ai_start:
-                    dev = min(dev, _point_to_segment_distance(pos, ai_pre, ai_start))
-                if dev > self._corridor_tolerance:
-                    with self._lock:
-                        if _is_stale():
-                            return None
-                        self._last_pos = pos
-                        self._last_user_activity_ts = time.monotonic()
-                        pause_mode = self._pause_on_trigger
-                        if pause_mode:
-                            self._triggered_count += 1
-                            self._last_takeover_latency_ms = (time.monotonic() - t0) * 1000.0
-                    if not pause_mode:
-                        return (
-                            "mouse_moved_during_ai"
-                            if self._notify_non_pausing("mouse_moved_during_ai", expected_generation=expected_generation, t0=t0)
-                            else None
-                        )
-                    if self._trigger("mouse_moved_during_ai", expected_generation=expected_generation):
-                        return "mouse_moved_during_ai"
-                    return None
-            elif pos is not None and last is not None and expected is None:
-                if math.hypot(pos[0] - last[0], pos[1] - last[1]) >= self._move_threshold:
-                    with self._lock:
-                        if _is_stale():
-                            return None
-                        self._last_pos = pos
-                        self._last_user_activity_ts = time.monotonic()
-                        pause_mode = self._pause_on_trigger
-                        if pause_mode:
-                            self._triggered_count += 1
-                            self._last_takeover_latency_ms = (time.monotonic() - t0) * 1000.0
-                    if not pause_mode:
-                        return (
-                            "mouse_moved_during_ai"
-                            if self._notify_non_pausing("mouse_moved_during_ai", expected_generation=expected_generation, t0=t0)
-                            else None
-                        )
-                    if self._trigger("mouse_moved_during_ai", expected_generation=expected_generation):
-                        return "mouse_moved_during_ai"
-                    return None
-            return None
+            if not esc_down:
+                self._esc_was_down = False
+                return None
+            # 上升沿去抖：按住 Esc 不放不重复刷触发
+            if self._esc_was_down:
+                return None
+            now = time.monotonic()
+            if self._ai_kb_busy_depth > 0 or now < self._ai_kb_grace_until:
+                return None
+            self._esc_was_down = True
+            self._last_user_activity_ts = now
+            pause_mode = self._pause_on_trigger
 
-        if pos is not None:
-            if last is None:
-                with self._lock:
-                    if _is_stale():
-                        return None
-                    self._last_pos = pos
-            else:
-                dist = math.hypot(pos[0] - last[0], pos[1] - last[1])
-                if dist >= self._move_threshold:
-                    if in_grace and expected is not None and math.hypot(pos[0] - expected[0], pos[1] - expected[1]) <= self._move_threshold:
-                        with self._lock:
-                            if _is_stale():
-                                return None
-                            self._last_pos = pos
-                    else:
-                        with self._lock:
-                            if _is_stale():
-                                return None
-                            self._last_pos = pos
-                            self._last_user_activity_ts = time.monotonic()
-                            pause_mode = self._pause_on_trigger
-                            if pause_mode:
-                                self._triggered_count += 1
-                                self._last_takeover_latency_ms = (time.monotonic() - t0) * 1000.0
-                        if not pause_mode:
-                            return (
-                                "mouse_moved"
-                                if self._notify_non_pausing("mouse_moved", expected_generation=expected_generation, t0=t0)
-                                else None
-                            )
-                        if self._trigger("mouse_moved", expected_generation=expected_generation):
-                            return "mouse_moved"
-                        return None
-
-        if not in_grace and self._keyboard_active_fn():
-            with self._lock:
-                if _is_stale():
-                    return None
-                self._last_user_activity_ts = time.monotonic()
-                pause_mode = self._pause_on_trigger
-                if pause_mode:
-                    self._triggered_count += 1
-                    self._last_takeover_latency_ms = (time.monotonic() - t0) * 1000.0
-            if not pause_mode:
-                return (
-                    "keyboard_input"
-                    if self._notify_non_pausing("keyboard_input", expected_generation=expected_generation, t0=t0)
-                    else None
-                )
-            if self._trigger("keyboard_input", expected_generation=expected_generation):
-                return "keyboard_input"
-            return None
-
+        if not pause_mode:
+            return (
+                "esc_pressed"
+                if self._notify_non_pausing("esc_pressed", expected_generation=expected_generation, t0=t0)
+                else None
+            )
+        if self._trigger("esc_pressed", expected_generation=expected_generation, t0=t0):
+            return "esc_pressed"
         return None
 
     def _notify_non_pausing(
@@ -438,7 +293,7 @@ class UserTakeoverMonitor:
         t0: Optional[float] = None,
         debounce_s: float = 0.25,
     ) -> bool:
-        """非暂停（seamless）模式下保留监听运行，带防抖地触发释放与接管回调。"""
+        """非暂停模式下保留监听运行，带防抖地触发释放与回调。"""
         now = time.monotonic()
         with self._lock:
             if expected_generation is not None and (
@@ -455,17 +310,24 @@ class UserTakeoverMonitor:
         try:
             self._release_fn()
         except Exception as _exc:
-            logger.warning("[_notify_non_pausing] 接管释放键鼠回调失败: %s", _exc)
+            logger.warning("[_notify_non_pausing] 释放键鼠回调失败: %s", _exc)
         with self._lock:
             if not self._running or self._generation != trigger_gen:
                 return False
         try:
             self._on_takeover(reason)
         except Exception as e:
-            logger.warning(f"[SkydiveTakeover] 非暂停接管回调异常: {e}")
+            logger.warning(f"[SkydiveTakeover] 非暂停回调异常: {e}")
         return True
 
-    def _trigger(self, reason: str, *, expected_generation: Optional[int] = None) -> bool:
+    def _trigger(
+        self,
+        reason: str,
+        *,
+        expected_generation: Optional[int] = None,
+        t0: Optional[float] = None,
+    ) -> bool:
+        now = time.monotonic()
         with self._lock:
             if expected_generation is not None and (
                 not self._running or self._generation != expected_generation
@@ -475,10 +337,14 @@ class UserTakeoverMonitor:
             self._generation += 1
             trigger_gen = self._generation
             self._running = False
+            self._triggered_count += 1
+            if t0 is not None:
+                self._last_takeover_latency_ms = (now - t0) * 1000.0
             task = self._task
             loop = self._loop_ref
             self._task = None
-        logger.info(f"[SkydiveTakeover] 检测到用户接管 ({reason})，立即暂停并释放键鼠")
+        logger.info(f"[SkydiveTakeover] 检测到 Esc 暂停 ({reason})，立即暂停并释放键鼠")
+        self._stop_event_tap()
         if task is not None and not task.done():
             try:
                 cur = asyncio.current_task()
@@ -486,23 +352,26 @@ class UserTakeoverMonitor:
                     task.cancel()
             except RuntimeError:
                 if loop is not None and loop.is_running():
-                    loop.call_soon_threadsafe(task.cancel)
+                    try:
+                        loop.call_soon_threadsafe(task.cancel)
+                    except RuntimeError:
+                        pass
         try:
             self._release_fn()
         except Exception as _exc:
-            logger.warning("[_trigger] 接管释放键鼠回调失败: %s", _exc)
+            logger.warning("[_trigger] 释放键鼠回调失败: %s", _exc)
         # P0 第二处竞态防护：若在 _release_fn() 释放键鼠期间调用方已 stop/start 重启监听，
         # generation 已变化，旧回调必须立即放弃，绝不能暂停重启后的新会话
         with self._lock:
             if self._generation != trigger_gen:
                 logger.debug(
-                    f"[SkydiveTakeover] 释放键鼠期间监听已变更 (trigger_gen={trigger_gen}, cur={self._generation})，丢弃旧接管回调"
+                    f"[SkydiveTakeover] 释放键鼠期间监听已变更 (trigger_gen={trigger_gen}, cur={self._generation})，丢弃旧回调"
                 )
                 return False
         try:
             self._on_takeover(reason)
         except Exception as e:
-            logger.warning(f"[SkydiveTakeover] 接管回调异常: {e}")
+            logger.warning(f"[SkydiveTakeover] Esc 暂停回调异常: {e}")
         return True
 
     def handle_event_tap(
@@ -512,30 +381,27 @@ class UserTakeoverMonitor:
         *,
         expected_generation: Optional[int] = None,
     ) -> Optional[str]:
-        """处理原生 Quartz EventTap 事件；携带 AI field 42 自标记的事件直接忽略。"""
+        """处理原生 Quartz EventTap 事件：仅响应非 AI 发起的 Esc 按键，永久忽略鼠标与其它按键。"""
+        if str(event_kind or "").strip().lower() != "esc":
+            return None
         if int(user_data) == _AI_EVENT_USER_DATA_TAG:
             return None
+        t0 = time.monotonic()
         with self._lock:
             if expected_generation is not None and (
                 not self._running or self._generation != expected_generation
             ):
                 return None
-            self._last_user_activity_ts = time.monotonic()
+            if self._ai_kb_busy_depth > 0 or t0 < self._ai_kb_grace_until:
+                return None
+            self._last_user_activity_ts = t0
             pause_mode = self._pause_on_trigger
-            ai_active = self._ai_busy_depth > 0
-            reason = (
-                ("keyboard_input_during_ai" if ai_active else "keyboard_input")
-                if event_kind == "keyboard"
-                else ("mouse_moved_during_ai" if ai_active else "mouse_moved")
-            )
-            if pause_mode:
-                self._triggered_count += 1
         if not pause_mode:
-            if self._notify_non_pausing(reason, expected_generation=expected_generation):
-                return reason
+            if self._notify_non_pausing("esc_pressed", expected_generation=expected_generation, t0=t0):
+                return "esc_pressed"
             return None
-        if self._trigger(reason, expected_generation=expected_generation):
-            return reason
+        if self._trigger("esc_pressed", expected_generation=expected_generation, t0=t0):
+            return "esc_pressed"
         return None
 
     def _stop_event_tap(self) -> None:
@@ -543,7 +409,6 @@ class UserTakeoverMonitor:
             rl = self._tap_run_loop
             self._tap_run_loop = None
             self._tap_enabled = False
-        self._last_pause_event_ts = 0.0
         if rl is not None:
             try:
                 import Quartz  # type: ignore
@@ -553,7 +418,9 @@ class UserTakeoverMonitor:
                 logger.debug("[_stop_event_tap] 停止 EventTap RunLoop 跳过: %s", _exc)
 
     def _run_macos_event_tap(self, gen: int) -> None:
+        """macOS 原生 Quartz EventTap：仅监听 Esc 键按下（kVK_Escape=53），绝不拦截鼠标或其它按键。"""
         import os
+        import queue as _queue
 
         if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
             return
@@ -563,35 +430,10 @@ class UserTakeoverMonitor:
             logger.debug("[_run_macos_event_tap] 导入 Quartz 失败，跳过 EventTap: %s", _exc)
             return
 
-        mask = (
-            Quartz.CGEventMaskBit(Quartz.kCGEventMouseMoved)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventLeftMouseDown)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventLeftMouseDragged)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventRightMouseDown)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventRightMouseDragged)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventOtherMouseDown)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventScrollWheel)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
-            | Quartz.CGEventMaskBit(Quartz.kCGEventFlagsChanged)
-        )
+        # 2026-12-24 永久移除鼠标/修饰键监听：仅注册 kCGEventKeyDown 并严格过滤 keycode == 53 (Esc)
+        mask = Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
         tap_ref = {"tap": None}
-        import queue as _queue
-        ev_q: "_queue.Queue[Optional[Tuple[str, int]]]" = _queue.Queue(maxsize=64)
-
-        def _tap_consumer() -> None:
-            while True:
-                item = ev_q.get()
-                if item is None:
-                    break
-                kind, udata = item
-                try:
-                    self.handle_event_tap(kind, udata, expected_generation=gen)
-                except Exception as _exc:
-                    logger.debug("[_tap_consumer] 处理事件失败: %s", _exc)
-
-        consumer = threading.Thread(target=_tap_consumer, daemon=True, name="skydive-takeover-consumer")
-        consumer.start()
-        self._tap_worker_thread = consumer
+        ev_q: "_queue.Queue[Optional[Tuple[str, int]]]" = _queue.Queue(maxsize=32)
 
         def _callback(_proxy, event_type, event, _refcon):
             if event_type in (
@@ -605,12 +447,27 @@ class UserTakeoverMonitor:
                     except Exception as _exc:
                         logger.debug("[_run_macos_event_tap] 重新启用 EventTap 失败: %s", _exc)
                 return event
+            if event_type != Quartz.kCGEventKeyDown:
+                return event
+            try:
+                keycode = int(
+                    Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
+                )
+            except Exception:
+                return event
+            if keycode != _MACOS_VK_ESCAPE:
+                return event
+            try:
+                if int(Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventAutorepeat)) != 0:
+                    return event
+            except (TypeError, ValueError, AttributeError, RuntimeError) as _exc:
+                logger.debug("[UserTakeoverMonitor] 读取按键自动重复标志跳过: %s", _exc)
             try:
                 user_data = int(
                     Quartz.CGEventGetIntegerValueField(event, Quartz.kCGEventSourceUserData)
                 )
             except Exception:
-                # 无法读取 user_data 时宁可忽略单条事件，也不误置 0 触发假接管
+                # 无法读取 user_data 时忽略该事件，避免误触
                 return event
             if user_data == _AI_EVENT_USER_DATA_TAG:
                 return event
@@ -618,20 +475,12 @@ class UserTakeoverMonitor:
                 if not self._running or self._generation != gen:
                     return event
                 now = time.monotonic()
-                if not self._pause_on_trigger:
-                    self._last_user_activity_ts = now
-                    if now - self._last_notify_ts < 0.25:
-                        return event
-                elif event_type == Quartz.kCGEventMouseMoved:
-                    # 暂停模式下对高频 mouseMoved 做 0.10s 节流（首帧 0ms 直通），防止填满队列
-                    if now - self._last_pause_event_ts < 0.10:
-                        return event
-                    self._last_pause_event_ts = now
-            kind = "keyboard" if event_type in (Quartz.kCGEventKeyDown, Quartz.kCGEventFlagsChanged) else "mouse"
+                if self._ai_kb_busy_depth > 0 or now < self._ai_kb_grace_until:
+                    return event
             try:
-                ev_q.put_nowait((kind, user_data))
+                ev_q.put_nowait(("esc", user_data))
             except _queue.Full:
-                logger.debug("[_run_macos_event_tap] EventTap 队列已满，丢弃高频事件 %s", kind)
+                logger.debug("[_run_macos_event_tap] Esc 事件队列已满，丢弃重复事件")
             return event
 
         try:
@@ -644,19 +493,27 @@ class UserTakeoverMonitor:
                 None,
             )
         except Exception as _exc:
-            logger.debug("[_run_macos_event_tap] 创建 EventTap 失败，回退轮询: %s", _exc)
-            try:
-                ev_q.put_nowait(None)
-            except _queue.Full:
-                pass
+            logger.debug("[_run_macos_event_tap] 创建 Esc EventTap 失败，回退轮询: %s", _exc)
             return
         if tap is None:
-            logger.debug("[_run_macos_event_tap] 未获 EventTap 权限，继续使用轮询监听")
-            try:
-                ev_q.put_nowait(None)
-            except _queue.Full:
-                pass
+            logger.debug("[_run_macos_event_tap] 未获 EventTap 权限，继续使用 Esc 轮询监听")
             return
+
+        def _tap_consumer() -> None:
+            while True:
+                item = ev_q.get()
+                if item is None:
+                    break
+                kind, udata = item
+                try:
+                    self.handle_event_tap(kind, udata, expected_generation=gen)
+                except Exception as _exc:
+                    logger.debug("[_tap_consumer] 处理 Esc 事件失败: %s", _exc)
+
+        consumer = threading.Thread(target=_tap_consumer, daemon=True, name="skydive-esc-consumer")
+        consumer.start()
+        self._tap_worker_thread = consumer
+
         tap_ref["tap"] = tap
         source = None
         rl = None
@@ -672,7 +529,7 @@ class UserTakeoverMonitor:
                 self._tap_enabled = True
             Quartz.CFRunLoopRun()
         except Exception as _exc:
-            logger.debug("[_run_macos_event_tap] EventTap RunLoop 退出: %s", _exc)
+            logger.debug("[_run_macos_event_tap] Esc EventTap RunLoop 退出: %s", _exc)
         finally:
             try:
                 Quartz.CGEventTapEnable(tap, False)
@@ -690,12 +547,15 @@ class UserTakeoverMonitor:
             try:
                 ev_q.put_nowait(None)
             except _queue.Full:
-                pass
+                try:
+                    ev_q.get_nowait()
+                    ev_q.put_nowait(None)
+                except (_queue.Empty, _queue.Full, RuntimeError) as _exc:
+                    logger.debug("[UserTakeoverMonitor] 停机唤醒哨兵队列跳过: %s", _exc)
             with self._lock:
                 if self._generation == gen:
                     self._tap_run_loop = None
                     self._tap_enabled = False
-        self._last_pause_event_ts = 0.0
 
     def start(self) -> None:
         with self._lock:
@@ -704,7 +564,7 @@ class UserTakeoverMonitor:
             self._generation += 1
             gen = self._generation
             self._running = True
-            # 清空旧基线，由后台线程首轮 poll_once 在非事件循环线程读取初始位置，避免 Quartz 卡住主循环
+            self._esc_was_down = False
             self._last_pos = None
         if sys.platform == "darwin":
             import os
@@ -713,7 +573,7 @@ class UserTakeoverMonitor:
                 t = threading.Thread(
                     target=self._run_macos_event_tap,
                     args=(gen,),
-                    name="skydive-event-tap",
+                    name="skydive-esc-event-tap",
                     daemon=True,
                 )
                 self._tap_thread = t
@@ -739,12 +599,12 @@ class UserTakeoverMonitor:
                 if not self._running or self._generation != gen:
                     break
             try:
-                # 将 Quartz/OS 键鼠状态查询放到工作线程，并携带 generation 防止旧线程干扰重启后的新监听
+                # 将 Quartz/OS Esc 状态查询放到工作线程，并携带 generation 防止旧线程干扰重启后的新监听
                 await asyncio.to_thread(self.poll_once, gen)
             except asyncio.CancelledError:
                 raise
             except Exception as _exc:
-                logger.warning("[_loop] 用户接管轮询异常: %s", _exc)
+                logger.warning("[_loop] Esc 暂停轮询异常: %s", _exc)
             await asyncio.sleep(self._poll_interval)
 
     def stop(self) -> None:

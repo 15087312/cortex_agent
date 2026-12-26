@@ -1,6 +1,7 @@
 """会话选择器 — 选中后弹出操作菜单"""
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import ListView, ListItem, Label, Static
 from textual.containers import Vertical
@@ -9,6 +10,10 @@ from textual.containers import Vertical
 class SessionPicker(ModalScreen):
     """会话选择弹窗"""
 
+    BINDINGS = [
+        Binding("escape", "cancel", "取消", show=True),
+    ]
+
 # @link:block FnCliTuiScreensSessionPickerInit_ee4cf1 = Structure
     def __init__(self, sessions: list, on_switch, on_actions=None):
         super().__init__()
@@ -16,10 +21,13 @@ class SessionPicker(ModalScreen):
         self._on_switch = on_switch
         self._on_actions = on_actions
 
+    def action_cancel(self):
+        self.dismiss()
+
 # @link:block FnCliTuiScreensSessionPickerCompose_a6bab3 = Structure
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Static("【选择会话 — 上下键导航，Enter 操作】", id="picker-title")
+            yield Static("【选择会话 — 上下键导航，Enter 操作，Esc 取消】", id="picker-title")
             items = []
             for i, s in enumerate(self._sessions):
                 sid = s.get("session_id", "?")[:20]

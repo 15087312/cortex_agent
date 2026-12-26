@@ -119,6 +119,35 @@ def _classify_runtime_error(exc: BaseException) -> Tuple[str, str]:
     return (code, "执行循环发生内部异常，已安全停止")
 
 
+def _safe_finite_float(val: Any, default: float, *, min_val: float = 0.0, max_val: Optional[float] = None) -> float:
+    """安全解析有限浮点数，拒绝 bool/NaN/Inf 并 clamp 到 [min_val, max_val]。"""
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(num):
+        return default
+    num = max(min_val, num)
+    if max_val is not None:
+        num = min(max_val, num)
+    return num
+
+
+def _safe_int_coord(val: Any) -> Optional[int]:
+    """安全解析有限整数坐标（拒绝 bool/NaN/Inf/非法类型）。"""
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return int(num)
+
+
 def _frames_match_for_approval(
     proposal: ActionFrame,
     current: ActionFrame,
@@ -136,9 +165,17 @@ def _frames_match_for_approval(
 
     points: List[Tuple[int, int]] = []
     if "x" in params and "y" in params:
-        points.append((int(params["x"]), int(params["y"])))
+        px = _safe_int_coord(params.get("x"))
+        py = _safe_int_coord(params.get("y"))
+        if px is None or py is None:
+            return False, "审批目标坐标无效"
+        points.append((px, py))
     if action == "drag" and "end_x" in params and "end_y" in params:
-        points.append((int(params["end_x"]), int(params["end_y"])))
+        ex = _safe_int_coord(params.get("end_x"))
+        ey = _safe_int_coord(params.get("end_y"))
+        if ex is None or ey is None:
+            return False, "审批拖拽终点坐标无效"
+        points.append((ex, ey))
 
     for x, y in points:
         x1 = max(0, x - 22)
@@ -252,7 +289,14 @@ def action_signature(action: str, params: Optional[Dict[str, Any]] = None, *, gr
         parts.append("enter" if k == "return" else ("esc" if k == "escape" else k))
     elif act == "hotkey":
         _norm_map = {"cmd": "command", "super": "command", "control": "ctrl", "option": "alt", "return": "enter", "escape": "esc"}
-        norm_ks = [_norm_map.get(str(k).strip().lower(), str(k).strip().lower()) for k in (p.get("keys") or [])]
+        raw_keys = p.get("keys")
+        if isinstance(raw_keys, str):
+            key_iter = [part for part in raw_keys.split("+") if part.strip()]
+        elif isinstance(raw_keys, (list, tuple, set)):
+            key_iter = list(raw_keys)
+        else:
+            key_iter = []
+        norm_ks = [_norm_map.get(str(k).strip().lower(), str(k).strip().lower()) for k in key_iter]
         parts.append("+".join(norm_ks))
     return ":".join(parts)
 
@@ -368,11 +412,13 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.verifier = verifier or ActionVerifier()
         self.state_manager = RealTimeStateManager(max_frame_age_ms=max_frame_age_ms)
         self.timing_recorder = ActionTimingRecorder()
+        # [2026-12-24 永久移除记录] 已永久移除鼠标/任意键盘自动接管暂停（"检测到你在操作，我先暂停。"），
+        # 仅保留按 Esc 键暂停；保留 seamless_takeover 属性以兼容历史调用方，Esc 一律执行暂停。
         self.seamless_takeover = bool(seamless_takeover)
         self.held_inputs = HeldInputLedger()
         self.takeover = takeover_monitor or UserTakeoverMonitor(
             on_takeover=self._on_user_takeover,
-            pause_on_trigger=not self.seamless_takeover,
+            pause_on_trigger=True,
         )
         self.physical = physical_executor or PhysicalExecutor(takeover_monitor=self.takeover)
         self.scheduler = ActionScheduler(session, self._dispatch_action)
@@ -382,22 +428,22 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             on_interrupt=self._on_voice_interrupt,
             is_skydive_active=lambda: not self.session.is_stopped,
         )
-        self.post_action_wait_s = max(0.0, float(post_action_wait_s))
+        self.post_action_wait_s = _safe_finite_float(post_action_wait_s, 0.05, min_val=0.0)
         if post_action_fresh_timeout_s is None:
             self.post_action_fresh_timeout_s = max(0.20, self.post_action_wait_s) if self.post_action_wait_s > 0 else 0.0
         else:
-            self.post_action_fresh_timeout_s = max(0.0, float(post_action_fresh_timeout_s))
-        self.post_action_poll_interval_s = max(0.01, float(post_action_poll_interval_s))
-        self.thinking_frame_interval_s = max(0.01, float(thinking_frame_interval_s))
+            self.post_action_fresh_timeout_s = _safe_finite_float(post_action_fresh_timeout_s, 0.0, min_val=0.0)
+        self.post_action_poll_interval_s = _safe_finite_float(post_action_poll_interval_s, 0.05, min_val=0.01)
+        self.thinking_frame_interval_s = _safe_finite_float(thinking_frame_interval_s, 0.25, min_val=0.01)
         self.max_thinking_frames = max(0, int(max_thinking_frames))
         self.streaming_dispatch = bool(streaming_dispatch)
         self.enable_cycle_detection = bool(enable_cycle_detection)
         self.enable_initial_plan = bool(enable_initial_plan)
         self.async_initial_plan = bool(async_initial_plan)
         self.enable_speculative_partial = bool(enable_speculative_partial)
-        self.hot_frame_ttl_s = max(0.0, float(hot_frame_ttl_s))
-        self.speculative_ttl_s = max(0.0, float(speculative_ttl_s))
-        self.speculative_min_interval_s = max(0.0, float(speculative_min_interval_s))
+        self.hot_frame_ttl_s = _safe_finite_float(hot_frame_ttl_s, 0.0, min_val=0.0)
+        self.speculative_ttl_s = _safe_finite_float(speculative_ttl_s, 0.0, min_val=0.0)
+        self.speculative_min_interval_s = _safe_finite_float(speculative_min_interval_s, 0.0, min_val=0.0)
         self.enable_async_critic = bool(enable_async_critic)
         self.task_checklist: Optional[TaskChecklist] = None
         self._checklist_goal: str = ""
@@ -1772,7 +1818,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         self.session.stop(reason)
 
     def pause_session(self, reason: str = "user_pause") -> int:
-        """统一暂停会话：释放按住键鼠（必要时发 pointer_nack）、停止接管监听并暂停会话。"""
+        """统一暂停会话：取消后台异步任务、释放按住键鼠（必要时发 pointer_nack）、停止 Esc 暂停监听并暂停会话。"""
         self._cancel_initial_plan_task(count_early=True)
         self._cancel_speculative_task(clear_draft=True)
         self._cancel_bg_reflect_task()
@@ -1784,27 +1830,37 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         return self.session.pause(reason)
 
     def _on_user_takeover(self, reason: str) -> None:
-        """用户键鼠活动回调：无感切换模式下不暂停会话，仅释放 AI 按住的输入；兼容显式 pause 模式与双世代校验。"""
+        """Esc 暂停回调（双世代校验）。
+
+        [2026-12-24 永久移除记录]
+        已永久移除“鼠标移动/点击/拖拽偏离/任意键盘输入自动接管暂停（检测到你在操作，我先暂停。）”机制。
+        原因：macOS 下未标记的系统输入事件、瞬移点击归位、Quartz HID 按键时间轮询与轻微光标抖动
+        会导致桌面操作持续自激误暂停。
+        现仅保留按 Esc 键暂停，任何非 Esc 触发原因一律静默忽略。
+        """
+        norm_reason = str(reason or "").strip().lower()
+        if norm_reason not in ("esc_pressed", "esc", "escape"):
+            logger.debug(
+                "[SkydiveOrchestrator] 忽略非 Esc 接管信号 (%s)：鼠标/任意键盘自动暂停机制已永久移除",
+                reason,
+            )
+            return
+
         takeover_gen = self.takeover.generation
         session_gen = self.session.generation
 
         def _apply() -> None:
-            # 跨线程投递期间若监听已重启或会话已进入新世代/停止，直接丢弃旧接管事件
+            # 跨线程投递期间若监听已重启或会话已进入新世代/停止，直接丢弃旧 Esc 事件
             if self.takeover.generation != takeover_gen:
                 return
             if self.session.is_stopped or self.session.generation != session_gen:
                 return
-            self.state_manager.mark_user_activity(reason)
-            # 无论是否 seamless_takeover，真人接管都必须立刻 nack 并推进世代/取消队列，真正挡住在途动作
-            self._last_nack = self.command_stream.nack(f"user_takeover:{reason}")
-            if self.seamless_takeover:
-                self.session.bump_generation(f"user_yield:{reason}")
-                self.scheduler.cancel_pending(f"user_yield:{reason}")
-                self._release_held_inputs_with_nack(f"user_yield:{reason}")
-                logger.debug(f"[SkydiveOrchestrator] 无感切换模式：用户正在操作 ({reason})，已 nack 并取消在途批次、保持会话运行")
-                return
-            self.pause_session(f"user_takeover:{reason}")
-            self.voice.speak_feedback("检测到你在操作，我先暂停。")
+            self.state_manager.mark_user_activity("esc_pressed")
+            # 按 Esc 立即 nack 在途命令流、取消排队动作并暂停会话，彻底阻止后续动作落地
+            self._last_nack = self.command_stream.nack("esc_pressed")
+            self.scheduler.cancel_pending("esc_pressed")
+            self.pause_session("esc_pressed")
+            self.voice.speak_feedback("已按 Esc 暂停操作。")
 
         try:
             running = asyncio.get_running_loop()
@@ -1820,11 +1876,12 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                 loop.call_soon_threadsafe(_apply)
             except RuntimeError as _exc:
                 logger.debug("[_on_user_takeover] 事件循环已关闭，回退同步应用: %s", _exc)
+                _apply()
         else:
             _apply()
 
     def resume_session(self) -> int:
-        """统一恢复会话：DRIVE 模式下自动重新启用用户接管监听。"""
+        """统一恢复会话：DRIVE/BACKGROUND 模式下自动重新启用 Esc 暂停监听。"""
         gen = self.session.resume()
         if self.session.mode in (ControlMode.DRIVE, ControlMode.BACKGROUND) and not self.session.is_stopped:
             self.takeover.start()
@@ -2481,7 +2538,8 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             self._consume_step_done_todos(step)
             self.command_stream.finish_execution(_non_stream_cmd_id, ok=True, status="executed")
             self._consecutive_waits += 1
-            max_wait_s = max(0.5, min(5.0, float(step.params.get("max_wait_s", 5.0) or 5.0)))
+            raw_wait = step.params.get("max_wait_s")
+            max_wait_s = _safe_finite_float(5.0 if raw_wait is None else raw_wait, 5.0, min_val=0.5, max_val=5.0)
             until_change = bool(step.params.get("until_change", True))
             self.session.state = SessionState.OBSERVING
             self.vision.set_pace("active" if until_change else "idle")
@@ -2529,15 +2587,24 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
 
         # 通用 ReAct 工具调用（复用 ToolManager + 桌宠白名单；先过 max_steps、隐私与审批门控）
         if step.action in ("tool", "call_tool"):
-            return await self._gate_and_execute_tool_step(
-                step,
-                af,
-                gen,
-                auto_execute=auto_execute,
-            )
+            try:
+                _tool_res = await self._gate_and_execute_tool_step(
+                    step,
+                    af,
+                    gen,
+                    auto_execute=auto_execute,
+                )
+            except BaseException:
+                self.command_stream.finish_execution(_non_stream_cmd_id, ok=False, status="failed")
+                raise
+            _tool_ok = bool(_tool_res.get("ok", True)) if isinstance(_tool_res, dict) else True
+            _tool_status = str(_tool_res.get("status") or ("executed" if _tool_ok else "failed")) if isinstance(_tool_res, dict) else "executed"
+            self.command_stream.finish_execution(_non_stream_cmd_id, ok=_tool_ok, status=_tool_status)
+            return _tool_res
 
         # 界面偏离预期时主动重排待办清单
         if step.action == "replan_todo":
+            self.command_stream.finish_execution(_non_stream_cmd_id, ok=True, status="executed")
             self.session.set_state(SessionState.PLANNING)
             return {
                 "status": "replan_todo",
@@ -2549,6 +2616,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
 
         # Fast 模式主动升级给 Slow 反思规划器（用于复杂分析或回溯历史记忆）
         if step.action == "escalate":
+            self.command_stream.finish_execution(_non_stream_cmd_id, ok=True, status="executed")
             self.session.set_state(SessionState.PLANNING)
             self.session.emit_event("escalated", {"tier": step.tier, "reason": step.reason, "model_meta": step.model_meta})
             return {"status": "escalated", "tier": step.tier, "reason": step.reason, "model_meta": step.model_meta}

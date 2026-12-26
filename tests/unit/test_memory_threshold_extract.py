@@ -65,7 +65,8 @@ def test_extract_only_owner_messages(repo, monkeypatch):
 
     captured = {}
 
-    async def fake_summarize(session_id, text, owner_id):
+    async def fake_summarize(session_id, text, owner_id, *, source_refs):
+        captured["refs"] = source_refs
         captured["text"] = text
         captured["owner"] = owner_id
         return True
@@ -78,6 +79,7 @@ def test_extract_only_owner_messages(repo, monkeypatch):
     # 只有 expert::A 达到阈值(2)，B 只有 1 条
     assert n == 1
     assert captured["owner"] == "expert::A"
+    assert [r["message_id"] for r in captured["refs"]] == [m1, m3]
     assert "专家A" in captured["text"]
     assert "专家B" not in captured["text"]
     # 总结后清零 + 推进水位线到该 owner 最新消息

@@ -11,18 +11,26 @@ DepthRecall — 深度回忆调度模块
   - 浅层召回置信度低于阈值
   - 当前任务为决策/分析类
 """
+import json
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple, TypedDict
 
 from modules.memory.causal_graph import CausalGraph, CausalNode
 from modules.memory.causal_tree import CausalTree, CausalChain
+from infra.memory_lifecycle import effective_status, in_memory_scope
 from modules.memory.event_store import EventStore, MemoryEvent
 from modules.memory.event_retrieval import EventRetrieval
 
 from utils.logger import get_logger
 logger = get_logger(__name__)
+
+
+class _RecallFilters(TypedDict, total=False):
+    owner_ids: Sequence[str]
+    session_id: str
+    task_id: str
 
 # ── 查询意图分类 ──
 _INTENT_PATTERNS: Dict[str, List[str]] = {
@@ -241,6 +249,7 @@ class DepthRecallScheduler:
         owner_id: Optional[str] = None,
         owner_ids: Optional[Sequence[str]] = None,
         allow_global: bool = False,
+        session_id: str = "", task_id: str = "",
     ) -> DeepRecallResult:
         """执行深度回忆（完整的三步闭环，支持按授权 owner_ids 强隔离）"""
         # 缺省取用户配置（CAUSAL_MIN_CONFIDENCE）；显式传参保持覆盖权。
@@ -253,17 +262,20 @@ class DepthRecallScheduler:
         scope_sig = "global" if effective_owners is None else "|".join(sorted(effective_owners))
         logger.info(f"[DepthRecall] query='{query}' depth={depth_level} scope={scope_sig}")
 
-        # 热缓存（隔离模式强制拼入授权作用域签名，防止跨租户/跨角色缓存串台；全局保持既有键格式）
-        cache_key = (
-            f"{query}:{depth_level}:{min_confidence}"
-            if effective_owners is None
-            else f"{query}:{depth_level}:{min_confidence}:scope={scope_sig}"
-        )
+        # 身份、会话、任务和条数全部参与缓存键。结构化编码避免角色名/查询包含分隔符时碰撞。
+        cache_key = f"{query}:{depth_level}:{min_confidence}"
+        if effective_owners is not None or session_id or task_id or max_results != 10 or task_type:
+            signature = json.dumps([effective_owners, session_id, task_id, max_results, task_type], ensure_ascii=False)
+            cache_key += f":scope={signature}"
         if cache_key in self._hot_cache:
             result, ts = self._hot_cache[cache_key]
-            if time.time() - ts < self._hot_cache_ttl:
+            event_ids = [ev.id for ev in result.supporting_events + result.counter_examples]
+            if (time.time() - ts < self._hot_cache_ttl
+                    and hasattr(self._store, "events_are_active")
+                    and self._store.events_are_active(event_ids, session_id=session_id, task_id=task_id)):
                 logger.debug("[DepthRecall] 命中热缓存")
                 return result
+            self._hot_cache.pop(cache_key, None)
 
         result = DeepRecallResult(intent=classify_intent(query))
         hops = 2 if depth_level >= 2 else 1
@@ -366,7 +378,7 @@ class DepthRecallScheduler:
         actual_max = min(max_results, _get_max_events_recall())
         supporting, counter = await self._recall_events(
             query, chains, neighbor_nodes, actual_max, intent,
-            owner_ids=effective_owners,
+            owner_ids=effective_owners, session_id=session_id, task_id=task_id,
         )
         # 隔离模式下若无任何授权佐证事件，回退避免把他人专属因果链暴露给无权调用者
         if effective_owners is not None and not supporting:
@@ -426,6 +438,7 @@ class DepthRecallScheduler:
         max_results: int,
         intent: str = "default",
         owner_ids: Optional[Sequence[str]] = None,
+        session_id: str = "", task_id: str = "",
     ) -> Tuple[List[MemoryEvent], List[MemoryEvent]]:
         """用因果链约束召回事件，区分佐证与反例"""
         # 收集因果节点 ID 集合
@@ -447,39 +460,37 @@ class DepthRecallScheduler:
                 node_labels.extend(n.keywords)
                 node_labels.append(n.label)
 
-        store = self._store
+        filters: _RecallFilters = {}
+        if session_id:
+            filters["session_id"] = session_id
+        if task_id:
+            filters["task_id"] = task_id
+        if owner_ids is not None:
+            filters["owner_ids"] = owner_ids
         try:
-            keyword_events = store.search_by_keywords(
-                list(set(node_labels)), limit=max_results * 3, owner_ids=owner_ids,
+            keyword_events = self._store.search_by_keywords(
+                list(set(node_labels)), limit=max_results * 3, **filters,
             )
-        except TypeError:
-            keyword_events = store.search_by_keywords(list(set(node_labels)), limit=max_results * 3)
+        except TypeError as exc:
+            # 旧检索器无法执行前置过滤时跳过该通路，不能扩大到全局再截取。
+            logger.warning("[DepthRecall] 关键词检索不支持授权参数 (%s)", type(exc).__name__)
+            keyword_events = []
 
         semantic_events: List[MemoryEvent] = []
         try:
-            if owner_ids is not None:
-                try:
-                    semantic_events = await self._retrieval.retrieve(
-                        query, max_results=max_results * 3, threshold=0.0, owner_ids=owner_ids,
-                    )
-                except TypeError:
-                    semantic_events = await self._retrieval.retrieve(
-                        query,
-                        max_results=max_results * 3,
-                        threshold=0.0,
-                        owner_id=owner_ids[0] if owner_ids else None,
-                    )
-            else:
-                semantic_events = await self._retrieval.retrieve(
-                    query, max_results=max_results * 3, threshold=0.0,
-                )
+            semantic_events = await self._retrieval.retrieve(
+                query, max_results=max_results * 3, threshold=0.0, **filters,
+            )
         except Exception as e:
             logger.warning(f"[DepthRecall] 语义检索失败: {e}")
 
-        if owner_ids is not None:
-            allowed_set = set(owner_ids)
-            keyword_events = [ev for ev in keyword_events if ev.owner_id in allowed_set]
-            semantic_events = [ev for ev in semantic_events if ev.owner_id in allowed_set]
+        def visible(ev: MemoryEvent) -> bool:
+            return (owner_ids is None or ev.owner_id in owner_ids) and in_memory_scope(
+                ev, session_id=session_id, task_id=task_id,
+            )
+
+        keyword_events = [ev for ev in keyword_events if visible(ev)]
+        semantic_events = [ev for ev in semantic_events if visible(ev)]
 
         merged: Dict[str, Tuple[MemoryEvent, float, bool]] = {}
         for ev in keyword_events:
@@ -495,6 +506,8 @@ class DepthRecallScheduler:
         scored: List[Tuple[MemoryEvent, float, bool]] = []
         min_rel = _get_min_event_relevance()
         for ev_id, (ev, causal_rel, is_counter) in merged.items():
+            if effective_status(ev) != "active":
+                continue
             semantic = 0.0
             for se in semantic_events:
                 if se.id == ev_id:
@@ -506,7 +519,7 @@ class DepthRecallScheduler:
                 w["semantic"]   * semantic +
                 w["causal"]     * causal_rel +
                 w["importance"] * ev.importance +
-                w["time"]       * self._time_decay(ev.time)
+                w["time"]       * self._time_decay(ev.event_time or ev.time)
             )
             # 佐证准入门槛：因果关联不足的事件不能冒充"因果佐证"。
             # 低分者仍作反例候选，否则直接丢弃——避免跨场景的高重要度事件混入
@@ -670,8 +683,13 @@ class DepthRecallScheduler:
                 current_ids = set(ev.causal_node_ids or [])
                 new_ids = current_ids | node_ids
                 if new_ids != current_ids:
-                    ev.causal_node_ids = list(new_ids)
-                    self._store.save_event(ev)
+                    if hasattr(self._store, "link_causal_nodes"):
+                        if not self._store.link_causal_nodes(ev.id, new_ids):
+                            continue
+                        ev.causal_node_ids = sorted(new_ids)
+                    else:
+                        ev.causal_node_ids = sorted(new_ids)
+                        self._store.save_event(ev)
                     self._update_stats["linked"] += 1
 
                 # 同步更新节点上的 event_count，并受每日置信度上限约束（防自增固化）

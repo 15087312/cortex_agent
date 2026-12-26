@@ -210,7 +210,8 @@ async def test_thinker_recall_with_db_history(monkeypatch):
     monkeypatch.setattr("modules.database.session_repo.get_session_repo", lambda: db)
 
     class FakeRetrieval:
-        async def retrieve(self, query, max_results=10):
+        async def retrieve(self, query, max_results=10, *, owner_ids, session_id):
+            assert "large::large_primary" in owner_ids and session_id
             ev = MagicMock()
             ev.time = "2026-01-01T00:00:00"
             ev.importance = 0.8

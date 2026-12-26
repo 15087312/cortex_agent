@@ -327,3 +327,21 @@ def test_get_runners_with_object_sessions(monkeypatch):
     out = _run(api_mod.get_runners())
     assert out["data"]["count"] == 1
     assert out["data"]["runners"][0]["session_id"] == "s2"
+
+
+def test_fact_correction_is_append_only_and_stale_update_is_rejected(tmp_event_store):
+    from modules.memory.event_store import MemoryEvent
+    from infra.errors import AppError
+    import pytest
+
+    old = tmp_event_store.save_event(MemoryEvent(fact="旧", source_message_id="m", owner_id="expert::author"))
+    result = _run(api_mod.update_event(event_id=old, fact="新", keywords=None, importance=None, event_type=None))
+    new = result["data"]["id"]
+    assert new != old and result["data"]["previous_id"] == old
+    assert tmp_event_store.get_event(old).fact == "旧"
+    assert tmp_event_store.get_event(old).superseded_by == new
+    assert _run(api_mod.get_event(old, as_recorded=True))["data"]["status"] == "superseded"
+    assert _run(api_mod.get_event(old))["data"]["source_message_id"] == "m"
+    with pytest.raises(AppError):
+        _run(api_mod.update_event(event_id=old, fact="过期纠正", keywords=None, importance=None, event_type=None))
+    assert tmp_event_store.count_events() == 2

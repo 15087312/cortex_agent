@@ -1,5 +1,6 @@
 """probe_tools 测试（此前 16% 覆盖）：会话引导写入与读取"""
 import asyncio
+from infra.memory_scope import MemoryAccessContext, memory_access_context
 from unittest.mock import MagicMock, patch
 
 from modules.thinking.probes import probe_tools
@@ -54,8 +55,12 @@ def test_deep_recall_running_loop(monkeypatch):
     loop.run_coroutine_threadsafe.return_value = fut
     monkeypatch.setattr(asyncio, "get_event_loop", lambda: loop)
     monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", lambda coro, l: fut)
-    out = probe_tools.deep_recall("q", depth_level=2, max_events=3)
+    with memory_access_context(MemoryAccessContext("expert", "writer", session_id="s", task_id="t")):
+        out = probe_tools.deep_recall("q", depth_level=2, max_events=3)
     assert out["success"] is True
+    assert scheduler.deep_recall.call_args.kwargs["session_id"] == "s"
+    assert scheduler.deep_recall.call_args.kwargs["task_id"] == "t"
+    assert scheduler.deep_recall.call_args.kwargs["allow_global"] is False
     assert "因果结论A" in out["result"]
     assert "佐证事件X" in out["result"]
     assert out["causal_chains"] == 0
@@ -87,3 +92,8 @@ def test_request_intermediate_with_thoughts(monkeypatch):
     assert result.get("success") is True
     assert result["content"]
     assert "中途回复已发送" in result["message"]
+
+
+def test_deep_recall_denied_without_trusted_caller():
+    with memory_access_context(None):
+        assert probe_tools.deep_recall("q")["denied"] is True

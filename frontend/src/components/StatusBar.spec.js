@@ -36,6 +36,15 @@ describe('StatusBar', () => {
     expect(w.text()).toContain('未连接')
   })
 
+  it('checking 状态显示连接中而非未连接', async () => {
+    vi.spyOn(endpoints, 'health').mockReturnValue(new Promise(() => {}))
+    const w = mount(StatusBar, { global: { plugins: [createTestPinia()] } })
+    await w.vm.$nextTick()
+    expect(w.text()).toContain('连接中')
+    expect(w.find('.status-dot').classes()).toContain('checking')
+    w.unmount()
+  })
+
   it('卸载时停止健康轮询（onUnmounted 清理）', async () => {
     vi.spyOn(endpoints, 'health').mockResolvedValue({ data: { status: 'healthy', checks: {} } })
     const pinia = createTestPinia()

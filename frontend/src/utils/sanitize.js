@@ -97,10 +97,10 @@ export function sanitizeHtml(html) {
     return doc.body.innerHTML
   }
 
-  // Regex fallback when DOMParser is unavailable (e.g. non-DOM SSR/Node contexts)
-  return html
-    .replace(/<(script|iframe|object|embed|form|style|svg)\b[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|iframe|object|embed|form|style|svg|base|meta|link)\b[^>]*\/?>/gi, '')
+  // Regex fallback when DOMParser is unavailable (e.g. non-DOM SSR/Node contexts).
+  // Strip dangerous attributes BEFORE stripping tags so embedded tag-like strings inside
+  // attribute values (e.g. src="data:image/svg+xml,<svg/>") cannot swallow closing quotes.
+  const stripDangerousAttrs = (s) => s
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(
       /\s+(href|src|xlink:href|formaction|poster|background|srcset|imagesrcset)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
@@ -115,4 +115,9 @@ export function sanitizeHtml(html) {
         return isDangerousUri(val) ? '' : match
       },
     )
+
+  const afterTags = stripDangerousAttrs(html)
+    .replace(/<(script|iframe|object|embed|form|style|svg)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<\/?(script|iframe|object|embed|form|style|svg|base|meta|link)\b[^>]*\/?>/gi, '')
+  return stripDangerousAttrs(afterTags)
 }

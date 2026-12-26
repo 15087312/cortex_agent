@@ -129,6 +129,20 @@ export async function request(method, path, body, signal) {
   return await r.json()
 }
 
+export function formatApiError(err, fallback = '') {
+  if (!err) return fallback
+  if (typeof err === 'string') return err
+  const bodyMsg =
+    err?.body?.error?.message ||
+    err?.body?.message ||
+    err?.body?.detail ||
+    (typeof err?.body === 'string' && err.body.trim() ? err.body.trim() : '')
+  if (bodyMsg) return String(bodyMsg)
+  if (err?.message && err.message !== '[object Object]') return String(err.message)
+  if (err?.status) return `HTTP ${err.status}`
+  return fallback
+}
+
 export function createController() {
   const controller = new AbortController()
   return {

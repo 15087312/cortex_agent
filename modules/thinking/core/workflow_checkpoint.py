@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -45,6 +46,7 @@ class WorkflowCheckpoint:
     waiting_delegation_id: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    revision: int = 1
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointToDict_9e99b2 = Structure
     def to_dict(self) -> Dict[str, Any]:
@@ -60,11 +62,17 @@ class WorkflowCheckpoint:
         return cls(**data)
 
 
+class CheckpointConflict(ValueError):
+    """提交者持有的版本已失效。"""
+
+
 class WorkflowCheckpointManager:
     """检查点持久化存储与管理（SQLite WAL 事务持久 + 线程互斥 + 重启自愈）。"""
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointInit_69a1ff = Structure
     def __init__(self, base_dir: Optional[Path] = None, max_memory_cache: int = 256) -> None:
+        if base_dir is None and os.getenv("CORTEX_CHECKPOINT_DIR"):
+            base_dir = Path(os.environ["CORTEX_CHECKPOINT_DIR"])
         if base_dir is None:
             # 默认持久化至 data/checkpoints
             self.base_dir = (
@@ -93,6 +101,7 @@ class WorkflowCheckpointManager:
             waiting_delegation_id=row["waiting_delegation_id"],
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
+            revision=int(row["revision"]),
         )
 
     def _put_cache_locked(self, cp: WorkflowCheckpoint) -> None:
@@ -114,7 +123,7 @@ class WorkflowCheckpointManager:
         conn = sqlite3.connect(str(self._db_path), timeout=5, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA synchronous=FULL")
         return conn
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointInitDb_64f535 = Structure
@@ -122,6 +131,7 @@ class WorkflowCheckpointManager:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS workflow_checkpoints (
@@ -133,7 +143,8 @@ class WorkflowCheckpointManager:
                         state_json TEXT NOT NULL,
                         waiting_delegation_id TEXT,
                         created_at REAL NOT NULL,
-                        updated_at REAL NOT NULL
+                        updated_at REAL NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1
                     )
                     """
                 )
@@ -141,6 +152,17 @@ class WorkflowCheckpointManager:
                     "CREATE INDEX IF NOT EXISTS idx_wf_cp_delegation "
                     "ON workflow_checkpoints(waiting_delegation_id)"
                 )
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(workflow_checkpoints)")}
+                if "revision" not in columns:
+                    conn.execute("ALTER TABLE workflow_checkpoints ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+                # 即使删除并重建同一 ID，旧领取者也不能用原 revision 再次领取。
+                conn.execute("""CREATE TABLE IF NOT EXISTS checkpoint_tombstones (
+                    checkpoint_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
+                )""")
+                conn.execute("""CREATE TRIGGER IF NOT EXISTS checkpoint_deleted AFTER DELETE ON workflow_checkpoints
+                    BEGIN INSERT OR REPLACE INTO checkpoint_tombstones VALUES (OLD.checkpoint_id,OLD.revision); END
+                """)
+                conn.execute("COMMIT")
             finally:
                 conn.close()
 
@@ -149,17 +171,34 @@ class WorkflowCheckpointManager:
         return self.base_dir / f"{checkpoint_id}.json"
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointPersistRow_64f536 = Structure
-    def _persist_row(self, cp: WorkflowCheckpoint) -> None:
+    def _persist_row(self, cp: WorkflowCheckpoint, expected_revision: int | None = None,
+                     *, importing: bool = False) -> None:
         state_json = json.dumps(cp.state, ensure_ascii=False, default=str)
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT revision,created_at FROM workflow_checkpoints WHERE checkpoint_id=?", (cp.checkpoint_id,)
+            ).fetchone()
+            previous = row["revision"] if row else 0
+            if expected_revision is not None and previous != expected_revision:
+                raise CheckpointConflict("检查点版本已变更")
+            if row:
+                cp.created_at = float(row["created_at"])
+            else:
+                tombstone = conn.execute(
+                    "SELECT revision FROM checkpoint_tombstones WHERE checkpoint_id=?", (cp.checkpoint_id,)
+                ).fetchone()
+                if tombstone and importing:
+                    raise CheckpointConflict("旧检查点已清理")
+                previous = int(tombstone["revision"]) if tombstone else 0
+            cp.revision = max(cp.revision, previous + 1)
             conn.execute(
                 """
                 INSERT INTO workflow_checkpoints (
                     checkpoint_id, session_id, model_id, node_id, status,
-                    state_json, waiting_delegation_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    state_json, waiting_delegation_id, created_at, updated_at, revision
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(checkpoint_id) DO UPDATE SET
                     session_id=excluded.session_id,
                     model_id=excluded.model_id,
@@ -167,7 +206,7 @@ class WorkflowCheckpointManager:
                     status=excluded.status,
                     state_json=excluded.state_json,
                     waiting_delegation_id=excluded.waiting_delegation_id,
-                    updated_at=excluded.updated_at
+                    updated_at=excluded.updated_at, revision=excluded.revision
                 """,
                 (
                     cp.checkpoint_id,
@@ -179,6 +218,7 @@ class WorkflowCheckpointManager:
                     cp.waiting_delegation_id,
                     cp.created_at,
                     cp.updated_at,
+                    cp.revision,
                 ),
             )
             conn.execute("COMMIT")
@@ -211,9 +251,9 @@ class WorkflowCheckpointManager:
                 for row in reversed(rows):
                     try:
                         self._put_cache_locked(self._row_to_cp(row))
-                    except Exception as e:
+                    except (ValueError, TypeError, KeyError, IndexError) as e:
                         logger.warning(f"[Checkpoint] 读取行 {row['checkpoint_id']} 失败: {e}")
-            except Exception as e:
+            except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 读取 SQLite 检查点失败: {e}")
 
             # 兼容迁移旧版 JSON 文件（按 SQLite 主键查重，绝不以内存热缓存作为唯一存在依据）
@@ -232,13 +272,15 @@ class WorkflowCheckpointManager:
                                     (cp.checkpoint_id,),
                                 ).fetchone()
                                 if exists is None:
-                                    self._persist_row(cp)
+                                    self._persist_row(cp, expected_revision=0, importing=True)
                                     self._put_cache_locked(cp)
-                            except (sqlite3.Error, OSError) as e:
+                            except (sqlite3.Error, OSError, CheckpointConflict) as e:
+                                logger.warning(f"[Checkpoint] 旧文件 {p} 无法提交: {e}")
+                            except (ValueError, TypeError, KeyError) as e:
                                 logger.warning(f"[Checkpoint] 迁移旧文件 {p} 失败: {e}")
                     finally:
                         conn.close()
-            except Exception as e:
+            except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 扫描磁盘目录失败: {e}")
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointSaveCheckpoint_669c32 = Structure
@@ -251,6 +293,7 @@ class WorkflowCheckpointManager:
         status: CheckpointStatus = CheckpointStatus.ACTIVE,
         waiting_delegation_id: Optional[str] = None,
         scope: str = "",
+        *, expected_revision: int | None = None,
     ) -> WorkflowCheckpoint:
         """保存或覆盖当前会话模型的检查点（SQLite WAL 原子事务；scope 非空时与默认 runner 检查点隔离）。"""
         checkpoint_id = f"{session_id}_{model_id}::{scope}" if scope else f"{session_id}_{model_id}"
@@ -265,7 +308,7 @@ class WorkflowCheckpointManager:
             updated_at=time.time(),
         )
         with self._lock:
-            self._persist_row(cp)
+            self._persist_row(cp, expected_revision)
             self._put_cache_locked(cp)
             logger.info(f"[Checkpoint] 已事务持久化检查点: {checkpoint_id} (status={status.value})")
         return cp
@@ -291,6 +334,7 @@ class WorkflowCheckpointManager:
         state: Dict[str, Any],
         waiting_delegation_id: str,
         scope: str = "",
+        *, expected_revision: int | None = None,
     ) -> WorkflowCheckpoint:
         """将工作流挂起等待外部委托/人工审批结果"""
         return self.save_checkpoint(
@@ -300,7 +344,7 @@ class WorkflowCheckpointManager:
             state=state,
             status=CheckpointStatus.SUSPENDED,
             waiting_delegation_id=waiting_delegation_id,
-            scope=scope,
+            scope=scope, expected_revision=expected_revision,
         )
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointResume_1e6e32 = Structure
@@ -309,132 +353,88 @@ class WorkflowCheckpointManager:
         waiting_delegation_id: str,
         delegation_result: Any,
         *,
+        checkpoint_id: str | None = None,
+        expected_revision: int | None = None,
         signature: Optional[str] = None,
         secret: Optional[str] = None,
         expected_payload_hash: Optional[str] = None,
+        pending_delegations: dict[str, Any] | None = None,
     ) -> Optional[WorkflowCheckpoint]:
-        """根据委托 ID 寻找挂起的工作流并原子唤醒（支持可选 HITL 签名防篡改校验）。"""
+        """匹配挂起版本并原子领取。旧接口仅在等待 ID 无歧义时允许恢复。"""
+        if not waiting_delegation_id:
+            return None
         with self._lock:
-            target_cp: Optional[WorkflowCheckpoint] = None
-            for cp in self._memory_cache.values():
-                if (
-                    cp.status == CheckpointStatus.SUSPENDED
-                    and cp.waiting_delegation_id == waiting_delegation_id
-                ):
-                    target_cp = cp
-                    break
-
-            if target_cp is None:
-                try:
-                    conn = self._connect()
-                    try:
-                        row = conn.execute(
-                            """
-                            SELECT * FROM workflow_checkpoints
-                            WHERE waiting_delegation_id = ? AND status = 'suspended'
-                            LIMIT 1
-                            """,
-                            (waiting_delegation_id,),
-                        ).fetchone()
-                    finally:
-                        conn.close()
-                    if row is not None:
-                        target_cp = self._row_to_cp(row)
-                        self._put_cache_locked(target_cp)
-                except Exception as e:
-                    logger.warning(f"[Checkpoint] 按委托 ID 回查 SQLite 失败: {e}")
-
-            if not target_cp:
-                logger.warning(f"[Checkpoint] 未找到等待委托 {waiting_delegation_id} 的挂起工作流")
-                return None
-
-            if secret is not None:
-                expected_sig = self.compute_resume_signature(
-                    target_cp.checkpoint_id,
-                    waiting_delegation_id,
-                    expected_payload_hash or "",
-                    secret,
-                )
-                if not signature or not hmac.compare_digest(signature, expected_sig):
-                    logger.warning(f"[Checkpoint] HITL 恢复签名校验失败: {target_cp.checkpoint_id}")
-                    return None
-
-            # 唤醒：先快照旧状态，SQLite 事务落盘成功后再保持新状态；失败则回滚并抛出异常
-            old_status = target_cp.status
-            old_waiting_id = target_cp.waiting_delegation_id
-            old_updated_at = target_cp.updated_at
-            has_old_result = "last_delegation_result" in target_cp.state
-            old_result = target_cp.state.get("last_delegation_result")
-
-            target_cp.status = CheckpointStatus.ACTIVE
-            target_cp.state["last_delegation_result"] = delegation_result
-            target_cp.waiting_delegation_id = None
-            target_cp.updated_at = time.time()
-
+            conn = self._connect()
             try:
-                # 跨进程原子 CAS：仅当 DB 行仍处于 suspended 且 waiting_delegation_id 匹配时才允许唤醒
-                state_json = json.dumps(target_cp.state, ensure_ascii=False, default=str)
-                conn = self._connect()
-                try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    cur = conn.execute(
-                        """
-                        UPDATE workflow_checkpoints
-                        SET status = ?, state_json = ?, waiting_delegation_id = NULL, updated_at = ?
-                        WHERE checkpoint_id = ? AND waiting_delegation_id = ? AND status = 'suspended'
-                        """,
-                        (
-                            CheckpointStatus.ACTIVE.value,
-                            state_json,
-                            target_cp.updated_at,
-                            target_cp.checkpoint_id,
-                            waiting_delegation_id,
-                        ),
-                    )
-                    won_cas = int(cur.rowcount or 0) == 1
-                    conn.execute("COMMIT")
-                except (sqlite3.Error, OSError, ValueError, TypeError):
-                    try:
-                        conn.execute("ROLLBACK")
-                    except sqlite3.Error as _exc:
-                        logger.warning("[resume] 事务 ROLLBACK 失败: %s", _exc)
-                    raise
-                finally:
-                    conn.close()
-                if not won_cas:
-                    target_cp.status = old_status
-                    target_cp.waiting_delegation_id = old_waiting_id
-                    target_cp.updated_at = old_updated_at
-                    if has_old_result:
-                        target_cp.state["last_delegation_result"] = old_result
-                    else:
-                        target_cp.state.pop("last_delegation_result", None)
-                    self._memory_cache.pop(target_cp.checkpoint_id, None)
-                    logger.info(
-                        f"[Checkpoint] CAS 竞争失败，跳过重复唤醒: {target_cp.checkpoint_id} (delegation={waiting_delegation_id})"
-                    )
+                conn.execute("BEGIN IMMEDIATE")
+                rows = conn.execute(
+                    "SELECT * FROM workflow_checkpoints WHERE waiting_delegation_id=? "
+                    "AND status='suspended' AND (? IS NULL OR checkpoint_id=?) LIMIT 2",
+                    (waiting_delegation_id, checkpoint_id, checkpoint_id),
+                ).fetchall()
+                if len(rows) != 1:
                     return None
-                logger.info(f"[Checkpoint] 成功唤醒工作流: {target_cp.checkpoint_id} (delegation={waiting_delegation_id})")
-            except Exception as e:
-                target_cp.status = old_status
-                target_cp.waiting_delegation_id = old_waiting_id
-                target_cp.updated_at = old_updated_at
-                if has_old_result:
-                    target_cp.state["last_delegation_result"] = old_result
-                else:
-                    target_cp.state.pop("last_delegation_result", None)
-                logger.error(f"[Checkpoint] 写入 SQLite 失败，已回滚唤醒状态: {e}")
-                raise
+                target = self._row_to_cp(rows[0])
+                if expected_revision is not None and expected_revision != target.revision:
+                    return None
+                if secret is not None:
+                    expected = self.compute_resume_signature(
+                        target.checkpoint_id, waiting_delegation_id, expected_payload_hash or "", secret,
+                    )
+                    if not signature or not hmac.compare_digest(signature, expected):
+                        logger.warning("[Checkpoint] HITL 签名不匹配")
+                        return None
+                # 不修改缓存或调用者手中的旧快照。仅在提交成功后发布新版本。
+                target.state["last_delegation_result"] = delegation_result
+                if pending_delegations is not None:
+                    # 与领取原子提交。ACK 后即使崩溃，也不要求下级再做一次。
+                    target.state["pending_delegations"] = pending_delegations
+                    target.state["claim_pid"] = os.getpid()
+                target.updated_at = time.time()
+                result = conn.execute(
+                    """UPDATE workflow_checkpoints
+                       SET status='active', state_json=?, waiting_delegation_id=NULL,
+                           updated_at=?, revision=revision+1
+                       WHERE checkpoint_id=? AND revision=? AND status='suspended'
+                           AND waiting_delegation_id=?""",
+                    (json.dumps(target.state, ensure_ascii=False, default=str), target.updated_at,
+                     target.checkpoint_id, target.revision, waiting_delegation_id),
+                )
+                if result.rowcount != 1:
+                    return None
+                conn.execute("COMMIT")
+                target.status = CheckpointStatus.ACTIVE
+                target.waiting_delegation_id = None
+                target.revision += 1
+                self._put_cache_locked(target)
+                return target
+            finally:
+                # 任何提前返回或异常都没有提交，关闭连接释放写锁并回滚。
+                conn.close()
 
-            return target_cp
+    def reclaim_runner(self, checkpoint_id: str, expected_revision: int) -> WorkflowCheckpoint | None:
+        """仅接管已退出进程在提交结果后遗留的控制节点。与原领取者、其他接管者互斥。"""
+        from infra.runtime_sqlite import owner_alive
+
+        cp = self.get_checkpoint(checkpoint_id, strict=True)
+        if (not cp or cp.revision != expected_revision or cp.status != CheckpointStatus.ACTIVE
+                or cp.node_id != "control" or "last_delegation_result" not in cp.state
+                or "claim_pid" not in cp.state or owner_alive(int(cp.state["claim_pid"]))):
+            return None
+        cp.state = {**cp.state, "claim_pid": os.getpid()}
+        cp.updated_at = time.time()
+        try:
+            with self._lock:
+                self._persist_row(cp, expected_revision)
+                self._put_cache_locked(cp)
+        except CheckpointConflict:
+            return None
+        return cp
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointGetCheckpoint_ff3dfd = Structure
-    def get_checkpoint(self, checkpoint_id: str) -> Optional[WorkflowCheckpoint]:
+    def get_checkpoint(self, checkpoint_id: str, *, strict: bool = False) -> Optional[WorkflowCheckpoint]:
         with self._lock:
-            cp = self._memory_cache.get(checkpoint_id)
-            if cp is not None:
-                self._memory_cache.move_to_end(checkpoint_id)
-                return cp
+            # 其他进程可能已领取、更新或删除同一检查点。
             try:
                 conn = self._connect()
                 try:
@@ -449,6 +449,8 @@ class WorkflowCheckpointManager:
                     self._put_cache_locked(cp)
                     return cp
             except (sqlite3.Error, OSError) as e:
+                if strict:
+                    raise
                 logger.warning(f"[Checkpoint] 回查 SQLite 失败 checkpoint_id={checkpoint_id}: {e}")
             return None
 
@@ -471,10 +473,10 @@ class WorkflowCheckpointManager:
                 for row in rows:
                     try:
                         result.append(self._row_to_cp(row))
-                    except Exception as e:
+                    except (ValueError, TypeError, KeyError, IndexError) as e:
                         logger.warning(f"[Checkpoint] 解析挂起行失败: {e}")
                 return result
-            except Exception as e:
+            except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 查询挂起检查点失败，降级使用内存缓存: {e}")
                 return [cp for cp in self._memory_cache.values() if cp.status == CheckpointStatus.SUSPENDED]
 
@@ -507,7 +509,7 @@ class WorkflowCheckpointManager:
                     raise
                 finally:
                     conn.close()
-            except Exception as e:
+            except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 清理过期检查点失败: {e}")
                 return 0
             stale_keys = [
@@ -521,35 +523,31 @@ class WorkflowCheckpointManager:
         return deleted
 
 # @link:block FnModulesThinkingCoreWorkflowCheckpointDeleteCheckpoint_dd6e1f = Structure
-    def delete_checkpoint(self, checkpoint_id: str) -> bool:
-        removed = False
+    def delete_checkpoint(self, checkpoint_id: str, *, expected_revision: int | None = None) -> bool:
+        """结束时只能清理自己持有的版本。旧管理接口仍可显式无条件删除。"""
         with self._lock:
-            if checkpoint_id in self._memory_cache:
-                self._memory_cache.pop(checkpoint_id, None)
-                removed = True
             try:
                 conn = self._connect()
                 try:
-                    conn.execute("BEGIN IMMEDIATE")
                     cur = conn.execute(
-                        "DELETE FROM workflow_checkpoints WHERE checkpoint_id = ?",
-                        (checkpoint_id,),
+                        "DELETE FROM workflow_checkpoints WHERE checkpoint_id=? AND (? IS NULL OR revision=?)",
+                        (checkpoint_id, expected_revision, expected_revision),
                     )
-                    conn.execute("COMMIT")
-                    if cur.rowcount > 0:
-                        removed = True
+                    if cur.rowcount != 1:
+                        return False
                 finally:
                     conn.close()
             except (sqlite3.Error, OSError) as e:
                 logger.warning(f"[Checkpoint] 删除 SQLite 记录失败: {e}")
+                return False
+            self._memory_cache.pop(checkpoint_id, None)
             path = self._get_path(checkpoint_id)
-            if path.exists():
+            if path.parent == self.base_dir:
                 try:
-                    path.unlink()
-                    removed = True
-                except (OSError, RuntimeError, AttributeError, ValueError) as e:
+                    path.unlink(missing_ok=True)
+                except OSError as e:
                     logger.warning(f"[Checkpoint] 删除遗留 JSON 文件失败: {e}")
-        return removed
+            return True
 
 
 _default_checkpoint_manager: Optional[WorkflowCheckpointManager] = None

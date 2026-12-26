@@ -116,6 +116,7 @@ class WorkflowThinker:
         self.memory = memory_manager
         self._session_id: str = session_id or str(uuid.uuid4())
         self._model_id = model_id
+        self._identity_name = ""
         self._tier = tier
         self._task_context = task_context
         self._blackboard = blackboard
@@ -546,7 +547,9 @@ class WorkflowThinker:
 
             retrieval = get_event_retrieval()
             tier = getattr(self, "_tier", "large")
-            model_id = getattr(self, "_model_id", "")
+            runner = getattr(self, "_runner_ref", None)
+            instance_id = str(getattr(runner, "_instance_id", "") or "")
+            model_id = instance_id or getattr(self, "_model_id", "")
             norm_tier = normalize_caller_tier(tier) or tier
             owner_id = build_canonical_owner_id(norm_tier, model_id) if norm_tier and model_id else None
             owner_aliases: List[str] = []
@@ -567,27 +570,19 @@ class WorkflowThinker:
                     pass
             if ident_name:
                 owner_aliases.append(ident_name)
-            if owner_id and owner_id not in owner_aliases:
-                owner_aliases.append(owner_id)
-            owner_ids = None
-            if owner_id:
-                mem_ctx = MemoryAccessContext(
-                    caller_tier=norm_tier,
-                    caller_model_id=model_id,
-                    caller_owner_id=owner_id,
-                    session_id=str(getattr(self, "_session_id", "") or ""),
-                    source="workflow_thinker",
-                    scope="global",
-                )
-                decision = resolve_memory_access("read", requested_owner_id="", ctx=mem_ctx)
-                if decision.allowed and decision.allowed_owner_ids:
-                    merged_owners = list(decision.allowed_owner_ids)
-                    for alias in owner_aliases:
-                        if alias not in merged_owners:
-                            merged_owners.append(alias)
-                    owner_ids = tuple(merged_owners)
-                elif owner_aliases:
-                    owner_ids = tuple(owner_aliases)
+            if not owner_id:
+                raise ValueError("缺少授权记忆身份")
+            mem_ctx = MemoryAccessContext(
+                caller_tier=norm_tier, caller_model_id=model_id, caller_instance_id=instance_id,
+                caller_owner_id=owner_id, owner_aliases=tuple(owner_aliases), identity_name=ident_name,
+                session_id=str(getattr(self, "_session_id", "") or ""),
+                task_id=str(getattr(runner, "_origin_task_id", "") or getattr(runner, "_task_id", "") or ""),
+                source="workflow_thinker", scope="global",
+            )
+            decision = resolve_memory_access("read", requested_owner_id="", ctx=mem_ctx)
+            if not decision.allowed or not decision.allowed_owner_ids:
+                raise ValueError("当前角色无权读取记忆")
+            owner_ids = decision.allowed_owner_ids
             has_conversation = len(history) > 0
             events = []
             memory_focus = getattr(self, "_memory_focus", None)
@@ -600,7 +595,7 @@ class WorkflowThinker:
                             threshold=0.10,
                             owner_id=owner_id,
                             owner_ids=owner_ids,
-                            include_shared=True,
+                            include_shared=True, session_id=mem_ctx.session_id, task_id=mem_ctx.task_id,
                         ),
                         timeout=10,
                     )
@@ -620,7 +615,7 @@ class WorkflowThinker:
                             threshold=0.10,
                             owner_id=owner_id,
                             owner_ids=owner_ids,
-                            include_shared=True,
+                            include_shared=True, session_id=mem_ctx.session_id, task_id=mem_ctx.task_id,
                         ),
                         timeout=10,
                     )
@@ -655,6 +650,9 @@ class WorkflowThinker:
                     importance = getattr(ev, "importance", 0.0)
                     parts.append(f"  [{i}] (日期={date}, 类型={ev_type}, 重要性={importance:.1f})")
                     parts.append(f"    内容: {getattr(ev, 'fact', '')}")
+                    latest = getattr(ev, "latest_event", None)
+                    if latest:
+                        parts.append(f"    后续记录（{latest['status']}）{latest['fact']}")
                     lesson = getattr(ev, "lesson", "")
                     if lesson:
                         parts.append(f"    经验: {lesson}")
@@ -1396,6 +1394,7 @@ class WorkflowThinker:
             await bus.send(Message(
                 msg_type=MessageType.SYSTEM,
                 sender=self._model_id or ctx.origin_model_id or "workflow_thinker",
+                acknowledges=getattr(_runner_ref, "_dispatch_receipt", None),
                 recipient=return_bus_addr(
                     ctx.return_to_model_id,
                     ctx.return_to_session_id or self._session_id,

@@ -151,6 +151,43 @@ describe('ChatInput 交互细节', () => {
     wrapper.unmount()
   })
 
+  it('IME 合成中按 Enter 不发送，且切换 sessionId 保留各自草稿', async () => {
+    const wrapper = mount(ChatInput, {
+      props: { processing: false, hint: '', sessionId: 's1' },
+      global: { stubs: { Icon: true } },
+    })
+    const ta = wrapper.find('textarea')
+    await ta.setValue('草稿A')
+    await ta.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(wrapper.emitted('send')).toBeUndefined()
+
+    await wrapper.setProps({ sessionId: 's2' })
+    expect(ta.element.value).toBe('')
+    await ta.setValue('草稿B')
+
+    await wrapper.setProps({ sessionId: 's1' })
+    expect(ta.element.value).toBe('草稿A')
+    await wrapper.setProps({ sessionId: 's2' })
+    expect(ta.element.value).toBe('草稿B')
+    wrapper.unmount()
+  })
+
+  it('图片超过 10MB 与视频超过 50MB 分别拦截并提示对应上限', async () => {
+    const wrapper = mountInput()
+    const fileInput = wrapper.find('input[type="file"]')
+    const bigImg = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' })
+    Object.defineProperty(fileInput.element, 'files', { value: [bigImg], configurable: true })
+    await fileInput.trigger('change')
+    expect(wrapper.emitted('toast')[0][0].message).toContain('10MB')
+
+    const bigVid = new File([new Uint8Array(1)], 'huge.mp4', { type: 'video/mp4' })
+    Object.defineProperty(bigVid, 'size', { value: 50 * 1024 * 1024 + 1 })
+    Object.defineProperty(fileInput.element, 'files', { value: [bigVid], configurable: true })
+    await fileInput.trigger('change')
+    expect(wrapper.emitted('toast')[1][0].message).toContain('50MB')
+    wrapper.unmount()
+  })
+
   it('removeAttachment 移除指定附件', async () => {
     const wrapper = mountInput()
     await addImage(wrapper, 'a.png', 'image/png')
@@ -276,6 +313,8 @@ describe('ChatInput 技能选择下拉', () => {
 
   function stubSkills() {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
       json: () => Promise.resolve({ success: true, data: { skills } }),
     }))
   }

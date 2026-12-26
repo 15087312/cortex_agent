@@ -301,3 +301,19 @@ def test_the_two_doors_agree(client):
     listed = client.get("/plugins/authored").json()["data"]["plugins"]
     row = next(r for r in listed if r["name"] == "from_tool")
     assert row["mounted"] is True and row["tools"] == ["via_tool"]
+
+
+def test_ports_are_reported_by_http_and_tool_facades(client):
+    port_src = (
+        "def apply(ctx):\n"
+        "    ctx.provide_port('custom.probe_port', lambda: 'ok')\n"
+    )
+    resp = client.post("/plugins/authored", json={"name": "porter", "source": port_src})
+    assert resp.status_code == 200
+    assert resp.json()["data"]["ports"] == ["custom.probe_port"]
+
+    detail = client.get("/plugins/authored/porter").json()["data"]
+    assert detail["ports"] == ["custom.probe_port"]
+    assert "横切端口[custom.probe_port]" in pt.list_plugins()
+
+    assert pt.delete_plugin("porter").startswith("✅")

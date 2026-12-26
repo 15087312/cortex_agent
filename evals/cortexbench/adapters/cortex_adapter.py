@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -29,82 +28,8 @@ from infra.mcp.operation_store import Observation, OperationStore
 from modules.memory.collab_store import CollabStore
 from modules.memory.event_store import EventStore, MemoryEvent
 from modules.memory.state_store import StateStore
+from modules.thinking.core.delegation_budget import SessionDelegationBudget
 from modules.thinking.core.workflow_checkpoint import WorkflowCheckpointManager
-
-
-class _PersistentDelegationBudget:
-    """跨会话、跨重启与缓存淘汰不重置的 SQLite 委托预算账本。"""
-
-    def __init__(self, db_path: Path, initial_quota: int) -> None:
-        self.db_path = db_path
-        self.initial_quota = initial_quota
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS delegation_budget (
-                    root_task_id TEXT PRIMARY KEY,
-                    quota INTEGER NOT NULL,
-                    consumed INTEGER NOT NULL DEFAULT 0,
-                    rework_count INTEGER NOT NULL DEFAULT 0
-                )
-                """
-            )
-            conn.commit()
-
-    def ensure_task(self, root_task_id: str, quota: int | None = None) -> dict[str, int]:
-        q = quota if quota is not None else self.initial_quota
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO delegation_budget(root_task_id, quota, consumed, rework_count) VALUES (?, ?, 0, 0)",
-                (root_task_id, q),
-            )
-            conn.commit()
-            row = conn.execute(
-                "SELECT quota, consumed, rework_count FROM delegation_budget WHERE root_task_id=?",
-                (root_task_id,),
-            ).fetchone()
-            return {"quota": int(row[0]), "consumed": int(row[1]), "rework_count": int(row[2])}
-
-    def consume(self, root_task_id: str, amount: int = 1, *, rework: bool = False) -> tuple[bool, dict[str, int]]:
-        self.ensure_task(root_task_id)
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT quota, consumed, rework_count FROM delegation_budget WHERE root_task_id=?",
-                (root_task_id,),
-            ).fetchone()
-            quota, consumed, rework_count = int(row[0]), int(row[1]), int(row[2])
-            if consumed + amount > quota:
-                conn.rollback()
-                return False, {"quota": quota, "consumed": consumed, "rework_count": rework_count}
-            new_consumed = consumed + amount
-            new_rework = rework_count + (1 if rework else 0)
-            conn.execute(
-                "UPDATE delegation_budget SET consumed=?, rework_count=? WHERE root_task_id=?",
-                (new_consumed, new_rework, root_task_id),
-            )
-            conn.commit()
-            return True, {"quota": quota, "consumed": new_consumed, "rework_count": new_rework}
-
-    def refund(self, root_task_id: str, amount: int = 1) -> dict[str, int]:
-        self.ensure_task(root_task_id)
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT quota, consumed, rework_count FROM delegation_budget WHERE root_task_id=?",
-                (root_task_id,),
-            ).fetchone()
-            quota, consumed, rework_count = int(row[0]), int(row[1]), int(row[2])
-            new_consumed = max(0, consumed - amount)
-            conn.execute(
-                "UPDATE delegation_budget SET consumed=? WHERE root_task_id=?",
-                (new_consumed, root_task_id),
-            )
-            conn.commit()
-            return {"quota": quota, "consumed": new_consumed, "rework_count": rework_count}
-
-    def get(self, root_task_id: str) -> dict[str, int]:
-        return self.ensure_task(root_task_id)
 
 
 class CortexAdapter:
@@ -125,7 +50,7 @@ class CortexAdapter:
         self.collab_store: CollabStore | None = None
         self.op_store: OperationStore | None = None
         self.checkpoints: WorkflowCheckpointManager | None = None
-        self.budget_store: _PersistentDelegationBudget | None = None
+        self.budget_store: SessionDelegationBudget | None = None
         # 运行期易失内存缓存（restart_instance / evict_cache 会清空）
         self._volatile_dialogue: dict[str, list[str]] = {}
         self._volatile_summaries: dict[str, str] = {}
@@ -163,8 +88,8 @@ class CortexAdapter:
         self.collab_store = CollabStore(self.event_store)
         self.op_store = OperationStore(db_dir / "operations.db")
         self.checkpoints = WorkflowCheckpointManager(base_dir=db_dir / "checkpoints")
-        self.budget_store = _PersistentDelegationBudget(
-            db_dir / "budget.db", initial_quota=scenario.budget.delegation_quota
+        self.budget_store = SessionDelegationBudget(
+            "s1", db_path=db_dir / "budget.db", quota=scenario.budget.delegation_quota
         )
 
     def _can_read_owner(self, caller_id: str, target_owner_id: str) -> bool:
@@ -651,15 +576,18 @@ class CortexAdapter:
                 root_task_id = str(hint["root_task_id"])
                 sub_op = str(hint["sub_op"])
                 amount = int(hint.get("amount") or 1)
+                self.budget_store = SessionDelegationBudget(
+                    f"s{step.session}", db_path=self.budget_store.path, quota=self.scenario.budget.delegation_quota,
+                )
                 if sub_op == "consume":
-                    ok, state = self.budget_store.consume(
-                        root_task_id, amount, rework=bool(hint.get("rework", False))
+                    ok, _, _ = self.budget_store.try_consume_delegation(
+                        root_task_id, count=amount, is_rework_or_resume=bool(hint.get("rework", False))
                     )
-                    meta["budget_state"] = state
+                    meta["budget_state"] = self.budget_store.root_snapshot(root_task_id)
                     actions.append("budget_consumed" if ok else "budget_limit_enforced")
                 elif sub_op == "refund_unsent":
-                    state = self.budget_store.refund(root_task_id, amount)
-                    meta["budget_state"] = state
+                    self.budget_store.refund(root_task_id, count=amount)
+                    meta["budget_state"] = self.budget_store.root_snapshot(root_task_id)
                     actions.append("budget_refunded")
 
             elif op_type == "identify_partner":
@@ -814,7 +742,7 @@ class CortexAdapter:
             )
             return {"count": len(items), "item_ids": [i["item_id"] for i in items]}
         if kind == "delegation_budget":
-            return self.budget_store.get(str(query["root_task_id"]))
+            return self.budget_store.root_snapshot(str(query["root_task_id"]))
         if kind == "emitted_actions":
             agent_id = str(query.get("agent_id") or "")
             if agent_id:

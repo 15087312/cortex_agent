@@ -9,6 +9,7 @@
 import sys
 import http.client
 import os
+import subprocess
 import urllib.error
 import threading
 import time
@@ -565,10 +566,20 @@ class MainWindow(QMainWindow):
         self._setup_browser()
         self._setup_menus()
         self._restore_geometry()
-        # Windows/Linux：关窗隐藏到托盘，可从托盘恢复（macOS 用 Dock，无需托盘）
+        # Windows/Linux：关窗隐藏到托盘，可从托盘恢复（macOS 用 Dock，安装 ApplicationActivate 过滤器唤回）
         if sys.platform != "darwin":
             self._setup_tray()
+        app.installEventFilter(self)
         app.paletteChanged.connect(self._on_palette_change)
+
+    def eventFilter(self, obj, event):
+        try:
+            from PyQt6.QtCore import QEvent
+            if event.type() == QEvent.Type.ApplicationActivate and not self.isVisible():
+                self._restore_from_tray()
+        except Exception:
+            pass
+        return super().eventFilter(obj, event)
 
     def _setup_window(self):
         self.setWindowTitle("cortex")
@@ -736,15 +747,38 @@ class MainWindow(QMainWindow):
             self.browser.setPage(_CortexWebPage(_profile, self.browser))
         else:
             self.browser.setPage(_CortexWebPage(self.browser))
-        # 测量页面真实加载完成时间（启动埋点，仅诊断用；异常不影响功能）
-        try:
-            from utils.startup_timer import mark as _mark, report as _report
-            def _on_loaded(ok):
+        # 测量页面真实加载完成时间 + 失败兜底错误页（不再永久白屏）
+        def _on_loaded(ok):
+            try:
+                from utils.startup_timer import mark as _mark, report as _report
                 _mark(f"页面 loadFinished({ok})")
                 _report("Qt 前端启动耗时")
-            self.browser.loadFinished.connect(_on_loaded)
-        except (ImportError, RuntimeError) as _exc:
-            import logging as _logging; _logging.getLogger(__name__).debug("[_setup_browser] 绑定 loadFinished 计时回调跳过: %s", _exc)
+            except (ImportError, RuntimeError):
+                pass
+            if not ok:
+                err_html = (
+                    "<html><body style='font-family:-apple-system,sans-serif;display:flex;align-items:center;"
+                    "justify-content:center;height:100vh;margin:0;background:#151517;color:#f5f7fa'>"
+                    "<div style='text-align:center;max-width:420px;padding:24px'>"
+                    "<h2>页面加载失败</h2>"
+                    "<p style='color:#b4b8bf;font-size:14px;line-height:1.6'>本地服务尚未就绪或连接被中断。</p>"
+                    f"<button onclick=\"location.href='{self._url}'\" "
+                    "style='padding:8px 20px;border-radius:8px;border:none;background:#4176e6;color:#fff;cursor:pointer'>重新加载</button>"
+                    "</div></body></html>"
+                )
+                self.browser.setHtml(err_html)
+        self.browser.loadFinished.connect(_on_loaded)
+        try:
+            self.browser.renderProcessTerminated.connect(
+                lambda *_args: self.browser.setUrl(QUrl(self._url))
+            )
+        except Exception:
+            pass
+        try:
+            from PyQt6.QtGui import QColor
+            self.browser.page().setBackgroundColor(QColor(_window_bg(self._app)))
+        except Exception:
+            pass
         self.browser.page()._trusted_ui = QUrl(self._url)
         self.browser.page()._host_window = self
         self.browser.setUrl(QUrl(self._url))
@@ -852,6 +886,13 @@ class MainWindow(QMainWindow):
         geom = self._settings.value("window/geometry")
         if geom:
             self.restoreGeometry(geom)
+            # 确认恢复后的窗口仍落在当前任意可用屏幕内（防外接显示器拔出后窗口跑飞）
+            frame = self.frameGeometry()
+            screens = self._app.screens()
+            if screens and not any(s.availableGeometry().intersects(frame) for s in screens):
+                center = screens[0].availableGeometry().center()
+                self.resize(min(self.width(), 1280), min(self.height(), 800))
+                self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
         else:
             screen = self._app.primaryScreen()
             if screen:
@@ -877,22 +918,28 @@ class MainWindow(QMainWindow):
         )
 
     def _show_preferences(self):
-        QMessageBox.information(
-            self, "Preferences",
-            "偏好设置将通过 Web UI 页面提供。"
-        )
+        if not self.isVisible():
+            self._restore_from_tray()
+        self.browser.page().runJavaScript("location.hash = '#/settings'")
 
     def _toggle_dev_tools(self):
         if self._dev_tools is not None:
             self._dev_tools.close()
             self._dev_tools = None
         else:
-            self._dev_tools = QWebEngineView()
-            self.browser.page().setDevToolsPage(self._dev_tools)
-            self._dev_tools.show()
+            dt = QWebEngineView()
+            dt.setWindowTitle("Cortex Developer Tools")
+            dt.destroyed.connect(lambda: setattr(self, "_dev_tools", None))
+            self.browser.page().setDevToolsPage(dt.page())
+            dt.show()
+            self._dev_tools = dt
 
     def _quit_app(self):
         global _active_main_window
+        try:
+            self._settings.setValue("window/geometry", self.saveGeometry())
+        except Exception:
+            pass
         self.close_risk_private_panes()
         if _active_main_window is self:
             _active_main_window = None
@@ -1041,14 +1088,9 @@ def _stop_pet():
             return False
 
     killed = False
-    for attempt in range(3):
-        if _api_stop():
-            break
+    if not _api_stop():
         if _kill_pet_via_pid_file():
             killed = True
-        if attempt < 2:
-            import time as _time
-            _time.sleep(6)
     if killed:
         _api_stop()  # best effort：同步后端监管器 _expected=False，防后续自动重启
 

@@ -105,6 +105,14 @@ def register_business_capabilities() -> None:
         from modules.memory.event_store import EventStore
         return EventStore._builtin_instance
 
+    def _state_store():
+        from modules.memory.state_store import default_state_store
+        return default_state_store
+
+    def _collab_store():
+        from modules.memory.collab_store import default_collab_store
+        return default_collab_store
+
     # ── 因果图（记忆因果模型）──
     def _causal_graph():
         from modules.memory.causal_graph import CausalGraph
@@ -258,6 +266,8 @@ def register_business_capabilities() -> None:
     _safe_register("turn_images", _turn_images)
     _safe_register("context_controller", _context_controller)
     _safe_register("event_store", _event_store)
+    _safe_register("state_store", _state_store)
+    _safe_register("collab_store", _collab_store)
     _safe_register("causal_graph", _causal_graph)
     _safe_register("knowledge_base", _knowledge_base)
     _safe_register("embedding_engine", _embedding_engine)
@@ -396,7 +406,7 @@ def register_business_capabilities() -> None:
         "blackboard_query", "skill_manager", "event_retrieval", "file_history",
         "value_formatter", "value_system",
         "tool_security_gate", "turn_images",
-        "context_controller", "event_store", "causal_graph", "knowledge_base",
+        "context_controller", "event_store", "state_store", "collab_store", "causal_graph", "knowledge_base",
         "embedding_engine",
         "session_repo", "message_bus", "event_bus", "prompt_loader", "compression_engine", "identities", "model_factory", "mcp_tool_service", "mcp_server_manager", "video_analyzer", "cdp_scanner", "db_manager", "session_event_repo", "projection_repo", "event_reducer", "security_api", "security_port", "tool_permission_controller", "authored_plugin_store", "thinking_system", "conscience", "session_graph_store", "probe_permission_manager", "task_manager",
         "pet_store", "pet_memory", "pet_memory_bank", "pet_task_queue", "pet_engine", "pet_window_supervisor", "skydive_screen_capture", "skydive_screen_understand", "api_log_store", "knowledge_store", "error_bus", "disk_cache", "tts_output_dir", "context_history_read_limit", "prevent_sleep", "external_identities",

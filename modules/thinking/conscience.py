@@ -13,7 +13,7 @@
 """
 import re
 import threading
-from typing import Optional, List, Set, Dict
+from typing import Any, Optional, List, Set, Dict
 from utils.logger import setup_logger
 
 logger = setup_logger("conscience")

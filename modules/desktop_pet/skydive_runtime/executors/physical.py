@@ -1,7 +1,7 @@
 """真实键鼠执行器（Drive 模式）。
 
-在复用现有 `modules/desktop_pet/skydive.execute` 强类型与工具权限校验基础上，增加：
-- `UserTakeoverMonitor.ai_action_guard()` 协作：避免 AI 自身移动误触发接管，同时一旦用户抢鼠标立即中止并释放按键；
+在复用现有 `modules/desktop_pet/skydive_runtime/primitives.execute` 强类型与工具权限校验基础上，增加：
+- `UserTakeoverMonitor.ai_action_guard()` 协作：AI 执行键盘动作期间短暂抑制 Esc 自触发（鼠标/任意键盘自动暂停已于 2026-12-24 永久移除，仅保留按 Esc 暂停）；
 - 可配置移动速度 `move_duration`；
 - 执行前再次核对当前窗口与取消标志。
 """
@@ -46,8 +46,9 @@ def _execute_safe_hotkey_sync(keys: Tuple[str, ...], cancelled: Callable[[], boo
                     raise DiveError(info.get("message") or "请在系统设置中授予辅助功能权限")
                 except DiveError:
                     raise
-                except Exception:
-                    pass
+                except (ImportError, OSError, RuntimeError, AttributeError) as _exc:
+                    import logging as _logging
+                    _logging.getLogger(__name__).debug("[PhysicalExecutor] 辅助功能权限引导跳过: %s", _exc)
             raise DiveError("请在系统设置中授予辅助功能权限")
     if cancelled():
         raise DiveError("会话已停止")
@@ -122,13 +123,25 @@ class PhysicalExecutor:
         else:
             v1_window = window
         frame = Frame(image=image, window=v1_window)
+        def _safe_int_point(vx: Any, vy: Any) -> Optional[Tuple[int, int]]:
+            import math as _math
+            if isinstance(vx, bool) or isinstance(vy, bool) or vx is None or vy is None:
+                return None
+            try:
+                fx, fy = float(vx), float(vy)
+            except (TypeError, ValueError):
+                return None
+            if not (_math.isfinite(fx) and _math.isfinite(fy)):
+                return None
+            return (int(fx), int(fy))
+
         expected_pos = None
         corridor_start = None
         corridor_end = None
         if "screen_x" in item.metadata and "screen_y" in item.metadata and item.metadata["screen_x"] is not None:
-            expected_pos = (int(item.metadata["screen_x"]), int(item.metadata["screen_y"]))
+            expected_pos = _safe_int_point(item.metadata["screen_x"], item.metadata["screen_y"])
         elif "x" in item.params and "y" in item.params:
-            expected_pos = (int(item.params["x"]), int(item.params["y"]))
+            expected_pos = _safe_int_point(item.params["x"], item.params["y"])
 
         if (
             item.action == "drag"
@@ -137,7 +150,7 @@ class PhysicalExecutor:
             and item.metadata.get("screen_end_y") is not None
         ):
             corridor_start = expected_pos
-            corridor_end = (int(item.metadata["screen_end_x"]), int(item.metadata["screen_end_y"]))
+            corridor_end = _safe_int_point(item.metadata["screen_end_x"], item.metadata["screen_end_y"])
 
         is_kb = item.action in ("type", "press")
 

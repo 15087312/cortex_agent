@@ -62,6 +62,6 @@ def test_authored_plugin_store_corrupt_json_raises_on_write(tmp_path):
     assert store.list() == []
     # 写入路径应拒绝覆盖损坏文件
     with pytest.raises(ValueError):
-        store.upsert({"id": "p1", "name": "test"}, "print(1)")
+        store.upsert("test", "print(1)")
 
 

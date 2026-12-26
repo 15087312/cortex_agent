@@ -6,19 +6,22 @@
 - "global"（默认，主对话）：写入全局事件库 / 因果图；owner_id 缺省时由调用方注入，
   最终回退 "shared"。
 
-四种操作（action）：
+操作（action）：
+- set_state / revoke_state : 更新或撤销当前身份的状态（主对话）
+- update_collab : 维护工作区内的协作资料、目标、交付物与交接
 - remember    : 新增一条记忆事件，可顺带创建/关联一个因果节点
 - causal_node : 新增因果节点（已存在同名则复用）
 - causal_edge : 新增因果边（按标签自动建节点；成环会被因果图拒绝）
 - boost       : 校准因果节点置信度（正向增量受每日上限约束）
 
-只依赖既有能力端口（event_store / causal_graph / pet_store / pet_memory_bank），
+只依赖能力端口，
 不在 infra 层直接 import modules.*。
 """
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from infra.memory_lifecycle import effective_status
 from infra.memory_scope import get_memory_access_context, resolve_memory_access
 from infra.tool_manager.service_registry import get_capability
 from infra.tool_manager.tool_registry import ToolRegistry
@@ -26,7 +29,7 @@ from utils.logger import setup_logger
 
 logger = setup_logger("memory_manage")
 
-_ACTIONS = ("remember", "causal_node", "causal_edge", "boost")
+_ACTIONS = ("remember", "causal_node", "causal_edge", "boost", "set_state", "revoke_state", "update_collab")
 _VALID_EVENT_TYPES = ("emotion", "thought", "fact", "strategy")
 _VALID_NODE_TYPES = ("root", "cause", "effect", "condition", "counterfactual")
 _VALID_RELATIONS = ("causes", "prevents", "requires", "alternatives")
@@ -108,6 +111,8 @@ def _resolve_node(graph: Any, node_id: str, label: str) -> Optional[Any]:
     name="memory_manage",
     description=(
         "主动管理自己的记忆与因果图（持久化，下一轮即可检索到）。"
+        "主对话用 set_state 记录用户明确的偏好、权限意图、约束和任务，revoke_state 撤销同键状态，均不授予实际权限。"
+        "主对话用 update_collab 记录协作资料和未完成交接，用 collab_query 按伙伴或任务查询，事项完成后按原 item_id 更新为 done。"
         "action=remember 记住一件事（fact 必填，可带 node_label 关联因果节点）；"
         "action=causal_node 新建/复用因果节点；action=causal_edge 按 from_label/to_label 建立因果边；"
         "action=boost 校准节点置信度（delta 可正可负，正向有每日上限）。"
@@ -115,7 +120,13 @@ def _resolve_node(graph: Any, node_id: str, label: str) -> Optional[Any]:
         "删除错误因果边/节点请用 causal_graph_edit。"
     ),
     params={
-        "action": "必填：remember / causal_node / causal_edge / boost",
+        "action": "必填：remember / causal_node / causal_edge / boost / set_state / revoke_state / update_collab",
+        "data": (
+            "状态含 namespace (preference/permission/constraint/task)、state_key、value（撤销时省略），"
+            "可选 session_only 布尔值、valid_until/event_time ISO 时间、source_message_id 和 expected_version。记事实可用 data.scope 限定 owner/session/task。"
+            "协作含 section (partner_profile/shared_goals/delivered_artifacts/pending_handoffs)、item_id、"
+            "value 对象和 status (open/blocked/done/cancelled)，交接需 summary、next_action，阻塞时需 blocker。可传 expected_revision 防止并发覆盖，伙伴资料用 responsibility 记录职责。"
+        ),
         "scope": "可选：global（主对话，默认）或 pet（桌宠，写入当前人设独立库）",
         "owner_id": "可选：global 作用域下的归属标识；不传则用调用方身份或 shared",
         "fact": "remember 必填：要记住的事实（≤200 字）",
@@ -145,7 +156,7 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
                   node_label: str = "", node_type: str = "cause", description: str = "",
                   confidence: Any = 0.5, from_label: str = "", to_label: str = "",
                   relation: str = "causes", node_id: str = "", delta: Any = 0,
-                  daily_cap: Any = 0.2, **kwargs) -> str:
+                  daily_cap: Any = 0.2, data: Optional[dict] = None, **kwargs) -> str:
     """记忆/因果图管理 — 返回 JSON 字符串。"""
     action = str(action or "").strip()
     if action not in _ACTIONS:
@@ -168,6 +179,50 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
     active_ctx = get_memory_access_context()
 
     try:
+        if action in ("set_state", "revoke_state", "update_collab"):
+            if scope != "global" or not active_ctx or not active_ctx.session_id:
+                return _out({"error": "结构化记忆需要主对话会话身份", "denied": True})
+            payload = json.loads(data) if isinstance(data, str) else data
+            if not isinstance(payload, dict):
+                return _out({"error": "data 需要 JSON 对象"})
+            if action == "update_collab":
+                collab = get_capability("collab_store")
+                if not collab or not active_ctx.workspace:
+                    return _out({"error": "协作存储或当前工作区不可用"})
+                section = str(payload.get("section") or "").strip()
+                item_id = str(payload.get("item_id") or "").strip()
+                status = str(payload.get("status") or "open").strip()
+                revision = collab().upsert(
+                    workspace=active_ctx.workspace, partner_id=enforced_owner, project_id=active_ctx.project_id,
+                    section=section, item_id=item_id, value=payload.get("value"), status=status,
+                    session_id=active_ctx.session_id, task_id=active_ctx.task_id, model_name=active_ctx.model_name,
+                    source_message_id=active_ctx.source_message_id, expected_revision=payload.get("expected_revision"),
+                )
+                return _out({"success": True, "action": action, "section": section,
+                             "item_id": item_id, "status": status, "revision": revision})
+            factory = get_capability("state_store")
+            if not factory:
+                return _out({"error": "状态存储能力未注册"})
+            session_only = payload.get("session_only", False)
+            if not isinstance(session_only, bool):
+                return _out({"error": "session_only 需要布尔值"})
+            state = factory().set_state(
+                owner_id=enforced_owner,
+                session_id=active_ctx.session_id if session_only else "",
+                source_session_id=active_ctx.session_id, task_id=active_ctx.task_id,
+                role_id=active_ctx.caller_role, model_name=active_ctx.model_name,
+                instance_id=active_ctx.caller_instance_id or active_ctx.caller_model_id,
+                namespace=str(payload.get("namespace") or "").strip(),
+                state_key=str(payload.get("state_key") or "").strip(),
+                value=payload.get("value"), revoke=action == "revoke_state",
+                valid_until=str(payload.get("valid_until") or "").strip(),
+                source_message_id=active_ctx.source_message_id or str(payload.get("source_message_id") or "").strip(),
+                expected_version=payload.get("expected_version"),
+                event_time=str(payload.get("event_time") or "").strip(),
+            )
+            return _out({"success": True, "action": action, "owner_id": enforced_owner,
+                         "version": state.version, "event_id": state.source_event_id, "status": effective_status(state)})
+
         store, graph, resolved_owner = _backends(scope, enforced_owner)
         if store is None or graph is None:
             return _out({"error": "记忆存储能力不可用（请检查服务注册）", "scope": scope})
@@ -198,6 +253,22 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
                 "session_id": (active_ctx.session_id if active_ctx and active_ctx.session_id else resolved_owner),
                 "causal_node_ids": node_ids,
             }
+            if scope == "global" and active_ctx:
+                options = json.loads(data) if isinstance(data, str) else data or {}
+                if not isinstance(options, dict):
+                    return _out({"error": "data 需要 JSON 对象"})
+                visibility = options.get("scope", "owner")
+                if (visibility not in ("owner", "session", "task")
+                        or (visibility == "session" and not active_ctx.session_id)
+                        or (visibility == "task" and not active_ctx.task_id)):
+                    return _out({"error": "作用域缺少有效的服务端身份"})
+                if visibility != "owner":
+                    add_kwargs["scope"] = visibility
+                if active_ctx.source_message_id or options.get("source_message_id"):
+                    add_kwargs["source_message_id"] = active_ctx.source_message_id or str(options["source_message_id"])
+                for key in ("valid_until", "event_time"):
+                    if options.get(key):
+                        add_kwargs[key] = str(options[key])
             if active_ctx is not None:
                 if active_ctx.caller_role:
                     add_kwargs["role_id"] = active_ctx.caller_role
@@ -209,7 +280,9 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
                     add_kwargs["task_id"] = active_ctx.task_id
             try:
                 eid = store.add_event(**add_kwargs)
-            except TypeError:
+            except TypeError as exc:
+                if "unexpected keyword argument" not in str(exc) or "scope" in add_kwargs:
+                    raise
                 for extra_key in ("role_id", "instance_id", "model_name", "task_id"):
                     add_kwargs.pop(extra_key, None)
                 eid = store.add_event(**add_kwargs)
