@@ -221,6 +221,14 @@ class Conscience:
     def _resolve_conscience_owners(owner_id: str) -> Any:
         oid = str(owner_id or "").strip()
         owners: List[str] = [oid] if oid else []
+        if oid and "::" not in oid:
+            # EventStore 存的是规范形式 `{tier}::{model_id}`（如 large::large_primary），必须纳入查询，否则永远 0 命中
+            if oid.startswith("large"):
+                owners.insert(0, f"large::{oid}")
+            elif oid.startswith("supervisor"):
+                owners.insert(0, f"supervisor::{oid}")
+            elif oid.startswith("expert"):
+                owners.insert(0, f"expert::{oid}")
         if oid == "large_primary":
             try:
                 from modules.thinking.identity import get_identities

@@ -133,8 +133,10 @@ def _normalize_extracted_owner(raw_owner: str) -> str:
             identities = {}
     else:
         try:
-            from infra.security_gate import get_identities
-            identities = get_identities() or {}
+            from infra.security_gate import _identity_provider
+            booted = _identity_provider()
+            if booted is not None and hasattr(booted, "get_identities"):
+                identities = booted.get_identities() or {}
         except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
             identities = {}
 
@@ -183,6 +185,7 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str, *,
 
         canonical_owner = _normalize_extracted_owner(owner_id)
         model_client = get_memory_model_client()
+        _owned_temp_client = None
         if model_client is None:
             try:
                 from infra.model.small_model_client import SmallModelClient
@@ -191,6 +194,7 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str, *,
                     api_url=settings.SMALL_MODEL_API_URL or settings.LARGE_MODEL_API_URL,
                     enable_thinking=False,
                 )
+                _owned_temp_client = model_client  # 本函数独占：用完必须关闭，否则每次抽取泄漏一个 aiohttp 会话
             except Exception as e:
                 logger.debug(f"[threshold_extract] 模型客户端创建失败: {e}")
 

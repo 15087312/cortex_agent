@@ -62,9 +62,9 @@ test('从 Dashboard 点击会话跳转 Chat（KeepAlive 激活）正确切换到
   await expect(page.locator('.chat-input-field')).toBeVisible()
 
   await page.goto('/#/dashboard', { waitUntil: 'domcontentloaded' })
-  const dashRow = page.locator('.dash-session-title', { hasText: '前端性能优化' }).first()
+  const dashRow = page.locator('tr.dash-session-row', { hasText: '前端性能优化' }).first()
   await expect(dashRow).toBeVisible({ timeout: 10_000 })
-  await dashRow.click()
+  await dashRow.locator('button').click()
 
   await expect(page).toHaveURL(/#\/chat/)
   await expect(page.locator('.chat-header-title')).toContainText('前端性能优化')

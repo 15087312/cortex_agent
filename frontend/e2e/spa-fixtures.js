@@ -163,6 +163,7 @@ export async function setupSpaMocks(page, options = {}) {
     const req = route.request()
     const url = new URL(req.url())
     const path = url.pathname.replace(/^\/api/, '') || '/'
+    const normPath = path.length > 1 ? path.replace(/\/+$/, '') : path
     const method = req.method()
 
     const ok = (data, status = 200) =>
@@ -172,19 +173,19 @@ export async function setupSpaMocks(page, options = {}) {
         body: JSON.stringify({ success: status < 400, data }),
       })
 
-    if (path === '/health') {
+    if (normPath === '/health') {
       return ok({ status: 'healthy', version: '0.2.4', checks: { api: 'ok', db: 'ok' } })
     }
-    if (path === '/' || path === '') {
+    if (normPath === '/' || normPath === '') {
       return ok({ name: 'CortexAgent', version: '0.2.4' })
     }
-    if (path === '/legal') {
+    if (normPath === '/legal' || normPath === '/system/legal') {
       return ok({ content: '# 法律声明\n\n本软件为纯本地开源工具，仅在本地运行。' })
     }
-    if (path === '/config/client-session') {
-      return ok({ token: 'mock-session-token' })
+    if (normPath === '/config/client-session') {
+      return ok({ session_token: 'mock-session-token', expires_in: 900 })
     }
-    if (path === '/config' && method === 'GET') {
+    if (normPath === '/config' && method === 'GET') {
       return ok({
         EXECUTION_MODE: 'edit',
         APP_ENV: 'dev',
@@ -193,10 +194,10 @@ export async function setupSpaMocks(page, options = {}) {
         DESKTOP_PET_ENABLED: false,
       })
     }
-    if (path === '/config' && (method === 'PUT' || method === 'POST' || method === 'PATCH')) {
+    if ((normPath === '/config' || normPath.startsWith('/config/')) && (method === 'PUT' || method === 'POST' || method === 'PATCH')) {
       return ok({ updated: true })
     }
-    if (path === '/setup/sensitive/status') {
+    if (normPath === '/setup/sensitive/status') {
       return ok({
         requires_setup: requiresSetup,
         credentials: { large_model_configured: !requiresSetup },
@@ -204,10 +205,10 @@ export async function setupSpaMocks(page, options = {}) {
         permissions: { accessibility: { state: 'granted' }, microphone: { state: 'granted' } },
       })
     }
-    if (path === '/stream/sessions' && method === 'GET') {
+    if (normPath === '/stream/sessions' && method === 'GET') {
       return ok(sessions)
     }
-    if (path === '/stream/sessions' && method === 'POST') {
+    if ((normPath === '/stream/sessions' || normPath === '/stream/session') && method === 'POST') {
       const created = {
         session_id: 'sess-new-' + Date.now(),
         title: '新会话',
@@ -217,16 +218,28 @@ export async function setupSpaMocks(page, options = {}) {
       }
       return ok(created)
     }
-    const msgMatch = path.match(/^\/stream\/session\/([^/]+)\/messages$/)
+    const msgMatch = normPath.match(/^\/stream\/sessions?\/([^/]+)\/messages$/)
     if (msgMatch) {
       const sid = decodeURIComponent(msgMatch[1])
       return ok({ messages: messagesBySession[sid] || [] })
     }
-    const graphMatch = path.match(/^\/stream\/session\/([^/]+)\/graph$/)
+    const eventsMatch = normPath.match(/^\/stream\/sessions?\/([^/]+)\/events$/)
+    if (eventsMatch) {
+      return ok({ events: [] })
+    }
+    const projMatch = normPath.match(/^\/stream\/sessions?\/([^/]+)\/projections$/)
+    if (projMatch) {
+      return ok({ projections: [] })
+    }
+    const riskRunsMatch = normPath.match(/^\/stream\/risk\/([^/]+)\/runs$/)
+    if (riskRunsMatch) {
+      return ok({ runs: [] })
+    }
+    const graphMatch = normPath.match(/^\/stream\/sessions?\/([^/]+)\/graph$/)
     if (graphMatch) {
       return ok({ graph: graphData })
     }
-    if (path === '/stream/chat' || path === '/stream/send') {
+    if (normPath === '/stream/chat' || normPath === '/stream/send') {
       if (onSendChat) {
         const res = await onSendChat(req)
         return route.fulfill({
@@ -237,43 +250,46 @@ export async function setupSpaMocks(page, options = {}) {
       }
       return ok({ reply: '收到' })
     }
-    if (path === '/tools' || path === '/management/tools') {
+    if (normPath === '/tools' || normPath === '/management/tools') {
       return ok(toolsData)
     }
-    if (path === '/tools/events' || path === '/management/tools/events') {
+    if (normPath === '/tools/events' || normPath === '/management/tools/events') {
       return ok({ events: [] })
     }
-    const toolInfoMatch = path.match(/^\/(?:management\/)?tools\/([^/]+)$/)
+    if (normPath === '/tools/call' || (normPath.endsWith('/call') && normPath.includes('/tools'))) {
+      if (onToolCall) onToolCall(req)
+      return ok({ result: 'executed' })
+    }
+    const toolInfoMatch = normPath.match(/^\/(?:management\/)?tools\/(?:info\/)?([^/]+)$/)
     if (toolInfoMatch && method === 'GET') {
       const name = decodeURIComponent(toolInfoMatch[1])
       return ok(toolInfos[name] || { name, description: name, params: {} })
     }
-    if (path.endsWith('/call') && path.includes('/tools')) {
-      if (onToolCall) onToolCall(req)
-      return ok({ result: 'executed' })
-    }
-    if (path.startsWith('/stream/pet/skydive/status') || path === '/skydive/status') {
+    if (normPath.startsWith('/stream/pet/skydive/status') || normPath === '/skydive/status') {
       return ok({ active: false, loop_running: false, session: null, task_plan: null, audit: [] })
     }
-    if (path.includes('/security')) {
+    if (normPath.includes('/security')) {
       return ok({ rules: [], events: [], policy: {}, pending: [], stats: {} })
     }
-    if (path.includes('/memory')) {
+    if (normPath.includes('/memory')) {
       return ok({ events: [], items: [], total: 0, stats: { event_count: 0, faiss_vectors: 0 } })
     }
-    if (path.includes('/tasks') || path.includes('/scheduled')) {
+    if (normPath.includes('/tasks') || normPath.includes('/scheduled')) {
       return ok({ tasks: [] })
     }
-    if (path.includes('/skills')) {
+    if (normPath.includes('/skills')) {
       return ok({ skills: [] })
     }
-    if (path.includes('/modules')) {
+    if (normPath.includes('/modules')) {
       return ok({ modules: [], total: 0 })
     }
-    if (path.includes('/attention')) {
+    if (normPath.includes('/attention')) {
       return ok({ status: 'healthy' })
     }
-    if (path.includes('/management/')) {
+    if (normPath === '/management/dashboard') {
+      return ok({ status: 'healthy', modules: { thinking: 'healthy' } })
+    }
+    if (normPath.includes('/management/')) {
       return ok({ status: 'healthy', items: [], records: [], sessions })
     }
     return ok({})

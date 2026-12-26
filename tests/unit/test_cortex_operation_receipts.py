@@ -248,7 +248,7 @@ def test_mcp_multiblock_business_error_is_unknown_and_strips_ack_ref():
 
 async def test_policy_version_changes_record_in_receipt_and_invalidate_gate_cache(monkeypatch):
     from config.settings import settings
-    from infra.mcp.tool_service import ControllerToolPermission
+    from infra.mcp.tool_service import ControllerPermission
     from infra.tool_manager.tool_registry import ToolRegistry
     from modules.security_system.tool_permission_controller import ToolPermissionController
     from modules.security_system.tool_security_gate import ToolSecurityGate
@@ -272,7 +272,7 @@ async def test_policy_version_changes_record_in_receipt_and_invalidate_gate_cach
 
     # 回执记录真实非空 policy_version
     svc = service()
-    svc.permission = ControllerToolPermission()
+    svc.permission = ControllerPermission()
     monkeypatch.setattr("modules.security_system.tool_permission_controller.get_tool_permission_controller", lambda: ctrl)
     monkeypatch.setattr(ctrl, "check_execution_permission", lambda *a, **kw: (True, ""))
     res = svc.execute(request())

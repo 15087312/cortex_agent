@@ -93,6 +93,8 @@ class ModelTurnResult:
     tokens_used: Optional[int] = None
     private_requests: List[Dict[str, Any]] = field(default_factory=list)
     assigned_supervisors: List[str] = field(default_factory=list)
+    # 总指挥开场时自行决定：False = 无需主管协作，直接给用户答复（仅 min_rounds=0 的自适应策略生效）
+    need_supervisors: bool = True
 
 
 class RiskModelCaller(Protocol):
@@ -218,6 +220,7 @@ async def run_risk_session(
     terminal_state = RunState.COMPLETED
     stop_reason = StopReason.FIXED_COMPLETED
     final_text = ""
+    direct_answer_done = False
     deadline = _utcnow() + timedelta(seconds=cfg.run_timeout_s)
     budget = RiskBudgetTracker(
         max_model_calls=cfg.max_model_calls,
@@ -304,10 +307,18 @@ async def run_risk_session(
                 body=user_input,
                 request_id=f"goal_{spec.run_id}",
             )
+            _priv_ready_early = False
+            if cfg.private_enabled:
+                try:
+                    from modules.thinking.risk.api import is_private_isolation_ready
+                    _priv_ready_early = (private_repo is not None) or bool(is_private_isolation_ready())
+                except (ImportError, RuntimeError, OSError):
+                    _priv_ready_early = private_repo is not None
             await _emit("run.started", 0, {
                 "target_rounds": cfg.rounds,
                 "round_policy": cfg.round_policy,
                 "supervisors": [s.display_name for s in supervisors],
+                "private_isolation_ready": bool(cfg.private_enabled and _priv_ready_early),
             })
 
             # 默认记忆召回器：未显式传入时自动创建，确保真实聊天主路径具备按 owner 隔离的深度召回能力
@@ -381,7 +392,7 @@ async def run_risk_session(
 
             # 首次总指挥发起（统一截止时间 + mark_dispatched）
             rem_open = _remaining_seconds(deadline, cfg.round_timeout_s)
-            base_required_total = cfg.rounds * (len(supervisors) + 1) + 1
+            base_required_total = max(1, cfg.rounds if cfg.round_policy == "fixed" else max(1, cfg.min_rounds)) * (len(supervisors) + 1) + 1
             budget.set_remaining_required_calls(base_required_total)
             board_now = await _with_owner_memory(
                 commander.owner_id,
@@ -415,23 +426,44 @@ async def run_risk_session(
                         timeout=rem_open,
                     )
                     budget.settle(rsv_id, actual_tokens=open_res.tokens_used)
-                    current_question = open_res.next_question or open_res.public_post or user_input
-                    _explicit_owners = list(getattr(open_res, "assigned_supervisors", None) or [])
-                    if _explicit_owners:
-                        _assign_owners(_explicit_owners, current_question)
-                    elif supervisors:
-                        _assign_owners([supervisors[0].member_id], current_question)
-                    db.append_public_post(
-                        run_id=spec.run_id,
-                        round_no=1,
-                        sender_id=commander.member_id,
-                        sender_name=commander.display_name,
-                        sender_tier="large",
-                        kind="question",
-                        body=open_res.public_post or current_question,
-                        evidence_refs=open_res.evidence_refs,
-                        request_id="open_r1",
-                    )
+                    if (
+                        cfg.round_policy == "adaptive"
+                        and cfg.min_rounds == 0
+                        and not getattr(open_res, "need_supervisors", True)
+                        and (open_res.draft_final or open_res.public_post)
+                    ):
+                        # 总指挥自行判定无需主管协作：一次调用直接答复，不开轮次、不再收尾
+                        direct_answer_done = True
+                        draft_final = open_res.draft_final or open_res.public_post
+                        db.append_public_post(
+                            run_id=spec.run_id,
+                            round_no=0,
+                            sender_id=commander.member_id,
+                            sender_name=commander.display_name,
+                            sender_tier="large",
+                            kind="answer",
+                            body=draft_final,
+                            evidence_refs=open_res.evidence_refs,
+                            request_id="direct_answer",
+                        )
+                    else:
+                        current_question = open_res.next_question or open_res.public_post or user_input
+                        _explicit_owners = list(getattr(open_res, "assigned_supervisors", None) or [])
+                        if _explicit_owners:
+                            _assign_owners(_explicit_owners, current_question)
+                        elif supervisors:
+                            _assign_owners([supervisors[0].member_id], current_question)
+                        db.append_public_post(
+                            run_id=spec.run_id,
+                            round_no=1,
+                            sender_id=commander.member_id,
+                            sender_name=commander.display_name,
+                            sender_tier="large",
+                            kind="question",
+                            body=open_res.public_post or current_question,
+                            evidence_refs=open_res.evidence_refs,
+                            request_id="open_r1",
+                        )
                 except asyncio.TimeoutError:
                     budget.settle(rsv_id, actual_tokens=None)
                     terminal_state = RunState.FAILED
@@ -479,7 +511,8 @@ async def run_risk_session(
                         )
 
             while (
-                not active.cancel_event.is_set()
+                not direct_answer_done
+                and not active.cancel_event.is_set()
                 and stop_reason not in (StopReason.BUDGET_EXHAUSTED, StopReason.TIMEOUT)
             ):
                 rem_loop = _remaining_seconds(deadline)
@@ -528,7 +561,7 @@ async def run_risk_session(
                 )
                 await _emit("round.opened", round_no, {"question": current_question})
 
-                rem_rounds_incl_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else cfg.min_rounds) - completed_rounds)
+                rem_rounds_incl_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else max(1, cfg.min_rounds)) - completed_rounds)
                 budget.set_remaining_required_calls(rem_rounds_incl_cur * (len(supervisors) + 1) + 1)
                 board_snapshot = db.list_recent_public_posts(spec.run_id, limit=100)
 
@@ -641,7 +674,7 @@ async def run_risk_session(
                                 pending_dms.append((_init, _peer, _body))
                     if pending_dms:
                         # 本轮主管报告已收齐，至少还需 1 次本轮评审 + 剩余轮次 + 1 次最终收尾
-                        rem_after_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else cfg.min_rounds) - completed_rounds - 1)
+                        rem_after_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else max(1, cfg.min_rounds)) - completed_rounds - 1)
                         budget.set_remaining_required_calls(1 + rem_after_cur * (len(supervisors) + 1) + 1)
                         default_target_expert = approved_experts[0] if approved_experts else None
                         for _init, _peer, _body in pending_dms:
@@ -717,6 +750,7 @@ async def run_risk_session(
                     current_question,
                     round_no,
                     db.list_recent_public_posts(spec.run_id, limit=100),
+                    owner_aliases=(commander.display_name,) if commander.display_name else (),
                 )
                 ok_rev, _, rsv_rev = budget.reserve(
                     category="required",
@@ -774,6 +808,7 @@ async def run_risk_session(
                     has_new_evidence=(consecutive_stagnant == 0),
                     has_feasible_checks=rev_res.has_feasible_checks,
                     consecutive_stagnant_rounds=consecutive_stagnant,
+                    suggest_stop=bool(getattr(rev_res, "suggest_stop", False)),
                 )
 
                 db.complete_round_review(
@@ -827,6 +862,24 @@ async def run_risk_session(
                 terminal_state = RunState.CANCELLED
                 stop_reason = StopReason.USER_CANCELLED
                 final_text = "[任务已停止] 已保留当前已完成的公开讨论记录。"
+            elif direct_answer_done:
+                terminal_state = RunState.COMPLETED
+                stop_reason = StopReason.DIRECT_ANSWER
+                final_text = draft_final
+                if output_reviewer is not None:
+                    final_text = await output_reviewer(final_text)
+                _dk: Dict[str, Any] = {
+                    "state": RunState.FINALIZING.value,
+                    "usage": budget.snapshot(),
+                    "expected_generation": spec.generation,
+                }
+                if active_recaller is not None:
+                    try:
+                        _dk["recall_stats"] = active_recaller.stats()
+                    except (AttributeError, TypeError, ValueError, RuntimeError) as _st_err:
+                        logger.debug("[risk_engine] 读取 recall_stats 失败 (非致命): %s", _st_err)
+                db.update_run_state(spec.run_id, **_dk)
+                await _emit("budget.updated", 0, budget.snapshot())
             else:
                 budget.set_remaining_required_calls(1)
                 _upd_kw: Dict[str, Any] = {
@@ -873,6 +926,9 @@ async def run_risk_session(
                     final_text = await output_reviewer(final_text)
 
     except asyncio.CancelledError:
+        # 外部取消（SSE 断连等）也必须标记取消：否则 defer_finalize 提前返回跳过 unregister，
+        # 活跃槽位卡死，后续该会话所有 Risk 请求都会 conflict（register 仅在 cancel_event 已置位时允许替换）。
+        active.cancel_event.set()
         terminal_state = RunState.CANCELLED
         stop_reason = StopReason.USER_CANCELLED
         final_text = "[任务已停止] 已保留当前已完成的公开讨论记录。"

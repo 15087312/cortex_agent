@@ -198,6 +198,7 @@ def _to_turn_result(raw_text: str, usage: Any, *, default_field: str = "public_p
         assigned_supervisors=[
             str(x).strip() for x in (parsed.get("assigned_supervisors") or []) if str(x).strip()
         ],
+        need_supervisors=bool(parsed.get("need_supervisors", True)),
     )
 
 
@@ -254,17 +255,27 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
         from config.settings import settings as settings_obj
 
     roster: List[MemberSpec] = []
-    # 总指挥
+    # 总指挥：owner_id 必须与 EventStore 写入时的规范形式 `{tier}::{model_id}` 一致（如 large::large_primary），
+    # 否则读取端按 owner 严格过滤永远 0 命中。
     try:
         from modules.thinking.multi_model_orchestrator import resolve_active_large_role
         large_role = resolve_active_large_role()
     except Exception:
         large_role = "orchestrator"
+    large_mid = "large_primary"
+    try:
+        from modules.thinking.identity import get_identities as _gi_large
+        for _k, _v in (_gi_large() or {}).items():
+            if isinstance(_v, dict) and _v.get("tier") == "large":
+                large_mid = str(_v.get("model_id") or _k) or large_mid
+                break
+    except Exception as _exc:
+        logger.debug("[risk_model_caller] 解析总指挥 model_id 失败，回退 large_primary: %s", _exc)
     roster.append(
         MemberSpec(
             member_id=large_role,
             instance_id=large_role,
-            owner_id=f"large::{large_role}",
+            owner_id=f"large::{large_mid}",
             tier="large",
             display_name="总指挥",
             role=large_role,
@@ -298,7 +309,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
                 MemberSpec(
                     member_id=mid,
                     instance_id=mid,
-                    owner_id=f"{tier}::{key}",
+                    owner_id=f"{tier}::{mid}",
                     tier=tier,
                     display_name=str(ident.get("name") or key),
                     role=key,
@@ -434,9 +445,12 @@ class RealRiskModelCaller:
         ]
         sup_hint = "、".join(sup_list) if sup_list else "无"
         sys_prompt = (
-            "你是 Risk 多轮协作模式的总指挥。请根据用户目标开启第 "
+            "你是 Risk 多轮协作模式的总指挥。请先自行判断用户目标是否需要主管协作核查。"
+            "如果问题简单、可以直接回答，只输出 JSON："
+            '{"need_supervisors":false,"draft_final":"直接给用户的完整答复"}。'
+            "如果需要多位主管协作、核实证据或交叉验证，则开启第 "
             f"{round_no} 轮讨论，输出 JSON："
-            '{"public_post":"本轮讨论 framing","next_question":"给主管的具体核查问题",'
+            '{"need_supervisors":true,"public_post":"本轮讨论 framing","next_question":"给主管的具体核查问题",'
             '"assigned_supervisors":["正式负责的主管 member_id"],"evidence_refs":[]}。'
         )
         board_text = _format_board(board_posts, max_tokens=spec.settings.board_tokens)

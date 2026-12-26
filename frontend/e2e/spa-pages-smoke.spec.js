@@ -54,13 +54,13 @@ test('Settings 页面侧边搜索即时过滤配置分类', async ({ page }) => 
   const searchInput = page.locator('input[type="search"], input[placeholder*="搜索"], input[placeholder*="Search"]').first()
   await expect(searchInput).toBeVisible({ timeout: 10_000 })
 
-  const tabItems = page.locator('.settings-nav .settings-tab, .settings-sidebar button, .settings-nav-item')
+  const tabItems = page.locator('.settings-sidebar .settings-tab')
   const beforeCount = await tabItems.count()
   await searchInput.fill('模型')
   const afterCount = await tabItems.count()
   expect(beforeCount).toBeGreaterThan(0)
   expect(afterCount).toBeGreaterThan(0)
-  expect(afterCount).toBeLessThanOrEqual(beforeCount)
+  expect(afterCount).toBeLessThan(beforeCount)
 })
 
 test('Tools 页面缺少必填参数时拦截执行并提示错误，不发工具调用请求', async ({ page }) => {
@@ -82,5 +82,7 @@ test('Tools 页面缺少必填参数时拦截执行并提示错误，不发工�
 
   // 不应触发后端调用，并出现错误提示
   expect(called).toBe(false)
-  await expect(page.locator('.toast, .toast-item').first()).toBeVisible()
+  const alert = page.locator('.toast-container .alert, [role="alert"]').first()
+  await expect(alert).toBeVisible()
+  await expect(alert).toContainText('path')
 })

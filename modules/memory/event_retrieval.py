@@ -25,6 +25,7 @@ EventRetrieval — 事件检索（纯向量语义检索 + 因果图扩散）
   4. 截取前 max_results 条并仅记录曝光（带冷却窗口，不刷新 recency）
 """
 import math
+import asyncio
 import threading
 from datetime import datetime, timezone
 from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
@@ -209,7 +210,7 @@ class EventRetrieval:
         if allowed_owners is not None and not allowed_owners:
             return []
 
-        query_embedding = self._get_embedder().embed(query)
+        query_embedding = await asyncio.to_thread(self._get_embedder().embed, query)
         if query_embedding is None:
             return []
 

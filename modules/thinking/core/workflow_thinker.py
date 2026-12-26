@@ -606,7 +606,7 @@ class WorkflowThinker:
                         ),
                         timeout=10,
                     )
-            elif has_conversation:
+            elif has_conversation or initial_question:
                 try:
                     events = await asyncio.wait_for(
                         retrieval.retrieve(

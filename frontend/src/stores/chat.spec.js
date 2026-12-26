@@ -1311,4 +1311,39 @@ describe('双会话并发与切换状态保持', () => {
     expect(chat.hint).toBeTruthy()
     vi.restoreAllMocks()
   })
+
+  it('switchToSession 回放历史消息时保留顶层与 metadata 中的 images 和 files', async () => {
+    const chat = useChatStore()
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    vi.spyOn(endpoints, 'sessionMessages').mockResolvedValue({
+      data: {
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            content: '看图一',
+            images: ['data:image/png;base64,AAA'],
+            files: ['a.txt'],
+          },
+          {
+            id: 'm2',
+            role: 'user',
+            content: '看图二',
+            metadata: {
+              images: ['data:image/png;base64,BBB'],
+              files: ['b.pdf'],
+            },
+          },
+        ],
+      },
+    })
+
+    await chat.switchToSession('sImg')
+    expect(chat.messages).toHaveLength(2)
+    expect(chat.messages[0].images).toEqual(['data:image/png;base64,AAA'])
+    expect(chat.messages[0].files).toEqual(['a.txt'])
+    expect(chat.messages[1].images).toEqual(['data:image/png;base64,BBB'])
+    expect(chat.messages[1].files).toEqual(['b.pdf'])
+    vi.restoreAllMocks()
+  })
 })

@@ -8,7 +8,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 - 端口 73 个（业务 55 / 门面 18）：有人经端口取用 73 个，**死端口 0 个**
 - 候选缝隙 189 处：单例访问器 67 处，端口优先访问器 83 处，端口包装的对象 37 处，import 期快照 3 处
-- ✅ 已可接管（端口在用、无人硬 import）：**124 处**
+- ✅ 已可接管（端口在用、无人硬 import）：**125 处**
 - ❌ 还没有端口、又被别的文件硬 import：**12 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**3 处**
 - 只在类型标注里点名、行为不绕过的：2 处（见文末附表）
@@ -137,6 +137,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.mcp.factory:get_server_manager` | 端口访问器 | `mcp_server_manager` | 2 | — |
 | `infra.memory_scope:resolve_memory_access` | 端口访问器 | `security.memory_access_policy` | 8 | — |
 | `infra.model.base_model:consume_turn_images_for_tier` | 端口访问器 | `turn_images` | 2 | — |
+| `infra.security_gate:_identity_provider` | 端口访问器 | `security.identities` | 1 | — |
 | `infra.security_gate:get_control_tools` | 端口访问器 | `thinking.control_tools` | 3 | — |
 | `infra.security_gate:get_identities` | 端口访问器 | `security.identities` | 1 | — |
 | `infra.security_gate:get_model_factory` | 端口访问器 | `thinking.model_factory` | 1 | — |
@@ -201,9 +202,8 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.output_system.tts:_default_tts_output_dir` | 访问器 | `tts_output_dir` | — | — |
 | `modules.output_system.tts:get_tts_output_dir` | 端口访问器 | `tts_output_dir` | 1 | — |
 | `modules.security_system.api:_default_security_api` | 访问器 | `security_api` | — | — |
-| `modules.security_system.api:get_security_api` | 端口访问器 | `security_api` | 2 | — |
 
-（本表列前 80 行，共 124 处。）
+（本表列前 80 行，共 125 处。）
 
 ## ❌ 二、还没有端口的特权核心
 
@@ -267,7 +267,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 （本表列前 60 行，共 2 处。）
 
-其余 50 处不进表：没有硬 import 的读者，
+其余 49 处不进表：没有硬 import 的读者，
 也没有「在用的端口」——要么是模块内部自己的封装，要么端口注册了却没人经端口取。
 口径限制见生成器 docstring：端口名要写成字面量；第三方、局部同名遮蔽等
 解析不出来源的引用不算读者。

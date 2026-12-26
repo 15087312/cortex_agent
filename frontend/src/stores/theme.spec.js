@@ -16,6 +16,7 @@ describe('useThemeStore', () => {
     const t = useThemeStore()
     t.init()
     expect(t.theme).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
     expect(document.body.getAttribute('data-theme')).toBe('light')
   })
 
@@ -25,6 +26,8 @@ describe('useThemeStore', () => {
     t.init()
     expect(t.theme).toBe('dark')
     expect(t.isDark).toBe(true)
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
+    expect(document.body.getAttribute('data-theme')).toBe('dark')
   })
 
   it('toggle 切换主题并持久化', () => {
@@ -33,8 +36,11 @@ describe('useThemeStore', () => {
     t.toggle()
     expect(t.theme).toBe('dark')
     expect(localStorage.getItem('cortex_theme')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
     expect(document.body.getAttribute('data-theme')).toBe('dark')
     t.toggle()
     expect(t.theme).toBe('light')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.body.getAttribute('data-theme')).toBe('light')
   })
 })

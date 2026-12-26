@@ -24,7 +24,7 @@ const DEFAULT_SETTINGS = {
   // 1. 讨论策略
   round_policy: 'adaptive',
   rounds: 4,
-  min_rounds: 2,
+  min_rounds: 0,
   stagnation_rounds: 2,
   supervisor_ids: [],
   max_supervisors: 2,
@@ -189,7 +189,8 @@ async function saveConfig() {
     for (const k of Object.keys(form)) {
       payloadSettings[k] = Array.isArray(form[k]) ? [...form[k]] : form[k]
     }
-    payloadSettings.round_policy = Number(form.min_rounds) >= Number(form.rounds) ? 'fixed' : 'adaptive'
+    payloadSettings.min_rounds = 0
+    payloadSettings.round_policy = 'adaptive'
     const res = await endpoints.updateRiskConfig(payloadSettings, version.value)
     const payload = res?.data || res
     applyPayload(payload)
@@ -254,10 +255,6 @@ onMounted(() => {
     <!-- 1. 讨论策略 -->
     <div class="risk-group" data-test="risk-group-discussion">
       <div class="risk-group-title">{{ $t('settings.risk.groups.discussion') }}</div>
-      <div class="setting-row">
-        <div class="lbl"><div class="t">{{ $t('settings.risk.minRounds') }}</div><div class="d">{{ $t('settings.risk.minRoundsDesc') }}</div></div>
-        <div class="setting-ctl"><input class="input w-110" type="number" min="1" :max="form.rounds" data-test="risk-min-rounds-input" v-model.number="form.min_rounds" /></div>
-      </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.rounds') }}</div><div class="d">{{ $t('settings.risk.roundsDesc') }}</div></div>
         <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="20" data-test="risk-max-rounds-input" v-model.number="form.rounds" /></div>

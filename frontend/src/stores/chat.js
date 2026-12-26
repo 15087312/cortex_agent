@@ -377,18 +377,34 @@ export const useChatStore = defineStore('chat', () => {
     ws.reset()
   }
 
+  // 新会话/首次进入时也要拉取私聊隔离能力：否则仅 switchToSession 会拉取，
+  // 新会话实时跑 Risk 时按钮永远灰且误报「私聊隔离未就绪」。
+  async function refreshRiskCapabilities() {
+    try {
+      const cfgRes = await endpoints.riskConfig()
+      const cap = cfgRes?.data?.capabilities
+      if (cap && cap.private_isolation_ready != null) {
+        riskPrivateIsolationReady.value = Boolean(cap.private_isolation_ready)
+      }
+    } catch {
+      // 静默回退：保留当前值，由 run.started 事件或切换会话时的 loadRiskRuns 校正
+    }
+  }
+
   async function init() {
     // 页面初次挂载初始化：断开旧 WS、重置全部会话状态
     try { ws.wsClient.disconnectAll() } catch {}
     _processingSids.value = new Set()
     _connectedSids.value = new Set()
     _resetViewState()
+    refreshRiskCapabilities()
   }
 
   async function startNewSession() {
     // 新建并行会话：只清空当前视图，保留后台运行中会话的 WS 连接与 _processingSids，
     // 这样多个会话可同时运行，切回运行中会话时停止按钮与流式推送都保持正常。
     _resetViewState()
+    refreshRiskCapabilities()
   }
 
   async function switchToSession(sid) {
@@ -596,6 +612,14 @@ export const useChatStore = defineStore('chat', () => {
         id: d.id || '',
         identity_name: d.metadata?.identity_name || (role === 'user' ? '' : lastLargeIdentity),
       }
+      const images = Array.isArray(d.images)
+        ? d.images
+        : (Array.isArray(d.metadata?.images) ? d.metadata.images : null)
+      const files = Array.isArray(d.files)
+        ? d.files
+        : (Array.isArray(d.metadata?.files) ? d.metadata.files : null)
+      if (images && images.length) msg.images = images
+      if (files && files.length) msg.files = files
       if (role === 'user') userAnchors.push({ key: msg.id || msg._id, ts: _tsSec(d.created_at) })
       // 大模型回复：把累积的思考挂到该回复的思考区（与运行时 addMessage thinking 一致）
       if ((role === 'large' || role === 'assistant') && pendingLargeThinking) {

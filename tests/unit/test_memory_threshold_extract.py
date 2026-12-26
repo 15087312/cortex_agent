@@ -223,10 +223,17 @@ def test_normalize_owner_lazy_loads_identities_and_resolves_unique_instance(repo
     from modules.database.chat_models import AgentInstanceRecord
 
     monkeypatch.setattr(sr, "get_session_repo", lambda: repo)
+    # 模拟冷启动：先清除端口注册表中的 security.identities，再验证真实惰性自举
     orig_resolve = ports.resolve
-    monkeypatch.setattr(ports, "resolve", lambda name: None if name == "security.identities" else orig_resolve(name))
+    seen = {"first": True}
 
-    # 即使 security.identities 端口未提前注册，也应经 infra.security_gate.get_identities 惰性归一化
+    def fake_resolve(name):
+        if name == "security.identities" and seen["first"]:
+            seen["first"] = False
+            return None
+        return orig_resolve(name)
+
+    monkeypatch.setattr(ports, "resolve", fake_resolve)
     assert te._normalize_extracted_owner("总指挥") == "large::large_primary"
 
     with repo._session() as s:

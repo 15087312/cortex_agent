@@ -47,6 +47,7 @@ class StopReason(str, Enum):
     FIXED_COMPLETED = "fixed_completed"
     ADAPTIVE_CONSENSUS = "adaptive_consensus"
     ADAPTIVE_STAGNATED = "adaptive_stagnated"
+    DIRECT_ANSWER = "direct_answer"
     MAX_ROUNDS_REACHED = "max_rounds_reached"
     USER_CANCELLED = "user_cancelled"
     SECURITY_BLOCKED = "security_blocked"
@@ -74,7 +75,8 @@ class RiskSettingsModel(BaseModel):
     # 讨论轮次
     round_policy: Literal["fixed", "adaptive"] = "adaptive"
     rounds: int = Field(default=4, ge=1, le=20)
-    min_rounds: int = Field(default=2, ge=1, le=20)
+    # 0 = 不设最小轮次：由总指挥开场时自行决定是否需要调用主管（简单问题直接答复）
+    min_rounds: int = Field(default=0, ge=0, le=20)
     stagnation_rounds: int = Field(default=2, ge=1, le=5)
 
     # 参与者与并发
@@ -201,7 +203,9 @@ class RiskSettingsModel(BaseModel):
     @staticmethod
     def estimate_min_calls(rounds: int, supervisor_count: int) -> int:
         """基础讨论调用量：1(首次发起) + R*(S+1) + 1(独立收尾)。"""
-        r = max(1, int(rounds))
+        if int(rounds) <= 0:
+            return 1  # 无最小轮次：仅总指挥开场（可直接答复）即可
+        r = int(rounds)
         s = max(1, int(supervisor_count))
         return 1 + r * (s + 1) + 1
 

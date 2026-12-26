@@ -208,6 +208,25 @@ def test_ensure_ready_and_is_ready(monkeypatch):
     f.create_expert.assert_called_once()
 
 
+async def test_is_ready_survives_destroy_and_clears_on_shutdown_and_close_all():
+    f = _factory_inst()
+    assert f.is_ready is False
+    f._register(_identity(model_id="large_1", tier="large"), MagicMock())
+    assert f.is_ready is True
+    # 模拟会话删除/回合结束销毁活跃 runner：不应导致 /health 误报 model_manager=not_initialized
+    assert f.destroy("large_1") is True
+    assert f._count_by_tier["large"] == 0
+    assert f.is_ready is True
+
+    f.shutdown()
+    assert f.is_ready is False
+
+    f._register(_identity(model_id="large_2", tier="large"), MagicMock())
+    assert f.is_ready is True
+    await f.close_all()
+    assert f.is_ready is False
+
+
 def test_get_client_and_shutdown():
     f = _factory_inst()
     client = MagicMock()

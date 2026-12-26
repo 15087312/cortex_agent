@@ -56,13 +56,18 @@ export default defineConfig({
     proxy: {
       // 统一入口：全部指向主架构后端 :8080（api.main:app，含 chat_gateway /stream/*）
       '/api': {
-        target: 'http://localhost:8080',
+        target: 'http://127.0.0.1:8080',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ''),
         configure: (proxy) => {
           proxy.on('proxyReq', (proxyReq, req) => {
-            const url = req.url || ''
-            if (url === '/api/config/client-session' || url.startsWith('/api/setup/sensitive/')) {
+            const rawPath = (req.url || '').split('?')[0]
+            if (
+              rawPath === '/config/client-session' ||
+              rawPath === '/api/config/client-session' ||
+              rawPath.startsWith('/setup/sensitive/') ||
+              rawPath.startsWith('/api/setup/sensitive/')
+            ) {
               const secret = _readUiBridgeSecret()
               if (secret) proxyReq.setHeader('X-Cortex-Bridge', secret)
             }
@@ -71,12 +76,12 @@ export default defineConfig({
       },
       // /stream 保留前缀：chat_gateway 的 WS 端点是 /stream/ws/{sid}
       '/stream': {
-        target: 'ws://localhost:8080',
+        target: 'ws://127.0.0.1:8080',
         ws: true,
       },
       // /audio 代理：桌宠 TTS 音频播放（防止开发态 404 无声）
       '/audio': {
-        target: 'http://localhost:8080',
+        target: 'http://127.0.0.1:8080',
         changeOrigin: true,
       },
     },

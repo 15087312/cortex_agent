@@ -661,6 +661,24 @@ class SessionRepository:
             return False
 
 # @link:block FnModulesDatabaseSessionRepoClearContextSummaryInSession_3a48cc = Structure
+    # 随会话一并删除的派生数据表（均以 session_id 关联）。删会话却不清它们 = 用户以为删了、实际仍明文残留。
+    _SESSION_DERIVED_TABLES = (
+        "blackboard_observations",
+        "blackboard_snapshots",
+        "session_events",
+        "session_projections",
+        "context_snapshots",
+    )
+
+    def _purge_session_derived_in_session(self, s, session_id: str) -> None:
+        from sqlalchemy import text
+        for table in self._SESSION_DERIVED_TABLES:
+            try:
+                s.execute(text(f"DELETE FROM {table} WHERE session_id = :sid"), {"sid": session_id})
+            except SQLAlchemyError as e:
+                # 表可能尚未创建（按需建表），不应阻断会话删除
+                logger.debug(f"[SessionRepo] 清理派生数据跳过 {table}: {e}")
+
     def _clear_context_summary_in_session(self, s, session_id: str) -> None:
         """在已打开的事务里清除摘要（供 update/delete 复用）。"""
         try:
@@ -776,10 +794,11 @@ class SessionRepository:
 
 # @link:block FnModulesDatabaseSessionRepoDeleteSession_911c9e = Structure
     def delete_session(self, session_id: str) -> bool:
-        """删除会话及其所有消息"""
+        """删除会话及其所有消息（含黑板观察/快照、事件日志、投影、上下文快照等派生数据）"""
         with self._session() as s:
             msg_count = s.query(ChatMessage).filter_by(session_id=session_id).delete()
             self._clear_context_summary_in_session(s, session_id)
+            self._purge_session_derived_in_session(s, session_id)
             session_row = s.query(ChatSession).filter_by(session_id=session_id).first()
             if session_row:
                 s.delete(session_row)
@@ -813,6 +832,7 @@ class SessionRepository:
                 if not is_voice and row.last_active and row.last_active > cutoff:
                     continue  # 最近还在活跃，可能正被使用
                 self._clear_context_summary_in_session(s, row.session_id)
+                self._purge_session_derived_in_session(s, row.session_id)
                 s.delete(row)
                 deleted += 1
             if deleted:

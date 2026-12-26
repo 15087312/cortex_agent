@@ -465,11 +465,13 @@ async def lifespan(app: FastAPI):
             logger.info("✓ 模型实例工厂已就绪")
 
 # @link:block FnApiMainShutdownModels_f4a3ad = Structure
-            def _shutdown_models() -> None:
+            async def _shutdown_models() -> None:
+                # 必须 await close_all：同步 shutdown() 只摘实例不关 aiohttp 会话（Unclosed client session）
+                await get_model_factory().close_all()
                 get_model_factory().shutdown()
                 logger.info("✓ 模型实例已关闭")
 
-            _push(stack, _shutdown_models)
+            _push_async(stack, _shutdown_models)
         except Exception as e:
             logger.error(f"✗ 模型调度管理器初始化失败: {e}")
 

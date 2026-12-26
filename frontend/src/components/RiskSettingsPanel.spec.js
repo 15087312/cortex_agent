@@ -84,7 +84,7 @@ describe('RiskSettingsPanel', () => {
     expect(w.find('[data-test="risk-private-isolation-badge"]').exists()).toBe(true)
 
     expect(w.find('[data-test="risk-group-discussion"]').exists()).toBe(true)
-    expect(w.find('[data-test="risk-min-rounds-input"]').exists()).toBe(true)
+    expect(w.find('[data-test="risk-min-rounds-input"]').exists()).toBe(false)
     expect(w.find('[data-test="risk-max-rounds-input"]').exists()).toBe(true)
     expect(w.text()).not.toContain('轮次策略')
     expect(w.text()).not.toContain('停滞判定轮次')
@@ -117,15 +117,9 @@ describe('RiskSettingsPanel', () => {
     const [sentSettings, expectedVersion] = mockUpdateRiskConfig.mock.calls[0]
     expect(expectedVersion).toBe(3)
     expect(sentSettings.rounds).toBe(4)
-    expect(sentSettings.min_rounds).toBe(2)
+    expect(sentSettings.min_rounds).toBe(0)
     expect(sentSettings.round_policy).toBe('adaptive')
     expect(w.find('[data-test="risk-config-version"]').text()).toBe('v4')
-
-    // 最小轮次等于最大轮次时自动按固定轮次保存
-    await w.find('[data-test="risk-min-rounds-input"]').setValue(4)
-    await w.find('[data-test="risk-save-btn"]').trigger('click')
-    await flushPromises()
-    expect(mockUpdateRiskConfig.mock.calls[1][0].round_policy).toBe('fixed')
   })
 
   it('遇到 409 版本冲突时显示冲突提示并支持重新加载最新版本', async () => {

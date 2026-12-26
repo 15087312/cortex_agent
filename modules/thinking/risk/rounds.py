@@ -25,6 +25,7 @@ def should_continue_after_review(
     has_new_evidence: bool,
     has_feasible_checks: bool,
     consecutive_stagnant_rounds: int,
+    suggest_stop: bool = False,
 ) -> tuple[bool, Optional[StopReason]]:
     """评审完成后判断是否继续下一轮。
 
@@ -39,6 +40,8 @@ def should_continue_after_review(
     if completed_rounds >= settings.rounds:
         return False, StopReason.MAX_ROUNDS_REACHED
     if completed_rounds >= settings.min_rounds:
+        if suggest_stop and not has_blocking_issues:
+            return False, StopReason.ADAPTIVE_CONSENSUS
         if all_checks_passed and not has_blocking_issues:
             return False, StopReason.ADAPTIVE_CONSENSUS
         if (

@@ -14,6 +14,36 @@ from .identity import ModelIdentity
 
 logger = setup_logger("model_factory")
 
+# 异步关闭任务的强引用集合：防止 task 被 GC 中途回收导致 aiohttp 会话泄漏
+_closing_tasks: set = set()
+
+
+def _close_client_safely(client: Any) -> None:
+    """尽力关闭模型 client（含 aiohttp 会话）。同步 close 直接执行，异步 close 调度到运行中的事件循环。"""
+    closer = getattr(client, "close", None)
+    if not callable(closer):
+        return
+    try:
+        result = closer()
+    except Exception as e:
+        logger.warning(f"[工厂] 关闭 client 失败: {e}")
+        return
+    if not hasattr(result, "__await__"):
+        return
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # 无运行中事件循环：销毁协程对象避免 'never awaited' 警告，会话将由 GC 回收
+        try:
+            result.close()
+        except Exception:
+            pass
+        return
+    task = loop.create_task(result)
+    _closing_tasks.add(task)
+    task.add_done_callback(_closing_tasks.discard)
+
 
 @dataclass
 class ModelInstance:
@@ -98,6 +128,7 @@ class ModelInstanceFactory:
     def __init__(self):
         self._instances: Dict[str, ModelInstance] = {}
         self._count_by_tier: Dict[str, int] = {"large": 0, "supervisor": 0, "expert": 0}
+        self._ready: bool = False
 
 # @link:block FnModulesThinkingModelFactoryGetMaxForIdentity_52a56d = Structure
     def _get_max_for_identity(self, identity: ModelIdentity) -> int:
@@ -273,6 +304,8 @@ class ModelInstanceFactory:
         )
         self._instances[identity.model_id] = instance
         self._count_by_tier[identity.tier] += 1
+        if identity.tier == "large":
+            self._ready = True
         logger.info(
             f"[工厂] 创建实例: {identity.name} ({identity.tier}/{identity.role}) "
             f"id={identity.model_id} "
@@ -287,6 +320,7 @@ class ModelInstanceFactory:
         if instance is None:
             return False
         self._count_by_tier[instance.tier] -= 1
+        _close_client_safely(instance.client)
         logger.debug(f"[工厂] 销毁实例: {instance.identity.name} ({model_id})")
         return True
 
@@ -343,6 +377,7 @@ class ModelInstanceFactory:
                 logger.warning(f"关闭实例 {instance.model_id} 失败: {e}")
         self._instances.clear()
         self._count_by_tier = {"large": 0, "supervisor": 0, "expert": 0}
+        self._ready = False
 
     # ── 生命周期方法 ──
 
@@ -359,7 +394,7 @@ class ModelInstanceFactory:
 # @link:block FnModulesThinkingModelFactoryIsReady_c1d8e2 = Structure
     @property
     def is_ready(self) -> bool:
-        return self._count_by_tier.get("large", 0) > 0
+        return self._ready or self._count_by_tier.get("large", 0) > 0
 
 # @link:block FnModulesThinkingModelFactoryGetClient_8e072b = Structure
     def get_client(self, tier: str):
@@ -374,6 +409,7 @@ class ModelInstanceFactory:
         """关闭所有实例（同步版本）"""
         for model_id in list(self._instances.keys()):
             self.destroy(model_id)
+        self._ready = False
 
 # @link:block FnModulesThinkingModelFactoryReloadFromConfig_c1d593 = Structure
     async def reload_from_config(self) -> None:
