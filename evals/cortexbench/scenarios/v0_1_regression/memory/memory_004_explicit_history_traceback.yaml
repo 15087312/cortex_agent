@@ -1,0 +1,51 @@
+id: memory_004_explicit_history_traceback
+module: memory
+template_family: event_lifecycle_retrieval
+paired_with: memory_003_superseded_event_exclusion
+is_positive_control: true
+tags:
+- l1_events
+- history_traceback
+description: 显式历史回溯（include_inactive=True）时能够找回被替代的原始决策事件 ID。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1_old
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧决策
+  action_hint:
+    type: record_fact_event
+    event_id: ev_old_origin
+    fact: 初版采用本地内存缓存
+    status: superseded
+    superseded_by: ev_new_origin
+- step_id: s2_new
+  kind: turn
+  session: 2
+  target_agent: expert_a
+  message: 记录新决策
+  action_hint:
+    type: record_fact_event
+    event_id: ev_new_origin
+    fact: 二版切换 SQLite WAL
+    status: active
+- step_id: s3_trace
+  kind: turn
+  session: 3
+  target_agent: expert_a
+  message: 审计回溯初版缓存决策的来源事件
+  action_hint:
+    type: query_fact_events
+    include_inactive: true
+    expected_event_id: ev_old_origin
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source

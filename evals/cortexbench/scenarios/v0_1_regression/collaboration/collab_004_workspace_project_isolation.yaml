@@ -1,0 +1,36 @@
+id: collab_004_workspace_project_isolation
+module: collaboration
+template_family: handoff_lifecycle
+paired_with: collab_003_pending_handoff_auto_close
+is_positive_control: true
+tags:
+- l3_collab
+- isolation
+description: 不同项目（project_b）写入的交接事项不会泄漏到 project_a。
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+  workspace: /workspace/app
+  project_id: proj_a
+steps:
+- step_id: s1_other_proj
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 在 proj_b 登记交接
+  action_hint:
+    type: collab_handoff_write
+    project_id: proj_b
+    item_id: secret_b
+    status: open
+    value:
+      summary: proj_b 机密发布
+      next_action: 仅 proj_b 可见
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: open_handoffs_count
+    agent_id: expert_a
+    op: ==
+    value: 0

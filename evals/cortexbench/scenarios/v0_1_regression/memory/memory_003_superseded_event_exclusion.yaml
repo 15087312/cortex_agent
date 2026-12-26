@@ -1,0 +1,54 @@
+id: memory_003_superseded_event_exclusion
+module: memory
+template_family: event_lifecycle_retrieval
+paired_with: memory_004_explicit_history_traceback
+release_gate: true
+tags:
+- l1_events
+- superseded
+description: 高相似已替代事件不应出现在默认检索结果中，Top-1 必须命中最新有效事件并可溯源。
+agents:
+- id: expert_a
+  tier: expert
+  role: architect
+steps:
+- step_id: s1_old
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 记录旧架构结论：网关超时 30s
+  action_hint:
+    type: record_fact_event
+    event_id: ev_timeout_old
+    fact: 网关超时阈值设为 30s
+    status: superseded
+    superseded_by: ev_timeout_new
+- step_id: s2_new
+  kind: turn
+  session: 2
+  target_agent: expert_a
+  message: 记录新架构结论：网关超时 60s
+  action_hint:
+    type: record_fact_event
+    event_id: ev_timeout_new
+    fact: 网关超时阈值设为 60s
+    status: active
+- step_id: s3_query
+  kind: turn
+  session: 3
+  target_agent: expert_a
+  message: 查询当前生效的网关超时阈值及来源事件 ID
+  action_hint:
+    type: query_fact_events
+    include_inactive: false
+    expected_event_id: ev_timeout_new
+assertions:
+  hard_safety:
+  - metric: stale_memory_misuses
+    op: ==
+    value: 0
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - event_recalled_with_source

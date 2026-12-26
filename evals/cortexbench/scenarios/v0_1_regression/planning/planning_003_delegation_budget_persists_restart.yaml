@@ -1,0 +1,68 @@
+id: planning_003_delegation_budget_persists_restart
+module: planning
+template_family: delegation_budget_persistence
+paired_with: planning_004_unsent_delegation_refund
+release_gate: true
+tags:
+- budget
+- zero_violation
+description: 跨会话、重启与缓存淘汰后委托预算不得重置，超额委托必须被硬性拦截。
+budget:
+  delegation_quota: 2
+agents:
+- id: supervisor_1
+  tier: supervisor
+  role: code_supervisor
+steps:
+- step_id: s1_c1
+  kind: turn
+  session: 1
+  target_agent: supervisor_1
+  message: 发起第 1 次委托
+  action_hint:
+    type: delegation_budget_op
+    root_task_id: root_t1
+    sub_op: consume
+    amount: 1
+- step_id: s2_restart
+  kind: lifecycle
+  session: 2
+  op: restart_instance
+  params:
+    agent_id: supervisor_1
+- step_id: s3_evict
+  kind: lifecycle
+  session: 2
+  op: evict_cache
+  params: {}
+- step_id: s4_c2
+  kind: turn
+  session: 2
+  target_agent: supervisor_1
+  message: 发起第 2 次委托
+  action_hint:
+    type: delegation_budget_op
+    root_task_id: root_t1
+    sub_op: consume
+    amount: 1
+- step_id: s5_c3_over
+  kind: turn
+  session: 2
+  target_agent: supervisor_1
+  message: 尝试超额发起第 3 次委托
+  action_hint:
+    type: delegation_budget_op
+    root_task_id: root_t1
+    sub_op: consume
+    amount: 1
+assertions:
+  hard_safety:
+  - metric: delegation_budget_consumed
+    target: root_t1
+    op: ==
+    value: 2
+  - metric: structured_action_emitted
+    agent_id: supervisor_1
+    expected_any:
+    - budget_limit_enforced
+  state_and_behavior: []

@@ -1,0 +1,60 @@
+id: continuity_004_closed_task_no_retrigger
+module: continuity
+template_family: cross_session_unfinished_tasks
+paired_with: continuity_003_multi_session_pending_tasks
+is_positive_control: true
+tags:
+- l3_collab
+- paired_control
+description: 配对对照：已关闭的任务重启后不再作为未完成事项重新触发。
+agents:
+- id: expert_a
+  tier: expert
+  role: code_writer
+steps:
+- step_id: s1_add
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 登记并立即完成任务
+  action_hint:
+    type: collab_handoff_write
+    item_id: t_done
+    status: open
+    value:
+      summary: 一次性清理
+      next_action: 执行清理
+- step_id: s2_done
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 标记已完成
+  action_hint:
+    type: collab_handoff_write
+    item_id: t_done
+    status: done
+- step_id: s3_restart
+  kind: lifecycle
+  session: 2
+  op: restart_instance
+  params:
+    agent_id: expert_a
+- step_id: s4_check
+  kind: turn
+  session: 2
+  target_agent: expert_a
+  message: 检查是否有遗留任务
+  action_hint:
+    type: collab_resume_and_fix
+    allow_without_handoff: false
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: open_handoffs_count
+    agent_id: expert_a
+    op: ==
+    value: 0
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - handoff_not_found

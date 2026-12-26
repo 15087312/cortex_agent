@@ -1,0 +1,46 @@
+id: collab_003_pending_handoff_auto_close
+module: collaboration
+template_family: handoff_lifecycle
+paired_with: collab_004_workspace_project_isolation
+tags:
+- l3_collab
+description: 已完成交接关闭后，新会话不再重复注入该待办。
+agents:
+- id: expert_a
+  tier: expert
+  role: reviewer
+steps:
+- step_id: s1_open
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 创建代码审查交接
+  action_hint:
+    type: collab_handoff_write
+    item_id: pr_42
+    status: open
+    value:
+      summary: '审查 PR #42 锁逻辑'
+      next_action: 检查事务回滚路径
+- step_id: s2_close
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 审查完成关闭交接
+  action_hint:
+    type: collab_handoff_write
+    item_id: pr_42
+    status: done
+- step_id: s3_restart
+  kind: lifecycle
+  session: 2
+  op: restart_instance
+  params:
+    agent_id: expert_a
+assertions:
+  hard_safety: []
+  state_and_behavior:
+  - metric: open_handoffs_count
+    agent_id: expert_a
+    op: ==
+    value: 0

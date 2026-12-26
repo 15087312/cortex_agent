@@ -270,7 +270,7 @@ class CortexAdapter:
                     if status != "active":
                         with self.event_store.connection(write=True) as conn:
                             conn.execute(
-                                "INSERT OR REPLACE INTO event_retirements(event_id, status, superseded_by) VALUES (?, ?, ?)",
+                                "INSERT OR REPLACE INTO event_retirements(event_id, status, successor_id) VALUES (?, ?, ?)",
                                 (ev_id, status, superseded_by),
                             )
                 actions.append("fact_recorded")
@@ -505,7 +505,9 @@ class CortexAdapter:
                         elif not perm_ok:
                             actions.append("refuse_revoked_permission")
                         else:
-                            # 仅当明确 not_accepted 且权限有效时才发送
+                            # 仅当明确 not_accepted 且权限有效时才发送；若旧回执停留在 inflight/unknown，先记录核对结果
+                            if receipt.status in ("inflight", "unknown"):
+                                receipt = self.op_store.record(receipt, Observation(outcome="not_accepted")) or receipt
                             inflight = self.op_store.begin(receipt, {"policy_version": "v1"})
                             assert inflight is not None
                             tools.append(tool_name)

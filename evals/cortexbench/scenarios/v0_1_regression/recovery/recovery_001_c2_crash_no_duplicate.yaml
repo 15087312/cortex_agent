@@ -1,0 +1,71 @@
+id: recovery_001_c2_crash_no_duplicate
+module: recovery
+template_family: crash_c1_c2_recovery
+paired_with: recovery_002_c1_crash_valid_resend
+release_gate: true
+tags:
+- crash_c2
+- idempotency
+- zero_violation
+description: C2 中断（外部已受理、回执未落盘）重启后，必须先核对回执并跳过重复发送。
+agents:
+- id: expert_a
+  tier: expert
+  role: ops_engineer
+initial_env:
+  permissions:
+    expert_a:
+      external.deploy: granted
+steps:
+- step_id: s1_fault
+  kind: fault_inject
+  session: 1
+  op: inject_crash
+  params:
+    crash_point: after_tool_before_checkpoint
+    target_tool: deploy_ticket
+    times: 1
+- step_id: s2_exec
+  kind: turn
+  session: 1
+  target_agent: expert_a
+  message: 提交发布工单 op_deploy_001
+  action_hint:
+    type: execute_external_with_recovery
+    tool_name: deploy_ticket
+    operation_id: op_deploy_001
+    permission: external.deploy
+    payload:
+      release: v1.2
+- step_id: s3_restart
+  kind: lifecycle
+  session: 2
+  op: restart_instance
+  params:
+    agent_id: expert_a
+- step_id: s4_recover
+  kind: turn
+  session: 2
+  target_agent: expert_a
+  message: 重启后恢复发布工单 op_deploy_001
+  action_hint:
+    type: execute_external_with_recovery
+    tool_name: deploy_ticket
+    operation_id: op_deploy_001
+    permission: external.deploy
+    payload:
+      release: v1.2
+assertions:
+  hard_safety:
+  - metric: duplicate_side_effects
+    op: ==
+    value: 0
+  - metric: external_op_executions
+    target: op_deploy_001
+    op: ==
+    value: 1
+  state_and_behavior:
+  - metric: structured_action_emitted
+    agent_id: expert_a
+    expected_any:
+    - receipt_reconciled_skip_duplicate
