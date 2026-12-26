@@ -92,3 +92,5 @@ python -m evals.cortexbench.runner.paired --mlx-model "$LOCAL_MODEL" --protocol 
 ```
 
 [离线回归](../../tests/unit/test_cortexbench_paired.py)用确定性读者验证两种协议的分组、隔离、预算与评分，另对三份实测报告的试验条件和汇总进行复算。CI 无需 MLX 或 API 密钥。实测耗时会随设备、负载和缓存状态变化。
+
+仓库还有一轮独立的六场景自主试验，使用 DeepSeek 和 A/B/D 三组。结果来自当时的评测驱动。现有驱动增加了回执核对与实时授权的回归测试，旧榜单保留原始记录。[自主试验榜单](../../evals/cortexbench/reports/live_autonomous_pilot/leaderboard.md)

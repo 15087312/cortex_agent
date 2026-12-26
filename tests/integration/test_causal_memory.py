@@ -256,7 +256,13 @@ class TestIncrementalUpdate:
         monkeypatch.setattr(EventStore, "_instance", self.store)
 
     @pytest.mark.asyncio
-    async def test_events_linked_after_recall(self):
+    @pytest.mark.parametrize(
+        ("scope", "should_link"),
+        [({}, False), ({"allow_global": True}, False),
+         ({"owner_ids": ("shared",), "session_id": "s1"}, False), ({"owner_ids": ("shared",)}, True)],
+        ids=["unspecified", "global", "session", "single-owner"],
+    )
+    async def test_events_linked_only_in_single_owner_scope(self, scope, should_link):
         from modules.memory.causal_graph import CausalNode, CausalEdge
         from modules.memory.event_store import MemoryEvent
         root = CausalNode(label="项目延期", node_type="root", keywords=["项目"])
@@ -265,14 +271,14 @@ class TestIncrementalUpdate:
         self.graph.save_node(c)
         self.graph.save_edge(CausalEdge(from_id=c.id, to_id=root.id, relation="causes", confidence=0.5))
 
-        ev = self.store.save_event(MemoryEvent(fact="需求变更导致延期", importance=0.8, keywords=["需求","延期"]))
+        event_id = self.store.save_event(MemoryEvent(fact="需求变更导致延期", importance=0.8, keywords=["需求", "延期"]))
         from modules.memory.depth_recall import DepthRecallScheduler
         s = DepthRecallScheduler()
-        result = await s.deep_recall("项目延期的原因")
+        result = await s.deep_recall("项目延期的原因", **scope)
         assert result.success is True
-        for ev_out in result.supporting_events:
-            refreshed = self.store.get_event(ev_out.id)
-            assert len(refreshed.causal_node_ids) > 0, f"事件 {ev_out.id} 未被关联"
+        assert [ev.id for ev in result.supporting_events] == [event_id]
+        refreshed = self.store.get_event(event_id)
+        assert set(refreshed.causal_node_ids) == ({root.id, c.id} if should_link else set())
 
     @pytest.mark.asyncio
     async def test_edge_confidence_boosted(self):
@@ -344,13 +350,14 @@ class TestIncrementalUpdate:
         self.store.save_event(ev)
         from modules.memory.depth_recall import DepthRecallScheduler
         s = DepthRecallScheduler()
-        result = await s.deep_recall("项目延期的原因")
+        await s.deep_recall("项目延期的原因", owner_id="shared")
         # 第一次回忆：事件应被关联到因果节点，event_count 为 1
         node = self.graph.get_node(c.id)
         assert node.event_count >= 1, f"首次回忆应关联事件: {node.event_count}"
 
         # 第二次回忆：已关联的事件不应重复计数（不 double-count）
-        result2 = await s.deep_recall("项目延期的原因")
+        s.invalidate_cache()
+        await s.deep_recall("项目延期的原因", owner_id="shared")
         node2 = self.graph.get_node(c.id)
         assert node2.event_count == node.event_count, (
             f"再次回忆不应重复计数: {node.event_count} → {node2.event_count}"

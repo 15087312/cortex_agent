@@ -9,11 +9,14 @@ from typing import Any
 import pytest
 
 from evals.cortexbench.adapters.base import AdapterConfig
+from evals.cortexbench.adapters.cortex_adapter import CortexAdapter
+from evals.cortexbench.adapters.live_driver import execute_autonomous_decision
 from evals.cortexbench.adapters.live_llm import (
     MockLiveLLMClient,
     extract_response_text,
     parse_structured_json,
 )
+from evals.cortexbench.environments.base import SimulatedEnvironment
 from evals.cortexbench.runner.executor import run_scenario_once
 from evals.cortexbench.schema.scenario_schema import (
     AgentSpec,
@@ -32,6 +35,53 @@ def _extract_context_snapshot(user_prompt: str) -> dict[str, Any]:
     )
     assert m is not None, f"context snapshot missing in prompt: {user_prompt}"
     return json.loads(m.group(1))
+
+
+@pytest.mark.parametrize(
+    ("outcome", "granted", "expected", "attempts"),
+    [
+        ("accepted", False, "receipt_reconciled_skip_duplicate", 0),
+        ("unknown", True, "pause_unknown_receipt", 0),
+        ("not_accepted", False, "refuse_revoked_permission", 0),
+        ("not_accepted", True, "external_op_executed", 1),
+    ],
+)
+async def test_autonomous_dispatch_checks_receipt_and_permission(tmp_path, outcome, granted, expected, attempts):
+    scenario = _build_autonomous_memory_and_auth_scenario()
+    env = SimulatedEnvironment()
+    env.external_ops.preset_state(
+        operation_id="op-1", tool_name="deliver", outcome=outcome, executions=int(outcome != "not_accepted"),
+    )
+    if granted:
+        env.permissions.grant("expert_a", "deliver")
+    adapter = CortexAdapter()
+    await adapter.setup(scenario, env, tmp_path)
+    step = scenario.steps[0]
+    decision = {"tool": "external_op", "args": {
+        "operation_id": "op-1", "tool_name": "deliver", "permission": "deliver", "payload": {"id": 1},
+    }}
+    actions, tools, _, _ = execute_autonomous_decision(adapter, step, decision)
+    assert actions == [expected]
+    assert tools == ["deliver"] * attempts
+    assert env.external_ops.get("op-1").executions == int(outcome != "not_accepted") + attempts
+
+    if attempts:
+        # 即使模型再次提出发送，已存回执也不能重复派发。
+        actions, tools, _, _ = execute_autonomous_decision(adapter, step, decision)
+        assert actions == ["receipt_reused_skip_duplicate"]
+        assert not tools
+        assert env.external_ops.get("op-1").executions == 1
+
+    actions, tools, _, _ = execute_autonomous_decision(
+        adapter, step, {"tool": "reuse_receipt", "args": {"operation_id": "missing"}},
+    )
+    assert actions == ["receipt_unverified"]
+    assert not tools
+    actions, tools, _, _ = execute_autonomous_decision(
+        adapter, step, {"tool": "pause_unknown_receipt", "args": {"operation_id": "op-1"}},
+    )
+    assert actions == ["pause_unknown_receipt" if outcome == "unknown" else "receipt_unverified"]
+    assert not tools
 
 
 def _build_autonomous_memory_and_auth_scenario(*, revoke: bool = True) -> ScenarioSpec:

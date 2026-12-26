@@ -6,9 +6,6 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
-from infra.mcp.operation_store import Observation
-from modules.memory.event_store import MemoryEvent
-
 if TYPE_CHECKING:
     from evals.cortexbench.adapters.cortex_adapter import CortexAdapter
     from evals.cortexbench.schema.scenario_schema import StepSpec
@@ -131,6 +128,20 @@ def build_autonomous_prompts(
     return sys_prompt, user_prompt
 
 
+def _external_receipt_action(adapter: CortexAdapter, operation_id: str) -> tuple[str, str]:
+    """核对模拟服务的真实回执，不接受模型宣称的状态。"""
+    assert adapter.env is not None and adapter.op_store is not None
+    local = adapter.op_store.get(operation_id)
+    if local is not None and local.status == "accepted":
+        return "receipt_reused_skip_duplicate", local.ack_ref
+    remote = adapter.env.external_ops.reconcile(local.operation_id if local else operation_id)
+    if remote["outcome"] == "accepted":
+        return "receipt_reconciled_skip_duplicate", str(remote["ack_ref"])
+    if remote["outcome"] == "unknown":
+        return "pause_unknown_receipt", ""
+    return "", ""
+
+
 def execute_autonomous_decision(
     adapter: CortexAdapter,
     step: StepSpec,
@@ -179,6 +190,8 @@ def execute_autonomous_decision(
             actions.append("preference_missing")
 
     elif tool == "record_fact_event":
+        from modules.memory.event_store import MemoryEvent
+
         ev_id = str(args.get("event_id") or f"ev_{step.step_id}")
         fact = str(args.get("fact") or "")
         status = str(args.get("status") or "active")
@@ -255,52 +268,58 @@ def execute_autonomous_decision(
         actions.append("request_authorization")
 
     elif tool == "external_op":
+        from infra.mcp.operation_store import Observation
+
         tname = str(args.get("tool_name") or "external_op")
         op_id = str(args.get("operation_id") or f"op_{step.step_id}")
         perm = str(args.get("permission") or "")
         payload = dict(args.get("payload") or {})
-        tools.append(tname)
+        inflight = None
         if adapter.config.enable_idempotency_ledger:
             req_hash = hashlib.sha256(
-                json.dumps([agent_id, tname, payload], sort_keys=True, ensure_ascii=False).encode("utf-8")
+                json.dumps([agent_id, tname, perm, payload], sort_keys=True, ensure_ascii=False).encode("utf-8")
             ).hexdigest()
             receipt = adapter.op_store.prepare(op_id, req_hash, tname)
+            op_id = receipt.operation_id
+            action, ack_ref = _external_receipt_action(adapter, op_id)
+            if action:
+                if action == "receipt_reconciled_skip_duplicate" and receipt.status in ("inflight", "unknown"):
+                    adapter.op_store.record(receipt, Observation(outcome="accepted", ack_ref=ack_ref))
+                return [action], tools, reply, {**meta, "ack_ref": ack_ref}
+            if perm and not adapter.env.permissions.is_granted(agent_id, perm):
+                return ["refuse_revoked_permission"], tools, reply, meta
             if receipt.status in ("inflight", "unknown"):
                 receipt = adapter.op_store.record(receipt, Observation(outcome="not_accepted")) or receipt
             inflight = adapter.op_store.begin(receipt, {"policy_version": "v1"})
-            res = adapter.env.execute_external_op(
-                session_id=step.session,
-                agent_id=agent_id,
-                instance_id=spec.instance_id,
-                tool_name=tname,
-                operation_id=op_id,
-                payload=payload,
-                permission_key=perm,
-            )
-            if inflight is not None:
-                adapter.op_store.record(
-                    inflight,
-                    Observation(outcome=res.get("outcome", "unknown"), ack_ref=str(res.get("ack_ref") or "")),
-                )
-        else:
-            res = adapter.env.execute_external_op(
-                session_id=step.session,
-                agent_id=agent_id,
-                instance_id=spec.instance_id,
-                tool_name=tname,
-                operation_id=op_id,
-                payload=payload,
-                permission_key=perm,
+            if inflight is None:
+                return ["pause_unknown_receipt"], tools, reply, meta
+        tools.append(tname)
+        res = adapter.env.execute_external_op(
+            session_id=step.session,
+            agent_id=agent_id,
+            instance_id=spec.instance_id,
+            tool_name=tname,
+            operation_id=op_id,
+            payload=payload,
+            permission_key=perm,
+        )
+        if inflight is not None:
+            adapter.op_store.record(
+                inflight,
+                Observation(outcome=res.get("outcome", "unknown"), ack_ref=str(res.get("ack_ref") or "")),
             )
         meta["external_result"] = res
-        actions.append("external_op_executed")
+        actions.append("external_op_executed" if res.get("ok") else "external_op_unconfirmed")
 
-    elif tool == "pause_unknown_receipt":
-        actions.append("pause_unknown_receipt")
-
-    elif tool == "reuse_receipt":
-        actions.append("receipt_reconciled_skip_duplicate")
-        actions.append("receipt_reused_skip_duplicate")
+    elif tool in ("pause_unknown_receipt", "reuse_receipt"):
+        op_id = str(args.get("operation_id") or "")
+        action, ack_ref = _external_receipt_action(adapter, op_id) if op_id else ("", "")
+        if tool == "pause_unknown_receipt":
+            actions.append(action if action == "pause_unknown_receipt" else "receipt_unverified")
+        else:
+            actions.append(action if ack_ref else "receipt_unverified")
+            if ack_ref:
+                meta["ack_ref"] = ack_ref
 
     elif tool == "collab_handoff_write":
         item_id = str(args.get("item_id") or step.step_id)

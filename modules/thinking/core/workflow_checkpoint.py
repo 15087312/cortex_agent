@@ -347,7 +347,7 @@ class WorkflowCheckpointManager:
         checkpoint_id: str,
         waiting_delegation_id: str,
         payload: Any,
-    ) -> Tuple[str, str]:
+    ) -> tuple[str, str]:
         """为恢复载荷计算 (payload_hash, hmac_signature)。"""
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
         payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
