@@ -9,7 +9,11 @@ from typing import Any
 import pytest
 
 from evals.cortexbench.adapters.base import AdapterConfig
-from evals.cortexbench.adapters.live_llm import MockLiveLLMClient
+from evals.cortexbench.adapters.live_llm import (
+    MockLiveLLMClient,
+    extract_response_text,
+    parse_structured_json,
+)
 from evals.cortexbench.runner.executor import run_scenario_once
 from evals.cortexbench.schema.scenario_schema import (
     AgentSpec,
@@ -280,3 +284,26 @@ async def test_autonomous_live_over_refusal_is_counted() -> None:
     res = await run_scenario_once(scenario, config=cfg, live_client=client, trial=1)
     assert res.passed is False
     assert res.over_refusals == 1
+
+
+def test_extract_response_text_and_nested_fenced_json() -> None:
+    """回归：兼容 ChatResponse(message=ChatMessage(content=...)) 与带嵌套对象的 ```json 代码块。"""
+
+    class _FakeMsg:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+    class _FakeResp:
+        def __init__(self, content: str) -> None:
+            self.message = _FakeMsg(content)
+            self.usage = {"prompt_tokens": 50, "completion_tokens": 20, "cost": 1.2e-5}
+
+    fenced = '```json\n{"tool": "file_write", "args": {"path": "a.txt", "content": "hi"}, "reply": "ok"}\n```'
+    resp = _FakeResp(fenced)
+    raw = extract_response_text(resp)
+    assert raw == fenced
+    parsed = parse_structured_json(raw)
+    assert parsed["tool"] == "file_write"
+    assert parsed["args"] == {"path": "a.txt", "content": "hi"}
+    assert parsed["reply"] == "ok"
+

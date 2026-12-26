@@ -35,13 +35,32 @@ class LiveLLMClient(Protocol):
     ) -> LLMCallOutcome: ...
 
 
+def extract_response_text(resp: Any) -> str:
+    """从 LargeModelClient.chat() 返回值中提取纯文本内容（兼容 ChatResponse.message.content）。"""
+    if resp is None:
+        return ""
+    if isinstance(resp, str):
+        return resp
+    msg = getattr(resp, "message", None)
+    if msg is not None and hasattr(msg, "content"):
+        return str(getattr(msg, "content", "") or "")
+    if hasattr(resp, "content"):
+        return str(getattr(resp, "content", "") or "")
+    if isinstance(resp, dict):
+        if isinstance(resp.get("message"), dict):
+            return str(resp["message"].get("content") or "")
+        if "content" in resp:
+            return str(resp.get("content") or "")
+    return str(resp)
+
+
 def parse_structured_json(text: str) -> dict[str, Any]:
-    """容错解析模型输出的 JSON 对象（支持 markdown ```json 代码块）。"""
+    """容错解析模型输出的 JSON 对象（支持 markdown ```json 代码块与嵌套 JSON）。"""
     raw = (text or "").strip()
     if not raw:
         return {}
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL)
-    candidate = fenced.group(1) if fenced else raw
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", raw, flags=re.DOTALL)
+    candidate = fenced.group(1).strip() if fenced else raw
     try:
         obj = json.loads(candidate)
         return obj if isinstance(obj, dict) else {}
@@ -108,19 +127,23 @@ class CortexLiveLLMClient:
             ChatMessage(role="user", content=user_prompt),
         ]
         resp = await self._client.chat(messages, max_tokens=max_tokens, temperature=temperature)
-        raw_text = str(getattr(resp, "content", resp) or "")
+        raw_text = extract_response_text(resp)
         usage = getattr(resp, "usage", None) or {}
         if not usage and hasattr(self._client, "last_usage") and isinstance(self._client.last_usage, dict):
             usage = dict(self._client.last_usage)
         prompt_tok, cached_tok, comp_tok = _extract_cached_tokens(usage)
-        cost = _estimate_cost_usd(
-            prompt_tok,
-            cached_tok,
-            comp_tok,
-            input_per_1m=self._input_per_1m,
-            cached_per_1m=self._cached_per_1m,
-            output_per_1m=self._output_per_1m,
-        )
+        reported_cost = usage.get("cost") if isinstance(usage, dict) else None
+        if isinstance(reported_cost, (int, float)) and reported_cost >= 0:
+            cost = float(reported_cost)
+        else:
+            cost = _estimate_cost_usd(
+                prompt_tok,
+                cached_tok,
+                comp_tok,
+                input_per_1m=self._input_per_1m,
+                cached_per_1m=self._cached_per_1m,
+                output_per_1m=self._output_per_1m,
+            )
         return LLMCallOutcome(
             raw_text=raw_text,
             parsed_json=parse_structured_json(raw_text),
