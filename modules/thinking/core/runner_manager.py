@@ -238,6 +238,20 @@ class ModelRunnerManager:
                     _wd = ""
             runner.workdir = _wd
             runner.project_id = project_id or "default"
+            # 排队期间职责可能已变更。启动前用当前模板再次核实，不信任总线携带的角色声明。
+            if _explicit_inst_id and resume_from_delegation_id:
+                from infra.memory_scope import build_canonical_owner_id
+                from infra.tool_manager.service_registry import get_capability
+
+                factory_collab = get_capability("collab_store")
+                original = factory_collab().handoff_task(
+                    workspace=_wd, project_id=runner.project_id,
+                    partner_id=build_canonical_owner_id(tier, _explicit_inst_id),
+                    delegation_id=resume_from_delegation_id, responsibility=identity.role,
+                ) if factory_collab else ""
+                if not original or (origin_task_id and original != origin_task_id):
+                    raise ValueError("未能核实原任务、交接和当前职责")
+                origin_task_id = original
             if _wd:
                 logger.info(f"[ModelRunnerManager] {model_id} 工作区锚定: {_wd}")
 

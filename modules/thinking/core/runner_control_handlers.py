@@ -753,6 +753,27 @@ class RunnerControlHandlersMixin:
         _budget = get_session_budget(getattr(self, "session_id", ""))
         if resume_from_delegation_id:
             origin_tid = _budget.root_for_delegation(resume_from_delegation_id) or origin_tid
+        previous_session = inst.get("last_session_id") or inst.get("session_id")
+        if is_rework and previous_session and previous_session != self.session_id:
+            import sqlite3
+            from infra.memory_scope import build_canonical_owner_id
+            from infra.tool_manager.service_registry import get_capability
+
+            factory = get_capability("collab_store")
+            try:
+                if not factory or not resume_from_delegation_id:
+                    return False, "", "缺少跨会话交接证据"
+                original = factory().handoff_task(
+                    workspace=_wd, project_id=getattr(self, "project_id", "default"),
+                    partner_id=build_canonical_owner_id(inst.get("tier", ""), inst_id),
+                    delegation_id=resume_from_delegation_id, responsibility=role,
+                )
+                if not original or original != (_budget.root_for_delegation(resume_from_delegation_id) or original):
+                    return False, "", "请先核实当前职责和原交接要求"
+                origin_tid = original
+            except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                logger.warning("跨会话交接核实失败 (%s)", type(exc).__name__)
+                return False, "", "无法核实跨会话交接"
         _reservation, _b_err = _budget.reserve(
             origin_tid, is_rework_or_resume=is_rework, count=1
         )

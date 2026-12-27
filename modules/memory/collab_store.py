@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from modules.memory.event_store import EventStore
 
+ROLE_TTL = timedelta(hours=24)
 SECTIONS = ("partner_profile", "shared_goals", "delivered_artifacts", "pending_handoffs")
 
 _SCHEMA = """
@@ -108,6 +109,67 @@ class CollabStore:
             return self._put(conn, scope, section, item_id, value, status, session_id, task_id, model_name,
                              source_message_id, expected_revision)
 
+    @classmethod
+    def _verify_role(cls, conn, scope, responsibility: str, model_name: str, session_id: str) -> dict:
+        prior = conn.execute(
+            """SELECT value FROM memory_collab WHERE workspace=? AND partner_id=? AND project_id=?
+               AND section='partner_profile' AND item_id='@agent/role'""", scope,
+        ).fetchone()
+        old = json.loads(prior["value"]) if prior else {}
+        revision = int(old.get("role_revision", 0))
+        if not revision or responsibility != old.get("responsibility"):
+            revision += 1
+        profile = {"responsibility": responsibility, "role_revision": revision,
+                   "last_verified_at": datetime.now(UTC).isoformat()}
+        cls._put(conn, scope, "partner_profile", "@agent/role", profile, "open", session_id, "", model_name, "")
+        return profile
+
+    def verify_role(self, *, workspace: str, partner_id: str, project_id: str, responsibility: str,
+                    model_name: str, session_id: str) -> dict:
+        """供服务端用已核实的实例信息刷新职责。手写 profile 无权覆盖此项。"""
+        if not responsibility.strip():
+            raise ValueError("缺少当前职责")
+        with self.events.connection(write=True) as conn:
+            return self._verify_role(conn, _scope(workspace, partner_id, project_id),
+                                     responsibility, model_name, session_id)
+
+    @staticmethod
+    def _current(profile: dict, now: datetime) -> bool:
+        try:
+            age = now - datetime.fromisoformat(profile["last_verified_at"])
+            return bool(profile["responsibility"] and profile["role_revision"] and timedelta() <= age < ROLE_TTL)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+
+    @classmethod
+    def _matches(cls, profile: dict, required: dict, now: datetime) -> bool:
+        return bool(
+            cls._current(profile, now)
+            and required.get("required_role") == profile["responsibility"]
+            and required.get("role_revision") == profile["role_revision"]
+        )
+
+    def handoff_task(self, *, workspace: str, partner_id: str, project_id: str,
+                     delegation_id: str, responsibility: str) -> str:
+        """在同一快照核对指定交接与当前职责，返回原任务，不受历史分页限制。"""
+        scope = _scope(workspace, partner_id, project_id)
+        with self.events.connection() as conn:
+            row = conn.execute(
+                """SELECT h.task_id, h.value AS required, p.value AS profile
+                   FROM memory_collab h JOIN memory_collab p USING (workspace,partner_id,project_id)
+                   WHERE h.workspace=? AND h.partner_id=? AND h.project_id=?
+                     AND h.section='pending_handoffs' AND h.item_id=? AND h.status IN ('open','blocked')
+                     AND p.section='partner_profile' AND p.item_id='@agent/role' AND p.status='open'""",
+                (*scope, f"@agent/{delegation_id}"),
+            ).fetchone()
+        if row:
+            profile = json.loads(row["profile"])
+            if profile.get("responsibility") == responsibility and self._matches(
+                profile, json.loads(row["required"]), datetime.now(UTC)
+            ):
+                return row["task_id"]
+        return ""
+
     def track_delegation(
         self, *, workspace: str, partner_id: str, project_id: str, task_id: str, delegation_id: str,
         responsibility: str, delegator_id: str, session_id: str, model_name: str, goal: str = "",
@@ -124,7 +186,7 @@ class CollabStore:
 
             def handoff(key: str):
                 return conn.execute(
-                    """SELECT status,task_id FROM memory_collab WHERE workspace=? AND partner_id=? AND project_id=?
+                    """SELECT status,task_id,value FROM memory_collab WHERE workspace=? AND partner_id=? AND project_id=?
                        AND section='pending_handoffs' AND item_id=?""", (*scope, key),
                 ).fetchone()
 
@@ -139,12 +201,16 @@ class CollabStore:
                     if previous and previous["task_id"] == task_id and previous["status"] in ("open", "blocked"):
                         put("pending_handoffs", None, "cancelled", f"@agent/{resume_from}")
                         put("shared_goals", None, "cancelled", f"@agent/{resume_from}")
-                put("partner_profile", {"responsibility": responsibility}, "open", "@agent/role")
+                profile = self._verify_role(conn, scope, responsibility, model_name, session_id)
                 put("shared_goals", {"goal": goal, "delegator_id": delegator_id,
                                      "delegation_id": delegation_id, "resumed_from": resume_from}, "open")
-                put("pending_handoffs", {"summary": "已领取委托，尚未回传结果", "next_action": "核对已完成步骤后继续共同任务"}, "open")
+                put("pending_handoffs", {"summary": "已领取委托，尚未回传结果",
+                                         "required_role": responsibility, "role_revision": profile["role_revision"],
+                                         "next_action": "核对已完成步骤后继续共同任务"}, "open")
             elif outcome == "failed":
-                put("pending_handoffs", {"summary": "委托中断", "blocker": f"参见实例消息 {message_id}",
+                if not old:
+                    return
+                put("pending_handoffs", {**json.loads(old["value"]), "summary": "委托中断", "blocker": f"参见实例消息 {message_id}",
                                          "next_action": "核对断点和操作回执后续跑未完成步骤"}, "blocked")
             elif outcome == "done" and message_id:
                 put("delivered_artifacts", {"reference": f"agent_messages:{message_id}"}, "done")
@@ -154,7 +220,7 @@ class CollabStore:
 
     def collaboration(
         self, *, workspace: str, partner_id: str, project_id: str, task_id: str = "",
-        include_closed: bool = False, limit: int = 20,
+        include_closed: bool = False, limit: int = 20, now: datetime | None = None,
     ) -> dict[str, Any]:
         """按稳定 ID 获取职责和任务视图。未完成交接在前，成果按所属任务精确关联。"""
         scope = _scope(workspace, partner_id, project_id)
@@ -196,10 +262,20 @@ class CollabStore:
                 else:
                     section = "closed_handoffs"
             group[section].append(item)
-        responsibility = next((v for item in sorted(profile, key=lambda p: p["updated_at"], reverse=True)
-                               if item["status"] == "open"
-                               and (v := item["value"].get("responsibility") or item["value"].get("role"))), "")
-        return {"partner_id": partner_id, "project_id": project_id, "current_responsibility": responsibility,
+        trusted: dict[str, Any] = next((p["value"] for p in profile if p["item_id"] == "@agent/role" and p["status"] == "open"), {})
+        now = now or datetime.now(UTC)
+        verified = self._current(trusted, now)
+        for task in tasks.values():
+            for item in task["pending_handoffs"]:
+                required = item["value"]
+                item["can_handoff"] = bool(
+                    item["item_id"].startswith("@agent/") and self._matches(trusted, required, now)
+                )
+        return {"partner_id": partner_id, "project_id": project_id,
+                "remembered": bool(rows), "role_verified": verified,
+                "role_revision": trusted.get("role_revision", 0),
+                "last_verified_at": trusted.get("last_verified_at", ""),
+                "current_responsibility": trusted.get("responsibility", "") if verified else "",
                 "partner_profile": profile, "tasks": list(tasks.values())}
 
     def list_items(

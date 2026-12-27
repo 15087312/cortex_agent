@@ -203,3 +203,74 @@ def test_instance_aliases_do_not_expand_to_a_shared_backend_or_display_name(tmp_
     assert set(resolve_memory_access("read", ctx=ctx).allowed_owner_ids) == {"writer", "expert::writer"}
     for target in ("backend-one", "expert::backend-one", "写作伙伴"):
         assert not resolve_memory_access("read", ctx=ctx, requested_owner_id=target).allowed
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("backend", (True, True, True)),
+    ("namesake", (False, False, False)),
+    ("role", (True, True, False)),
+    ("expired", (True, False, False)),
+])
+def test_partner_evidence(tmp_path, collab, change, expected):
+    from datetime import UTC, datetime, timedelta
+    scope = dict(workspace=str(tmp_path), project_id="p", partner_id="expert::writer")
+    collab.track_delegation(**scope, task_id="root", session_id="s1", delegation_id="job",
+                            responsibility="author", delegator_id="sup", model_name="first", goal="draft")
+    collab.upsert(**scope, section="partner_profile", item_id="display", value={"name": "甲", "role": "admin"})
+    if change == "namesake":
+        scope["partner_id"] = "expert::other"
+    elif change != "expired":
+        collab.verify_role(**scope, responsibility="reader" if change == "role" else "author",
+                           model_name="second", session_id="s2")
+    collab.events.close()
+    now = datetime.now(UTC) + timedelta(days=2 if change == "expired" else 0)
+    view = collab.collaboration(**scope, now=now)
+    can = any(i["can_handoff"] for t in view["tasks"] for i in t["pending_handoffs"])
+    assert (view["remembered"], view["role_verified"], can) == expected
+    if change != "namesake":
+        assert view["tasks"][0]["shared_goals"][0]["value"]["goal"] == "draft"
+        assert view["role_revision"] == (2 if change == "role" else 1)
+        assert view["last_verified_at"]
+    if change == "expired":
+        assert not view["current_responsibility"]
+        collab.verify_role(**scope, responsibility="author", model_name="first", session_id="s2")
+        assert collab.collaboration(**scope)["tasks"][0]["pending_handoffs"][0]["can_handoff"]
+
+
+async def test_runner_checks_queued_handoff_before_start(tmp_path, collab, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from modules.thinking.core.runner_manager import ModelRunnerManager
+    from modules.thinking.identity import ModelIdentity
+
+    role = ModelIdentity.from_template("code_writer").role
+    scope = dict(workspace=str(tmp_path), project_id="p", partner_id="expert::writer")
+    collab.track_delegation(**scope, task_id="original", session_id="one", delegation_id="job",
+                            responsibility=role, delegator_id="sup", model_name="first", goal="draft")
+    start = AsyncMock()
+    monkeypatch.setattr(ModelRunner, "start", start)
+    factory = SimpleNamespace(create_expert=lambda identity: SimpleNamespace(identity=identity, client=MagicMock()))
+    monkeypatch.setattr("modules.thinking.model_factory.get_model_factory", lambda: factory)
+    manager = ModelRunnerManager(session_id="two")
+
+    async def resume(root="original", partner="writer"):
+        return await manager.start_runner(
+            "code_writer", "继续", instance_id=partner, task_id="new", project_id="p",
+            workdir=str(tmp_path), resume_from_delegation_id="job", origin_task_id=root,
+        )
+
+    assert not await resume(partner="other")
+    assert not await resume(root="unrelated")
+    collab.verify_role(**scope, responsibility="reviewer", model_name="other", session_id="two")
+    assert not await resume()
+    collab.verify_role(**scope, responsibility=role, model_name="new", session_id="two")
+    assert not await resume()  # 职责已变更两次，原交接仍需重签。
+    start.assert_not_awaited()
+    collab.track_delegation(**scope, task_id="original", session_id="two", delegation_id="fresh",
+                            responsibility=role, delegator_id="sup", model_name="new", goal="draft")
+    assert await manager.start_runner(
+        "code_writer", "继续", instance_id="writer", task_id="new", project_id="p",
+        workdir=str(tmp_path), resume_from_delegation_id="fresh",
+    ) == "writer"
+    assert manager._runners["writer"]._origin_task_id == "original"
+    start.assert_awaited_once()
