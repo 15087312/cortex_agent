@@ -10,16 +10,287 @@
 """
 import asyncio
 import logging
-from typing import Any
+import os
+import sqlite3
+import time
+import uuid
+from typing import Any, Literal
+
+from infra.runtime_sqlite import RuntimeStore, owner_alive, runtime_path
 
 logger = logging.getLogger(__name__)
 
-# 按 owner 维度防并发重入（同一 owner 正在总结时排入队列等待，避免双倍 LLM 账单与丢回合）
+# 按 owner 维度防并发重入（同一 owner 正在总结时写入持久化待处理队列，避免丢回合与双倍账单）
 _in_flight_owners: set = set()
-_pending_turn_queues: dict[str, list[dict[str, str]]] = {}
-_extracted_turn_ids: set[tuple[str, str]] = set()
+_pending_turn_queues: dict[str, list[dict[str, str]]] = {}  # 兼容旧测试清理；权威队列为 SQLite 表
+_extracted_turn_ids: set[tuple[str, str]] = set()  # 仅在持久队列标记 completed 后写入的内存缓存
 _background_extract_tasks: set[asyncio.Task] = set()
 _MAX_EXTRACTED_TURN_IDS = 2048
+# 默认不设硬上限（0=持久化队列全量排队，不静默丢弃）；若显式设正数，溢出时拒绝并保持可重试
+_MAX_PENDING_TURNS_PER_OWNER = 0
+
+_TURN_EXTRACT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS memory_turn_extract_queue (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL,
+    turn_key TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    user_text TEXT NOT NULL,
+    assistant_text TEXT NOT NULL,
+    user_msg_id TEXT NOT NULL DEFAULT '',
+    assistant_msg_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','inflight','completed','failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    owner_pid INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    completed_at REAL,
+    UNIQUE(owner_id, turn_key)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_extract_owner_status
+    ON memory_turn_extract_queue(owner_id, status, seq);
+"""
+
+EnqueueStatus = Literal["enqueued", "duplicate_completed", "duplicate_pending", "overflow"]
+
+
+class TurnExtractQueue(RuntimeStore):
+    """回合结束记忆抽取的持久化待处理队列（成功入库后才标记 completed，失败与溢出均可重试）。"""
+
+    def __init__(self, path: str | None = None):
+        super().__init__(path, _TURN_EXTRACT_SCHEMA)
+
+    def enqueue(
+        self,
+        owner_id: str,
+        turn_key: str,
+        item: dict[str, str],
+        *,
+        max_pending: int = 0,
+    ) -> EnqueueStatus:
+        now = time.time()
+        with self.connect(write=True) as conn:
+            row = conn.execute(
+                "SELECT status, owner_pid FROM memory_turn_extract_queue WHERE owner_id=? AND turn_key=?",
+                (owner_id, turn_key),
+            ).fetchone()
+            if row is not None:
+                st = str(row["status"])
+                pid = int(row["owner_pid"] or 0)
+                if st == "completed":
+                    return "duplicate_completed"
+                if st == "pending" or (st == "inflight" and owner_alive(pid)):
+                    return "duplicate_pending"
+                # failed 或旧进程崩溃遗留的 inflight：重置回 pending 允许重试
+                conn.execute(
+                    """UPDATE memory_turn_extract_queue
+                       SET session_id=?, user_text=?, assistant_text=?, user_msg_id=?, assistant_msg_id=?,
+                           status='pending', owner_pid=0, last_error='', updated_at=?
+                       WHERE owner_id=? AND turn_key=?""",
+                    (
+                        item["session_id"], item["user_text"], item["assistant_text"],
+                        item["user_msg_id"], item["assistant_msg_id"], now,
+                        owner_id, turn_key,
+                    ),
+                )
+                return "enqueued"
+            if max_pending > 0:
+                pending_count = int(conn.execute(
+                    """SELECT COUNT(*) FROM memory_turn_extract_queue
+                       WHERE owner_id=? AND status IN ('pending','inflight')""",
+                    (owner_id,),
+                ).fetchone()[0])
+                if pending_count >= max_pending:
+                    return "overflow"
+            conn.execute(
+                """INSERT INTO memory_turn_extract_queue(
+                       owner_id, turn_key, session_id, user_text, assistant_text,
+                       user_msg_id, assistant_msg_id, status, attempts, owner_pid,
+                       last_error, created_at, updated_at
+                   ) VALUES (?,?,?,?,?,?,?,'pending',0,0,'',?,?)""",
+                (
+                    owner_id, turn_key, item["session_id"], item["user_text"], item["assistant_text"],
+                    item["user_msg_id"], item["assistant_msg_id"], now, now,
+                ),
+            )
+            return "enqueued"
+
+    def claim_next(self, owner_id: str) -> dict[str, Any] | None:
+        now = time.time()
+        with self.connect(write=True) as conn:
+            stale_rows = conn.execute(
+                "SELECT seq, owner_pid FROM memory_turn_extract_queue WHERE owner_id=? AND status='inflight'",
+                (owner_id,),
+            ).fetchall()
+            for sr in stale_rows:
+                if not owner_alive(int(sr["owner_pid"] or 0)):
+                    conn.execute(
+                        "UPDATE memory_turn_extract_queue SET status='pending', owner_pid=0, updated_at=? WHERE seq=?",
+                        (now, sr["seq"]),
+                    )
+            row = conn.execute(
+                """SELECT * FROM memory_turn_extract_queue
+                   WHERE owner_id=? AND status='pending' ORDER BY seq ASC LIMIT 1""",
+                (owner_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                """UPDATE memory_turn_extract_queue
+                   SET status='inflight', attempts=attempts+1, owner_pid=?, updated_at=?
+                   WHERE seq=?""",
+                (os.getpid(), now, row["seq"]),
+            )
+            return dict(row)
+
+    def mark_completed(self, owner_id: str, turn_key: str) -> bool:
+        now = time.time()
+        with self.connect(write=True) as conn:
+            cur = conn.execute(
+                """UPDATE memory_turn_extract_queue
+                   SET status='completed', user_text='', assistant_text='',
+                       owner_pid=0, last_error='', completed_at=?, updated_at=?
+                   WHERE owner_id=? AND turn_key=?""",
+                (now, now, owner_id, turn_key),
+            )
+            return cur.rowcount == 1
+
+    def mark_failed(self, owner_id: str, turn_key: str, error: str = "") -> bool:
+        now = time.time()
+        with self.connect(write=True) as conn:
+            cur = conn.execute(
+                """UPDATE memory_turn_extract_queue
+                   SET status='failed', owner_pid=0, last_error=?, updated_at=?
+                   WHERE owner_id=? AND turn_key=?""",
+                (str(error or "")[:500], now, owner_id, turn_key),
+            )
+            return cur.rowcount == 1
+
+    def requeue_failed(self, owner_id: str | None = None) -> int:
+        now = time.time()
+        with self.connect(write=True) as conn:
+            if owner_id:
+                cur = conn.execute(
+                    "UPDATE memory_turn_extract_queue SET status='pending', owner_pid=0, updated_at=? WHERE owner_id=? AND status='failed'",
+                    (now, owner_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE memory_turn_extract_queue SET status='pending', owner_pid=0, updated_at=? WHERE status='failed'",
+                    (now,),
+                )
+            return int(cur.rowcount)
+
+    def pending_owners(self, *, include_failed: bool = False) -> list[str]:
+        statuses = "('pending','inflight','failed')" if include_failed else "('pending','inflight')"
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT owner_id FROM memory_turn_extract_queue WHERE status IN {statuses} ORDER BY owner_id"
+            ).fetchall()
+            return [str(r["owner_id"]) for r in rows]
+
+    def get_turn(self, owner_id: str, turn_key: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM memory_turn_extract_queue WHERE owner_id=? AND turn_key=?",
+                (owner_id, turn_key),
+            ).fetchone()
+            return dict(row) if row else None
+
+
+_turn_extract_queue: TurnExtractQueue | None = None
+
+
+def get_turn_extract_queue() -> TurnExtractQueue:
+    global _turn_extract_queue
+    target_path = runtime_path()
+    if _turn_extract_queue is None or _turn_extract_queue.path != target_path:
+        _turn_extract_queue = TurnExtractQueue(str(target_path))
+    return _turn_extract_queue
+
+
+async def _drain_owner_queue(canonical_owner: str, queue: TurnExtractQueue) -> tuple[int, bool]:
+    """串行消费指定 owner 的持久化待处理队列；成功入库后才标记 completed。"""
+    _in_flight_owners.add(canonical_owner)
+    completed_count = 0
+    any_ok = False
+    try:
+        while True:
+            current = queue.claim_next(canonical_owner)
+            if current is None:
+                break
+            turn_key = str(current["turn_key"])
+            parts: list[str] = []
+            refs: list[dict[str, str]] = []
+            if current["user_text"]:
+                refs.append({"message_id": current["user_msg_id"], "session_id": current["session_id"], "time": ""})
+                parts.append(f"[消息 {len(refs)}] user: {current['user_text']}")
+            refs.append({"message_id": current["assistant_msg_id"], "session_id": current["session_id"], "time": ""})
+            parts.append(f"[消息 {len(refs)}] assistant: {current['assistant_text']}")
+            text = "\n".join(parts)
+            try:
+                ok = await _summarize(current["session_id"], text, canonical_owner, source_refs=refs)
+            except BaseException as exc:
+                queue.mark_failed(canonical_owner, turn_key, error=f"{type(exc).__name__}: {exc}")
+                if current["assistant_msg_id"]:
+                    _extracted_turn_ids.discard((canonical_owner, str(current["assistant_msg_id"])))
+                if not isinstance(exc, Exception):
+                    raise
+                logger.warning(
+                    "[事件记忆] 回合记忆抽取异常，保留为 failed 可重试 (owner=%s, turn=%s, err=%s)",
+                    canonical_owner, turn_key, type(exc).__name__,
+                )
+                continue
+            if ok:
+                queue.mark_completed(canonical_owner, turn_key)
+                if current["assistant_msg_id"]:
+                    if len(_extracted_turn_ids) >= _MAX_EXTRACTED_TURN_IDS:
+                        _extracted_turn_ids.clear()
+                    _extracted_turn_ids.add((canonical_owner, str(current["assistant_msg_id"])))
+                completed_count += 1
+                any_ok = True
+                logger.info(
+                    f"[事件记忆] 回合结束总结完成 (owner={canonical_owner}, session={current['session_id'][:8]})"
+                )
+            else:
+                queue.mark_failed(canonical_owner, turn_key, error="summarize_returned_false")
+                if current["assistant_msg_id"]:
+                    _extracted_turn_ids.discard((canonical_owner, str(current["assistant_msg_id"])))
+    finally:
+        _in_flight_owners.discard(canonical_owner)
+    return completed_count, any_ok
+
+
+async def drain_pending_turn_extractions(
+    owner_id: str | None = None,
+    *,
+    include_failed: bool = False,
+) -> int:
+    """补偿消费持久化队列中滞留的 pending / 崩溃遗留 inflight（可选含 failed）回合。"""
+    try:
+        from config.settings import settings as cfg
+        if not getattr(cfg, "MEMORY_SUMMARY_ENABLED", True):
+            return 0
+    except ImportError:
+        pass
+    queue = get_turn_extract_queue()
+    if owner_id:
+        canon = _normalize_extracted_owner(owner_id) or owner_id
+        if include_failed:
+            queue.requeue_failed(canon)
+        owners = [canon]
+    else:
+        if include_failed:
+            queue.requeue_failed()
+        owners = queue.pending_owners(include_failed=False)
+    total = 0
+    for owner in owners:
+        if owner in _in_flight_owners:
+            continue
+        done_n, _ = await _drain_owner_queue(owner, queue)
+        total += done_n
+    return total
 
 
 async def extract_turn_memory(
@@ -34,8 +305,9 @@ async def extract_turn_memory(
     """在一轮对话完全结束（全部模型停止活动且总指挥给出最终答案）后提取该轮记忆。
 
     - 尊重 settings.MEMORY_SUMMARY_ENABLED 开关。
-    - 同一 `(canonical_owner, assistant_msg_id)` 幂等去重。
-    - 同 owner 并发到达时串行排队，避免重复 LLM 调用与丢回合。
+    - 先写入 SQLite 持久化待处理队列；只有成功入库后才标记 completed。
+    - 失败、进程退出或显式队列上限溢出时绝不静默丢弃或提前去重，均返回可重试语义。
+    - 同 owner 并发到达时串行排队消费，避免重复 LLM 调用与丢回合。
     """
     try:
         from config.settings import settings as cfg
@@ -50,58 +322,43 @@ async def extract_turn_memory(
         return False
 
     canonical_owner = _normalize_extracted_owner(owner_id or "large::large_primary") or "large::large_primary"
-    dedup_key = (canonical_owner, str(assistant_msg_id or ""))
-    if assistant_msg_id and dedup_key in _extracted_turn_ids:
-        return False
-    if assistant_msg_id:
-        if len(_extracted_turn_ids) >= _MAX_EXTRACTED_TURN_IDS:
-            _extracted_turn_ids.clear()
-        _extracted_turn_ids.add(dedup_key)
-
+    clean_assistant_id = str(assistant_msg_id or "")
+    turn_key = clean_assistant_id if clean_assistant_id else f"anon_{uuid.uuid4().hex}"
     item = {
         "session_id": str(session_id or ""),
         "user_text": clean_user,
         "assistant_text": clean_assistant,
         "user_msg_id": str(user_msg_id or ""),
-        "assistant_msg_id": str(assistant_msg_id or ""),
+        "assistant_msg_id": clean_assistant_id,
     }
+    try:
+        queue = get_turn_extract_queue()
+        status = queue.enqueue(
+            canonical_owner,
+            turn_key,
+            item,
+            max_pending=max(0, int(_MAX_PENDING_TURNS_PER_OWNER or 0)),
+        )
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning(
+            "[事件记忆] 持久化待处理队列写入失败，允许后续重试 (owner=%s, turn=%s, err=%s)",
+            canonical_owner, turn_key, type(exc).__name__,
+        )
+        return False
+
+    if status == "overflow":
+        logger.warning(
+            "[事件记忆] 回合记忆待处理队列已满，拒绝接收但未标记完成，允许后续重试 (owner=%s, turn=%s, limit=%s)",
+            canonical_owner, turn_key, _MAX_PENDING_TURNS_PER_OWNER,
+        )
+        return False
+    if status in ("duplicate_completed", "duplicate_pending"):
+        return False
+
     if canonical_owner in _in_flight_owners:
-        q = _pending_turn_queues.setdefault(canonical_owner, [])
-        if len(q) < 64:
-            q.append(item)
         return True
 
-    _in_flight_owners.add(canonical_owner)
-    any_ok = False
-    try:
-        current: dict[str, str] | None = item
-        while current is not None:
-            parts: list[str] = []
-            refs: list[dict[str, str]] = []
-            if current["user_text"]:
-                refs.append({"message_id": current["user_msg_id"], "session_id": current["session_id"], "time": ""})
-                parts.append(f"[消息 {len(refs)}] user: {current['user_text']}")
-            refs.append({"message_id": current["assistant_msg_id"], "session_id": current["session_id"], "time": ""})
-            parts.append(f"[消息 {len(refs)}] assistant: {current['assistant_text']}")
-            text = "\n".join(parts)
-            ok = await _summarize(current["session_id"], text, canonical_owner, source_refs=refs)
-            if ok:
-                any_ok = True
-                logger.info(
-                    f"[事件记忆] 回合结束总结完成 (owner={canonical_owner}, session={current['session_id'][:8]})"
-                )
-            elif current["assistant_msg_id"]:
-                # 总结未完成时释放去重标记，允许后续重试
-                _extracted_turn_ids.discard((canonical_owner, current["assistant_msg_id"]))
-            q = _pending_turn_queues.get(canonical_owner)
-            if q:
-                current = q.pop(0)
-                if not q:
-                    _pending_turn_queues.pop(canonical_owner, None)
-            else:
-                current = None
-    finally:
-        _in_flight_owners.discard(canonical_owner)
+    _done, any_ok = await _drain_owner_queue(canonical_owner, queue)
     return any_ok
 
 
