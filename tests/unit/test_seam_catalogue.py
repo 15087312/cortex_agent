@@ -1521,6 +1521,7 @@ JUDGED_BYPASS = {
     },
     "modules.desktop_pet.skydive_runtime.session:get_session_manager": {
         "files": {
+            "infra/tool_manager/tools/pet_interaction_tools.py",
             "modules/desktop_pet/pet_voice_mixin.py",
             "modules/desktop_pet/react_loop_tools.py",
             "modules/desktop_pet/skydive_api.py",
@@ -1572,6 +1573,12 @@ JUDGED_BYPASS = {
             "modules/thinking/stream_thinking_system.py",
         },
         "why": "Risk Mode 活跃运行与中断控制注册表，进程级并发状态机不开放插件接管",
+    },
+    "modules.thinking.risk.model_caller:_evidence_rule_hint": {
+        "files": {
+            "modules/thinking/risk/autonomous_executor.py",
+        },
+        "why": "Risk 子系统内部共享的无状态提示词辅助函数（同包调用），不走业务插件端口",
     },
 }
 

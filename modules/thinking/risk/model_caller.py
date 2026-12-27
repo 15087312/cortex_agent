@@ -515,12 +515,17 @@ def _evidence_rule_hint() -> str:
 def _prepare_turn_images_for_tier(tier: str, user_prompt: str, session_id: str) -> Tuple[str, Optional[List[str]]]:
     """按层级开关透传本回合图片（支持直连多模态则附带 dataURL，否则回退共享图片文字描述）。"""
     try:
+        from infra.tool_manager.service_registry import get_capability
         from modules.thinking.turn_images import (
             get_session_turn_image_description,
             get_session_turn_images,
-            get_turn_images,
         )
-        imgs = get_turn_images() or (get_session_turn_images(session_id) if session_id else [])
+        turn_imgs = None
+        factory = get_capability("turn_images")
+        if factory is not None:
+            getter, _clearer = factory()
+            turn_imgs = getter()
+        imgs = turn_imgs or (get_session_turn_images(session_id) if session_id else [])
         desc = get_session_turn_image_description(session_id) if session_id else ""
     except (ImportError, RuntimeError, TypeError):
         return user_prompt, None
