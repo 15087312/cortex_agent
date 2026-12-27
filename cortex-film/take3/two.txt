@@ -1,0 +1,2 @@
+工具页最近的调用，工具名空白，时间也不对。请修好，补回归测试并跑通。
+相关页面在 frontend/src/pages/Tools.vue，后端在 infra/tool_manager。尽量使用 read、edit，命令在 frontend 目录用 npm test -- src/pages/Tools.spec.js。
