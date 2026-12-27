@@ -260,14 +260,7 @@ async def _persist_message(session_id: Optional[str], role: str, content: str,
             save_kw = {"metadata": {"identity_name": ident}} if ident else {}
             repo = get_session_repo()
             msg_id = repo.save_message(session_id, role, content, **save_kw)  # type: ignore[arg-type]  # 广播(None)场景由外层 except 兜底
-            # 记忆提炼计数：与 agent 路径共用阈值机制
-            if msg_id and ident and role not in ("system", "tool") and session_id:
-                try:
-                    from modules.memory.threshold_extract import record_message, check_and_extract
-                    if record_message(repo, ident, msg_id):
-                        asyncio.create_task(check_and_extract(session_id))
-                except Exception as e:
-                    logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
+            # 记忆抽取已统一改为回合结束（总指挥给出最终答案）后触发，此处不再按中间消息计数。
     except Exception as e:
         logger.error(f"消息持久化失败: {e}")
     return msg_id

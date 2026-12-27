@@ -22,6 +22,35 @@ logger = setup_logger("event_reducer")
 _memory_client = None
 _memory_client_key = None
 _memory_client_lock = threading.Lock()
+_closing_memory_tasks: set = set()
+
+
+def _close_memory_client_safely(client) -> None:
+    """尽力关闭旧记忆模型客户端（含 aiohttp 会话），防止缓存切换/重置泄漏连接。"""
+    if client is None:
+        return
+    closer = getattr(client, "close", None)
+    if not callable(closer):
+        return
+    try:
+        result = closer()
+    except Exception as e:
+        logger.debug(f"[event_reducer] 关闭旧记忆模型客户端失败: {e}")
+        return
+    if not hasattr(result, "__await__"):
+        return
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            result.close()
+        except Exception:
+            pass
+        return
+    task = loop.create_task(result)
+    _closing_memory_tasks.add(task)
+    task.add_done_callback(_closing_memory_tasks.discard)
 
 
 # @link:block FnModulesMemoryEventReducerResetMemoryModelClient_1c8ff3 = Structure
@@ -29,8 +58,10 @@ def reset_memory_model_client() -> None:
     """清空记忆模型客户端缓存（配置变更/测试用）。"""
     global _memory_client, _memory_client_key
     with _memory_client_lock:
+        old = _memory_client
         _memory_client = None
         _memory_client_key = None
+    _close_memory_client_safely(old)
 
 
 # @link:block FnModulesMemoryEventReducerGetMemoryModelClient_65a559 = Structure
@@ -62,9 +93,11 @@ def get_memory_model_client():
         settings.MEMORY_MODEL_MAX_TOKENS,
         settings.MEMORY_MODEL_TIMEOUT,
     )
+    old_client = None
     with _memory_client_lock:
         if _memory_client is not None and _memory_client_key == cache_key:
             return _memory_client
+        old_client = _memory_client
 
         from infra.model.large_model_client import LargeModelClient
 
@@ -82,7 +115,9 @@ def get_memory_model_client():
         client._provider.openrouter_supplier = settings.MEMORY_MODEL_OPENROUTER_SUPPLIER
         _memory_client = client
         _memory_client_key = cache_key
-        return client
+    if old_client is not None and old_client is not client:
+        _close_memory_client_safely(old_client)
+    return client
 
 
 # ── 离散重要性等级（LLM 分类比回归可靠）──

@@ -202,14 +202,8 @@ class StreamThinkingSystem:
                 msg_id = repo.save_message(
                     session_id, role, content, tier=tier, metadata=metadata,
                 )
-                # 记忆提炼计数：带身份的消息累加到该 owner，达阈值后异步总结（取代旧的每轮两链）
-                if msg_id and identity_name and role not in ("system", "tool"):
-                    try:
-                        from modules.memory.threshold_extract import record_message
-                        if record_message(repo, identity_name, msg_id):
-                            asyncio.create_task(self.maybe_extract_memory(session_id))
-                    except (SQLAlchemyError, ImportError, OSError) as e:
-                        logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
+                # 记忆抽取已统一改为「回合结束（全部模型停止且总指挥输出最终答案）」触发，
+                # 避免中间消息或子模型发言提前触发总结。
             except Exception as e:
                 logger.debug(f"[SessionRepo] 保存消息失败: {e}")
         if msg_id and session_id in self.sessions and msg_index >= 0:
@@ -1372,6 +1366,27 @@ class StreamThinkingSystem:
                 )
             except Exception as e:
                 logger.debug(f"[Projection] 发射模型状态失败 (非致命): {e}")
+
+            # 统一在回合彻底结束（全部子模型停止、总指挥给出最终可见答复）后异步抽取本轮记忆（agent + risk 共用）
+            _risk_term = str(risk_pending.get("terminal_state") or "") if isinstance(risk_pending, dict) else ""
+            if (
+                output_mode == "output"
+                and _risk_term not in ("cancelled", "failed")
+                and final_response
+                and str(final_response).strip()
+            ):
+                try:
+                    from modules.memory.threshold_extract import schedule_turn_end_extraction
+                    schedule_turn_end_extraction(
+                        session_id,
+                        large_identity or model_id or "large::large_primary",
+                        user_text=user_input,
+                        assistant_text=final_response,
+                        user_msg_id=user_msg_id,
+                        assistant_msg_id=assistant_msg_id,
+                    )
+                except Exception as _ext_err:
+                    logger.debug(f"[事件记忆] 回合结束调度失败 (非致命): {_ext_err}")
 
             await self._emit(
                 session_id,

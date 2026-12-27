@@ -494,15 +494,20 @@ async def _consume_turn(
             session_id, "assistant", text,
             metadata={"identity_name": identity_name} if identity_name else None,
         )
-        # 记忆提炼计数（chatonly 路径）：与 agent 路径共用阈值机制
-        if assistant_msg_id and identity_name:
+        # 记忆抽取改为回合结束（最终答案输出完毕）异步抽取（chatonly WS 路径）
+        if assistant_msg_id and text and not errored:
             try:
-                import asyncio as _asyncio
-                from modules.memory.threshold_extract import record_message, check_and_extract
-                if record_message(repo, identity_name, assistant_msg_id):
-                    _asyncio.create_task(check_and_extract(session_id))
+                from modules.memory.threshold_extract import schedule_turn_end_extraction
+                schedule_turn_end_extraction(
+                    session_id,
+                    identity_name or "large::large_primary",
+                    user_text=content,
+                    assistant_text=text,
+                    user_msg_id=user_msg_id or "",
+                    assistant_msg_id=assistant_msg_id,
+                )
             except Exception as e:
-                logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
+                logger.debug(f"[事件记忆] 回合结束调度失败 (非致命): {e}")
         if not await _safe_ws_send(websocket, _envelope(
             session_id, "message", "assistant_message", text, "main",
             data={"message_id": assistant_msg_id, "identity_name": identity_name},
@@ -820,14 +825,20 @@ async def _chatonly_sse(session_id: str, question: str):
                 session_id, "assistant", text,
                 metadata={"identity_name": identity_name} if identity_name else None,
             )
-            if assistant_msg_id and identity_name:
+            # 记忆抽取改为回合结束（最终答案输出完毕）异步抽取（chatonly SSE 路径）
+            if assistant_msg_id and text:
                 try:
-                    import asyncio as _asyncio
-                    from modules.memory.threshold_extract import record_message, check_and_extract
-                    if record_message(repo, identity_name, assistant_msg_id):
-                        _asyncio.create_task(check_and_extract(session_id))
+                    from modules.memory.threshold_extract import schedule_turn_end_extraction
+                    schedule_turn_end_extraction(
+                        session_id,
+                        identity_name or "large::large_primary",
+                        user_text=question,
+                        assistant_text=text,
+                        user_msg_id=user_msg_id or "",
+                        assistant_msg_id=assistant_msg_id,
+                    )
                 except Exception as e:
-                    logger.debug(f"[事件记忆] 计数失败 (非致命): {e}")
+                    logger.debug(f"[事件记忆] 回合结束调度失败 (非致命): {e}")
             yield {
                 "event": "assistant_message",
                 "data": json.dumps(

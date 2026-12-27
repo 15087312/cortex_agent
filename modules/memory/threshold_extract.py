@@ -14,8 +14,131 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# 按 owner 维度防并发重入（同一 owner 正在总结时跳过重复触发，避免双倍 LLM 账单与重复事件）
+# 按 owner 维度防并发重入（同一 owner 正在总结时排入队列等待，避免双倍 LLM 账单与丢回合）
 _in_flight_owners: set = set()
+_pending_turn_queues: dict[str, list[dict[str, str]]] = {}
+_extracted_turn_ids: set[tuple[str, str]] = set()
+_background_extract_tasks: set[asyncio.Task] = set()
+_MAX_EXTRACTED_TURN_IDS = 2048
+
+
+async def extract_turn_memory(
+    session_id: str,
+    owner_id: str,
+    *,
+    user_text: str = "",
+    assistant_text: str = "",
+    user_msg_id: str = "",
+    assistant_msg_id: str = "",
+) -> bool:
+    """在一轮对话完全结束（全部模型停止活动且总指挥给出最终答案）后提取该轮记忆。
+
+    - 尊重 settings.MEMORY_SUMMARY_ENABLED 开关。
+    - 同一 `(canonical_owner, assistant_msg_id)` 幂等去重。
+    - 同 owner 并发到达时串行排队，避免重复 LLM 调用与丢回合。
+    """
+    try:
+        from config.settings import settings as cfg
+        if not getattr(cfg, "MEMORY_SUMMARY_ENABLED", True):
+            return False
+    except ImportError as _exc:
+        logger.debug("[extract_turn_memory] 导入 settings 失败，按默认开启: %s", _exc)
+
+    clean_assistant = str(assistant_text or "").strip()
+    clean_user = str(user_text or "").strip()
+    if not clean_assistant:
+        return False
+
+    canonical_owner = _normalize_extracted_owner(owner_id or "large::large_primary") or "large::large_primary"
+    dedup_key = (canonical_owner, str(assistant_msg_id or ""))
+    if assistant_msg_id and dedup_key in _extracted_turn_ids:
+        return False
+    if assistant_msg_id:
+        if len(_extracted_turn_ids) >= _MAX_EXTRACTED_TURN_IDS:
+            _extracted_turn_ids.clear()
+        _extracted_turn_ids.add(dedup_key)
+
+    item = {
+        "session_id": str(session_id or ""),
+        "user_text": clean_user,
+        "assistant_text": clean_assistant,
+        "user_msg_id": str(user_msg_id or ""),
+        "assistant_msg_id": str(assistant_msg_id or ""),
+    }
+    if canonical_owner in _in_flight_owners:
+        q = _pending_turn_queues.setdefault(canonical_owner, [])
+        if len(q) < 64:
+            q.append(item)
+        return True
+
+    _in_flight_owners.add(canonical_owner)
+    any_ok = False
+    try:
+        current: dict[str, str] | None = item
+        while current is not None:
+            parts: list[str] = []
+            refs: list[dict[str, str]] = []
+            if current["user_text"]:
+                refs.append({"message_id": current["user_msg_id"], "session_id": current["session_id"], "time": ""})
+                parts.append(f"[消息 {len(refs)}] user: {current['user_text']}")
+            refs.append({"message_id": current["assistant_msg_id"], "session_id": current["session_id"], "time": ""})
+            parts.append(f"[消息 {len(refs)}] assistant: {current['assistant_text']}")
+            text = "\n".join(parts)
+            ok = await _summarize(current["session_id"], text, canonical_owner, source_refs=refs)
+            if ok:
+                any_ok = True
+                logger.info(
+                    f"[事件记忆] 回合结束总结完成 (owner={canonical_owner}, session={current['session_id'][:8]})"
+                )
+            elif current["assistant_msg_id"]:
+                # 总结未完成时释放去重标记，允许后续重试
+                _extracted_turn_ids.discard((canonical_owner, current["assistant_msg_id"]))
+            q = _pending_turn_queues.get(canonical_owner)
+            if q:
+                current = q.pop(0)
+                if not q:
+                    _pending_turn_queues.pop(canonical_owner, None)
+            else:
+                current = None
+    finally:
+        _in_flight_owners.discard(canonical_owner)
+    return any_ok
+
+
+def schedule_turn_end_extraction(
+    session_id: str,
+    owner_id: str,
+    *,
+    user_text: str = "",
+    assistant_text: str = "",
+    user_msg_id: str = "",
+    assistant_msg_id: str = "",
+) -> None:
+    """非阻塞调度回合结束记忆抽取，并保留强引用防止任务被 GC 回收。"""
+    try:
+        from config.settings import settings as cfg
+        if not getattr(cfg, "MEMORY_SUMMARY_ENABLED", True):
+            return
+    except ImportError:
+        pass
+    if not str(assistant_text or "").strip():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(
+        extract_turn_memory(
+            session_id,
+            owner_id,
+            user_text=user_text,
+            assistant_text=assistant_text,
+            user_msg_id=user_msg_id,
+            assistant_msg_id=assistant_msg_id,
+        )
+    )
+    _background_extract_tasks.add(task)
+    task.add_done_callback(_background_extract_tasks.discard)
 
 
 # @link:block FnModulesMemoryThresholdExtractGetThreshold_9e2bcd = Structure
@@ -204,16 +327,31 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str, *,
             embedder=get_embedding_engine(),
             max_tokens=settings.MEMORY_MODEL_MAX_TOKENS,
         )
+        _prev_reducer_client = None
+        _synced_reducer = False
+        _reducer_obj = None
         if model_client:
             try:
                 from modules.memory.event_reducer import get_reducer
-                get_reducer()._model_client = model_client
+                _reducer_obj = get_reducer()
+                _prev_reducer_client = getattr(_reducer_obj, "_model_client", None)
+                _reducer_obj._model_client = model_client
+                _synced_reducer = True
             except (ImportError, AttributeError) as _exc:
                 logger.debug("[_summarize] 同步 reducer model_client 跳过: %s", _exc)
 
         if model_client is None:
             return False
-        await reducer.reduce(session_id, conversation_text, owner_id=canonical_owner, source_refs=source_refs)
+        try:
+            await reducer.reduce(session_id, conversation_text, owner_id=canonical_owner, source_refs=source_refs)
+        finally:
+            if _owned_temp_client is not None:
+                if _synced_reducer and _reducer_obj is not None and getattr(_reducer_obj, "_model_client", None) is _owned_temp_client:
+                    _reducer_obj._model_client = _prev_reducer_client
+                try:
+                    await _owned_temp_client.close()
+                except Exception as _close_err:
+                    logger.debug(f"[threshold_extract] 关闭临时模型客户端失败: {_close_err}")
         if getattr(reducer, "last_llm_failed", False) or getattr(reducer, "last_write_failed", False):
             logger.warning(
                 f"[threshold_extract] owner={owner_id} 提取或持久化未完成，保留 pending_count 与水位线等待重试"

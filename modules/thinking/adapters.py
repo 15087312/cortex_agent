@@ -45,14 +45,14 @@ class PreGenExpertGuidanceAdapter:
     """由良知系统支持的指导端口。"""
 
 # @link:block FnModulesThinkingAdaptersRun_dca5d8 = Structure
-    async def run(self, user_input: str, owner_id: str = "large_primary") -> Dict[str, Any]:
+    async def run(self, user_input: str, owner_id: str = "large_primary", session_id: str = "") -> Dict[str, Any]:
         try:
             from modules.thinking.conscience import get_conscience, get_mental_model_client
 
             client = get_mental_model_client()
             conscience = get_conscience()
             conscience._model_client = client
-            thoughts = await conscience.think(user_input, owner_id=owner_id)
+            thoughts = await conscience.think(user_input, owner_id=owner_id, session_id=session_id)
             return {"inner_thoughts": thoughts} if thoughts else {}
         except Exception as e:
             logger.warning(f"良知系统失败: {e}")

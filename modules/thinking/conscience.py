@@ -320,7 +320,7 @@ class Conscience:
         return list(keywords)[:10]
 
 # @link:block FnModulesThinkingConscienceThink_07ed41 = Structure
-    async def think(self, user_input: str, owner_id: str = "large_primary") -> str:
+    async def think(self, user_input: str, owner_id: str = "large_primary", session_id: str = "") -> str:
         """生成良知内心独白
 
         流程：
@@ -359,8 +359,9 @@ class Conscience:
                 logger.warning(f"[Conscience] 价值观文件读取失败，回退内置: {e}")
                 values_text = "诚实、负责、安全、有益"
             
-            # 3. 获取最近对话（按 owner_id/session 隔离，不跨会话引用）
-            buf = self._dialog_buffers.get(owner_id or "large_primary", [])
+            # 3. 获取最近对话（优先按 session_id 隔离，避免跨会话串入其他用户的内心独白）
+            _buf_key = session_id or owner_id or "large_primary"
+            buf = self._dialog_buffers.get(_buf_key, [])
             recent_dialog = "\n".join(buf[-6:]) if buf else "（无）"
             
             # 3.5 按 owner 角色构建人设（人设随模型角色变化；只含人设+记忆，不含工具）
@@ -440,7 +441,7 @@ class Conscience:
                 if inner_thoughts:
                     logger.info(f"[Conscience] 生成内心独白：{inner_thoughts[:100]}...")
                     # 添加到对话历史（用于下一轮，按 session 隔离）
-                    self.add_to_dialog("assistant", f"[良知]{inner_thoughts}", session_id=owner_id)
+                    self.add_to_dialog("assistant", f"[良知]{inner_thoughts}", session_id=_buf_key)
                 return inner_thoughts
             except Exception as e:
                 logger.warning(f"[Conscience] 心理活动模型调用失败: {e}", exc_info=True)
