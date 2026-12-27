@@ -9,6 +9,7 @@ import pytest
 
 import modules.database.connection as conn
 import modules.database.session_events as se
+import modules.database.session_projections as sp
 
 
 @pytest.fixture
@@ -19,6 +20,10 @@ def repo(tmp_path, monkeypatch):
     dm = conn.get_db_manager()
     dm.initialize()
     monkeypatch.setattr(se, "get_db_manager", lambda: dm)
+    # SSE 建连时会重放持久投影。让两个仓储共享本例的临时库，避免复用其他用例的 s1。
+    monkeypatch.setattr(sp, "get_db_manager", lambda: dm)
+    projections = sp.ProjectionRepository()
+    monkeypatch.setattr(sp, "get_projection_repo", lambda: projections)
     return se.SessionEventRepository()
 
 
