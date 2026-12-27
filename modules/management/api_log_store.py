@@ -18,6 +18,10 @@ logger = setup_logger("api_log_store")
 
 _FLUSH_INTERVAL = 1.0
 _BATCH_SIZE = 200
+_PRUNE_INTERVAL_S = 3600.0
+_PRUNE_EVERY_ROWS = 5000
+_DEFAULT_RETENTION_DAYS = 7
+_DEFAULT_MAX_ROWS = 50_000
 
 # 存储上限：请求体 / 响应体截断长度（避免撑爆数据库）
 _MAX_REQ_BODY = 4000
@@ -35,12 +39,27 @@ class ApiLogStore:
     _lock = threading.Lock()
 
 # @link:block FnModulesManagementApiLogStoreInit_89fd75 = Structure
-    def __init__(self, path: str = ""):
+    def __init__(
+        self,
+        path: str = "",
+        *,
+        retention_days: int = _DEFAULT_RETENTION_DAYS,
+        max_rows: int = _DEFAULT_MAX_ROWS,
+    ):
         self._path = path or _db_path()
+        self._retention_days = max(1, int(retention_days or _DEFAULT_RETENTION_DAYS))
+        self._max_rows = max(100, int(max_rows or _DEFAULT_MAX_ROWS))
+        self._last_prune_ts = 0.0
+        self._rows_since_prune = 0
         os.makedirs(os.path.dirname(self._path), exist_ok=True)
         self._queue: list = []
         self._qlock = threading.Lock()
         self._conn = sqlite3.connect(self._path, check_same_thread=False, timeout=3)
+        try:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+        except sqlite3.Error:
+            pass
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS api_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,11 +172,63 @@ class ApiLogStore:
                 batch,
             )
             self._conn.commit()
+            self._rows_since_prune += len(batch)
+            now = time.time()
+            if (
+                self._rows_since_prune >= _PRUNE_EVERY_ROWS
+                or (now - self._last_prune_ts) >= _PRUNE_INTERVAL_S
+            ):
+                self._prune_locked(now=now)
         except (sqlite3.Error, OSError) as e:
             logger.warning(f"[ApiLog] 写入失败: {e}")
             # 失败回填但限制上限，防止持久化故障时内存无限增长
             merged = batch + self._queue
             self._queue = merged[-5000:]
+
+    def prune(self, *, retention_days: Optional[int] = None, max_rows: Optional[int] = None) -> int:
+        """按 TTL 保留天数与最大行数上限清理过期记录，并执行增量回收与 WAL checkpoint。"""
+        with self._qlock:
+            return self._prune_locked(retention_days=retention_days, max_rows=max_rows)
+
+    def _prune_locked(
+        self,
+        *,
+        now: Optional[float] = None,
+        retention_days: Optional[int] = None,
+        max_rows: Optional[int] = None,
+    ) -> int:
+        if self._conn is None:
+            return 0
+        now_ts = time.time() if now is None else now
+        keep_days = max(1, int(retention_days if retention_days is not None else self._retention_days))
+        cap = max(100, int(max_rows if max_rows is not None else self._max_rows))
+        deleted = 0
+        try:
+            cutoff = now_ts - keep_days * 86400.0
+            cur = self._conn.execute("DELETE FROM api_requests WHERE ts < ?", (cutoff,))
+            deleted += max(0, int(cur.rowcount or 0))
+            total = int(self._conn.execute("SELECT COUNT(*) FROM api_requests").fetchone()[0])
+            if total > cap:
+                overflow = total - cap
+                cur2 = self._conn.execute(
+                    "DELETE FROM api_requests WHERE id IN ("
+                    "SELECT id FROM api_requests ORDER BY ts ASC, id ASC LIMIT ?"
+                    ")",
+                    (overflow,),
+                )
+                deleted += max(0, int(cur2.rowcount or 0))
+            self._conn.commit()
+            if deleted > 0:
+                try:
+                    self._conn.execute("PRAGMA incremental_vacuum(200)")
+                    self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                except sqlite3.Error:
+                    pass
+            self._last_prune_ts = now_ts
+            self._rows_since_prune = 0
+        except (sqlite3.Error, OSError) as e:
+            logger.warning(f"[ApiLog] 保留清理失败: {e}")
+        return deleted
 
     # ── 查询 ──
 

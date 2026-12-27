@@ -873,11 +873,19 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-# 高频轮询 GET（桌宠状态/健康检查等）不记录到仪表盘请求日志
+# 高频轮询 GET（桌宠状态/健康检查/模块计数/日志自查等）在 2xx/3xx 时不记录到仪表盘请求日志；4xx/5xx 保留便于排查
 _API_GET_IGNORE = {
-    "/stream/pet/move", "/stream/pet/last-reply",
+    "/stream/pet/move", "/stream/pet/last-reply", "/stream/pet/voice/status",
+    "/stream/pet/skydive/v2/session/status", "/stream/pet/window",
+    "/stream/pet/history", "/stream/proactive-log",
     "/stream/status", "/stream/sessions",
-    "/config", "/health", "/metrics", "/dashboard", "/dashboard/",
+    "/management/modules", "/management/todos", "/management/perception",
+    "/management/api-requests", "/management/api-requests/stats", "/management/dashboard",
+    "/setup/sensitive/status", "/config/memory-libs", "/.well-known/agent.json",
+    "/config", "/health", "/metrics", "/dashboard", "/dashboard/", "/",
+}
+_API_POST_IGNORE = {
+    "/stream/pet/move", "/stream/pet/skydive/v2/exclude-regions",
 }
 
 # 敏感路径：严禁将请求/响应体写入 SQLite 请求日志（防嵌套 {"set": "sk-..."}、密钥回显与私聊正文外泄）
@@ -1004,8 +1012,12 @@ async def api_request_log_middleware(request: Request, call_next):
 
     response = await call_next(request)
     try:
-        # 高频轮询 GET 或静态资源挂载不记录/不缓冲
-        if (request.method == "GET" and request.url.path in _API_GET_IGNORE) or request.url.path.startswith(("/audio/", "/pet/")):
+        # 高频轮询（仅在 <400 时跳过，保留 4xx/5xx 错误便于排障）或静态资源挂载不记录/不缓冲
+        is_polling_noise = response.status_code < 400 and (
+            (request.method == "GET" and request.url.path in _API_GET_IGNORE)
+            or (request.method == "POST" and request.url.path in _API_POST_IGNORE)
+        )
+        if is_polling_noise or request.url.path.startswith(("/audio/", "/pet/")):
             return response
 
         resp_ct = (response.headers.get("content-type") or "").lower()

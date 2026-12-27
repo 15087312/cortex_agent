@@ -11,6 +11,8 @@ import logging
 from logging.handlers import TimedRotatingFileHandler
 import os
 from pathlib import Path
+import re
+import time
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,6 +22,51 @@ LOGGING_ENABLED = _settings.LOGGING_ENABLED
 
 # 已初始化的 logger 缓存，防止 setup_logger 重复清空 handlers
 _logger_cache: dict[str, logging.Logger] = {}
+# 每个进程对每个日志目录仅执行一次容量/过期清理，避免每次 setup_logger 扫描目录
+_pruned_log_dirs: set[str] = set()
+_ROTATED_LOG_EXT_MATCH = re.compile(r"^\d{8}\.log$", re.ASCII)
+_LOG_MAX_AGE_DAYS = 14
+_LOG_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+
+
+def prune_log_dir(
+    log_dir: str,
+    *,
+    max_age_days: int = _LOG_MAX_AGE_DAYS,
+    max_total_bytes: int = _LOG_MAX_TOTAL_BYTES,
+) -> int:
+    """按保留天数与总大小上限清理日志目录（保留 1 小时内活跃写入的主 .log 文件）。"""
+    if not log_dir or not os.path.isdir(log_dir):
+        return 0
+    now = time.time()
+    max_age_s = max(1, int(max_age_days)) * 86400.0
+    cap_bytes = max(1024 * 1024, int(max_total_bytes))
+    entries: list[tuple[float, int, str]] = []
+    total_bytes = 0
+    for root, _dirs, names in os.walk(log_dir):
+        for name in names:
+            fp = os.path.join(root, name)
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            entries.append((st.st_mtime, st.st_size, fp))
+            total_bytes += st.st_size
+    entries.sort(key=lambda item: item[0])
+    deleted = 0
+    for mtime, size, fp in entries:
+        base = os.path.basename(fp)
+        is_recent_active = base.endswith(".log") and base.count(".") == 1 and (now - mtime) < 3600.0
+        if is_recent_active:
+            continue
+        if (now - mtime) > max_age_s or total_bytes > cap_bytes:
+            try:
+                os.unlink(fp)
+                total_bytes -= size
+                deleted += 1
+            except OSError:
+                continue
+    return deleted
 
 
 class _JsonFormatter(logging.Formatter):
@@ -135,14 +182,25 @@ def setup_logger(
         log_file,
         when='midnight',
         interval=1,
-        backupCount=14,
+        backupCount=_LOG_MAX_AGE_DAYS,
         encoding='utf-8'
     )
     file_handler.setLevel(logging.INFO)
     file_handler.suffix = '%Y%m%d.log'
+    # 关键修复：自定义 suffix 必须同步更新 extMatch，否则 TimedRotatingFileHandler
+    # 仍用默认 YYYY-MM-DD 正则匹配，导致 backupCount 永远无法删除轮转文件。
+    file_handler.extMatch = _ROTATED_LOG_EXT_MATCH
     file_handler.setFormatter(_make_file_formatter(use_json))
     logger.addHandler(file_handler)
     logger.propagate = False
+
+    norm_dir = os.path.abspath(log_dir)
+    if norm_dir not in _pruned_log_dirs:
+        _pruned_log_dirs.add(norm_dir)
+        try:
+            prune_log_dir(norm_dir)
+        except OSError:
+            pass
 
     return logger
 
