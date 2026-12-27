@@ -9,6 +9,7 @@ WebEngine 里可靠）。启用时启动常驻子进程，关闭时终止。
     这样做是为了让 utils 不 import infra —— 否则 utils ⇄ infra 会构成循环
     （infra 各处都依赖 utils.logger）。登记属生命周期关切，本就该由装配层持有。
 """
+import os
 import subprocess
 import sys
 import threading
@@ -38,7 +39,7 @@ def apply(enabled: bool) -> bool:
         if enabled and (_proc is None or _proc.poll() is not None):
             try:
                 _proc = subprocess.Popen(
-                    ["caffeinate", "-dimsu"],
+                    ["caffeinate", "-dimsu", "-w", str(os.getpid())],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 logger.info("[防休眠] 已启用 (caffeinate)")

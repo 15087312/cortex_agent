@@ -121,3 +121,22 @@ def test_builtin_delegates_keep_module_patches(monkeypatch):
     assert m.apply(True) is True
     assert calls == [True]
     assert m.process() == "proc-handle"
+
+
+def test_apply_caffeinate_passes_parent_watchdog_pid(monkeypatch):
+    """证伪：caffeinate 必须带 -w <pid>，防止主进程强杀后永久阻止系统休眠。"""
+    import os
+    monkeypatch.setattr("sys.platform", "darwin")
+    captured = {}
+    fake_proc = subprocess.Popen(["true"])
+    fake_proc.poll = lambda: None
+
+    def fake_popen(cmd, *a, **k):
+        captured["cmd"] = cmd
+        return fake_proc
+
+    monkeypatch.setattr(power.subprocess, "Popen", fake_popen)
+    assert power.apply(True) is True
+    assert "-w" in captured["cmd"]
+    idx = captured["cmd"].index("-w")
+    assert captured["cmd"][idx + 1] == str(os.getpid())
