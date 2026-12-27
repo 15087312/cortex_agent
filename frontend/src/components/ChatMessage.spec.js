@@ -26,9 +26,16 @@ describe('ChatMessage', () => {
       expect(wrapper.text()).toContain('等待审批')
       expect(wrapper.text()).toContain('exec_command')
       await wrapper.find('.btn-danger').trigger('click')
-      expect(wrapper.emitted('approve')[0]).toEqual(['r1', false])
+      expect(wrapper.emitted('approve')[0]).toEqual(['r1', false, 'once'])
       await wrapper.find('.btn-primary').trigger('click')
-      expect(wrapper.emitted('approve')[1]).toEqual(['r1', true])
+      expect(wrapper.emitted('approve')[1]).toEqual(['r1', true, 'once'])
+      await wrapper.find('[data-test="approve-session-tool"]').trigger('click')
+      expect(wrapper.emitted('approve')[2]).toEqual(['r1', true, 'session_tool'])
+      expect(wrapper.find('[data-test="approve-session-ws-write"]').exists()).toBe(false)
+
+      const wWs = mountMsg({ kind: 'approval', requestId: 'r3', target: 'write_text_file', detail: 'a.py', canGrantWorkspaceWrite: true, resolved: false })
+      await wWs.find('[data-test="approve-session-ws-write"]').trigger('click')
+      expect(wWs.emitted('approve')[0]).toEqual(['r3', true, 'session_workspace_write'])
     })
 
     it('已解决时显示已批准/已拒绝', () => {
@@ -224,5 +231,81 @@ describe('主管/专家输出气泡', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-testid="image-lightbox"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('kind=sticker 渲染表情包并拦截非法图片 URL', () => {
+    const emojiWrap = mountMsg({
+      kind: 'sticker',
+      role: 'assistant',
+      content: '😄 [开心]',
+      sticker: { id: 'happy', label: '开心', emoji: '😄', caption: '你好呀' },
+    })
+    expect(emojiWrap.find('[data-test="sticker-bubble"]').exists()).toBe(true)
+    expect(emojiWrap.text()).toContain('😄')
+    expect(emojiWrap.text()).toContain('你好呀')
+
+    const customWrap = mountMsg({
+      kind: 'sticker',
+      role: 'assistant',
+      sticker: { id: 'custom_cat', label: 'cat', emoji: '🖼️', image_url: '/stickers/cat.png' },
+    })
+    expect(customWrap.find('img.sticker-img').attributes('src')).toBe('/stickers/cat.png')
+
+    const xssWrap = mountMsg({
+      kind: 'sticker',
+      role: 'assistant',
+      sticker: { id: 'bad', label: 'bad', emoji: '⚠️', image_url: 'javascript:alert(1)' },
+    })
+    expect(xssWrap.find('img.sticker-img').exists()).toBe(false)
+    expect(xssWrap.find('.sticker-emoji').text()).toBe('⚠️')
+  })
+
+  it('kind=voice 渲染可播放音频控件并拦截非法音频 URL', () => {
+    const okWrap = mountMsg({
+      kind: 'voice',
+      role: 'assistant',
+      audioUrl: '/audio/reply_1.mp3?exp=9999999999&sig=abc',
+      voiceText: '晚安啦',
+    })
+    expect(okWrap.find('[data-test="voice-bubble"]').exists()).toBe(true)
+    expect(okWrap.find('audio').attributes('src')).toBe('/audio/reply_1.mp3?exp=9999999999&sig=abc')
+    expect(okWrap.text()).toContain('晚安啦')
+
+    const badWrap = mountMsg({
+      kind: 'voice',
+      role: 'assistant',
+      audioUrl: 'javascript:alert(1)',
+      voiceText: '忽略非法源',
+    })
+    expect(badWrap.find('audio').exists()).toBe(false)
+    expect(badWrap.text()).toContain('忽略非法源')
+  })
+
+  it('自定义表情包图片加载失败时优雅降级回 emoji，且支持删除/复制操作', async () => {
+    const stickerWrap = mountMsg({
+      id: 'st_1',
+      kind: 'sticker',
+      role: 'assistant',
+      sticker: { id: 'custom_missing', label: 'missing', emoji: '🥺', image_url: '/stickers/missing.png' },
+    })
+    expect(stickerWrap.find('img.sticker-img').exists()).toBe(true)
+    await stickerWrap.find('img.sticker-img').trigger('error')
+    expect(stickerWrap.find('img.sticker-img').exists()).toBe(false)
+    expect(stickerWrap.find('.sticker-emoji').text()).toBe('🥺')
+    await stickerWrap.find('.msg-action.danger').trigger('click')
+    expect(stickerWrap.emitted('delete')[0]).toEqual([0])
+
+    const voiceWrap = mountMsg({
+      id: 'vm_1',
+      kind: 'voice',
+      role: 'assistant',
+      audioUrl: '/audio/a.mp3',
+      voiceText: '可复制文本',
+    })
+    const actions = voiceWrap.findAll('.msg-action')
+    await actions[0].trigger('click')
+    expect(voiceWrap.emitted('copy')[0]).toEqual([0])
+    await actions[1].trigger('click')
+    expect(voiceWrap.emitted('delete')[0]).toEqual([0])
   })
 })

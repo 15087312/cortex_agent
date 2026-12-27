@@ -5,7 +5,7 @@ import Icon from '@/components/Icon.vue'
 import { useI18n } from 'vue-i18n'
 import { endpoints, request } from '@/api.js'
 import { useConfigStore } from '@/stores/config.js'
-import { usePrompt } from '@/composables/useDialog.js'
+import { useConfirm, usePrompt } from '@/composables/useDialog.js'
 import { pickAudioMimeType, ensureMicAvailable, formatMicError } from '@/utils/audio.js'
 
 const props = defineProps({
@@ -19,6 +19,7 @@ const props = defineProps({
 const emit = defineEmits(['send', 'toast'])
 const { t } = useI18n()
 const promptDialog = usePrompt()
+const confirmDialog = useConfirm()
 
 function _resolveConfigStore() {
   const provides = getCurrentInstance()?.appContext?.provides
@@ -30,7 +31,12 @@ function _resolveConfigStore() {
 }
 
 const configStore = _resolveConfigStore()
-const fallbackConfig = ref({ WORKSPACE_DIR: '', EXECUTION_MODE: 'edit' })
+const fallbackConfig = ref({ WORKSPACE_DIR: '', EXECUTION_MODE: 'edit', CORTEX_MODE: 'agent' })
+
+const isChatOnly = computed(() => {
+  const raw = configStore ? configStore.config?.CORTEX_MODE : fallbackConfig.value.CORTEX_MODE
+  return String(raw || 'agent') === 'chatonly'
+})
 
 const input = ref('')
 const attachments = ref([])
@@ -199,6 +205,10 @@ async function selectPermMode(mode) {
   permOpen.value = false
   hoveredPerm.value = ''
   if (mode === executionMode.value) return
+  if (mode === 'nocheck') {
+    const ok = await confirmDialog(t('chatInput.permNocheckConfirm'))
+    if (!ok) return
+  }
   const item = PERM_MODES.find(m => m.value === mode)
   try {
     await persistConfig('EXECUTION_MODE', mode)
@@ -474,7 +484,7 @@ function removeAttachment(i) {
         <button class="chat-btn-icon" @click="$refs.fileInput.click()" :title="$t('chatInput.uploadFile')"><Icon name="paperclip" :size="16" /></button>
         <button class="chat-btn-icon" :class="{ 'chat-btn-recording': recording }" :disabled="transcribing" @click="toggleRecording" :title="transcribing ? $t('chatInput.transcribing') : (recording ? $t('chatInput.stopRecording') : $t('chatInput.startRecording'))"><Icon :name="transcribing ? 'loader' : 'mic'" :size="16" /></button>
         <button class="chat-btn-icon" :class="{ 'chat-btn-active': webSearch }" @click="webSearch = !webSearch" :title="$t('chatInput.webSearch')"><Icon name="globe" :size="16" /></button>
-        <div class="chat-skill-picker">
+        <div v-if="!isChatOnly" class="chat-skill-picker">
           <button class="chat-btn-icon" :class="{ 'chat-btn-active': !!skillId }" @click.stop="toggleSkillMenu" :title="skillId ? skillLabel : $t('chatInput.skillPick')"><Icon name="sparkles" :size="16" /></button>
           <div v-if="skillOpen" class="chat-skill-menu">
             <button class="chat-skill-item" :class="{ 'is-active': !skillId }" @click="pickSkill('')">{{ $t('chatInput.skillNone') }}</button>
@@ -508,7 +518,7 @@ function removeAttachment(i) {
         <button class="chat-send-btn" :class="{ 'is-empty': !input.trim() && attachments.length === 0 }" :disabled="processing || blocked" @click="handleSend"><Icon name="send" :size="16" /></button>
       </div>
     </div>
-    <div class="chat-context-bar">
+    <div v-if="!isChatOnly" class="chat-context-bar">
       <!-- 工作区目录快捷选择 -->
       <div class="chat-workspace-picker">
         <button

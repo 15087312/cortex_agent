@@ -479,19 +479,10 @@ watch([sessionId, runId], () => {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--bg-secondary, #ffffff);
-  color: var(--text-primary, #0f1115);
-  border-left: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-left: 1px solid var(--border);
   overflow: hidden;
-}
-
-:global(body[data-theme="dark"]) .rpvp-page {
-  --bg-secondary: #181c24;
-  --bg-tertiary: #232833;
-  --border: rgba(255, 255, 255, 0.14);
-  --text-primary: #e6edf3;
-  --text-secondary: #9aa4b2;
-  --text-muted: #8b949e;
 }
 
 .rpvp-head {
@@ -514,8 +505,8 @@ watch([sessionId, runId], () => {
   font-size: 10.5px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(245, 158, 11, 0.16);
-  color: #f59e0b;
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 
 .rpvp-run-id {
@@ -574,10 +565,10 @@ watch([sessionId, runId], () => {
   border: 1px solid transparent;
 }
 
-.rpvp-thread-item:hover { background: rgba(128, 128, 128, 0.1); }
+.rpvp-thread-item:hover { background: var(--bg-hover); }
 .rpvp-thread-item.active {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.4);
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--info) 38%, transparent);
 }
 
 .rpvp-thread-main { min-width: 0; flex: 1; }
@@ -593,7 +584,7 @@ watch([sessionId, runId], () => {
   padding: 4px;
   border-radius: 4px;
 }
-.rpvp-del-btn:hover { opacity: 1; color: #ef4444; }
+.rpvp-del-btn:hover { opacity: 1; color: var(--danger); }
 
 .rpvp-chat {
   flex: 1;
@@ -617,8 +608,8 @@ watch([sessionId, runId], () => {
 }
 
 .rpvp-bubble-row.right .rpvp-bubble {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.32);
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--info) 32%, transparent);
 }
 
 .rpvp-bubble-meta {
@@ -638,8 +629,8 @@ watch([sessionId, runId], () => {
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(16, 185, 129, 0.16);
-  color: #10b981;
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .rpvp-empty {
@@ -651,10 +642,10 @@ watch([sessionId, runId], () => {
 
 .rpvp-error {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger);
   padding: 6px 10px;
   border-radius: 6px;
-  background: rgba(239, 68, 68, 0.1);
+  background: var(--danger-bg);
 }
 
 .rpvp-foot {

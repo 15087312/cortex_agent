@@ -421,9 +421,9 @@ watch(() => props.refreshTick, () => {
 }
 
 .rb-filter-chip.active {
-  background: var(--accent-color, #3b82f6);
-  border-color: var(--accent-color, #3b82f6);
-  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-inverse);
   opacity: 1;
 }
 
@@ -444,7 +444,7 @@ watch(() => props.refreshTick, () => {
 }
 
 .rb-error {
-  color: #ef4444;
+  color: var(--danger);
   opacity: 1;
 }
 
@@ -478,15 +478,15 @@ watch(() => props.refreshTick, () => {
 }
 
 .rb-post.kind-report {
-  border-left: 3px solid #10b981;
+  border-left: 3px solid var(--success);
 }
 
 .rb-post.kind-review {
-  border-left: 3px solid #6366f1;
+  border-left: 3px solid var(--purple);
 }
 
 .rb-post.kind-goal {
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--warning);
 }
 
 .rb-post-head {
@@ -510,10 +510,10 @@ watch(() => props.refreshTick, () => {
   background: #64748b;
 }
 
-.rb-avatar.av-large { background: #6366f1; }
-.rb-avatar.av-supervisor { background: #10b981; }
-.rb-avatar.av-expert { background: #0ea5e9; }
-.rb-avatar.av-user { background: #f59e0b; }
+.rb-avatar.av-large { background: var(--avatar-large-bg); }
+.rb-avatar.av-supervisor { background: var(--avatar-supervisor-bg); }
+.rb-avatar.av-expert { background: var(--avatar-expert-bg); }
+.rb-avatar.av-user { background: var(--avatar-user-bg); }
 
 .rb-meta {
   min-width: 0;
@@ -545,18 +545,18 @@ watch(() => props.refreshTick, () => {
 }
 
 .rb-kind.k-report {
-  background: rgba(16, 185, 129, 0.16);
-  color: #10b981;
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .rb-kind.k-review {
-  background: rgba(99, 102, 241, 0.16);
-  color: #818cf8;
+  background: color-mix(in srgb, var(--purple) 14%, transparent);
+  color: var(--purple);
 }
 
 .rb-kind.k-goal {
-  background: rgba(245, 158, 11, 0.16);
-  color: #f59e0b;
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 
 .rb-meta-sub {

@@ -471,8 +471,8 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   font-size: 10.5px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(245, 158, 11, 0.16);
-  color: #f59e0b;
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 
 .rpv-locked {
@@ -525,10 +525,10 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   border: 1px solid transparent;
 }
 
-.rpv-thread-item:hover { background: rgba(128, 128, 128, 0.1); }
+.rpv-thread-item:hover { background: var(--bg-hover); }
 .rpv-thread-item.active {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.4);
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--info) 38%, transparent);
 }
 
 .rpv-thread-main { min-width: 0; flex: 1; }
@@ -544,7 +544,7 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   padding: 4px;
   border-radius: 4px;
 }
-.rpv-del-btn:hover { opacity: 1; color: #ef4444; }
+.rpv-del-btn:hover { opacity: 1; color: var(--danger); }
 
 .rpv-chat {
   flex: 1;
@@ -569,8 +569,8 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
 }
 
 .rpv-bubble-row.right .rpv-bubble {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(59, 130, 246, 0.32);
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--info) 32%, transparent);
 }
 
 .rpv-bubble-meta {
@@ -590,8 +590,8 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(16, 185, 129, 0.16);
-  color: #10b981;
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .rpv-empty {
@@ -603,10 +603,10 @@ watch(() => [props.sessionId, props.runId, props.privateIsolationReady], () => {
 
 .rpv-error {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger);
   padding: 6px 10px;
   border-radius: 6px;
-  background: rgba(239, 68, 68, 0.1);
+  background: var(--danger-bg);
 }
 
 .rpv-foot {

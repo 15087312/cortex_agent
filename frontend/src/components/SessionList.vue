@@ -115,7 +115,7 @@ function isRunning(sid) {
                 {{ (s.title || s.session_id || '').slice(0, 30) }}
               </div>
               <div class="session-time">
-                {{ (s.last_active || s.created_at || '').slice(5, 16) }}
+                {{ (s.last_active || s.created_at || '').slice(5, 16).replace('T', ' ') }}
                 <template v-if="s.message_count"> · {{ $t('sessionList.messages', { count: s.message_count }) }}</template>
               </div>
             </div>

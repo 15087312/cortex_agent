@@ -1,12 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
-import { createI18n } from 'vue-i18n'
-import zh from '@/i18n/locales/zh.js'
-import en from '@/i18n/locales/en.js'
 import { useChatStore } from './chat.js'
 import { useSessionStore } from './session.js'
-import RiskProgressCard from '@/components/RiskProgressCard.vue'
 
 const riskRunsMock = vi.fn()
 const riskConfigMock = vi.fn()
@@ -35,12 +30,6 @@ vi.mock('@/ws/store.js', () => ({
     },
   }),
 }))
-
-const i18n = createI18n({
-  legacy: false,
-  locale: 'zh',
-  messages: { zh, en },
-})
 
 describe('Risk history replay & recovery (P4.5)', () => {
   beforeEach(() => {
@@ -244,31 +233,5 @@ describe('Risk history replay & recovery (P4.5)', () => {
     })
     expect(chat.riskRuns[0].state).toBe('cancelled')
     expect(chat.riskRuns[0].stopReason).toBe('user_cancelled')
-  })
-
-  it('renders stopReason and recovery notice for interrupted historical card collapsed by default', async () => {
-    const wrapper = mount(RiskProgressCard, {
-      props: {
-        run: {
-          runId: 'r_int',
-          state: 'interrupted',
-          stopReason: 'process_restarted',
-          completedRounds: 2,
-          targetRounds: 4,
-          fromHistory: true,
-        },
-        privateIsolationReady: false,
-      },
-      global: {
-        plugins: [i18n],
-        stubs: { Icon: { template: '<span class="icon-stub" />' } },
-      },
-    })
-
-    expect(wrapper.find('[data-test="risk-card-body"]').exists()).toBe(false)
-    await wrapper.find('[data-test="risk-card-toggle"]').trigger('click')
-    expect(wrapper.find('[data-test="risk-card-body"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="risk-card-recovery"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain(zh.riskCard.stopReason.process_restarted)
   })
 })

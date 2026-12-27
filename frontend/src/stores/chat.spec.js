@@ -1018,6 +1018,42 @@ describe('轨迹入流锚点', () => {
     expect(answer.thinking).toBe('先思考')
   })
 
+  it('切换会话：reasoning thought 含【委托】或工具轨迹文案仍挂到最终回复', async () => {
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    const chat = useChatStore()
+    vi.spyOn(endpoints, 'sessionMessages').mockResolvedValue({ data: [
+      { id: 'u1', role: 'user', content: '问' },
+      { id: 't1', role: 'thought', content: '我打算【委托】给主管确认，此前 read_file: done (120 chars)', tier: 'large', metadata: { source: 'reasoning' } },
+      { id: 'a1', role: 'assistant', content: '答' },
+    ] })
+    vi.spyOn(endpoints, 'sessionEvents').mockResolvedValue({ data: { events: [], last_seq: 0 } })
+    await chat.switchToSession('s1')
+    const answer = chat.messages.find(m => m.content === '答')
+    expect(answer.thinking).toContain('【委托】')
+    expect(answer.thinking).toContain('read_file: done (120 chars)')
+    expect(chat.messages.some(m => m.kind === 'delegation')).toBe(false)
+  })
+
+  it('切换会话：恢复 entry_type=interim 中途正文且保留思考挂到最终回复', async () => {
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    const chat = useChatStore()
+    vi.spyOn(endpoints, 'sessionMessages').mockResolvedValue({ data: [
+      { id: 'u1', role: 'user', content: '问' },
+      { id: 't1', role: 'thought', content: '先想一下', tier: 'large', metadata: { source: 'reasoning' } },
+      { id: 'i1', role: 'thought', content: '我先读取文件', tier: 'large', metadata: { entry_type: 'interim', identity_name: '总指挥' } },
+      { id: 't2', role: 'thought', content: '读完了', tier: 'large', metadata: { source: 'reasoning' } },
+      { id: 'a1', role: 'assistant', content: '答' },
+    ] })
+    vi.spyOn(endpoints, 'sessionEvents').mockResolvedValue({ data: { events: [], last_seq: 0 } })
+    await chat.switchToSession('s1')
+    expect(chat.messages.map(m => ({ role: m.role, content: m.content, interim: !!m.interim }))).toEqual([
+      { role: 'user', content: '问', interim: false },
+      { role: 'assistant', content: '我先读取文件', interim: true },
+      { role: 'assistant', content: '答', interim: false },
+    ])
+    expect(chat.messages[2].thinking).toBe('先想一下\n\n读完了')
+  })
+
   it('回放：老会话没有 user_message 事件时保持无锚点（不猜位置）', async () => {
     const chat = useChatStore()
     chat.messages = [{ _id: 'm1', id: 'a1', role: 'assistant', content: '答' }]
@@ -1344,6 +1380,65 @@ describe('双会话并发与切换状态保持', () => {
     expect(chat.messages[0].files).toEqual(['a.txt'])
     expect(chat.messages[1].images).toEqual(['data:image/png;base64,BBB'])
     expect(chat.messages[1].files).toEqual(['b.pdf'])
+    vi.restoreAllMocks()
+  })
+
+  it('loadOlderHistory 复用已渲染消息的 _id，避免全量卸载重建 DOM', async () => {
+    const chat = useChatStore()
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    const firstPage = [
+      { id: 'm101', role: 'user', content: '新问题' },
+      { id: 'm102', role: 'assistant', content: '新回答' },
+    ]
+    const olderPage = [
+      { id: 'm001', role: 'user', content: '旧问题' },
+    ]
+    const spy = vi.spyOn(endpoints, 'sessionMessages')
+      .mockResolvedValueOnce({ data: { messages: firstPage } })
+      .mockResolvedValueOnce({ data: { messages: olderPage } })
+
+    await chat.switchToSession('sStable')
+    const idBefore1 = chat.messages.find(m => m.id === 'm101')._id
+    const idBefore2 = chat.messages.find(m => m.id === 'm102')._id
+
+    // 强制可继续翻页
+    chat.historyExhausted = false
+    await chat.loadOlderHistory()
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(chat.messages.map(m => m.id)).toEqual(['m001', 'm101', 'm102'])
+    expect(chat.messages.find(m => m.id === 'm101')._id).toBe(idBefore1)
+    expect(chat.messages.find(m => m.id === 'm102')._id).toBe(idBefore2)
+    vi.restoreAllMocks()
+  })
+
+  it('switchToSession 从 metadata 正确恢复 sticker 与 voice 消息', async () => {
+    const chat = useChatStore()
+    vi.spyOn(wsClient, 'connect').mockResolvedValue(true)
+    vi.spyOn(endpoints, 'sessionMessages').mockResolvedValueOnce({
+      data: {
+        messages: [
+          {
+            id: 'ms1',
+            role: 'assistant',
+            content: '😄 [开心]',
+            metadata: { kind: 'sticker', sticker: { id: 'happy', label: '开心', emoji: '😄', caption: '你好' } },
+          },
+          {
+            id: 'mv1',
+            role: 'assistant',
+            content: '🔊 晚安',
+            metadata: { kind: 'voice', voice: { audio_url: '/audio/gn.mp3?exp=9&sig=x', text: '晚安' } },
+          },
+        ],
+      },
+    })
+    await chat.switchToSession('sRich')
+    expect(chat.messages).toHaveLength(2)
+    expect(chat.messages[0].kind).toBe('sticker')
+    expect(chat.messages[0].sticker.emoji).toBe('😄')
+    expect(chat.messages[1].kind).toBe('voice')
+    expect(chat.messages[1].audioUrl).toBe('/audio/gn.mp3?exp=9&sig=x')
+    expect(chat.messages[1].voiceText).toBe('晚安')
     vi.restoreAllMocks()
   })
 })

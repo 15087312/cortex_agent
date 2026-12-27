@@ -19,6 +19,19 @@ const { t } = useI18n()
 const isUser = computed(() => props.message.role === 'user')
 const kind = computed(() => props.message.kind || '')
 
+function _safeMediaUrl(raw, allowedPrefix) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (s.startsWith(allowedPrefix)) return s
+  if (/^https?:\/\//i.test(s)) return s
+  return ''
+}
+
+const safeStickerUrl = computed(() => _safeMediaUrl(props.message.sticker?.image_url, '/stickers/'))
+const safeAudioUrl = computed(() => _safeMediaUrl(props.message.audioUrl, '/audio/'))
+const stickerImgFailed = ref(false)
+watch(safeStickerUrl, () => { stickerImgFailed.value = false })
+
 const messageClass = computed(() => {
   if (kind.value === 'approval') return 'approval-banner'
   if (kind.value === 'intent') return 'intent-banner'
@@ -42,11 +55,13 @@ const typing = ref(false)
 const shown = ref('')
 let typeTimer = null
 
-/** AI 消息：Markdown 结构化解析为 text / code 片段（打字机与流式期间同样实时渲染） */
+/** AI 消息：Markdown 结构化解析为 text / code 片段（预净化 HTML，避免模板重渲染重复 sanitize） */
 const segments = computed(() => {
   if (isUser.value || (kind.value && kind.value !== 'expert')) return []
   const raw = typing.value ? shown.value : props.message.content
-  return parseMarkdownSegments(raw)
+  return parseMarkdownSegments(raw).map((seg) =>
+    seg.type === 'text' ? { ...seg, safeHtml: sanitizeHtml(seg.html) } : seg,
+  )
 })
 
 watch(
@@ -94,7 +109,13 @@ function onLightboxKeydown(e) {
     closeLightbox()
   }
 }
-onMounted(() => window.addEventListener('keydown', onLightboxKeydown))
+watch(lightboxSrc, (val) => {
+  if (val) {
+    window.addEventListener('keydown', onLightboxKeydown)
+  } else {
+    window.removeEventListener('keydown', onLightboxKeydown)
+  }
+})
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onLightboxKeydown)
   if (typeTimer) clearTimeout(typeTimer)
@@ -121,21 +142,33 @@ function onIntentEnter(e) {
     <!-- 安全审批横幅 -->
     <div v-if="kind === 'approval'" class="approval-box">
       <template v-if="!message.resolved">
-        <div style="font-size:13px;font-weight:600;color:var(--danger)"><Icon name="alert" :size="14" /> {{ $t('chatMessage.waitingApproval') }}：<b>{{ message.target }}</b></div>
-        <div style="font-size:11px;color:var(--text-muted);margin-top:4px;white-space:pre-wrap;word-break:break-all">{{ message.detail }}</div>
-        <div style="margin-top:10px;display:flex;gap:8px">
-          <button class="btn btn-sm btn-danger" @click="emit('approve', message.requestId, false)">{{ $t('chatMessage.reject') }}</button>
-          <button class="btn btn-sm btn-primary" @click="emit('approve', message.requestId, true)">{{ $t('chatMessage.approve') }}</button>
+        <div class="approval-title"><Icon name="alert" :size="14" /> {{ $t('chatMessage.waitingApproval') }}：<b>{{ message.target }}</b></div>
+        <div class="approval-detail">{{ message.detail }}</div>
+        <div class="approval-actions">
+          <button class="btn btn-sm btn-danger" @click="emit('approve', message.requestId, false, 'once')">{{ $t('chatMessage.reject') }}</button>
+          <button class="btn btn-sm btn-primary" @click="emit('approve', message.requestId, true, 'once')">{{ $t('chatMessage.approve') }}</button>
+          <button
+            v-if="message.target"
+            class="btn btn-sm"
+            data-test="approve-session-tool"
+            @click="emit('approve', message.requestId, true, 'session_tool')"
+          >{{ $t('chatMessage.approveSessionTool') }}</button>
+          <button
+            v-if="message.canGrantWorkspaceWrite"
+            class="btn btn-sm"
+            data-test="approve-session-ws-write"
+            @click="emit('approve', message.requestId, true, 'session_workspace_write')"
+          >{{ $t('chatMessage.approveSessionWsWrite') }}</button>
         </div>
       </template>
-      <div v-else style="opacity:.7">{{ message.stale ? $t('chatMessage.requestExpired') : (message.approved ? $t('chatMessage.approvedResult') : $t('chatMessage.rejectedResult')) }}</div>
+      <div v-else class="approval-resolved">{{ message.stale ? $t('chatMessage.requestExpired') : (message.approved ? $t('chatMessage.approvedResult') : $t('chatMessage.rejectedResult')) }}</div>
     </div>
 
     <!-- 模型提问面板 -->
     <div v-else-if="kind === 'intent'" class="intent-box">
       <template v-if="!message.answered">
-        <div style="font-size:13px;font-weight:600;color:var(--accent)">{{ $t('chatMessage.needsConfirmation') }}：<b>{{ message.question }}</b></div>
-        <div v-if="message.options && message.options.length" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+        <div class="intent-title">{{ $t('chatMessage.needsConfirmation') }}：<b>{{ message.question }}</b></div>
+        <div v-if="message.options && message.options.length" class="intent-options">
           <button
             v-for="opt in message.options"
             :key="opt"
@@ -143,19 +176,61 @@ function onIntentEnter(e) {
             @click="emit('answer-intent', message.requestId, String(opt))"
           >{{ opt }}</button>
         </div>
-        <div v-else style="margin-top:8px;display:flex;gap:8px">
+        <div v-else class="intent-input-row">
           <input
             v-model="intentInput"
             class="input"
-            style="flex:1;min-width:160px"
             :placeholder="$t('chatMessage.answerPlaceholder')"
             @keydown.enter="onIntentEnter"
           />
           <button class="btn btn-sm btn-primary" @click="submitIntent">{{ $t('common.submit') }}</button>
         </div>
       </template>
-      <div v-else style="opacity:.7">{{ message.stale ? $t('chatMessage.requestExpired') : ($t('chatMessage.answeredLabel') + '：' + (message.answer || '')) }}</div>
+      <div v-else class="intent-resolved">{{ message.stale ? $t('chatMessage.requestExpired') : ($t('chatMessage.answeredLabel') + '：' + (message.answer || '')) }}</div>
     </div>
+
+    <!-- 表情包消息 -->
+    <template v-else-if="kind === 'sticker'">
+      <div class="message-avatar avatar-large"></div>
+      <div class="message-body">
+        <div class="message-name">{{ message.identity_name || $t('chatMessage.commander') }}</div>
+        <div class="message-bubble sticker-bubble" data-test="sticker-bubble">
+          <img
+            v-if="safeStickerUrl && !stickerImgFailed"
+            :src="safeStickerUrl"
+            :alt="message.sticker?.label || 'sticker'"
+            class="sticker-img"
+            @error="stickerImgFailed = true"
+          />
+          <span v-else class="sticker-emoji">{{ message.sticker?.emoji || '😄' }}</span>
+          <span v-if="message.sticker?.caption || message.sticker?.label" class="sticker-caption">
+            {{ message.sticker?.caption || message.sticker?.label }}
+          </span>
+        </div>
+        <div v-if="message.id" class="message-actions">
+          <button class="msg-action danger" @click="emit('delete', index)" :title="$t('common.delete')"><Icon name="trash" :size="13" /></button>
+        </div>
+      </div>
+    </template>
+
+    <!-- 语音消息 -->
+    <template v-else-if="kind === 'voice'">
+      <div class="message-avatar avatar-large"></div>
+      <div class="message-body">
+        <div class="message-name">{{ message.identity_name || $t('chatMessage.commander') }}</div>
+        <div class="message-bubble voice-bubble" data-test="voice-bubble">
+          <div class="voice-meta-row"><Icon name="mic" :size="12" /><span>{{ $t('pet.voiceLabel') }}</span></div>
+          <audio v-if="safeAudioUrl" controls preload="none" :src="safeAudioUrl" class="voice-audio"></audio>
+          <div v-if="message.voiceText || message.content" class="voice-text">
+            {{ message.voiceText || message.content }}
+          </div>
+        </div>
+        <div class="message-actions">
+          <button v-if="message.voiceText || message.content" class="msg-action" @click="emit('copy', index)" :title="$t('common.copy')"><Icon name="copy" :size="13" /></button>
+          <button v-if="message.id" class="msg-action danger" @click="emit('delete', index)" :title="$t('common.delete')"><Icon name="trash" :size="13" /></button>
+        </div>
+      </div>
+    </template>
 
     <!-- 心理活动 -->
     <template v-else-if="kind === 'mental'">
@@ -170,18 +245,15 @@ function onIntentEnter(e) {
     <template v-else-if="kind === 'delegation'">
       <div class="message-avatar" :class="message.avatarCls"></div>
       <div class="message-body">
-        <div class="message-name" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div class="message-name delegation-header">
           <span>{{ message.name || $t('chatMessage.commander') }}</span>
-          <span style="font-size:11px;padding:1px 6px;border-radius:999px;background:var(--accent-soft, rgba(99,102,241,.14));color:var(--accent);font-weight:600">{{ message.tag || '委托' }}</span>
+          <span class="delegation-tag">{{ message.tag || '委托' }}</span>
           <template v-if="message.target">
-            <span style="color:var(--text-muted);font-size:12px">→</span>
-            <span style="font-size:12px;font-weight:600;color:var(--text)">{{ message.target }}</span>
+            <span class="delegation-arrow">→</span>
+            <span class="delegation-target">{{ message.target }}</span>
           </template>
         </div>
-        <div
-          class="message-bubble delegation-bubble"
-          style="border-left:3px solid var(--accent);background:var(--bg-secondary, rgba(148,163,184,.08));font-size:13px;white-space:pre-wrap;word-break:break-word"
-        >{{ message.content }}</div>
+        <div class="message-bubble delegation-bubble">{{ message.content }}</div>
       </div>
     </template>
 
@@ -194,7 +266,7 @@ function onIntentEnter(e) {
         <div class="message-bubble expert-bubble">
           <template v-if="segments.length">
             <template v-for="(seg, si) in segments" :key="si">
-              <div v-if="seg.type === 'text'" v-html="sanitizeHtml(seg.html)"></div>
+              <div v-if="seg.type === 'text'" v-html="seg.safeHtml"></div>
               <CodeBlock
                 v-else-if="seg.type === 'code'"
                 :language="seg.language"
@@ -223,11 +295,10 @@ function onIntentEnter(e) {
                 v-for="(src, i) in (message.images || [])"
                 :key="'img-' + i"
                 :src="src"
-                class="user-attachment-img"
-                style="cursor:zoom-in"
+                class="user-attachment-img is-zoomable"
                 @click="openLightbox(src)"
               />
-              <span v-for="(fname, fi) in (message.files || [])" :key="'file-' + fi" class="chat-attachment-file" style="border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-tertiary)">
+              <span v-for="(fname, fi) in (message.files || [])" :key="'file-' + fi" class="chat-attachment-file user-attachment-file-chip">
                 <Icon name="file" :size="12" /> {{ fname }}
               </span>
             </div>
@@ -237,7 +308,7 @@ function onIntentEnter(e) {
           <!-- AI 消息（流式 / 打字机 / 完成统一实时渲染 Markdown 片段 + 代码块） -->
           <template v-else>
             <template v-for="(seg, i) in segments" :key="i">
-              <div v-if="seg.type === 'text'" v-html="sanitizeHtml(seg.html)"></div>
+              <div v-if="seg.type === 'text'" v-html="seg.safeHtml"></div>
               <CodeBlock
                 v-else-if="seg.type === 'code'"
                 :language="seg.language"
@@ -262,21 +333,12 @@ function onIntentEnter(e) {
   </div>
   <div
     v-if="lightboxSrc"
-    class="modal-overlay"
+    class="modal-overlay lightbox-overlay"
     data-testid="image-lightbox"
-    style="z-index:calc(var(--z-modal) + 20);cursor:zoom-out"
     @click.self="closeLightbox"
   >
-    <img
-      :src="lightboxSrc"
-      style="max-width:92vw;max-height:92vh;object-fit:contain;border-radius:var(--radius);box-shadow:var(--shadow-xl);cursor:default"
-    />
-    <button
-      type="button"
-      class="btn btn-sm"
-      style="position:fixed;top:18px;right:18px"
-      @click="closeLightbox"
-    >
+    <img :src="lightboxSrc" class="lightbox-img" />
+    <button type="button" class="btn btn-sm lightbox-close-btn" @click="closeLightbox">
       <Icon name="x" :size="16" />
     </button>
   </div>

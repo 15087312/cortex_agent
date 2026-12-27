@@ -108,6 +108,396 @@ export const useChatStore = defineStore('chat', () => {
   // 流式正文尾巴（Phase 3）：`chunk` 帧边收边显示，最终 `message` 到达时替换
   const streamTail = ref(null)
   const _thinkingSeen = new Set()
+  // 后台会话视图缓存：切换会话时保存运行中/含中途消息的会话现场，并在后台持续接收其 WS 事件
+  const _sessionStates = new Map()
+
+  function _saveSessionState(sid) {
+    if (!sid) return
+    const shouldKeep = (
+      _processingSids.value.has(sid)
+      || !!streamTail.value?.content
+      || !!pendingThinking.value
+      || messages.value.some(m => m && m.interim)
+    )
+    if (!shouldKeep) {
+      _sessionStates.delete(sid)
+      return
+    }
+    _sessionStates.set(sid, {
+      messages: [...messages.value],
+      traces: traces.value.map(tr => ({ ...tr })),
+      streamTail: streamTail.value ? { ...streamTail.value } : null,
+      pendingThinking: pendingThinking.value,
+      processFlow: [...processFlow.value],
+      processSnapshot: processSnapshot.value ? { ...processSnapshot.value } : null,
+      trajectory: [...trajectory.value],
+      runners: [...runners.value],
+      elapsed: elapsed.value,
+      hint: hint.value,
+      streamingIdx: streamingIdx.value,
+      stopped: _stopped.value,
+      thinkingSeen: new Set(_thinkingSeen),
+      historyRows: [..._historyRows],
+      historyCursor: _historyCursor,
+      historyExhausted: historyExhausted.value,
+    })
+  }
+
+  function _restoreSessionState(sid) {
+    const snap = _sessionStates.get(sid)
+    if (!snap) return false
+    _sessionStates.delete(sid)
+    messages.value = snap.messages
+    traces.value = snap.traces
+    streamTail.value = snap.streamTail
+    pendingThinking.value = snap.pendingThinking
+    processFlow.value = snap.processFlow
+    processSnapshot.value = snap.processSnapshot
+    trajectory.value = snap.trajectory
+    runners.value = snap.runners
+    elapsed.value = snap.elapsed
+    hint.value = _processingSids.value.has(sid) ? (snap.hint || t('chat.thinking')) : ''
+    streamingIdx.value = snap.streamingIdx
+    _stopped.value = snap.stopped
+    _thinkingSeen.clear()
+    snap.thinkingSeen.forEach(x => _thinkingSeen.add(x))
+    _historyRows = snap.historyRows
+    _historyCursor = snap.historyCursor
+    historyExhausted.value = snap.historyExhausted
+    historyLoading.value = false
+    return true
+  }
+
+  function dropSessionState(sid) {
+    if (!sid) return
+    _sessionStates.delete(sid)
+  }
+
+  function _bgLastMessageKey(bg) {
+    const msgs = bg.messages
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i]
+      if (!m || m.kind === 'process') continue
+      return m._id || m.id || ''
+    }
+    return ''
+  }
+
+  function _bgCommitStream(bg) {
+    const tail = bg.streamTail
+    bg.streamTail = null
+    const content = (tail?.content || '').trim()
+    if (!content) return null
+    const msg = {
+      _id: uid(),
+      role: 'assistant',
+      content,
+      identity_name: tail.identityName || '',
+      interim: true,
+    }
+    bg.messages.push(msg)
+    return msg
+  }
+
+  function _bgPersistProcess(bg) {
+    if (!bg.processFlow.length && !bg.processSnapshot && !bg.trajectory.length) return
+    bg.messages.push({
+      _id: uid(),
+      kind: 'process',
+      role: 'system',
+      content: bg.processFlow.join('\n\n'),
+      runners: bg.processSnapshot,
+      trajectory: bg.trajectory,
+      _processOpen: false,
+    })
+    bg.processFlow = []
+    bg.processSnapshot = null
+    bg.trajectory = []
+    bg.thinkingSeen.clear()
+  }
+
+  function _bgFinalize(sid, bg) {
+    bg.streamTail = null
+    _bgPersistProcess(bg)
+    bg.streamingIdx = -1
+    bg.hint = ''
+    bg.runners = []
+    bg.pendingThinking = ''
+    _processingSids.value.delete(sid)
+  }
+
+  function applyBackgroundEvent(kind, d) {
+    const sid = d?.session_id
+    if (!sid || sid === session.sessionId) return false
+    const bg = _sessionStates.get(sid)
+    if (!bg) return false
+    if (kind === 'done') {
+      const last = bg.trajectory[bg.trajectory.length - 1]
+      if (!last || last.kind !== 'done') {
+        bg.trajectory.push({ ts: Date.now(), kind: 'done', title: '已完成' })
+      }
+      _bgFinalize(sid, bg)
+      return true
+    }
+    if (kind === 'error') {
+      _bgFinalize(sid, bg)
+      return true
+    }
+    if (kind === 'chunk') {
+      if (!bg.stopped) _processingSids.value.add(sid)
+      const delta = d?.content || ''
+      if (!delta) return true
+      const tier = _tierOf(d)
+      const turn = Number(d?.data?.turn ?? 0)
+      if (!bg.streamTail || (turn && bg.streamTail.turn !== turn)) {
+        bg.streamTail = {
+          _id: 'sk' + (++_streamSeq),
+          role: 'assistant',
+          content: '',
+          tier: tier || 'large',
+          identityName: d?.data?.identity_name || '',
+          turn,
+        }
+      }
+      bg.streamTail.content += delta
+      if (!bg.streamTail.identityName && d?.data?.identity_name) {
+        bg.streamTail.identityName = d.data.identity_name
+      }
+      return true
+    }
+    if (kind === 'thinking') {
+      if (!bg.stopped) _processingSids.value.add(sid)
+      const c = classifyThinking(d)
+      if (c.kind === 'delegation') {
+        const ident = d.data?.identity_name || ''
+        bg.messages.push({
+          _id: uid(),
+          role: c.tier || 'large',
+          kind: 'delegation',
+          name: ident || roleName(c.tier),
+          tag: c.tag || '委托',
+          target: c.target || '',
+          avatarCls: _avatarCls(c.tier),
+          content: c.text,
+          id: '',
+        })
+      } else if (c.kind === 'expert' && c.entryType === 'response') {
+        const ident = d.data?.identity_name || ''
+        const text = _cleanThinking(d.content || '')
+        if (text) {
+          bg.messages.push({
+            _id: uid(),
+            role: c.tier,
+            kind: 'expert',
+            name: ident || roleName(c.tier),
+            avatarCls: _avatarCls(c.tier),
+            content: text,
+            id: '',
+          })
+        }
+      } else if (c.kind === 'tool_trace') {
+        const line = _cleanThinkingText({ content: c.text })
+        if (line && !bg.thinkingSeen.has(line)) {
+          bg.thinkingSeen.add(line)
+          bg.processFlow.push(line)
+        }
+      } else if (c.kind === 'thinking') {
+        if (String(d?.data?.source || '').toLowerCase() === 'reasoning') {
+          if (d?.data?.streaming) {
+            const delta = String(d?.content || '')
+            if (delta) bg.pendingThinking += delta
+          } else {
+            const reasoningText = _cleanThinkingText(d)
+            if (reasoningText && !bg.thinkingSeen.has(reasoningText)) {
+              bg.thinkingSeen.add(reasoningText)
+              bg.pendingThinking += (bg.pendingThinking ? '\n\n' : '') + reasoningText
+              bg.trajectory.push({ ts: Date.now(), kind: 'thinking', title: reasoningText.slice(0, 200) })
+            }
+          }
+        } else {
+          const raw = String(d?.content || '')
+          const line = _isToolTrace(raw) ? _cleanThinkingText({ content: raw.slice(0, 200) }) : _cleanThinkingText(d)
+          if (line && !bg.thinkingSeen.has(line)) {
+            bg.thinkingSeen.add(line)
+            bg.processFlow.push(line)
+            if (!_isToolTrace(raw)) bg.trajectory.push({ ts: Date.now(), kind: 'thinking', title: line.slice(0, 200) })
+          }
+        }
+      }
+      return true
+    }
+    if (kind === 'tool') {
+      if (!bg.stopped) _processingSids.value.add(sid)
+      const p = d.data || {}
+      if (d.event === 'tool_call') {
+        _bgCommitStream(bg)
+        if (p.call_id && bg.traces.some(it => it.kind === 'tool' && it.callId === p.call_id)) return true
+        const item = {
+          _id: 'tr' + (++_traceSeq),
+          kind: 'tool',
+          callId: p.call_id || '',
+          name: p.name || 'tool',
+          args: p.args || {},
+          status: p.status || 'running',
+          durationMs: 0,
+          preview: '',
+          error: '',
+          resultChars: 0,
+          view: p.view || null,
+          tier: p.tier || '',
+          identityName: p.identity_name || '',
+          afterKey: p.afterKey !== undefined ? p.afterKey : _bgLastMessageKey(bg),
+          time: Date.now(),
+        }
+        bg.traces.push(item)
+        bg.trajectory.push({
+          ts: Date.now(), kind: _toolKind(item), title: _toolTitle(item),
+          status: item.status, callId: item.callId, durationMs: 0,
+          view: item.view, identityName: item.identityName,
+        })
+      } else if (d.event === 'tool_result') {
+        let item = null
+        for (let i = bg.traces.length - 1; i >= 0; i--) {
+          const it = bg.traces[i]
+          if (it.kind !== 'tool') continue
+          if (p.call_id ? it.callId === p.call_id : it.status === 'running') { item = it; break }
+        }
+        if (!item) {
+          item = {
+            _id: 'tr' + (++_traceSeq),
+            kind: 'tool',
+            callId: p.call_id || '',
+            name: p.name || 'tool',
+            args: p.args || {},
+            status: p.status || 'ok',
+            durationMs: 0,
+            preview: '',
+            error: '',
+            resultChars: 0,
+            view: p.view || null,
+            tier: p.tier || '',
+            identityName: p.identity_name || '',
+            afterKey: p.afterKey !== undefined ? p.afterKey : _bgLastMessageKey(bg),
+            time: Date.now(),
+          }
+          bg.traces.push(item)
+        }
+        item.status = p.status || 'ok'
+        item.durationMs = p.duration_ms || 0
+        item.preview = p.result_preview || ''
+        item.error = p.error || ''
+        item.resultChars = p.result_chars || 0
+        if (p.view) item.view = p.view
+        else if (p.status && p.status !== 'running') item.view = null
+        const te = bg.trajectory.find(e => e.callId === item.callId)
+        if (te) {
+          te.status = item.status
+          te.durationMs = item.durationMs
+          te.view = item.view
+          te.preview = item.preview
+          te.error = item.error
+        }
+      }
+      return true
+    }
+    if (kind === 'message') {
+      if (d.msg_type === 'mental' || d.event === 'mental') {
+        if (!d.content) return true
+        bg.messages.push({ _id: uid(), role: 'system', content: d.content, kind: 'mental', id: '' })
+        bg.trajectory.push({ ts: Date.now(), kind: 'thinking', title: String(d.content).trim().slice(0, 200) })
+        return true
+      }
+      if (d.event === 'sticker') {
+        const data = d.data || {}
+        bg.messages.push({
+          _id: uid(), role: 'assistant', kind: 'sticker', content: d.content || '',
+          id: data.message_id || '', identity_name: data.identity_name || '',
+          sticker: {
+            ...(data.sticker || {}),
+            id: data.sticker_id || data.sticker?.id || '',
+            label: data.label || data.sticker?.label || '',
+            emoji: data.emoji || data.sticker?.emoji || '',
+            image_url: data.image_url || data.sticker?.image_url || '',
+            caption: data.caption || '',
+          },
+        })
+        return true
+      }
+      if (d.event === 'voice_message') {
+        const data = d.data || {}
+        bg.messages.push({
+          _id: uid(), role: 'assistant', kind: 'voice', content: d.content || '',
+          id: data.message_id || '', identity_name: data.identity_name || '',
+          audioUrl: data.audio_url || '', voiceText: data.text || '',
+        })
+        return true
+      }
+      bg.streamTail = null
+      if (bg.stopped) return true
+      const content = d.content || ''
+      if (content) {
+        const m = d.data?.meta || {}
+        const sessionMemory = m.conversation_history || bg.messages
+          .filter(x => x.role === 'user' || x.role === 'assistant')
+          .slice(-6)
+          .map(x => `[${x.role === 'user' ? 'user' : 'assistant'}]: ${(x.content || '').slice(0, 200)}`)
+          .join('\n')
+        const thinkText = bg.pendingThinking
+        bg.pendingThinking = ''
+        bg.messages.push({
+          _id: uid(),
+          role: 'assistant',
+          content,
+          id: d.data?.message_id || '',
+          identity_name: d.data?.identity_name || '',
+          typing: false,
+          error: ['[思考失败]', '[模型调用失败]', '[工具调用达到上限', '[安全拦截]', '[安全审查拦截]', '[系统通知]'].some(p => content.startsWith(p)),
+          thinking: thinkText,
+          meta: {
+            innerMonologue: m.inner_monologue || '',
+            eventMemory: m.event_memory || '',
+            sessionMemory,
+          },
+        })
+      } else {
+        _bgFinalize(sid, bg)
+      }
+      return true
+    }
+    if (kind === 'status') {
+      if (!bg.stopped) _processingSids.value.add(sid)
+      bg.elapsed = d.data?.elapsed_s || 0
+      bg.runners = _flattenRunners(d.data)
+      bg.processSnapshot = {
+        large_model: d.data?.large_model || null,
+        active_supervisors: d.data?.active_supervisors || [],
+        active_experts: d.data?.active_experts || [],
+        context_tokens: d.data?.context_tokens || 0,
+        context_window_size: d.data?.context_window_size || 0,
+      }
+      return true
+    }
+    if (kind === 'ack' && d.data?.message_id) {
+      const last = bg.messages[bg.messages.length - 1]
+      if (last && last.role === 'user' && !last.id) last.id = d.data.message_id
+      return true
+    }
+    if (kind === 'skill') {
+      const p = d.data || {}
+      const unload = d.event === 'skill_unloaded'
+      const name = p.name || p.skill_id || ''
+      if (name) {
+        bg.trajectory.push({
+          ts: Date.now(), kind: 'skill',
+          title: (unload ? '停用技能 ' : '加载技能 ') + name,
+          phase: p.phase || (unload ? 'done' : 'start'),
+          skillId: p.skill_id || '',
+        })
+      }
+      return true
+    }
+    return false
+  }
 
   // ── Risk 模式多轮协作进度状态（P4.2） ──
   const riskRuns = ref([])
@@ -353,6 +743,12 @@ export const useChatStore = defineStore('chat', () => {
   function _resetViewState() {
     session.sessionId = null
     session.currentTitle = t('chat.newSession')
+    const prevById = new Map()
+    for (const m of messages.value) {
+      if (m && m.id && m._id) prevById.set(m.id, m._id)
+    }
+    const _stableUid = (rowId) => (rowId && prevById.get(rowId)) || uid()
+
     messages.value = []
     hint.value = ''
     elapsed.value = 0
@@ -396,13 +792,15 @@ export const useChatStore = defineStore('chat', () => {
     try { ws.wsClient.disconnectAll() } catch {}
     _processingSids.value = new Set()
     _connectedSids.value = new Set()
+    _sessionStates.clear()
     _resetViewState()
     refreshRiskCapabilities()
   }
 
   async function startNewSession() {
-    // 新建并行会话：只清空当前视图，保留后台运行中会话的 WS 连接与 _processingSids，
-    // 这样多个会话可同时运行，切回运行中会话时停止按钮与流式推送都保持正常。
+    // 新建并行会话：先保存运行中会话现场，再清空当前视图，保留后台运行中会话的 WS 连接与 _processingSids，
+    // 这样多个会话可同时运行，切回运行中会话时停止按钮、中途消息与流式推送都保持正常。
+    _saveSessionState(session.sessionId)
     _resetViewState()
     refreshRiskCapabilities()
   }
@@ -410,14 +808,47 @@ export const useChatStore = defineStore('chat', () => {
   async function switchToSession(sid) {
     switching.value = true
     try {
+      const prevSid = session.sessionId
+      if (prevSid && prevSid !== sid) {
+        _saveSessionState(prevSid)
+      }
       session.switchSession(sid)
-      messages.value = []
-      _thinkingSeen.clear()
-      // 清空模型状态：避免显示旧会话的思考循环（新会话的 thinking_progress 会重新填充）
+      const prevById = new Map()
+    for (const m of messages.value) {
+      if (m && m.id && m._id) prevById.set(m.id, m._id)
+    }
+    const _stableUid = (rowId) => (rowId && prevById.get(rowId)) || uid()
+
+      // 清空模型状态：避免显示旧会话的思考循环与残留深度思考
       runners.value = []
       resetProjections()
       resetPending()
       resetRiskRuns()
+
+      // 若切回的是后台运行中/含中途消息的会话，直接恢复实时现场，不丢流式尾巴、思考与中途消息
+      if (_restoreSessionState(sid)) {
+        ws.reset()
+        await loadProjections(sid)
+        if (session.sessionId !== sid) return
+        await loadRiskRuns(sid)
+        if (session.sessionId !== sid) return
+        _connectedSids.value.add(sid)
+        try {
+          await Promise.race([ws.wsClient.connect(sid), new Promise(r => setTimeout(r, 8000))])
+        } catch {}
+        return
+      }
+
+      messages.value = []
+      pendingThinking.value = ''
+      streamTail.value = null
+      traces.value = []
+      processFlow.value = []
+      processSnapshot.value = null
+      trajectory.value = []
+      _thinkingSeen.clear()
+      elapsed.value = 0
+      streamingIdx.value = -1
       // 处理状态按会话隔离（_processingSids 集合），切换会话不重置其他会话的处理状态
       _stopped.value = false
       hint.value = _processingSids.value.has(sid) ? t('chat.thinking') : ''
@@ -495,6 +926,12 @@ export const useChatStore = defineStore('chat', () => {
     const liveFlow = preserveLive ? [...processFlow.value] : []
     const liveThinking = preserveLive ? pendingThinking.value : ''
 
+    const prevById = new Map()
+    for (const m of messages.value) {
+      if (m && m.id && m._id) prevById.set(m.id, m._id)
+    }
+    const _stableUid = (rowId) => (rowId && prevById.get(rowId)) || uid()
+
     messages.value = []
     processFlow.value = []
     pendingThinking.value = ''
@@ -513,7 +950,7 @@ export const useChatStore = defineStore('chat', () => {
       // 心理活动 → 独立心理活动框（与运行时 mental 事件一致）
       if (d.role === 'mental') {
         messages.value.push({
-          _id: uid(),
+          _id: _stableUid(d.id),
           kind: 'mental',
           role: 'system',
           content: d.content || '',
@@ -524,7 +961,7 @@ export const useChatStore = defineStore('chat', () => {
       // 过程流快照（role=process，后端持久化的连续思考+调度+模型状态） → 渲染为过程面板消息
       if (d.role === 'process') {
         messages.value.push({
-          _id: uid(),
+          _id: _stableUid(d.id),
           kind: 'process',
           role: 'system',
           content: d.content || '',
@@ -551,9 +988,22 @@ export const useChatStore = defineStore('chat', () => {
         }
         const c = classifyThinking(evt)
         if (c.kind === 'skip' || c.kind === 'approval' || c.kind === 'intent') continue
+        if (c.kind === 'interim') {
+          if (c.text) {
+            messages.value.push({
+              _id: _stableUid(d.id),
+              role: 'assistant',
+              content: c.text,
+              id: d.id || '',
+              identity_name: ident || lastLargeIdentity,
+              interim: true,
+            })
+          }
+          continue
+        }
         if (c.kind === 'delegation') {
           messages.value.push({
-            _id: uid(),
+            _id: _stableUid(d.id),
             role: c.tier || 'large',
             kind: 'delegation',
             name: ident || roleName(c.tier),
@@ -573,7 +1023,7 @@ export const useChatStore = defineStore('chat', () => {
         if (c.kind === 'expert') {
           // 每次输出独立气泡（同身份多次输出不合并）；推理/工具轨迹统一在过程流
           messages.value.push({
-            _id: uid(),
+            _id: _stableUid(d.id),
             role: c.tier,
             kind: 'expert',
             name: ident || roleName(c.tier),
@@ -606,11 +1056,20 @@ export const useChatStore = defineStore('chat', () => {
         else if (tier === 'large') role = 'large'
       }
       const msg = {
-        _id: uid(),
+        _id: _stableUid(d.id),
         role,
         content: d.content || d.text || '',
         id: d.id || '',
         identity_name: d.metadata?.identity_name || (role === 'user' ? '' : lastLargeIdentity),
+      }
+      if (d.metadata?.kind === 'sticker' || d.metadata?.sticker) {
+        msg.kind = 'sticker'
+        msg.sticker = d.metadata?.sticker || null
+      } else if (d.metadata?.kind === 'voice' || d.metadata?.voice) {
+        const v = d.metadata?.voice || {}
+        msg.kind = 'voice'
+        msg.audioUrl = v.audio_url || ''
+        msg.voiceText = v.text || ''
       }
       const images = Array.isArray(d.images)
         ? d.images
@@ -827,8 +1286,29 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   // 按会话完成清理（后端 done 事件携带 session_id，切走后仍可精确清理对应会话）
-  function finalizeSession(sid) {
+  function finalizeSession(sid, { dropCache = false } = {}) {
     if (!sid) return
+    if (dropCache) {
+      _sessionStates.delete(sid)
+      _processingSids.value.delete(sid)
+      if (sid === session.sessionId) {
+        clearStream()
+        streamingIdx.value = -1
+        hint.value = ''
+        runners.value = []
+        pendingThinking.value = ''
+      }
+      return
+    }
+    const bg = _sessionStates.get(sid)
+    if (bg) {
+      const last = bg.trajectory[bg.trajectory.length - 1]
+      if (!last || last.kind !== 'done') {
+        bg.trajectory.push({ ts: Date.now(), kind: 'done', title: '已完成' })
+      }
+      _bgFinalize(sid, bg)
+      return
+    }
     _processingSids.value.delete(sid)
     if (sid === session.sessionId) {
       clearStream()
@@ -947,6 +1427,12 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function clearMessages() {
+    const prevById = new Map()
+    for (const m of messages.value) {
+      if (m && m.id && m._id) prevById.set(m.id, m._id)
+    }
+    const _stableUid = (rowId) => (rowId && prevById.get(rowId)) || uid()
+
     messages.value = []
     hint.value = ''
     elapsed.value = 0
@@ -964,6 +1450,7 @@ export const useChatStore = defineStore('chat', () => {
     resetProjections()
     resetPending()
     resetRiskRuns()
+    _sessionStates.delete(session.sessionId)
   }
 
   function setProcessSnapshot(snap) {
@@ -1020,13 +1507,20 @@ export const useChatStore = defineStore('chat', () => {
       requestId,
       target: sev.target || '',
       detail: payload.detail || '',
+      canGrantWorkspaceWrite: !!payload.can_grant_workspace_write,
       resolved: false,
       approved: null,
     })
   }
 
-  function approve(requestId, approved) {
-    _sendWithRetry({ type: 'security_response', request_id: requestId, approved, reason: approved ? '用户批准' : '用户拒绝' })
+  function approve(requestId, approved, scope = 'once') {
+    const normalizedScope = approved && ['once', 'session_tool', 'session_workspace_write'].includes(scope) ? scope : 'once'
+    const reason = approved
+      ? (normalizedScope === 'session_tool'
+        ? '用户批准（本会话放行此工具）'
+        : (normalizedScope === 'session_workspace_write' ? '用户批准（本会话放行工作区写入）' : '用户批准'))
+      : '用户拒绝'
+    _sendWithRetry({ type: 'security_response', request_id: requestId, approved, scope: normalizedScope, reason })
     const m = messages.value.find(x => x.kind === 'approval' && x.requestId === requestId)
     if (m) { m.resolved = true; m.approved = approved }
   }
@@ -1376,6 +1870,10 @@ export const useChatStore = defineStore('chat', () => {
     const tier = _tierOf(d)
     // 广播条目类型（thought/response/thinking）：response=最终回复气泡；其余=过程流
     const entryType = String(d.data?.entry_type || '').toLowerCase()
+    // 调用工具前的中间正文（历史恢复用；实时由 commitStreamAsMessage 创建）
+    if (entryType === 'interim' && (tier === 'large' || tier === '')) {
+      return { kind: 'interim', tier, text: String(d.content || '').trim() }
+    }
     // 流式正文增量：已由 chunk 帧渲染进流式气泡，不再重复写过程流
     if (entryType === 'streaming_delta' && (tier === 'large' || tier === '')) return { kind: 'skip', tier }
     // 安全审查/审批/提问 → 跳过（瞬态交互，不重建横幅、不折叠进思考区）
@@ -1388,6 +1886,16 @@ export const useChatStore = defineStore('chat', () => {
       if (action.indexOf('user_intent_request') >= 0) return { kind: 'intent', tier, d }
     }
     const text = _stripReplyText(_cleanThinking(d.content || ''))
+    const source = String(d.data?.source || '').toLowerCase()
+    // DeepSeek reasoning 优先于委托/工具轨迹关键词规则，避免真实思考文本因含"【委托】"或工具名被误吞
+    if (source === 'reasoning') {
+      if (tier === 'supervisor' || tier === 'expert') {
+        return { kind: 'thinking', tier, text, entryType: entryType || 'process', source }
+      }
+      if (tier === 'thinking' || tier === 'large' || tier === '') {
+        return { kind: 'thinking', tier, text, source }
+      }
+    }
     // 任务分配/委托对话（【委托】/【创建主管】/【主管异常】）→ 会话内可视化卡片
     const delMatch = text.match(/【(委托|创建主管|主管异常)】\s*([\s\S]*)/)
     if (delMatch) {
@@ -1404,7 +1912,6 @@ export const useChatStore = defineStore('chat', () => {
     // 工具/委托等中间步骤 → 运行轨迹
     if (_isToolTrace(text)) return { kind: 'tool_trace', tier, text: text.slice(0, 200) }
     // supervisor/expert：entry_type='response' → 最终回复气泡；其余 → 过程流
-    const source = String(d.data?.source || '').toLowerCase()
     if (tier === 'supervisor' || tier === 'expert') {
       if (entryType === 'response') return { kind: 'expert', tier, text, entryType: 'response' }
       return { kind: 'thinking', tier, text, entryType: entryType || 'process', source }
@@ -1467,6 +1974,7 @@ export const useChatStore = defineStore('chat', () => {
     setProcessSnapshot,
     deleteMessageAt, editMessageAt,
     addApproval, approve, addIntent, answerIntent,
+    applyBackgroundEvent, dropSessionState,
     riskRuns, riskPrivateIsolationReady, applyRiskEvent, stopRiskRun, resetRiskRuns, loadRiskRuns,
     markProcessing,
     // 只读查询任意会话的处理态：当前 session 的 computed processing 无法观察其它会话，

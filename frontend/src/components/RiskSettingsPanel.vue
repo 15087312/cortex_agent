@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS = {
   stagnation_rounds: 2,
   supervisor_ids: [],
   max_supervisors: 2,
+  dispatch_mode: 'parallel',
   max_parallel: 2,
   max_experts: 3,
   // 2. 记忆召回
@@ -262,6 +263,15 @@ onMounted(() => {
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxSupervisors') }}</div></div>
         <div class="setting-ctl"><input class="input w-110" type="number" min="1" max="4" v-model.number="form.max_supervisors" /></div>
+      </div>
+      <div class="setting-row">
+        <div class="lbl"><div class="t">{{ $t('settings.risk.dispatchMode') }}</div><div class="d">{{ $t('settings.risk.dispatchModeDesc') }}</div></div>
+        <div class="setting-ctl">
+          <select class="input w-140" data-test="risk-dispatch-mode-select" v-model="form.dispatch_mode">
+            <option value="parallel">{{ $t('settings.risk.dispatchParallel') }}</option>
+            <option value="sequential">{{ $t('settings.risk.dispatchSequential') }}</option>
+          </select>
+        </div>
       </div>
       <div class="setting-row">
         <div class="lbl"><div class="t">{{ $t('settings.risk.maxParallel') }}</div><div class="d">{{ $t('settings.risk.maxParallelDesc') }}</div></div>

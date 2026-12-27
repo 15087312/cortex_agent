@@ -6,6 +6,7 @@ import { useChatStore } from '@/stores/chat.js'
 import { useSessionStore } from '@/stores/session.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useWsStore } from '@/ws/store.js'
+import { useConfigStore } from '@/stores/config.js'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
 import { endpoints, request, formatApiError } from '@/api.js'
 import { useConfirm, usePrompt } from '@/composables/useDialog.js'
@@ -16,7 +17,6 @@ import SessionList from '@/components/SessionList.vue'
 import ModelSelector from '@/components/ModelSelector.vue'
 import ThinkingIndicator from '@/components/ThinkingIndicator.vue'
 import ThinkingStatusPanel from '@/components/ThinkingStatusPanel.vue'
-import RiskProgressCard from '@/components/RiskProgressCard.vue'
 import RiskBlackboardPanel from '@/components/RiskBlackboardPanel.vue'
 import RiskPrivateViewModal from '@/components/RiskPrivateViewModal.vue'
 import ContextPanel from '@/components/ContextPanel.vue'
@@ -29,12 +29,31 @@ const route = useRoute()
 const chat = useChatStore()
 const session = useSessionStore()
 const ws = useWsStore()
+const configStore = useConfigStore()
 const sensitiveSetup = useSensitiveSetupStore()
+const cortexMode = computed(() => String(configStore.config?.CORTEX_MODE || 'agent'))
+const isChatOnly = computed(() => cortexMode.value === 'chatonly')
+const isRiskMode = computed(() => cortexMode.value === 'risk')
+async function onSwitchCortexMode(ev) {
+  const nextMode = String(ev?.target?.value || 'agent')
+  if (!nextMode || nextMode === cortexMode.value) return
+  try {
+    await configStore.updateConfig('CORTEX_MODE', nextMode)
+    const labelMap = {
+      agent: t('settings.chat.agentMode'),
+      chatonly: t('settings.chat.chatonlyMode'),
+      risk: t('settings.chat.riskMode'),
+    }
+    toast.show(t('chat.modeSwitched', { mode: labelMap[nextMode] || nextMode }), 'success')
+  } catch (e) {
+    toast.show(t('settings.saveFailed') + ': ' + formatApiError(e, t('common.failed')), 'error')
+  }
+}
 const toast = useToastStore()
 const confirm = useConfirm()
 const prompt = usePrompt()
 const { t } = useI18n()
-const sessionListCollapsed = ref(false)
+const sessionListCollapsed = ref(typeof window !== 'undefined' && window.innerWidth <= 768)
 const showSettings = ref(false)
 // todo 列表由 session_projection(todos) 推送；保留可写 computed，本地勾选/刷新仍可直接赋值
 const todos = computed({ get: () => chat.todos, set: (v) => { chat.todos = v } })
@@ -181,7 +200,7 @@ const _isCurrent = (d) => !d.session_id || d.session_id === session.sessionId
 const ERROR_PREFIXES = ['[思考失败]', '[模型调用失败]', '[工具调用达到上限', '[安全拦截]', '[安全审查拦截]', '[系统通知]']
 
 const _onThinking = (d) => {
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('thinking', d); return }
   if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   // 统一分派：安全审批/提问/思考折叠/专家气泡 由 store 的 dispatchThinking 处理（与恢复同一规则）
   const kind = chat.dispatchThinking(d)
@@ -191,7 +210,7 @@ const _onThinking = (d) => {
 }
 
 const _onMessage = (d) => {
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('message', d); return }
   // 心理活动：独立标注显示（不受停止状态影响）
   if (d.msg_type === 'mental' || d.event === 'mental') {
     if (!d.content) return
@@ -202,6 +221,42 @@ const _onMessage = (d) => {
       id: '',
     })
     chat.addMentalStep(d)
+    scrollBottom()
+    return
+  }
+  // 表情包消息：不中断正在进行的文本流，直接追加气泡
+  if (d.event === 'sticker') {
+    const data = d.data || {}
+    chat.addMessage({
+      role: 'assistant',
+      kind: 'sticker',
+      content: d.content || '',
+      id: data.message_id || '',
+      identity_name: data.identity_name || '',
+      sticker: {
+        ...(data.sticker || {}),
+        id: data.sticker_id || data.sticker?.id || '',
+        label: data.label || data.sticker?.label || '',
+        emoji: data.emoji || data.sticker?.emoji || '',
+        image_url: data.image_url || data.sticker?.image_url || '',
+        caption: data.caption || '',
+      },
+    })
+    scrollBottom()
+    return
+  }
+  // 语音消息：不中断正在进行的文本流，直接追加可播放语音气泡
+  if (d.event === 'voice_message') {
+    const data = d.data || {}
+    chat.addMessage({
+      role: 'assistant',
+      kind: 'voice',
+      content: d.content || '',
+      id: data.message_id || '',
+      identity_name: data.identity_name || '',
+      audioUrl: data.audio_url || '',
+      voiceText: data.text || '',
+    })
     scrollBottom()
     return
   }
@@ -292,19 +347,13 @@ function toggleSidePanel(name) {
   } else if (name === 'riskBoard') {
     const next = !showRiskBoard.value
     showRiskBoard.value = next
-    if (next) { showContext.value = false; showTodos.value = false; showRiskPrivate.value = false }
+    if (next) {
+      if (!activeRiskRunId.value && chat.riskRuns.length) {
+        activeRiskRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
+      }
+      showContext.value = false; showTodos.value = false; showRiskPrivate.value = false
+    }
   }
-}
-
-function handleOpenRiskBoard(runId) {
-  if (runId) activeRiskRunId.value = runId
-  else if (!activeRiskRunId.value && chat.riskRuns.length) {
-    activeRiskRunId.value = chat.riskRuns[chat.riskRuns.length - 1].runId
-  }
-  showContext.value = false
-  showTodos.value = false
-  showRiskPrivate.value = false
-  showRiskBoard.value = true
 }
 
 function handleOpenRiskPrivate(runId) {
@@ -347,7 +396,7 @@ function toggleRiskPrivateSidePane() {
 }
 
 const _onSkill = (d) => {
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('skill', d); return }
   chat.addSkillStep(d)
 }
 
@@ -379,7 +428,7 @@ const _onRunnerFailed = (d) => {
   toast.show(t('chat.runnerFailed') + ': ' + (d.data?.error || d.content || ''), 'error')
 }
 const _onStatus = (d) => {
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('status', d); return }
   if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   chat.elapsed = d.data?.elapsed_s || 0
   // 解析 thinking_progress → 在线模型状态（大循环 指挥/主管/专家 层级）+ 上下文占用。
@@ -406,7 +455,7 @@ const _onAck = (d) => {
     }
     return
   }
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('ack', d); return }
   if (d.event === 'stop_ignored') {
     const run = chat.riskRuns.find(r => r.runId === d.data?.run_id)
     if (run?.stopping) {
@@ -507,7 +556,7 @@ const detachedTraces = computed(() => {
 
 // 流式正文增量（Phase 3）：边收边写进尾巴气泡，最终 message 到达时替换
 const _onChunk = (d) => {
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('chunk', d); return }
   if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   chat.appendStreamChunk(d)
   scrollBottom()
@@ -515,7 +564,7 @@ const _onChunk = (d) => {
 
 // 结构化工具轨迹：tool_call 建“运行中”行，tool_result 原地补齐状态/耗时/预览
 const _onTool = (d) => {
-  if (!_isCurrent(d)) return
+  if (!_isCurrent(d)) { chat.applyBackgroundEvent('tool', d); return }
   if (!chat.stopped && session.sessionId) chat.markProcessing(session.sessionId, true)
   if (d.event === 'tool_call') {
     // 工具调用开始 → 把上一轮流式正文落成一条普通助手消息，再接工具卡片。
@@ -656,8 +705,8 @@ onMounted(async () => {
       toast.show(t('chat.connectionLost'), 'error')
     }
   }, 2000)
-  // 初始加载 todo（切换会话时由 _onTodo / 会话变更刷新）
-  loadTodos()
+  // 初始加载 todo（仅在已选会话时拉取，避免空 session_id 无效请求）
+  if (session.sessionId) loadTodos()
 })
 
 // KeepAlive 初次挂载也会触发 onActivated，首次加载交给上面的带重试请求。
@@ -790,7 +839,7 @@ async function handleSessionDelete(sid) {
     if (session.sessionId && list.length && !list.some(s => s.session_id === session.sessionId)) {
       const deadSid = session.sessionId
       try { ws.wsClient.disconnect(deadSid) } catch {}
-      chat.finalizeSession(deadSid)
+      chat.finalizeSession(deadSid, { dropCache: true })
       await chat.switchToSession(list[0].session_id)
       renderLimit.value = RENDER_LIMIT
       scrollBottom(true)
@@ -805,7 +854,7 @@ async function handleSessionDelete(sid) {
     return
   }
   try { ws.wsClient.disconnect(sid) } catch {}
-  chat.finalizeSession(sid)
+  chat.finalizeSession(sid, { dropCache: true })
   if (sid === session.sessionId) {
     showRiskPrivate.value = false
     activePrivateRunId.value = ''
@@ -907,8 +956,8 @@ async function handleClearChat() {
   } catch { toast.show(t('chat.localClearedBackendFailed'), 'error') }
 }
 
-function handleApprove(requestId, approved) {
-  chat.approve(requestId, approved)
+function handleApprove(requestId, approved, scope = 'once') {
+  chat.approve(requestId, approved, scope)
 }
 
 function handleAnswerIntent(requestId, answer) {
@@ -944,9 +993,20 @@ function handleAnswerIntent(requestId, answer) {
             @keydown.enter="onTitleEnter"
             @keydown.esc="editingTitle = false"
           />
-          <ModelSelector :session-id="session.sessionId" />
+          <select
+            class="chat-mode-select"
+            :value="cortexMode"
+            :title="$t('chat.modeSwitchTitle')"
+            data-testid="chat-cortex-mode-select"
+            @change="onSwitchCortexMode"
+          >
+            <option value="agent">{{ $t('settings.chat.agentMode') }}</option>
+            <option value="chatonly">{{ $t('settings.chat.chatonlyMode') }}</option>
+            <option value="risk">{{ $t('settings.chat.riskMode') }}</option>
+          </select>
+          <ModelSelector v-if="!isChatOnly" :session-id="session.sessionId" />
           <!-- 当前激活技能（来自 thinking_progress 的 large_model.active_skill） -->
-          <span v-if="activeSkill" class="chat-skill-chip" :title="$t('chat.currentSkillTitle', { skill: activeSkill })">⚡ {{ activeSkill }}</span>
+          <span v-if="activeSkill && !isChatOnly" class="chat-skill-chip" :title="$t('chat.currentSkillTitle', { skill: activeSkill })">⚡ {{ activeSkill }}</span>
         </div>
         <div class="chat-header-right">
           <button
@@ -956,17 +1016,17 @@ function handleAnswerIntent(requestId, answer) {
             :title="$t('chat.contextChipTitle', { pct: contextPct })"
             @click="toggleSidePanel('context')"
           ><Icon name="activity" :size="13" /> {{ contextPctLabel }}</button>
-          <button class="chat-btn-icon" :class="{ active: showContext }" @click="toggleSidePanel('context')" :title="$t('chat.contextButton')"><Icon name="database" :size="15" /></button>
-          <button class="chat-btn-icon" :class="{ active: showRiskBoard }" @click="toggleSidePanel('riskBoard')" v-if="session.sessionId" :title="$t('riskBoard.title')"><Icon name="message" :size="15" /></button>
+          <button v-else class="chat-btn-icon" :class="{ active: showContext }" @click="toggleSidePanel('context')" :title="$t('chat.contextButton')"><Icon name="database" :size="15" /></button>
+          <button class="chat-btn-icon" :class="{ active: showRiskBoard }" @click="toggleSidePanel('riskBoard')" v-if="session.sessionId && !isChatOnly && (isRiskMode || chat.riskRuns.length)" :title="$t('riskBoard.title')"><Icon name="message" :size="15" /></button>
           <button
             class="chat-btn-icon"
             :class="{ active: showRiskPrivate }"
             data-testid="chat-risk-private-btn"
-            v-if="session.sessionId && chat.riskPrivateIsolationReady && chat.riskRuns.length"
+            v-if="session.sessionId && !isChatOnly && chat.riskPrivateIsolationReady && chat.riskRuns.length"
             :title="$t('riskPrivate.title')"
             @click="toggleRiskPrivateSidePane"
           ><Icon name="lock" :size="15" /></button>
-          <button class="chat-btn-icon" :class="{ active: showTodos }" @click="toggleSidePanel('todos')" :title="$t('chat.todoList')"><Icon name="list" :size="15" /></button>
+          <button v-if="!isChatOnly" class="chat-btn-icon" :class="{ active: showTodos }" @click="toggleSidePanel('todos')" :title="$t('chat.todoList')"><Icon name="list" :size="15" /></button>
           <button class="chat-btn-icon" @click="showSettings = true" v-if="session.sessionId" :title="$t('chat.sessionSettingsTitle')"><Icon name="settings" :size="15" /></button>
           <button class="chat-btn-icon" @click="handleClearChat" :title="$t('chat.clearChat')"><Icon name="trash" :size="15" /></button>
         </div>
@@ -1062,17 +1122,6 @@ function handleAnswerIntent(requestId, answer) {
           :is-streaming="true"
         />
 
-        <!-- Risk 多轮协作进度卡（P4.2） -->
-        <RiskProgressCard
-          v-for="r in chat.riskRuns"
-          :key="r.runId"
-          :run="r"
-          :private-isolation-ready="chat.riskPrivateIsolationReady"
-          @stop="chat.stopRiskRun($event)"
-          @open-board="handleOpenRiskBoard"
-          @open-private="handleOpenRiskPrivate"
-        />
-
         <!-- 正在等待 AI 回复：显示在最后一条用户消息下方 -->
         <ThinkingStatusPanel v-if="chat.processing && chat.runners.length" :runners="chat.runners" :elapsed="chat.elapsed" :context-tokens="contextTokens" :context-window-size="contextWindowSize" />
         <ThinkingIndicator v-if="showThinkingWaiting" :label="chat.elapsed ? $t('chat.thinkingElapsed', { elapsed: chat.elapsed }) : $t('chat.thinkingState')" />
@@ -1165,3 +1214,16 @@ function handleAnswerIntent(requestId, answer) {
     />
   </div>
 </template>
+
+<style scoped>
+.chat-mode-select {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary, var(--bg-secondary));
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+</style>

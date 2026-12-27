@@ -1352,6 +1352,63 @@ it('session_projection：其他会话 / 旧 seq 的帧被忽略', async () => {
     wsClient._emit('done', { session_id: 's1' })
     expect(chat.messages.some(m => m.content === 'A 的回复')).toBe(false)
   })
+
+  it('A 运行中产生中途消息与思考 → 切到 B（无泄漏）→ 后台继续收到中途消息/思考/最终回复 → 切回 A 全部保留', async () => {
+    await mountChat()
+    const chat = useChatStore()
+    const session = useSessionStore()
+    session.sessionId = 's1'
+    session.sessions = [{ session_id: 's1', title: 'A' }, { session_id: 's2', title: 'B' }]
+    vi.spyOn(wsClient, 'connect').mockResolvedValue()
+    vi.spyOn(wsClient, 'isConnected').mockReturnValue(true)
+    const msgSpy = vi.spyOn(endpoints, 'sessionMessages').mockResolvedValue({ data: [] })
+    vi.spyOn(endpoints, 'sessionDialog').mockResolvedValue({ data: { dialog: [] } })
+
+    // A 进行中：先产生流式正文与推理
+    chat.addMessage({ role: 'user', content: '帮我查一下' })
+    chat.markProcessing('s1')
+    wsClient._emit('thinking', {
+      session_id: 's1', msg_type: 'thinking', event: 'thinking_step',
+      content: '第一段推理', role: 'thinking', data: { source: 'reasoning', streaming: true, tier: 'large' },
+    })
+    wsClient._emit('chunk', { session_id: 's1', type: 'chunk', content: '先看第一部分', data: { tier: 'large', turn: 1 } })
+
+    // 切到 B：不能把 A 的实时思考或流式尾巴泄漏到 B
+    await chat.switchToSession('s2')
+    expect(session.sessionId).toBe('s2')
+    expect(chat.pendingThinking).toBe('')
+    expect(chat.streamTail).toBe(null)
+    expect(chat.messages).toHaveLength(0)
+
+    // 后台 A 继续输出前半段、触发工具落定为 interim、继续推理并输出最终回复与 done
+    wsClient._emit('chunk', { session_id: 's1', type: 'chunk', content: '，再查文件', data: { tier: 'large', turn: 1 } })
+    wsClient._emit('tool', { session_id: 's1', type: 'tool', event: 'tool_call', data: { call_id: 'c1', name: 'read_file' } })
+    wsClient._emit('tool', { session_id: 's1', type: 'tool', event: 'tool_result', data: { call_id: 'c1', name: 'read_file', status: 'ok' } })
+    wsClient._emit('thinking', {
+      session_id: 's1', msg_type: 'thinking', event: 'thinking_step',
+      content: '，第二段推理', role: 'thinking', data: { source: 'reasoning', streaming: true, tier: 'large' },
+    })
+    wsClient._emit('message', { session_id: 's1', event: 'assistant_message', content: '最终答案' })
+    wsClient._emit('done', { session_id: 's1' })
+
+    // B 仍然完全干净
+    expect(chat.messages).toHaveLength(0)
+    expect(chat.traces).toHaveLength(0)
+
+    // 切回 A：直接还原后台现场（不发多余 sessionMessages 请求冲掉现场）
+    const callsBefore = msgSpy.mock.calls.length
+    await chat.switchToSession('s1')
+    expect(session.sessionId).toBe('s1')
+    expect(msgSpy.mock.calls.length).toBe(callsBefore)
+    const interim = chat.messages.find(m => m.interim)
+    expect(interim?.content).toBe('先看第一部分，再查文件')
+    const finalMsg = chat.messages.find(m => m.content === '最终答案')
+    expect(finalMsg?.thinking).toBe('第一段推理，第二段推理')
+    expect(chat.traces).toHaveLength(1)
+    expect(chat.traces[0].status).toBe('ok')
+    expect(chat.traces[0].afterKey).toBe(interim._id)
+    expect(chat.isProcessingSession('s1')).toBe(false)
+  })
 })
 
 it('清空待办按钮 → DELETE /management/todos 并清空本地列表', async () => {

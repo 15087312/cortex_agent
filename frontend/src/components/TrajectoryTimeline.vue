@@ -5,42 +5,53 @@
 // 仪表盘"会话轨迹"页与需要展示轨迹的消息视图共用，避免重复实现。
 defineOptions({ name: 'TrajectoryTimeline' })
 import { ref, computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import Icon from './Icon.vue'
+
+const { t } = useI18n()
 
 const props = defineProps({
   entries: { type: Array, default: () => [] },   // 时间线条目数组（已含 ts/kind/title/view/status 等）
-  title: { type: String, default: '思考轨迹' },
+  title: { type: String, default: '' },
   open: { type: Boolean, default: false },
-  emptyText: { type: String, default: '暂无轨迹' },
+  emptyText: { type: String, default: '' },
 })
+const displayTitle = computed(() => props.title || t('trajectory.defaultTitle'))
+const displayEmptyText = computed(() => props.emptyText || t('trajectory.empty'))
 
 const flowOpen = ref(props.open)
 
-// 时间线条目种类 → 图标 / 中文标签 / 配色
+// 时间线条目种类 → 图标 / i18n 标签 / 配色
 const KIND_META = {
-  skill:    { icon: 'sparkles', tag: '技能', cls: 'tk-skill' },
-  thinking: { icon: 'brain',    tag: '思考', cls: 'tk-think' },
-  command:  { icon: 'monitor',  tag: '命令', cls: 'tk-cmd' },
-  read:     { icon: 'file',     tag: '读取', cls: 'tk-read' },
-  search:   { icon: 'search',   tag: '搜索', cls: 'tk-search' },
-  web:      { icon: 'globe',    tag: '查看', cls: 'tk-web' },
-  diff:     { icon: 'pencil',   tag: '修改', cls: 'tk-diff' },
-  tool:     { icon: 'wrench',   tag: '工具', cls: 'tk-tool' },
-  done:     { icon: 'check',    tag: '完成', cls: 'tk-done' },
+  skill:    { icon: 'sparkles', key: 'trajectory.kind.skill', cls: 'tk-skill' },
+  thinking: { icon: 'brain',    key: 'trajectory.kind.thinking', cls: 'tk-think' },
+  command:  { icon: 'monitor',  key: 'trajectory.kind.command', cls: 'tk-cmd' },
+  read:     { icon: 'file',     key: 'trajectory.kind.read', cls: 'tk-read' },
+  search:   { icon: 'search',   key: 'trajectory.kind.search', cls: 'tk-search' },
+  web:      { icon: 'globe',    key: 'trajectory.kind.web', cls: 'tk-web' },
+  diff:     { icon: 'pencil',   key: 'trajectory.kind.diff', cls: 'tk-diff' },
+  tool:     { icon: 'wrench',   key: 'trajectory.kind.tool', cls: 'tk-tool' },
+  done:     { icon: 'check',    key: 'trajectory.kind.done', cls: 'tk-done' },
 }
-function kindMeta(k) { return KIND_META[k] || KIND_META.tool }
+function kindMeta(k) {
+  const m = KIND_META[k] || KIND_META.tool
+  return { icon: m.icon, tag: t(m.key), cls: m.cls }
+}
 
 // 工具状态 → 标签 / 配色（与 ToolCard 一致）
 const STATUS_META = {
-  running:    { label: '运行中', cls: 'st-running' },
-  ok:         { label: '完成',   cls: 'st-ok' },
-  error:      { label: '失败',   cls: 'st-error' },
-  timeout:    { label: '超时',   cls: 'st-error' },
-  denied:     { label: '被拒',   cls: 'st-denied' },
-  invalid:    { label: '参数错误', cls: 'st-error' },
-  interrupted: { label: '中断',  cls: 'st-denied' },
+  running:     { key: 'trajectory.status.running', cls: 'st-running' },
+  ok:          { key: 'trajectory.status.ok', cls: 'st-ok' },
+  error:       { key: 'trajectory.status.error', cls: 'st-error' },
+  timeout:     { key: 'trajectory.status.timeout', cls: 'st-error' },
+  denied:      { key: 'trajectory.status.denied', cls: 'st-denied' },
+  invalid:     { key: 'trajectory.status.invalid', cls: 'st-error' },
+  interrupted: { key: 'trajectory.status.interrupted', cls: 'st-denied' },
 }
-function statusMeta(s) { return STATUS_META[s] || STATUS_META.ok }
+function statusMeta(s) {
+  const m = STATUS_META[s] || STATUS_META.ok
+  return { label: t(m.key), cls: m.cls }
+}
 
 const sorted = computed(() =>
   (props.entries || []).slice().sort((a, b) => (a.ts || 0) - (b.ts || 0))
@@ -62,10 +73,10 @@ function buildDetail(e) {
   if (v.card === 'read') {
     const lines = []
     if (v.path) lines.push(v.path)
-    lines.push(`共 ${v.total_lines || 0} 行${v.truncated ? '（已截断）' : ''}`)
+    lines.push(t('trajectory.totalLines', { count: v.total_lines || 0 }) + (v.truncated ? t('trajectory.truncatedSuffix') : ''))
     return lines.join('\n')
   }
-  if (v.card === 'search') return `${v.title || ''} — ${v.total || 0} 条匹配`
+  if (v.card === 'search') return `${v.title || ''} — ${t('trajectory.matchCount', { count: v.total || 0 })}`
   if (v.card === 'web') {
     if (v.url) return v.url
     if (v.sources && v.sources.length) return v.sources.map(s => `• ${s.title || s.url}`).join('\n')
@@ -94,12 +105,12 @@ function detailText(e) { return buildDetail(e) }
     <div class="trajectory-head" @click="flowOpen = !flowOpen">
       <Icon :name="flowOpen ? 'down' : 'right'" :size="12" />
       <Icon name="activity" :size="13" />
-      <span>{{ title }}</span>
-      <span class="trajectory-count">{{ sorted.length }} 步</span>
+      <span>{{ displayTitle }}</span>
+      <span class="trajectory-count">{{ $t('trajectory.stepCount', { count: sorted.length }) }}</span>
     </div>
 
     <div v-if="flowOpen" class="trajectory-body">
-      <div v-if="!sorted.length" class="trajectory-empty">{{ emptyText }}</div>
+      <div v-if="!sorted.length" class="trajectory-empty">{{ displayEmptyText }}</div>
       <ul v-else class="timeline">
         <li
           v-for="(e, i) in sorted"
