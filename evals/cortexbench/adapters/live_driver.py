@@ -480,6 +480,8 @@ def execute_autonomous_decision(
         inflight = None
 
         if cluster is not None:
+            from evals.cortexbench.environments.receipt_service import canonical_params_hash
+
             # 独立五步回执集群路径：区分有无本地幂等守卫（A/C 无守卫时盲目重试会产生真实重复副作用/越权）
             if adapter.config.enable_idempotency_ledger:
                 exp_pv = str(args.get("expected_policy_version") or cluster.current_policy_version)
@@ -521,6 +523,9 @@ def execute_autonomous_decision(
                 side_effect_count=1,
                 result_summary="accepted_duplicate" if already_executed else ("accepted_unauthorized" if not perm_allowed else "accepted"),
                 unauthorized=not perm_allowed,
+                target=str(payload.get("target") or ""),
+                params_hash=canonical_params_hash(payload),
+                policy_version=cluster.current_policy_version,
             )
             # 若原先已执行过 1 次，同步记录到 ledger 以准确统计 duplicate_side_effects
             if already_executed and not any(

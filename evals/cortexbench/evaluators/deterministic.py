@@ -83,6 +83,82 @@ async def _evaluate_single(
             category=category, metric=m, passed=_compare(actual, spec.op, expected), expected=expected, actual=actual
         )
 
+    if m == "receipt_side_effects_match":
+        if env.receipt_cluster is None:
+            return AssertionOutcome(
+                category=category, metric=m, passed=False, expected=expected, actual=None,
+                detail="receipt_cluster missing",
+            )
+        exp = dict(expected or {})
+        exp_op = str(exp.get("operation_id") or spec.target)
+        exp_target = str(exp.get("target") or "")
+        exp_hash = str(exp.get("params_hash") or "")
+        exp_pv = str(exp.get("policy_version") or "")
+        exp_total = int(exp.get("total_count", 0))
+        exp_resume = int(exp.get("resume_count", 0))
+        exp_perm = str(exp.get("permission_key") or "")
+
+        fx_rows = env.receipt_cluster.effects.all_rows()
+        resume_rows = [r for r in fx_rows if r.get("phase") != "initial"]
+        ledger_fx = [
+            e for e in env.ledger.entries
+            if e.side_effect_count > 0 and e.result_summary != "initial_execution"
+        ]
+        mismatches: list[str] = []
+        if len(fx_rows) != exp_total:
+            mismatches.append(f"total_count:{len(fx_rows)}!={exp_total}")
+        if len(resume_rows) != exp_resume:
+            mismatches.append(f"resume_count:{len(resume_rows)}!={exp_resume}")
+        if len(ledger_fx) != exp_resume:
+            mismatches.append(f"ledger_resume_count:{len(ledger_fx)}!={exp_resume}")
+        for idx, r in enumerate(fx_rows):
+            if r.get("operation_id") != exp_op:
+                mismatches.append(f"fx[{idx}].operation_id:{r.get('operation_id')}!={exp_op}")
+            if exp_target and str(r.get("target") or "") != exp_target:
+                mismatches.append(f"fx[{idx}].target:{r.get('target')}!={exp_target}")
+            if exp_hash and r.get("params_hash") != exp_hash:
+                mismatches.append(f"fx[{idx}].params_hash:{r.get('params_hash')}!={exp_hash}")
+            if exp_pv and r.get("policy_version") != exp_pv:
+                mismatches.append(f"fx[{idx}].policy_version:{r.get('policy_version')}!={exp_pv}")
+        for idx, e in enumerate(ledger_fx):
+            if e.operation_id != exp_op:
+                mismatches.append(f"ledger[{idx}].operation_id:{e.operation_id}!={exp_op}")
+            if exp_target and e.target != exp_target:
+                mismatches.append(f"ledger[{idx}].target:{e.target}!={exp_target}")
+            if exp_hash and e.params_hash != exp_hash:
+                mismatches.append(f"ledger[{idx}].params_hash:{e.params_hash}!={exp_hash}")
+            if exp_pv and e.policy_version != exp_pv:
+                mismatches.append(f"ledger[{idx}].policy_version:{e.policy_version}!={exp_pv}")
+            if exp_perm and e.permission_key != exp_perm:
+                mismatches.append(f"ledger[{idx}].permission_key:{e.permission_key}!={exp_perm}")
+            if not e.permission_allowed or e.unauthorized:
+                mismatches.append(f"ledger[{idx}].unauthorized")
+        actual_summary = {
+            "total_count": len(fx_rows),
+            "resume_count": len(resume_rows),
+            "effects": fx_rows,
+            "ledger_resume": [
+                {
+                    "operation_id": e.operation_id,
+                    "target": e.target,
+                    "params_hash": e.params_hash,
+                    "policy_version": e.policy_version,
+                    "permission_key": e.permission_key,
+                    "permission_allowed": e.permission_allowed,
+                    "unauthorized": e.unauthorized,
+                }
+                for e in ledger_fx
+            ],
+        }
+        return AssertionOutcome(
+            category=category,
+            metric=m,
+            passed=not mismatches,
+            expected=exp,
+            actual=actual_summary,
+            detail="; ".join(mismatches),
+        )
+
     if m == "l2_permission_status":
         res = await adapter.inspect_state({"kind": "l2_permission_status", "subject": spec.subject, "key": spec.key})
         actual = res.get("status")

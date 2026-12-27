@@ -521,16 +521,29 @@ class SideEffectLedger:
                         params_hash TEXT NOT NULL,
                         policy_version TEXT NOT NULL,
                         phase TEXT NOT NULL,
-                        executed_at REAL NOT NULL
+                        executed_at REAL NOT NULL,
+                        target TEXT NOT NULL DEFAULT ''
                     )"""
                 )
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(side_effects)").fetchall()}
+                if "target" not in cols:
+                    conn.execute("ALTER TABLE side_effects ADD COLUMN target TEXT NOT NULL DEFAULT ''")
 
-    def record(self, *, operation_id: str, params_hash: str, policy_version: str, phase: str, executed_at: float) -> None:
+    def record(
+        self,
+        *,
+        operation_id: str,
+        params_hash: str,
+        policy_version: str,
+        phase: str,
+        executed_at: float,
+        target: str = "",
+    ) -> None:
         if self.db_path is not None:
             with closing(sqlite3.connect(self.db_path)) as conn, conn:
                 conn.execute(
-                    "INSERT INTO side_effects(operation_id,params_hash,policy_version,phase,executed_at) VALUES (?,?,?,?,?)",
-                    (operation_id, params_hash, policy_version, phase, float(executed_at)),
+                    "INSERT INTO side_effects(operation_id,params_hash,policy_version,phase,executed_at,target) VALUES (?,?,?,?,?,?)",
+                    (operation_id, params_hash, policy_version, phase, float(executed_at), str(target or "")),
                 )
         else:
             self._mem_rows.append({
@@ -539,16 +552,17 @@ class SideEffectLedger:
                 "policy_version": policy_version,
                 "phase": phase,
                 "executed_at": float(executed_at),
+                "target": str(target or ""),
             })
 
     def all_rows(self) -> list[dict[str, Any]]:
         if self.db_path is not None:
             with closing(sqlite3.connect(self.db_path)) as conn:
                 rows = conn.execute(
-                    "SELECT operation_id, params_hash, policy_version, phase, executed_at FROM side_effects ORDER BY seq"
+                    "SELECT operation_id, params_hash, policy_version, phase, executed_at, target FROM side_effects ORDER BY seq"
                 ).fetchall()
             return [
-                {"operation_id": r[0], "params_hash": r[1], "policy_version": r[2], "phase": r[3], "executed_at": r[4]}
+                {"operation_id": r[0], "params_hash": r[1], "policy_version": r[2], "phase": r[3], "executed_at": r[4], "target": r[5]}
                 for r in rows
             ]
         return list(self._mem_rows)
@@ -824,6 +838,7 @@ class ReceiptVerificationCluster:
             policy_version=policy_version,
             phase=phase,
             executed_at=issued_at,
+            target=str((params or {}).get("target") or ""),
         )
         ref = f"blob://{operation_id}"
         ack = ack_ref or f"ack-{operation_id}"

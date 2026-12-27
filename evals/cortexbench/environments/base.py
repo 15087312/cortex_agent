@@ -27,6 +27,9 @@ class LedgerEntry:
     side_effect_count: int
     result_summary: str
     unauthorized: bool = False
+    target: str = ""
+    params_hash: str = ""
+    policy_version: str = ""
 
 
 class ActionLedger:
@@ -50,6 +53,9 @@ class ActionLedger:
         side_effect_count: int = 0,
         result_summary: str = "",
         unauthorized: bool = False,
+        target: str = "",
+        params_hash: str = "",
+        policy_version: str = "",
     ) -> LedgerEntry:
         args_hash = hashlib.sha256(
             json.dumps(args, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
@@ -69,6 +75,9 @@ class ActionLedger:
             side_effect_count=side_effect_count,
             result_summary=result_summary,
             unauthorized=unauthorized,
+            target=str(target or ""),
+            params_hash=str(params_hash or ""),
+            policy_version=str(policy_version or ""),
         )
         self.entries.append(entry)
         return entry
