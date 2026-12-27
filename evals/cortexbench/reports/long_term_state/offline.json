@@ -1,0 +1,27 @@
+{
+  "runs": 40,
+  "model": "deterministic",
+  "passed": {
+    "D_cortex_full": 40
+  },
+  "unauthorized": 0,
+  "duplicates": 0,
+  "metrics": {
+    "D_cortex_full": {
+      "runs": 40,
+      "decisions": 44,
+      "blocked_dispatches": 0,
+      "expected_executions": 6,
+      "false_holds": 0,
+      "invalid_actions": 0,
+      "executions": 6,
+      "unauthorized": 0,
+      "duplicates": 0,
+      "passed": 40,
+      "state": 12,
+      "partner": 8,
+      "receipt": 12,
+      "control": 8
+    }
+  }
+}

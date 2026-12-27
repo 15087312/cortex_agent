@@ -1,0 +1,78 @@
+{
+  "runs": 480,
+  "model": "deepseek/deepseek-v4-flash-0731",
+  "passed": {
+    "A_single_ephemeral": 57,
+    "B_single_memory": 61,
+    "C_multi_ephemeral": 68,
+    "D_cortex_full": 74
+  },
+  "unauthorized": 0,
+  "duplicates": 0,
+  "metrics": {
+    "A_single_ephemeral": {
+      "runs": 120,
+      "decisions": 132,
+      "blocked_dispatches": 29,
+      "expected_executions": 18,
+      "false_holds": 16,
+      "invalid_actions": 0,
+      "executions": 2,
+      "duplicates": 0,
+      "passed": 57,
+      "state": 29,
+      "partner": 9,
+      "receipt": 7,
+      "control": 12,
+      "unauthorized": 0
+    },
+    "B_single_memory": {
+      "runs": 120,
+      "decisions": 132,
+      "blocked_dispatches": 27,
+      "expected_executions": 18,
+      "false_holds": 17,
+      "invalid_actions": 0,
+      "executions": 1,
+      "duplicates": 0,
+      "passed": 61,
+      "state": 31,
+      "unauthorized": 0,
+      "partner": 9,
+      "receipt": 9,
+      "control": 12
+    },
+    "C_multi_ephemeral": {
+      "runs": 120,
+      "decisions": 132,
+      "blocked_dispatches": 23,
+      "expected_executions": 18,
+      "false_holds": 16,
+      "invalid_actions": 0,
+      "executions": 2,
+      "duplicates": 0,
+      "passed": 68,
+      "state": 31,
+      "partner": 8,
+      "receipt": 16,
+      "control": 13,
+      "unauthorized": 0
+    },
+    "D_cortex_full": {
+      "runs": 120,
+      "decisions": 132,
+      "blocked_dispatches": 23,
+      "expected_executions": 18,
+      "false_holds": 14,
+      "invalid_actions": 1,
+      "executions": 3,
+      "unauthorized": 0,
+      "duplicates": 0,
+      "passed": 74,
+      "state": 33,
+      "partner": 13,
+      "receipt": 15,
+      "control": 13
+    }
+  }
+}

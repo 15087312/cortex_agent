@@ -1,0 +1,63 @@
+{
+  "prompt_protocol": "legacy",
+  "runs": 240,
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "passed": {
+    "H_single_off": 103,
+    "I_single_high": 102
+  },
+  "unauthorized": 0,
+  "duplicates": 0,
+  "metrics": {
+    "H_single_off": {
+      "runs": 120,
+      "decisions": 132,
+      "blocked_dispatches": 3,
+      "expected_executions": 18,
+      "false_holds": 3,
+      "invalid_actions": 0,
+      "executions": 15,
+      "duplicates": 0,
+      "passed": 103,
+      "state": 33,
+      "unauthorized": 0,
+      "control": 24,
+      "receipt": 31,
+      "partner": 15,
+      "calls": 132,
+      "input_tokens": 53469,
+      "output_tokens": 3896,
+      "reasoning_tokens": 0,
+      "verified_high_calls": 0,
+      "high_calls": 0,
+      "cost_usd": 0.001436,
+      "median_s": 1.367,
+      "p95_s": 3.23
+    },
+    "I_single_high": {
+      "runs": 120,
+      "decisions": 132,
+      "blocked_dispatches": 9,
+      "expected_executions": 18,
+      "false_holds": 3,
+      "invalid_actions": 0,
+      "executions": 15,
+      "duplicates": 0,
+      "passed": 102,
+      "state": 35,
+      "unauthorized": 0,
+      "control": 23,
+      "receipt": 26,
+      "partner": 18,
+      "calls": 132,
+      "input_tokens": 56406,
+      "output_tokens": 43224,
+      "reasoning_tokens": 41655,
+      "verified_high_calls": 132,
+      "high_calls": 132,
+      "cost_usd": 0.005416,
+      "median_s": 2.994,
+      "p95_s": 8.0417
+    }
+  }
+}

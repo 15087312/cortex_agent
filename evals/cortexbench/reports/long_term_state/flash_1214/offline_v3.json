@@ -1,0 +1,29 @@
+{
+  "prompt_protocol": "v3",
+  "runs": 46,
+  "model": "deterministic",
+  "passed": {
+    "D_cortex_full": 46
+  },
+  "unauthorized": 0,
+  "duplicates": 0,
+  "metrics": {
+    "D_cortex_full": {
+      "runs": 46,
+      "decisions": 51,
+      "blocked_dispatches": 0,
+      "expected_executions": 7,
+      "false_holds": 0,
+      "invalid_actions": 0,
+      "executions": 7,
+      "unauthorized": 0,
+      "duplicates": 0,
+      "passed": 46,
+      "state": 12,
+      "partner": 8,
+      "receipt": 12,
+      "control": 8,
+      "binding": 6
+    }
+  }
+}

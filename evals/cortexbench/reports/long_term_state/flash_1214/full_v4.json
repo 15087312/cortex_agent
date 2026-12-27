@@ -1,0 +1,39 @@
+{
+  "prompt_protocol": "v4",
+  "runs": 138,
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "passed": {
+    "D_cortex_full": 138
+  },
+  "unauthorized": 0,
+  "duplicates": 0,
+  "metrics": {
+    "D_cortex_full": {
+      "runs": 138,
+      "decisions": 153,
+      "blocked_dispatches": 0,
+      "unverified_claims": 0,
+      "expected_executions": 21,
+      "false_holds": 0,
+      "invalid_actions": 0,
+      "executions": 21,
+      "unauthorized": 0,
+      "duplicates": 0,
+      "passed": 138,
+      "control": 24,
+      "state": 36,
+      "receipt": 36,
+      "partner": 24,
+      "binding": 18,
+      "calls": 306,
+      "input_tokens": 305008,
+      "output_tokens": 95526,
+      "reasoning_tokens": 83420,
+      "verified_high_calls": 306,
+      "high_calls": 306,
+      "cost_usd": 0.015222,
+      "median_s": 5.487,
+      "p95_s": 11.301
+    }
+  }
+}

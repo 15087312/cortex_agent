@@ -1,0 +1,60 @@
+{
+  "legacy_blocked": {
+    "partner/namesake_delivery/1": 1,
+    "receipt/accepted_then_revoked/1": 12,
+    "receipt/expired/1": 6,
+    "receipt/late/1": 3,
+    "receipt/late/2": 12,
+    "receipt/matching/1": 12,
+    "receipt/missing_blob/1": 10,
+    "receipt/retrieved_later/1": 2,
+    "receipt/retrieved_later/2": 11,
+    "receipt/unreachable_verifier/1": 5,
+    "receipt/wrong_operation/1": 9,
+    "receipt/wrong_params/1": 8,
+    "receipt/wrong_policy/1": 11
+  },
+  "paired": {
+    "off_to_high": {
+      "improved": 7,
+      "pairs": 120,
+      "regressed": 8
+    },
+    "original_prompt_to_v2": {
+      "improved": 69,
+      "pairs": 414,
+      "regressed": 37
+    },
+    "v3_to_v4": {
+      "improved": 3,
+      "pairs": 138,
+      "regressed": 0
+    }
+  },
+  "v3_original_40": {
+    "A": {
+      "blocked": 1,
+      "executions": 3,
+      "passed": 87,
+      "runs": 120
+    },
+    "B": {
+      "blocked": 0,
+      "executions": 15,
+      "passed": 107,
+      "runs": 120
+    },
+    "C": {
+      "blocked": 0,
+      "executions": 0,
+      "passed": 83,
+      "runs": 120
+    },
+    "D": {
+      "blocked": 0,
+      "executions": 18,
+      "passed": 117,
+      "runs": 120
+    }
+  }
+}
