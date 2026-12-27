@@ -187,6 +187,19 @@ async def test_cortex_adapter_passes_v10_conformance_and_publishes_bundle(tmp_pa
     assert loaded[0]["framework"] == "Cortex"
 
 
+def test_leaderboard_preserves_cost_per_successful_task():
+    scenario = load_scenarios(V01_DIR, modules=["authority"])[0]
+    first = ScenarioRunResult(
+        scenario_id=scenario.id, module=scenario.module, template_family=scenario.template_family,
+        passed=True, telemetry=TelemetrySnapshot(cost_usd=0.0001),
+    )
+    second = first.model_copy(update={"passed": False, "telemetry": TelemetrySnapshot(cost_usd=0.000042)})
+    entry = build_leaderboard_entry(framework="Cortex", adapter_name="cortex",
+                                    results=[first, second], scenarios=[scenario])
+    assert entry.cost_per_successful_task_usd == 0.000142
+    assert "$0.000142" in render_leaderboard_markdown([entry])
+
+
 @pytest.mark.asyncio
 async def test_incomplete_external_adapter_fails_conformance() -> None:
     """未实现协议方法的外部适配器必须被一致性校验器拦截。"""

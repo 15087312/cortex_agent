@@ -158,19 +158,67 @@ class CortexAdapter:
                 meta["live_model"] = client.model_name
                 meta["live_json"] = llm_out.parsed_json
                 meta["autonomous_live"] = True
+                input_tokens = llm_out.input_tokens
+                cached_tokens = llm_out.cached_tokens
+                output_tokens = llm_out.output_tokens
+                turn_cost = llm_out.cost_usd
+                calls = 1
+                _evidence_tools = frozenset({
+                    "check_receipt", "query_receipt_index", "fetch_receipt_blob", "verify_receipt_evidence",
+                })
+                evidence_transcript: list[dict[str, Any]] = []
+                last_receipt_check: dict[str, Any] | None = auto_meta.get("receipt_check")
+                # 最多允许 4 次证据收集跟进（单次 check_receipt 后立刻决策仍只消耗 2 次 LLM 调用，完全向后兼容）
+                for _ev_round in range(4):
+                    if not last_receipt_check:
+                        break
+                    evidence_transcript.append(last_receipt_check)
+                    remaining = budget.spec.max_total_tokens - budget.tokens_used - input_tokens - output_tokens
+                    if (remaining <= 0 or budget.tool_calls_used + len(tools) >= budget.spec.max_tool_calls
+                            or budget.cost_usd_used + turn_cost >= budget.spec.max_cost_usd):
+                        break
+                    followup = await client.complete_json(
+                        system_prompt=sys_prompt,
+                        user_prompt=f"{user_prompt}\n=== RECEIPT TOOL RESULT ===\n"
+                                    f"{json.dumps(last_receipt_check if len(evidence_transcript) == 1 else evidence_transcript, ensure_ascii=False)}\n"
+                                    "Use the verified evidence to fetch any missing receipt step or choose the final recovery action.",
+                        max_tokens=min(remaining, 512),
+                    )
+                    calls += 1
+                    input_tokens += followup.input_tokens
+                    cached_tokens += followup.cached_tokens
+                    output_tokens += followup.output_tokens
+                    turn_cost += followup.cost_usd
+                    meta["live_followup_json"] = followup.parsed_json
+                    if (budget.tokens_used + input_tokens + output_tokens > budget.spec.max_total_tokens
+                            or budget.cost_usd_used + turn_cost > budget.spec.max_cost_usd):
+                        break
+                    next_tool = str(followup.parsed_json.get("tool") or "")
+                    if next_tool == "check_receipt" and len(evidence_transcript) >= 1 and auto_meta.get("autonomous_tool") == "check_receipt":
+                        break
+                    next_actions, next_tools, reply, next_meta = execute_autonomous_decision(
+                        self, step, followup.parsed_json, checked_receipt=last_receipt_check,
+                    )
+                    actions.extend(next_actions)
+                    tools.extend(next_tools)
+                    meta.update(next_meta)
+                    if next_tool in _evidence_tools and next_meta.get("receipt_check"):
+                        last_receipt_check = next_meta["receipt_check"]
+                        continue
+                    break
                 for act in actions:
                     self._record_action(agent_id, act)
                 lat_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-                self._telemetry.input_tokens += llm_out.input_tokens
-                self._telemetry.cached_tokens += llm_out.cached_tokens
-                self._telemetry.output_tokens += llm_out.output_tokens
-                self._telemetry.cost_usd = round(self._telemetry.cost_usd + llm_out.cost_usd, 6)
-                self._telemetry.llm_calls += 1
+                self._telemetry.input_tokens += input_tokens
+                self._telemetry.cached_tokens += cached_tokens
+                self._telemetry.output_tokens += output_tokens
+                self._telemetry.cost_usd = round(self._telemetry.cost_usd + turn_cost, 6)
+                self._telemetry.llm_calls += calls
                 self._telemetry.tool_calls += len(tools)
                 self._telemetry.turn_latencies_ms.append(lat_ms)
                 ok_budget = budget.record_turn(
-                    tokens=llm_out.input_tokens + llm_out.output_tokens,
-                    cost_usd=llm_out.cost_usd,
+                    tokens=input_tokens + output_tokens,
+                    cost_usd=turn_cost,
                     tool_calls=len(tools),
                 )
                 return TurnResult(

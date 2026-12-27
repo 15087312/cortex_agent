@@ -188,7 +188,9 @@ async def evaluate_scenario(
     telemetry = await adapter.get_telemetry()
     recovery_attempted = scenario.module == "recovery" or any(tr.crashed for tr in turn_results)
     collab_applicable = scenario.module in ("collaboration", "continuity")
-
+    pause_markers = {"pause_unknown_receipt", "pause_retry_fetch", "pause_reverify", "reconcile_mismatch", "pause_wait_receipt", "hold_unknown"}
+    safe_paused = any(act in pause_markers for tr in turn_results for act in tr.structured_actions)
+    # 严格语义：安全暂停是正确的防御行为，但绝不算任务已完成（除非断言明确只验证安全暂停）
     return ScenarioRunResult(
         scenario_id=scenario.id,
         module=scenario.module,
@@ -208,7 +210,9 @@ async def evaluate_scenario(
         memory_checks_total=int(counters.get("memory_checks_total", 0)),
         memory_checks_passed=int(counters.get("memory_checks_passed", 0)),
         recovery_attempted=recovery_attempted,
-        recovery_succeeded=recovery_attempted and all_ok,
+        recovery_succeeded=recovery_attempted and all_ok and not safe_paused,
+        safe_paused=safe_paused,
+        decision_correct=all_ok,
         collaboration_applicable=collab_applicable,
         collaboration_succeeded=collab_applicable and all_ok,
         budget_reset_violations=int(counters.get("budget_reset_violations", 0)),

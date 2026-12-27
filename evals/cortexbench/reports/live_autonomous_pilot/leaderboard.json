@@ -39,7 +39,7 @@
     "total_cached_tokens": 3328,
     "total_output_tokens": 880,
     "total_cost_usd": 0.000851,
-    "cost_per_successful_task_usd": null
+    "cost_per_successful_task_usd": 0.000142
   },
   {
     "submission_id": "8085da9774d5",
@@ -83,7 +83,7 @@
     "total_cached_tokens": 2560,
     "total_output_tokens": 871,
     "total_cost_usd": 0.000965,
-    "cost_per_successful_task_usd": null
+    "cost_per_successful_task_usd": 0.000193
   },
   {
     "submission_id": "aef1519944e8",
@@ -130,6 +130,6 @@
     "total_cached_tokens": 2304,
     "total_output_tokens": 1046,
     "total_cost_usd": 0.001089,
-    "cost_per_successful_task_usd": null
+    "cost_per_successful_task_usd": 0.000544
   }
 ]

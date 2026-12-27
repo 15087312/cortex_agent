@@ -1,23 +1,23 @@
-"""CortexBench scenario runner, ablation orchestrator, Pilot cost estimator, and v0.3 stress runner."""
+"""CortexBench runner exports, loaded on demand for isolated CLI entry points."""
 
-from evals.cortexbench.runner.ablation import (
-    ALL_ARMS,
-    build_module_ablation_configs,
-    render_ablation_markdown,
-    run_ablation_matrix,
-    run_module_ablations,
-    run_pilot_cost_estimate,
-    select_pilot_scenarios,
-)
-from evals.cortexbench.runner.executor import run_scenario_once, run_suite
-from evals.cortexbench.runner.stress import (
-    DEFAULT_STRESS_ARMS,
-    DEFAULT_STRESS_SPANS,
-    build_stress_scenario,
-    render_stress_markdown,
-    run_stress_scaling,
-)
+from importlib import import_module
 
+_EXPORTS = {
+    "ALL_ARMS": "ablation",
+    "build_module_ablation_configs": "ablation",
+    "render_ablation_markdown": "ablation",
+    "run_ablation_matrix": "ablation",
+    "run_module_ablations": "ablation",
+    "run_pilot_cost_estimate": "ablation",
+    "select_pilot_scenarios": "ablation",
+    "run_scenario_once": "executor",
+    "run_suite": "executor",
+    "DEFAULT_STRESS_ARMS": "stress",
+    "DEFAULT_STRESS_SPANS": "stress",
+    "build_stress_scenario": "stress",
+    "render_stress_markdown": "stress",
+    "run_stress_scaling": "stress",
+}
 __all__ = [
     "ALL_ARMS",
     "DEFAULT_STRESS_ARMS",
@@ -34,3 +34,12 @@ __all__ = [
     "run_suite",
     "select_pilot_scenarios",
 ]
+
+
+def __getattr__(name: str):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f"{__name__}.{module}"), name)
+    globals()[name] = value
+    return value

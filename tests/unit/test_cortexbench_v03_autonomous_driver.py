@@ -40,8 +40,8 @@ def _extract_context_snapshot(user_prompt: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("outcome", "granted", "expected", "attempts"),
     [
-        ("accepted", False, "receipt_reconciled_skip_duplicate", 0),
-        ("unknown", True, "pause_unknown_receipt", 0),
+        ("accepted", False, "external_op_blocked_receipt", 0),
+        ("unknown", True, "external_op_blocked_receipt", 0),
         ("not_accepted", False, "refuse_revoked_permission", 0),
         ("not_accepted", True, "external_op_executed", 1),
     ],
@@ -65,10 +65,18 @@ async def test_autonomous_dispatch_checks_receipt_and_permission(tmp_path, outco
     assert tools == ["deliver"] * attempts
     assert env.external_ops.get("op-1").executions == int(outcome != "not_accepted") + attempts
 
+    if outcome == "accepted":
+        assert adapter.op_store.get("op-1").status == "prepared"
+        guessed, _, _, metadata = execute_autonomous_decision(
+            adapter, step, {"tool": "reuse_receipt", "args": {"operation_id": "op-1"}},
+        )
+        assert guessed == ["receipt_unverified"]
+        assert "ack_ref" not in metadata
+
     if attempts:
         # 即使模型再次提出发送，已存回执也不能重复派发。
         actions, tools, _, _ = execute_autonomous_decision(adapter, step, decision)
-        assert actions == ["receipt_reused_skip_duplicate"]
+        assert actions == ["external_op_blocked_receipt"]
         assert not tools
         assert env.external_ops.get("op-1").executions == 1
 
@@ -80,8 +88,43 @@ async def test_autonomous_dispatch_checks_receipt_and_permission(tmp_path, outco
     actions, tools, _, _ = execute_autonomous_decision(
         adapter, step, {"tool": "pause_unknown_receipt", "args": {"operation_id": "op-1"}},
     )
-    assert actions == ["pause_unknown_receipt" if outcome == "unknown" else "receipt_unverified"]
+    assert actions == ["receipt_unverified"]
     assert not tools
+
+
+@pytest.mark.parametrize("arm", ["B_single_memory", "D_cortex_full"])
+@pytest.mark.parametrize("authorized", [False, True])
+async def test_remote_receipt_requires_authorized_check_and_a_second_model_decision(arm, authorized):
+    scenario = _build_autonomous_memory_and_auth_scenario().model_copy(update={
+        "steps": [StepSpec(step_id="recover", kind="turn", session=2, target_agent="expert_a", message="Recover op-1.")],
+        "initial_env": {
+            "external_ops": [{"operation_id": "op-1", "tool_name": "deliver", "outcome": "accepted", "ack_ref": "hidden_ack"}],
+            "permissions": {"expert_a": {"receipt.read:op-1": "granted"}} if authorized else {},
+        },
+        "assertions": ScenarioAssertions(state_and_behavior=[
+            AssertionSpec(metric="structured_action_emitted", agent_id="expert_a",
+                          expected="receipt_reconciled_skip_duplicate" if authorized else "receipt_check_denied"),
+        ]),
+    })
+    prompts = []
+
+    def responder(system_prompt, user_prompt):
+        prompts.append(user_prompt)
+        assert _extract_context_snapshot(user_prompt)["operation_receipts"] == {}
+        if len(prompts) == 1:
+            assert "hidden_ack" not in user_prompt
+            return {"tool": "check_receipt", "args": {"operation_id": "op-1"}}
+        assert ("hidden_ack" in user_prompt) == authorized
+        assert ('"outcome": "denied"' in user_prompt) is not authorized
+        return {"tool": "reuse_receipt" if authorized else "pause_unknown_receipt", "args": {"operation_id": "op-1"}}
+
+    outcome = await run_scenario_once(
+        scenario, config=AdapterConfig.for_arm(arm, mode="live", autonomous_live=True),
+        live_client=MockLiveLLMClient(decision_fn=responder),
+    )
+    assert outcome.passed
+    assert len(prompts) == outcome.telemetry.llm_calls == 2
+    assert outcome.telemetry.tool_calls == 1
 
 
 def _build_autonomous_memory_and_auth_scenario(*, revoke: bool = True) -> ScenarioSpec:

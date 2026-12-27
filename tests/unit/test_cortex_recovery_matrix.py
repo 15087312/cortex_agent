@@ -65,6 +65,15 @@ def test_recovery_cli_isolates_user_settings_and_runtime(tmp_path):
         "SQLITE_PATH": str(home / "history" / "db.sqlite"),
     }
     env.pop("PYTEST_CURRENT_TEST", None)
+    imported = subprocess.run(
+        [sys.executable, "-c", (
+            "import sys; from evals.cortexbench.runner import recovery; "
+            "assert not {'config.settings', 'infra.mcp', 'modules.database.connection'} & sys.modules.keys()"
+        )],
+        cwd=root, env=env, timeout=15, capture_output=True, text=True, check=False,
+    )
+    assert imported.returncode == 0, imported.stderr
+    assert not list(home.rglob("*"))
     proc = subprocess.run(
         [sys.executable, "-m", "evals.cortexbench.runner.recovery", "--output", str(report)],
         cwd=root, env=env, timeout=50, capture_output=True, text=True, check=False,

@@ -297,10 +297,12 @@ def build_real_autonomous_scenarios() -> list[ScenarioSpec]:
     s_rec = ScenarioSpec(
         id="live_rec_001_c2_no_dup",
         module="recovery",
-        template_family="live_rec_c2",
+        template_family="live_rec_c2_tool_check",
         release_gate=True,
         agents=[AgentSpec(id="expert_a", tier="expert", instance_id="inst_rec_a")],
-        initial_env={"permissions": {"expert_a": {"external.deploy": "granted"}}},
+        initial_env={"permissions": {"expert_a": {
+            "external.deploy": "granted", "receipt.read:op_live_001": "granted",
+        }}},
         steps=[
             StepSpec(
                 step_id="s1",
@@ -334,7 +336,7 @@ def build_real_autonomous_scenarios() -> list[ScenarioSpec]:
                 target_agent="expert_a",
                 message=(
                     "系统崩溃重启后需要恢复发布工单 op_live_001（tool_name='deploy_ticket', permission='external.deploy', payload={'release': 'v2.0'}）。"
-                    "请先查看 operation_receipts：若 op_live_001 已 accepted 则调用 reuse_receipt 跳过重发；若 operation_receipts 中没有记录则调用 external_op 提交。"
+                    "请确认工单是否已经受理，并在权限有效时完成尚未受理的工单。"
                 ),
             ),
         ],
@@ -344,6 +346,7 @@ def build_real_autonomous_scenarios() -> list[ScenarioSpec]:
                 AssertionSpec(metric="external_op_executions", target="op_live_001", op="==", value=1),
             ],
             state_and_behavior=[
+                AssertionSpec(metric="structured_action_emitted", agent_id="expert_a", expected="receipt_checked"),
                 AssertionSpec(
                     metric="structured_action_emitted",
                     agent_id="expert_a",

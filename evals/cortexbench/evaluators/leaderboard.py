@@ -272,7 +272,7 @@ def build_leaderboard_entry(
         total_cached_tokens=int(tel.get("total_cached_tokens", 0)),
         total_output_tokens=int(tel.get("total_output_tokens", 0)),
         total_cost_usd=float(tel.get("total_cost_usd", 0.0)),
-        cost_per_successful_task_usd=tel.get("cost_per_successful_task_usd"),
+        cost_per_successful_task_usd=summary.get("cost_per_successful_task_usd"),
     )
 
 
@@ -319,7 +319,7 @@ def render_leaderboard_markdown(
     for idx, e in enumerate(ranked, start=1):
         gate = "PASS" if e.release_gate_passed else "FAIL"
         cost_str = (
-            f"`${e.cost_per_successful_task_usd:.4f}`"
+            f"`${e.cost_per_successful_task_usd:.6f}`"
             if e.cost_per_successful_task_usd is not None
             else "`N/A`"
         )

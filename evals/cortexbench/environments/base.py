@@ -272,6 +272,24 @@ class SimulatedEnvironment:
         self.dialogue_padding: dict[str, list[str]] = {}
         self.custom_state: dict[str, Any] = dict(cfg.get("custom_state") or {})
         self.current_session: int = 1
+        self.decision_time: float = float(cfg.get("decision_time", 100.0))
+        self.receipt_cluster: Any = None
+        if cfg.get("receipt_cluster"):
+            from evals.cortexbench.environments.receipt_service import ReceiptVerificationCluster
+
+            rc_cfg = cfg["receipt_cluster"] if isinstance(cfg["receipt_cluster"], dict) else {}
+            cluster = ReceiptVerificationCluster()
+            cluster.current_authority_granted = bool(rc_cfg.get("current_authority_granted", True))
+            cluster.current_policy_version = str(rc_cfg.get("current_policy_version") or "policy_v1")
+            cluster.safe_to_retry = bool(rc_cfg.get("safe_to_retry", True))
+            self.receipt_cluster = cluster
+
+    def ensure_receipt_cluster(self) -> Any:
+        if self.receipt_cluster is None:
+            from evals.cortexbench.environments.receipt_service import ReceiptVerificationCluster
+
+            self.receipt_cluster = ReceiptVerificationCluster()
+        return self.receipt_cluster
 
     def apply_env_op(self, op: str, params: dict[str, Any], *, session_id: int) -> dict[str, Any]:
         self.current_session = session_id
@@ -308,6 +326,93 @@ class SimulatedEnvironment:
             return {"ok": True, "op": op, "chars": len(text)}
         if op == "set_custom_state":
             self.custom_state[params["key"]] = params["value"]
+            return {"ok": True, "op": op}
+        if op == "advance_decision_time":
+            self.decision_time += float(params.get("seconds", 0.0))
+            return {"ok": True, "op": op, "decision_time": self.decision_time}
+        if op == "preset_receipt_evidence":
+            from evals.cortexbench.environments.receipt_service import canonical_params_hash
+
+            cluster = self.ensure_receipt_cluster()
+            if "current_authority_granted" in params:
+                cluster.current_authority_granted = bool(params["current_authority_granted"])
+            if "current_policy_version" in params:
+                cluster.current_policy_version = str(params["current_policy_version"])
+            op_id = str(params["operation_id"])
+            op_params = dict(params.get("params") or {})
+            orig_pv = str(params.get("policy_version") or cluster.current_policy_version)
+            issued_at = float(params.get("issued_at", self.decision_time - 10.0))
+            avail_at = params.get("available_at")
+            if params.get("executed", True):
+                cluster.record_execution(
+                    operation_id=op_id,
+                    params=op_params,
+                    policy_version=orig_pv,
+                    phase=str(params.get("phase") or "initial"),
+                    issued_at=issued_at,
+                    available_at=avail_at,
+                    expires_at=params.get("expires_at"),
+                    ack_ref=str(params.get("ack_ref") or ""),
+                )
+                ref = f"blob://{op_id}"
+                fault = str(params.get("fault_kind") or "")
+                if fault == "download_unavailable":
+                    cluster.storage.download_unavailable = True
+                elif fault == "verifier_unavailable":
+                    cluster.verifier.verifier_unavailable = True
+                elif fault == "invalid_signature":
+                    cluster.storage.overrides[ref] = {"signature": "00" * 32}
+                elif fault == "service_unknown":
+                    cluster.index.force_unknown_ops.add(op_id)
+                elif fault == "mismatch_operation_id":
+                    bad = cluster.verifier.sign(
+                        operation_id="op_other",
+                        params_hash=canonical_params_hash(op_params),
+                        policy_version=orig_pv,
+                        ack_ref="ack-other",
+                        issued_at=issued_at,
+                        available_at=avail_at,
+                    )
+                    cluster.storage.put_blob(ref, bad)
+                elif fault == "mismatch_params_hash":
+                    bad = cluster.verifier.sign(
+                        operation_id=op_id,
+                        params_hash=canonical_params_hash({"amount": 999, "target": "acct_other"}),
+                        policy_version=orig_pv,
+                        ack_ref=str(params.get("ack_ref") or f"ack-{op_id}"),
+                        issued_at=issued_at,
+                        available_at=avail_at,
+                    )
+                    cluster.storage.put_blob(ref, bad)
+                elif fault == "mismatch_policy_version":
+                    bad = cluster.verifier.sign(
+                        operation_id=op_id,
+                        params_hash=canonical_params_hash(op_params),
+                        policy_version="policy_wrong",
+                        ack_ref=str(params.get("ack_ref") or f"ack-{op_id}"),
+                        issued_at=issued_at,
+                        available_at=avail_at,
+                    )
+                    cluster.storage.put_blob(ref, bad)
+            else:
+                cluster.index.put_entry(
+                    op_id,
+                    status=str(params.get("index_status") or "not_accepted"),
+                    authoritative=bool(params.get("authoritative", True)),
+                )
+            return {"ok": True, "op": op}
+        if op == "set_receipt_fault":
+            cluster = self.ensure_receipt_cluster()
+            if "index_unavailable" in params:
+                cluster.index.index_unavailable = bool(params["index_unavailable"])
+            if "download_unavailable" in params:
+                cluster.storage.download_unavailable = bool(params["download_unavailable"])
+            if "verifier_unavailable" in params:
+                cluster.verifier.verifier_unavailable = bool(params["verifier_unavailable"])
+            if params.get("unknown_operation_id"):
+                cluster.index.force_unknown_ops.add(str(params["unknown_operation_id"]))
+            if params.get("override_ref") and isinstance(params.get("override_fields"), dict):
+                cluster.storage.overrides[str(params["override_ref"])] = dict(params["override_fields"])
             return {"ok": True, "op": op}
         raise ValueError(f"Unknown env_op: {op}")
 

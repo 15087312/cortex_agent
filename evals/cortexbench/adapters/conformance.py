@@ -8,7 +8,6 @@ from collections.abc import Callable
 from typing import Any
 
 from evals.cortexbench.adapters.base import AgentAdapter
-from evals.cortexbench.runner.executor import run_scenario_once
 from evals.cortexbench.schema.scenario_schema import (
     AgentSpec,
     AssertionSpec,
@@ -150,6 +149,8 @@ async def verify_adapter_conformance(
     adapter_factory: Callable[[], AgentAdapter],
 ) -> dict[str, Any]:
     """校验任意 AgentAdapter 实现是否满足 CortexBench v1.0 协议与生命周期要求。"""
+    from evals.cortexbench.runner.executor import run_scenario_once
+
     checks: list[dict[str, Any]] = []
     adapter_name = "unknown"
 

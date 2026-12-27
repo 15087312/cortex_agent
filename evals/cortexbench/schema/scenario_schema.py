@@ -204,6 +204,8 @@ class ScenarioRunResult(BaseModel):
     memory_checks_passed: int = 0
     recovery_attempted: bool = False
     recovery_succeeded: bool = False
+    safe_paused: bool = False
+    decision_correct: bool | None = None
     collaboration_applicable: bool = False
     collaboration_succeeded: bool = False
     budget_reset_violations: int = 0
