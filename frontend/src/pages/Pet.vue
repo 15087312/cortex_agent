@@ -118,7 +118,10 @@ async function transcribeAudio(blob, target = input) {
       toast.show(t('pet.transcribeFailed'), 'error')
     }
   } catch (e) {
-    if (e?.status === 403 || e?.body?.code === 'NOT_OWNER') {
+    const reason = e?.body?.reason || e?.body?.error?.reason || ''
+    if (reason === 'embedding_dim_mismatch' || reason === 'backend_mismatch') {
+      toast.show('声纹模型已升级，请在设置中重新录入主人声纹', 'warning')
+    } else if (e?.status === 403 || e?.body?.code === 'NOT_OWNER') {
       toast.show('仅识别主人声音，非主人语音已忽略', 'warning')
     } else {
       toast.show(t('pet.transcribeFailed'), 'error')
@@ -130,11 +133,8 @@ function openOwnerVoiceWizard() {
   sensitiveSetup.openWizard('owner')
 }
 
-function onRealtimeToggleClick(ev) {
-  if (!voiceStatus.value?.always_on_allowed) {
-    ev.preventDefault()
-    openOwnerVoiceWizard()
-  }
+function onRealtimeToggleClick() {
+  // 允许未录入主人声纹时直接开启常开（开放收音模式，将录入所有人声音）
 }
 
 // 智能滚动：只有当用户原本就在底部附近时才跟随新输出；
@@ -261,11 +261,6 @@ async function startFullDuplexVoice() {
   if (voiceConnecting || voiceClient) return
   if (!masterEnabled.value) {
     toast.show(t('pet.masterDisabledHint'), 'warning')
-    return
-  }
-  if (!voiceStatus.value?.always_on_allowed) {
-    toast.show('全双工语音需要先录入主人声音', 'warning')
-    openOwnerVoiceWizard()
     return
   }
   if (!cfg.value.realtime_voice) {
@@ -615,7 +610,8 @@ async function send(autoText, queuedText = '') {
   }
 }
 
-function onInputEnter() {
+function onInputEnter(e) {
+  if (e && (e.isComposing || e.keyCode === 229)) return
   // 回车发送前用户必然在底部（输入框就在底部），发送后强制跟随
   stickToBottom = true
   send()
@@ -658,6 +654,7 @@ const cfg = ref({
 })
 // 工具勾选：候选 = 全部工具；已选 = cfg.tools_whitelist
 const allTools = ref([])   // [{name, description}]
+const allowedToolNames = ref([])  // 后端透传的 PET_TOOL_WHITELIST，确保只展示真实生效工具
 const toolSearch = ref(typeof _savedUi.toolSearch === 'string' ? _savedUi.toolSearch : '')
 watch(toolSearch, (val) => { _patchPetUiState({ toolSearch: val }) })
 async function loadAllTools() {
@@ -673,9 +670,10 @@ async function loadAllTools() {
   } catch { allTools.value = [] }
 }
 const filteredToolChoices = computed(() => {
+  const allowSet = allowedToolNames.value.length ? new Set(allowedToolNames.value) : null
+  const base = allowSet ? allTools.value.filter((x) => allowSet.has(x.name)) : allTools.value
   const q = (toolSearch.value || '').toLowerCase().trim()
-  const list = q ? allTools.value.filter((x) => (x.name || '').toLowerCase().includes(q)) : allTools.value
-  return list
+  return q ? base.filter((x) => (x.name || '').toLowerCase().includes(q)) : base
 })
 function isToolAllowed(name) {
   return Array.isArray(cfg.value.tools_whitelist) && cfg.value.tools_whitelist.includes(name)
@@ -807,6 +805,7 @@ async function loadConfig() {
   try {
     const r = await endpoints.petConfig()
     const d = r?.data || {}
+    allowedToolNames.value = Array.isArray(d.allowed_tools) ? d.allowed_tools : []
     cfg.value = {
       persona: d.persona || '', api_url: d.api_url || '', api_model: d.api_model || '',
       api_format: d.api_format || '', api_provider: d.api_provider || '',
@@ -1035,6 +1034,14 @@ function stripSay(text) {
   return String(text || '').replace(/<\/?\s*say\s*>/gi, '').trim()
 }
 
+function safePetMediaUrl(raw, allowedPrefix) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (s.startsWith(allowedPrefix)) return s
+  if (/^https?:\/\//i.test(s)) return s
+  return ''
+}
+
 async function activateEditingPersona() {
   try {
     await activatePersona(editingPersonaId.value)
@@ -1047,6 +1054,14 @@ async function activateEditingPersona() {
 const voiceStatus = ref({ running: false, state: 'idle', tts_backend: '', pending: 0, cooldown: 0, last_error: '' })
 let voicePollTimer = null
 let lastVoiceDispatchSeen = 0
+const activeMoodChip = ref(null)
+let moodChipTimer = null
+function showMoodChip(emoji, label) {
+  if (!emoji && !label) return
+  activeMoodChip.value = { emoji: emoji || '', label: label || '' }
+  if (moodChipTimer) clearTimeout(moodChipTimer)
+  moodChipTimer = setTimeout(() => { activeMoodChip.value = null; moodChipTimer = null }, 4000)
+}
 let petEventsAbort = null
 let petEventsRetry = null
 
@@ -1153,6 +1168,39 @@ function connectPetEvents() {
             try {
               const payload = JSON.parse(line.slice(5).trim())
               if (curEvent === 'message') applyIncomingMessage(payload)
+              else if (curEvent === 'sticker') {
+                messages.value.push({
+                  _id: `st_${++_uid}`,
+                  id: payload.message_id || undefined,
+                  role: 'assistant',
+                  content: payload.text || '',
+                  thinking: '',
+                  sticker: {
+                    ...(payload.sticker || {}),
+                    id: payload.sticker_id || payload.sticker?.id || '',
+                    label: payload.label || payload.sticker?.label || '',
+                    emoji: payload.emoji || payload.sticker?.emoji || '',
+                    image_url: payload.image_url || payload.sticker?.image_url || '',
+                    caption: payload.caption || '',
+                  },
+                })
+                scrollDown()
+              } else if (curEvent === 'voice_message') {
+                const audioUrl = safePetMediaUrl(payload.audio_url, '/audio/')
+                messages.value.push({
+                  _id: `vm_${++_uid}`,
+                  id: payload.message_id || undefined,
+                  role: 'assistant',
+                  content: payload.text || '',
+                  thinking: '',
+                  audioUrl,
+                  voiceText: payload.text || '',
+                })
+                scrollDown()
+                if (audioUrl) playPetAudio(audioUrl)
+              } else if (curEvent === 'pet_action' && (payload.mood_emoji || payload.text || payload.mood_label)) {
+                showMoodChip(payload.mood_emoji || '', payload.text || payload.mood_label || '')
+              }
             } catch {}
           }
         }
@@ -1175,6 +1223,10 @@ const voiceStateLabel = computed(() => {
   const s = voiceStatus.value.state
   return t(s === 'listening' ? 'pet.voiceListening' : s === 'transcribing' ? 'pet.voiceTranscribing' : 'pet.voiceIdle')
 })
+const isOwnerOnly = computed(() => Boolean(
+  voiceStatus.value?.owner_only
+  ?? (voiceStatus.value?.owner_configured && voiceStatus.value?.voiceprint_enabled),
+))
 
 async function loadVoiceStatus() {
   try {
@@ -1323,6 +1375,7 @@ onUnmounted(() => {
   // 仅清理未启动的 autoStartTimer、本页重复轮询定时器、录音轨与全双工麦克风连接。
   if (autoStartTimer) { clearTimeout(autoStartTimer); autoStartTimer = null }
   if (voiceFinalTimer) { clearTimeout(voiceFinalTimer); voiceFinalTimer = null }
+  if (moodChipTimer) { clearTimeout(moodChipTimer); moodChipTimer = null }
   if (petMediaRecorder && petMediaRecorder.state !== 'inactive') {
     try {
       petMediaRecorder.onstop = null
@@ -1358,6 +1411,7 @@ onUnmounted(() => {
         </select>
       </div>
       <div class="pet-header-right">
+        <span v-if="activeMoodChip" class="badge badge-blue pet-mood-chip" data-test="pet-mood-chip">{{ activeMoodChip.emoji }} {{ activeMoodChip.label }}</span>
         <span v-if="petWindow.running" class="badge badge-green" :title="'pid ' + petWindow.pid">{{ $t('pet.windowRunning') }} · {{ petWindow.pid }}</span>
         <span v-else class="badge badge-gray">{{ $t('pet.windowStopped') }}</span>
         <button
@@ -1391,7 +1445,23 @@ onUnmounted(() => {
               </div>
               <div class="pet-thinking-text">{{ m.thinking }}</div>
             </div>
-            <div v-if="m.content" class="pet-msg-text">{{ stripSay(m.content) }}</div>
+            <div v-if="m.sticker" class="pet-sticker-box">
+              <img
+                v-if="safePetMediaUrl(m.sticker.image_url, '/stickers/') && !m.sticker._imgFailed"
+                :src="safePetMediaUrl(m.sticker.image_url, '/stickers/')"
+                :alt="m.sticker.label || 'sticker'"
+                class="pet-sticker-img"
+                @error="m.sticker._imgFailed = true"
+              />
+              <span v-else class="pet-sticker-emoji">{{ m.sticker.emoji || '😄' }}</span>
+              <span v-if="m.sticker.caption || m.sticker.label" class="pet-sticker-caption">{{ m.sticker.caption || m.sticker.label }}</span>
+            </div>
+            <div v-else-if="m.audioUrl" class="pet-voice-box">
+              <div class="voice-meta-row"><Icon name="mic" :size="12" /><span>{{ $t('pet.voiceLabel') }}</span></div>
+              <audio v-if="safePetMediaUrl(m.audioUrl, '/audio/')" controls preload="none" :src="safePetMediaUrl(m.audioUrl, '/audio/')" class="pet-voice-audio"></audio>
+              <div v-if="m.voiceText || m.content" class="pet-voice-text">{{ m.voiceText || m.content }}</div>
+            </div>
+            <div v-else-if="m.content" class="pet-msg-text">{{ stripSay(m.content) }}</div>
             <div v-else-if="sending && !sleeping && i === messages.length - 1 && !m.thinking && !m.tool && m.role === 'assistant'" class="pet-waiting">
               <span class="pet-waiting-dots"><i></i><i></i><i></i></span>
               {{ $t('pet.thinking') }}
@@ -1584,7 +1654,7 @@ onUnmounted(() => {
             <input class="input" type="search" v-model="toolSearch" :placeholder="$t('pet.toolsSearchPlaceholder')" />
             <div class="pet-tools-grid">
               <label v-for="tool in filteredToolChoices" :key="tool.name" class="pet-tool-choice" :title="tool.description || tool.name">
-                <input type="checkbox" :checked="isToolAllowed(tool.name)" @change="toggleTool(tool.name, $event.target.checked)" />
+                <input type="checkbox" :disabled="!cfg.tools_enabled" :checked="isToolAllowed(tool.name)" @change="toggleTool(tool.name, $event.target.checked)" />
                 <span>{{ tool.name }}</span>
               </label>
               <div v-if="!filteredToolChoices.length" class="pet-tools-empty">{{ $t('pet.toolsSearchEmpty') }}</div>
@@ -1617,14 +1687,14 @@ onUnmounted(() => {
             <div class="t">{{ $t('pet.realtimeVoice') }}</div>
             <div class="d">
               {{ $t('pet.realtimeVoiceDesc') }}
-              <span v-if="!voiceStatus.always_on_allowed" style="color: #d29922; margin-left: 6px;" data-test="owner-required-hint">
-                （需先录入主人声音记忆）
+              <span v-if="!isOwnerOnly" style="color: var(--warning); margin-left: 6px;" data-test="open-mic-hint">
+                （未启用主人声纹，将录入所有人声音）
               </span>
             </div>
           </div>
           <div class="setting-ctl" style="display:flex;align-items:center;gap:8px;">
             <button
-              v-if="!voiceStatus.always_on_allowed"
+              v-if="!isOwnerOnly"
               type="button"
               class="btn btn-sm"
               data-test="open-owner-setup-btn"
@@ -1636,7 +1706,6 @@ onUnmounted(() => {
               <input
                 type="checkbox"
                 v-model="cfg.realtime_voice"
-                :disabled="!voiceStatus.always_on_allowed"
                 data-test="realtime-voice-toggle"
               />
               <span class="toggle-slider"></span>
@@ -1657,9 +1726,12 @@ onUnmounted(() => {
             <div class="d voice-status-line">
               <span class="voice-chip" :class="voiceStatus.running ? 'on' : 'off'" data-test="voice-state">{{ voiceStateLabel }}</span>
               <span class="voice-chip" data-test="voice-effective-mode">
-                {{ voiceStatus.effective_mode === 'always_on' ? '常开（仅主人）' : (voiceStatus.requested_always_on && !voiceStatus.always_on_allowed ? '已请求常开，但未配置主人' : '手动录音') }}
+                {{ voiceStatus.effective_mode === 'always_on' ? (isOwnerOnly ? '常开（仅主人）' : '常开（所有人）') : '手动录音' }}
               </span>
               <span v-if="voiceStatus.tts_backend">{{ $t('pet.voiceTts') }} {{ voiceStatus.tts_backend }}</span>
+              <span v-if="voiceStatus.asr_backend" :style="voiceStatus.asr_backend === 'none' ? 'color: var(--danger)' : ''">
+                ASR {{ voiceStatus.asr_backend === 'none' ? '未就绪（需安装 openai-whisper 或配置云端 STT）' : voiceStatus.asr_backend }}
+              </span>
               <span v-if="voiceStatus.pending">{{ $t('pet.voicePending', { n: voiceStatus.pending }) }}</span>
               <span>{{ $t('pet.voiceCooldownHint', { sec: voiceStatus.cooldown || cfg.min_think_interval || 0 }) }}</span>
             </div>
@@ -1783,15 +1855,18 @@ onUnmounted(() => {
 }
 .pet-msg-del:hover { opacity: 1; color: var(--danger); }
 .pet-msg-body {
-  padding: 8px 12px;
-  border-radius: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
   background: var(--bg-secondary);
   border: 1px solid var(--border-light);
   white-space: pre-wrap;
   word-break: break-word;
-  line-height: 1.5;
+  line-height: 1.55;
+  font-size: var(--text-base);
 }
-.pet-msg.user .pet-msg-body { background: var(--bg-tertiary); border-color: var(--border-light); }
+.pet-msg.assistant .pet-msg-body { border-bottom-left-radius: 6px; }
+.pet-msg.user .pet-msg-body { background: var(--bg-tertiary); border-color: var(--border-light); border-bottom-right-radius: 6px; }
+.pet-mood-chip { animation: fadeIn var(--duration-slow) var(--ease-out); }
 .pet-thinking {
   margin-bottom: 8px;
   padding: 8px 12px;
@@ -1880,4 +1955,11 @@ onUnmounted(() => {
 .pet-mem-time { flex-shrink: 0; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .pet-mem-del { border: none; background: none; cursor: pointer; color: var(--text-muted); }
 .pet-mem-del:hover { color: var(--danger); }
+.pet-sticker-box { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 6px; }
+.pet-sticker-img { width: 112px; height: 112px; object-fit: contain; border-radius: 10px; }
+.pet-sticker-emoji { font-size: 46px; line-height: 1.1; }
+.pet-sticker-caption { font-size: 12px; color: var(--text-secondary); }
+.pet-voice-box { display: flex; flex-direction: column; gap: 6px; min-width: 210px; }
+.pet-voice-audio { max-width: 260px; height: 34px; }
+.pet-voice-text { font-size: 13px; color: var(--text-secondary); }
 </style>

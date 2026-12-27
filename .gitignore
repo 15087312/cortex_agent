@@ -156,6 +156,7 @@ test_gpt55_standard*
 /skills/gsap-skills/
 
 # 前端依赖
+/node_modules/
 frontend/node_modules/
 data/backup_test_cleanup_*
 

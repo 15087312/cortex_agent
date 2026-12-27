@@ -32,4 +32,20 @@ describe('Modal', () => {
     })
     expect(w.find('.act-btn').exists()).toBe(true)
   })
+
+  it('关闭卸载时将焦点恢复给触发弹窗的元素', () => {
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    opener.focus()
+    expect(document.activeElement).toBe(opener)
+    const w = mount(Modal, {
+      attachTo: document.body,
+      slots: { default: '<input class="m-in" />' },
+      global: { plugins: [createTestPinia()] },
+    })
+    expect(document.activeElement).toBe(w.find('.m-in').element)
+    w.unmount()
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
+  })
 })

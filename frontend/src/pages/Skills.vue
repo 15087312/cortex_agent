@@ -204,7 +204,7 @@ onMounted(loadData)
     <div v-if="loading" class="page-body"><div class="empty-state loading-state">{{ $t('common.loading') }}</div></div>
     <div class="page-body" v-show="!loading">
       <!-- 全局强制技能：所有对话必须使用该技能（注入提示词，不可切换/停用） -->
-      <div class="card" :style="{ border: forcedSkill ? '1px solid #d29922' : '', marginBottom: '12px' }">
+      <div class="card" :style="{ border: forcedSkill ? '1px solid var(--warning)' : '', marginBottom: '12px' }">
         <div class="card-header card-header-wrap">
           <span class="gap-sm">🔒 {{ $t('skills.forcedTitle') }} <span class="text-xs-muted">{{ $t('skills.forcedSubtitle') }}</span></span>
           <span v-if="forcedSkill" class="forced-status">{{ $t('skills.forcedCurrent', { name: forcedName, id: forcedSkill }) }}</span>
@@ -229,7 +229,7 @@ onMounted(loadData)
               v-for="s in filtered"
               :key="s.id"
               class="skill-item"
-              :style="{ background: selected === s.id ? 'rgba(56,139,253,0.08)' : '' }"
+              :style="{ background: selected === s.id ? 'var(--info-bg)' : '' }"
               @click="selected = s.id"
             >
               <div class="item-header">

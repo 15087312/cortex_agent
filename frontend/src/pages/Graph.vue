@@ -13,13 +13,13 @@ const loading = ref(true)
 const graphLoading = ref(false)
 
 const TIERS = [
-  { tier: 'user', label: 'graph.tierUser', icon: 'user', color: '#22c55e' },
-  { tier: 'large', label: 'graph.tierLarge', icon: 'brain', color: '#8b5cf6' },
-  { tier: 'supervisor', label: 'graph.tierSupervisor', icon: 'list', color: '#3b82f6' },
-  { tier: 'expert', label: 'graph.tierExpert', icon: 'wrench', color: '#f59e0b' },
+  { tier: 'user', label: 'graph.tierUser', icon: 'user', color: 'var(--success)' },
+  { tier: 'large', label: 'graph.tierLarge', icon: 'brain', color: 'var(--purple)' },
+  { tier: 'supervisor', label: 'graph.tierSupervisor', icon: 'list', color: 'var(--info)' },
+  { tier: 'expert', label: 'graph.tierExpert', icon: 'wrench', color: 'var(--warning)' },
 ]
 function tierOf(t) {
-  return TIERS.find((x) => x.tier === t) || { tier: '', label: 'graph.tierUnknown', icon: 'bot', color: '#8b949e' }
+  return TIERS.find((x) => x.tier === t) || { tier: '', label: 'graph.tierUnknown', icon: 'bot', color: 'var(--text-muted)' }
 }
 function nodeTitle(n) {
   return t('graph.spokeTimes', { count: n.count }) + (n.last_content ? '\n' + n.last_content : '')
@@ -54,12 +54,12 @@ const layout = computed(() => {
   const known = TIERS.filter((c) => nodes.some((n) => (n.tier || '') === c.tier))
   const hasUnknown = nodes.some(isUnknownTier)
   const cols = known.concat(hasUnknown ? [{ tier: '', label: 'graph.tierUnknown', icon: 'bot', color: '#8b949e' }] : [])
-  const W = 1120
+  const W = Math.max(680, Math.min(880, cols.length * 220))
   const colW = cols.length ? W / cols.length : W
-  const nodeW = 168
+  const nodeW = 148
   const nodeH = 74
   const top = 36
-  const areaH = 430
+  const areaH = 380
   const pos = {}
   cols.forEach((col, ci) => {
     // 未知列收纳所有不在 TIERS 中的节点；已知列按 tier 精确匹配
@@ -129,10 +129,10 @@ onMounted(loadSessions)
             <svg class="graph-svg" :viewBox="viewBox" xmlns="http://www.w3.org/2000/svg">
               <defs>
                 <marker id="arrow-call" markerWidth="12" markerHeight="12" refX="9" refY="4" orient="auto">
-                  <path d="M0,0 L9,4.5 L0,9 z" fill="#3b82f6" />
+                  <path d="M0,0 L9,4.5 L0,9 z" fill="var(--info)" />
                 </marker>
                 <marker id="arrow-reply" markerWidth="12" markerHeight="12" refX="9" refY="4" orient="auto">
-                  <path d="M0,0 L9,4.5 L0,9 z" fill="#22c55e" />
+                  <path d="M0,0 L9,4.5 L0,9 z" fill="var(--success)" />
                 </marker>
               </defs>
               <!-- 呼唤：实线；回复：虚线。箭头 = 发送方向（指向接收者） -->
@@ -146,11 +146,11 @@ onMounted(loadSessions)
               </line>
               <text
                 v-for="e in edgeShapes" :key="'t' + e.from + e.to + e.type"
-                :x="e.midX" :y="e.midY"
-                text-anchor="middle" :fill="e.type === '呼唤' ? '#3b82f6' : '#22c55e'"
+                :x="e.midX" :y="e.midY - 6"
+                text-anchor="middle" :fill="e.type === '呼唤' ? 'var(--info)' : 'var(--success)'"
                 class="edge-label"
               >
-                <title>{{ e.hint }}</title>{{ e.type }} {{ e.fromLabel }}→{{ e.toLabel }}
+                <title>{{ e.hint }}</title>{{ e.type }}
               </text>
             </svg>
 
@@ -189,13 +189,15 @@ onMounted(loadSessions)
 .graph-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .edge-call { stroke: var(--blue); stroke-width: 1.6; }
 .edge-reply { stroke: var(--green); stroke-width: 1.6; stroke-dasharray: 6 4; }
-.edge-label { font-size: 11px; font-weight: 600; }
+.edge-label { font-size: 11px; font-weight: 600; paint-order: stroke; stroke: var(--bg-secondary); stroke-width: 4px; stroke-linejoin: round; }
 .edge-call:hover, .edge-reply:hover { stroke-width: 3; }
 .g-node {
-  position: absolute; width: 168px; padding: 8px; border-radius: 12px;
+  position: absolute; width: 148px; padding: 10px 8px; border-radius: var(--radius);
   background: var(--bg-secondary); border: 1.5px solid var(--purple);
-  box-shadow: 0 6px 18px rgba(0,0,0,.12); text-align: center; z-index: 2;
+  box-shadow: var(--shadow-sm); text-align: center; z-index: 2;
+  transition: box-shadow var(--duration-fast) var(--ease-out);
 }
+.g-node:hover { box-shadow: var(--shadow-md); }
 .g-icon {
   width: 32px; height: 32px; border-radius: 9px; margin: 0 auto 6px;
   display: flex; align-items: center; justify-content: center; color: #fff;

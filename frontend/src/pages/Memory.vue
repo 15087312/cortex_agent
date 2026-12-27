@@ -74,13 +74,15 @@ function starRating(v) { const s = Math.round(v * 5); return '★'.repeat(s) + '
   <div>
     <div class="page-header">
       <h2>{{ $t('memory.title') }}</h2>
-      <button class="btn btn-sm" @click="loadData"><Icon name="refresh" :size="14" /> {{ $t('common.refresh') }}</button>
+      <div class="header-actions">
+        <button class="btn btn-sm" @click="loadData"><Icon name="refresh" :size="14" /> {{ $t('common.refresh') }}</button>
+        <button class="btn btn-sm btn-danger" :title="$t('memory.irreversible')" @click="handleClear"><Icon name="trash" :size="13" /> {{ $t('memory.clearMemory') }}</button>
+      </div>
     </div>
     <div class="page-body">
-      <div class="stat-grid">
+      <div class="stat-grid stat-grid-2">
         <div class="stat-card"><div class="stat-value">{{ total }}</div><div class="stat-label">{{ $t('memory.totalEvents') }}</div></div>
         <div class="stat-card"><div class="stat-value">{{ events.length }}</div><div class="stat-label">{{ $t('memory.currentShowing') }}</div></div>
-        <div class="stat-card"><button class="btn btn-danger btn-sm" @click="handleClear">{{ $t('memory.clearMemory') }}</button><div class="stat-label">{{ $t('memory.irreversible') }}</div></div>
       </div>
       <div class="search-bar">
         <input class="input search-input" v-model="filter.keyword" :placeholder="$t('memory.searchPlaceholder')" @keyup.enter="loadData" />
@@ -91,9 +93,9 @@ function starRating(v) { const s = Math.round(v * 5); return '★'.repeat(s) + '
       <div class="card">
         <div class="card-header card-header-flex">
           <span>{{ $t('memory.listTitle', { total }) }}</span>
-          <div class="view-toggle">
-            <button class="btn btn-sm" :class="{ 'btn-primary': viewMode === 'list' }" @click="viewMode = 'list'">{{ $t('memory.listView') }}</button>
-            <button class="btn btn-sm" :class="{ 'btn-primary': viewMode === 'timeline' }" @click="viewMode = 'timeline'">{{ $t('memory.timelineView') }}</button>
+          <div class="seg">
+            <button :class="{ on: viewMode === 'list' }" @click="viewMode = 'list'">{{ $t('memory.listView') }}</button>
+            <button :class="{ on: viewMode === 'timeline' }" @click="viewMode = 'timeline'">{{ $t('memory.timelineView') }}</button>
           </div>
         </div>
         <!-- 列表视图 -->
@@ -152,6 +154,7 @@ function starRating(v) { const s = Math.round(v * 5); return '★'.repeat(s) + '
 </template>
 
 <style scoped>
+.stat-grid-2 { grid-template-columns: repeat(2, minmax(160px, 240px)); }
 .card-header-flex { display: flex; justify-content: space-between; align-items: center; }
 .view-toggle { display: flex; gap: 4px; }
 .star-text { font-size: 14px; letter-spacing: 1px; }

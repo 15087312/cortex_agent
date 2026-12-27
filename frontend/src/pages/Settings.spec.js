@@ -646,8 +646,13 @@ describe('Settings.vue', () => {
     expect(putUrls.some((u) => u.includes('PERCEPTION_ENABLED') || u.includes('PERCEPTION_SCREEN_ENABLED'))).toBe(true)
     expect(putUrls.some((u) => u.includes('PERCEPTION_MCP_ENABLED') || u.includes('PERCEPTION_INTERNAL_ENABLED'))).toBe(true)
     expect(putUrls.some((u) => u.includes('MENTAL_ACTIVITY_ENABLED'))).toBe(true)
-    expect(putUrls.some((u) => u.includes('MEMORY_SUMMARY_ENABLED'))).toBe(true)
+    expect(putUrls.some((u) => u.includes('MEMORY_SUMMARY_ENABLED'))).toBe(false)
     expect(putUrls.some((u) => u.includes('VOICE_ENABLED'))).toBe(true)
+    // MEMORY_SUMMARY_ENABLED 仅保留在「记忆库」tab（去除了「感知」tab 的重复项）
+    await w.findAll('.settings-tab').find((t) => t.text() === '记忆库').trigger('click')
+    const memToggles = w.findAll('.setting-ctl input[type=checkbox]')
+    for (const cb of memToggles) await cb.trigger('change')
+    expect(writes.filter((x) => x.method === 'PUT').some((x) => x.url.includes('MEMORY_SUMMARY_ENABLED'))).toBe(true)
   })
 
   it('感知 tab：seg 按钮与语音/视觉输入字段 setter', async () => {

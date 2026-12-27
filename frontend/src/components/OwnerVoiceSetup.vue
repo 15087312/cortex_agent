@@ -1,12 +1,15 @@
 <script setup>
 import { ref, computed, onUnmounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
 import { blobToWav16k } from '@/utils/audioWav.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   existingOwner: { type: Boolean, default: false },
   existingOwnerName: { type: String, default: '' },
-  modelOwnerName: { type: String, default: '主人' },
+  modelOwnerName: { type: String, default: '' },
   modelReplaceExisting: { type: Boolean, default: false },
   modelOldOwnerAction: { type: String, default: 'demote' },
   samples: { type: Array, default: () => [null, null, null] },
@@ -22,11 +25,11 @@ const emit = defineEmits([
 
 const store = useSensitiveSetupStore()
 
-const PROMPTS = [
-  '第 1 句（请清晰朗读 4-6 秒）：今天天气不错，我是这台电脑的主人，帮我整理今天的日程。',
-  '第 2 句（请清晰朗读 4-6 秒）：以后常开麦克风时，只需要听我的声音，旁人的对话请直接忽略。',
-  '第 3 句（请清晰朗读 4-6 秒）：记住我的声纹特征，只有在确认是我说话时才唤醒桌宠和助手。',
-]
+const PROMPTS = computed(() => [
+  t('ownerVoice.prompt1'),
+  t('ownerVoice.prompt2'),
+  t('ownerVoice.prompt3'),
+])
 
 const recordingIdx = ref(-1)
 const requestingIdx = ref(-1)
@@ -76,17 +79,17 @@ function _pickSupportedMimeType() {
 
 function _getMicStreamWithTimeout(timeoutMs = 8000) {
   if (!navigator?.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-    return Promise.reject(new Error('当前运行环境不支持浏览器麦克风采集，请点击右侧“上传音频”或检查浏览器安全上下文。'))
+    return Promise.reject(new Error(t('ownerVoice.errNoMediaDevices')))
   }
   if (typeof MediaRecorder === 'undefined') {
-    return Promise.reject(new Error('当前运行环境不支持 MediaRecorder 录音，请使用“上传音频”。'))
+    return Promise.reject(new Error(t('ownerVoice.errNoMediaRecorder')))
   }
   return new Promise((resolve, reject) => {
     let settled = false
     const tid = setTimeout(() => {
       if (settled) return
       settled = true
-      reject(new Error('请求麦克风超时：请在系统设置 → 隐私与安全性 → 麦克风中勾选 Cortex/Python 后重启客户端。'))
+      reject(new Error(t('ownerVoice.errMicTimeout')))
     }, timeoutMs)
     navigator.mediaDevices.getUserMedia({ audio: true }).then(
       (stream) => {
@@ -155,11 +158,11 @@ async function toggleRecord(idx) {
   } catch (e) {
     const name = e?.name || ''
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-      micError.value = '麦克风权限被拒绝：请先在“系统权限”步骤授权麦克风，或在系统设置中允许后重启。'
+      micError.value = t('ownerVoice.errMicDenied')
     } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      micError.value = '未检测到可用麦克风设备，请检查输入设备或改用“上传音频”。'
+      micError.value = t('ownerVoice.errNoMicDevice')
     } else {
-      micError.value = e?.message || '无法访问麦克风，请先在“系统权限”中授予麦克风权限。'
+      micError.value = e?.message || t('ownerVoice.errMicFallback')
     }
     requestingIdx.value = -1
     recordingIdx.value = -1
@@ -200,7 +203,7 @@ async function runOwnerTest() {
     const r = await store.testOwnerVoice(wavBlob)
     testResult.value = r?.data || null
   } catch (e) {
-    micError.value = e?.body?.message || e?.message || '主人声音测试失败'
+    micError.value = e?.body?.message || e?.message || t('ownerVoice.errTestFailed')
   } finally {
     if (_testTimer) { clearTimeout(_testTimer); _testTimer = null }
     _testRecorder = null
@@ -231,22 +234,22 @@ onUnmounted(() => {
 <template>
   <div class="owner-voice-setup" data-test="owner-voice-setup">
     <p class="ov-desc">
-      仅用于本机声纹身份验证，不会上传云端，也不保存原始录音文件。录入 3 段不同短句后，才可开启常开麦克风。
+      {{ $t('ownerVoice.desc') }}
     </p>
 
     <div class="ov-row">
-      <label class="ov-label">主人称呼</label>
+      <label class="ov-label">{{ $t('ownerVoice.label') }}</label>
       <input
         class="input"
         data-test="owner-name-input"
-        :value="modelOwnerName"
+        :value="modelOwnerName || $t('ownerVoice.defaultOwner')"
         @input="emit('update:modelOwnerName', $event.target.value)"
-        placeholder="主人"
+        :placeholder="$t('ownerVoice.defaultOwner')"
       />
     </div>
 
     <div v-if="existingOwner" class="ov-existing" data-test="owner-existing-banner">
-      <div>当前已配置主人声纹：<strong>{{ existingOwnerName || '主人' }}</strong></div>
+      <div>{{ $t('ownerVoice.existingPrefix') }}<strong>{{ existingOwnerName || $t('ownerVoice.defaultOwner') }}</strong></div>
       <div class="ov-existing-actions">
         <label class="ov-check">
           <input
@@ -255,7 +258,7 @@ onUnmounted(() => {
             :checked="modelReplaceExisting"
             @change="emit('update:modelReplaceExisting', $event.target.checked)"
           />
-          <span>确认替换现有主人声纹</span>
+          <span>{{ $t('ownerVoice.replaceConfirm') }}</span>
         </label>
         <select
           v-if="modelReplaceExisting"
@@ -263,25 +266,25 @@ onUnmounted(() => {
           :value="modelOldOwnerAction"
           @change="emit('update:modelOldOwnerAction', $event.target.value)"
         >
-          <option value="demote">旧主人降级为普通成员</option>
-          <option value="delete">删除旧主人档案</option>
+          <option value="demote">{{ $t('ownerVoice.demoteOld') }}</option>
+          <option value="delete">{{ $t('ownerVoice.deleteOld') }}</option>
         </select>
         <button type="button" class="btn btn-sm" data-test="owner-test-btn" :disabled="testing" @click="runOwnerTest">
-          {{ testing ? '测试录音中(3s)...' : '立即测试识别' }}
+          {{ testing ? $t('ownerVoice.testing') : $t('ownerVoice.testNow') }}
         </button>
         <button type="button" class="btn btn-sm btn-danger" data-test="owner-delete-btn" @click="emit('delete-owner')">
-          删除主人声纹
+          {{ $t('ownerVoice.deleteOwner') }}
         </button>
       </div>
       <div v-if="testResult" class="ov-test-result" data-test="owner-test-result">
         {{
           testResult.matched
-            ? `验证通过（主人：${testResult.speaker}，相似度 ${Math.round((testResult.similarity || 0) * 100)}%）`
+            ? $t('ownerVoice.testPass', { speaker: testResult.speaker, pct: Math.round((testResult.similarity || 0) * 100) })
             : (testResult.reason === 'embedding_dim_mismatch' || testResult.reason === 'backend_mismatch'
-              ? '未通过：声纹模型已升级，请重新录制并替换主人声纹'
+              ? $t('ownerVoice.testModelUpgrade')
               : (testResult.reason === 'extract_failed'
-                ? '未通过：录音过短或不够清晰，未能提取声纹'
-                : `未通过（相似度 ${Math.round((testResult.similarity || 0) * 100)}%，原因：${testResult.reason || '不匹配'}）`))
+                ? $t('ownerVoice.testExtractFailed')
+                : $t('ownerVoice.testFail', { pct: Math.round((testResult.similarity || 0) * 100), reason: testResult.reason || $t('ownerVoice.mismatchDefault') })))
         }}
       </div>
     </div>
@@ -300,25 +303,25 @@ onUnmounted(() => {
           >
             {{
               requestingIdx === idx
-                ? '正在请求麦克风...'
-                : (recordingIdx === idx ? `停止录音 (${recordSeconds}s)` : (samples[idx] ? '重新录制' : '开始录制'))
+                ? $t('ownerVoice.requestingMic')
+                : (recordingIdx === idx ? $t('ownerVoice.stopRecord', { sec: recordSeconds }) : (samples[idx] ? $t('ownerVoice.reRecord') : $t('ownerVoice.startRecord')))
             }}
           </button>
           <label class="btn btn-sm ov-upload-label">
-            上传音频
+            {{ $t('ownerVoice.uploadAudio') }}
             <input type="file" accept="audio/*" style="display:none" @change="onFileSelected(idx, $event)" />
           </label>
           <span class="ov-sample-state">
             <template v-if="samples[idx]">
-              已就绪{{ sampleDurations[idx] > 0 ? ` (${sampleDurations[idx]}s)` : ' (文件)' }}
+              {{ $t('ownerVoice.ready') }}{{ sampleDurations[idx] > 0 ? ` (${sampleDurations[idx]}s)` : $t('ownerVoice.fileSuffix') }}
             </template>
-            <template v-else>未录制</template>
+            <template v-else>{{ $t('ownerVoice.notRecorded') }}</template>
           </span>
         </div>
       </div>
     </div>
 
-    <div class="ov-summary">已录入 {{ recordedCount }} / 3 段样本{{ allRecorded ? '（提交时将执行质量与一致性检查）' : '' }}</div>
+    <div class="ov-summary">{{ $t('ownerVoice.summary', { count: recordedCount }) }}{{ allRecorded ? $t('ownerVoice.summaryReadySuffix') : '' }}</div>
     <div v-if="micError" class="ov-error" data-test="owner-voice-error">{{ micError }}</div>
   </div>
 </template>

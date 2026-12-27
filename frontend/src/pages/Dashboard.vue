@@ -229,7 +229,7 @@ function openTrajectory(sid) {
     <div class="page-body" v-if="!loading">
       <!-- 顶部统计卡 -->
       <div class="health-grid">
-        <div class="health-card" @click="router.push('/chat')" :title="$t('dashboard.enterChat')">
+        <div class="health-card is-clickable" @click="router.push('/chat')" :title="$t('dashboard.enterChat')">
           <div class="health-ring">
             <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: apiStatus === 'healthy' ? 0 : 94 }"/></svg>
             <div class="ring-label"><Icon name="message" :size="18" /></div>
@@ -243,16 +243,16 @@ function openTrajectory(sid) {
           </div>
           <div class="health-name">{{ $t('dashboard.moduleHealth') }}</div>
         </div>
-        <div class="health-card" @click="router.push('/memory')" :title="$t('dashboard.viewMemory')">
+        <div class="health-card is-clickable" @click="router.push('/memory')" :title="$t('dashboard.viewMemory')">
           <div class="health-ring">
-            <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: 188.5 }"/></svg>
-            <div class="ring-label"><Icon name="database" :size="18" /></div>
+            <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: totalEvents ? 0 : 188.5, stroke: 'var(--success)' }"/></svg>
+            <div class="ring-label">{{ totalEvents }}</div>
           </div>
           <div class="health-name">{{ $t('dashboard.memoryCount', { count: totalEvents }) }}</div>
         </div>
-        <div class="health-card" @click="router.push('/chat')" :title="$t('dashboard.enterChat')">
+        <div class="health-card is-clickable" @click="router.push('/chat')" :title="$t('dashboard.enterChat')">
           <div class="health-ring">
-            <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: 188.5 }"/></svg>
+            <svg viewBox="0 0 72 72"><circle class="ring-bg" cx="36" cy="36" r="30"/><circle class="ring-fill" cx="36" cy="36" r="30" :style="{ strokeDasharray: 188.5, strokeDashoffset: totalSessions ? 0 : 188.5, stroke: 'var(--purple)' }"/></svg>
             <div class="ring-label">{{ totalSessions }}</div>
           </div>
           <div class="health-name">{{ $t('dashboard.sessions') }}</div>
@@ -309,7 +309,7 @@ function openTrajectory(sid) {
                 <td><span class="badge" :class="s.session_id === 'chat' ? 'badge-blue' : 'badge-gray'">{{ s.session_id === 'chat' ? 'MAIN' : 'SUB' }}</span></td>
                 <td class="dash-session-title">{{ s.title || s.session_id.slice(0, 12) }}</td>
                 <td class="text-right dash-session-meta">{{ s.message_count ?? 0 }}</td>
-                <td class="text-right dash-session-time">{{ (s.last_active || '').slice(5, 16) }}</td>
+                <td class="text-right dash-session-time">{{ (s.last_active || '').slice(5, 16).replace('T', ' ') }}</td>
                 <td class="text-right">
                   <button class="btn btn-sm" @click.stop="router.push('/chat?session=' + s.session_id)"><Icon name="message" :size="12" /> {{ $t('dashboard.openChat') }}</button>
                 </td>

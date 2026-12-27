@@ -31,7 +31,7 @@ try {
 if (_hasActiveRoute) {
   onBeforeRouteLeave(async () => {
     if (isDirty.value) {
-      return await confirm(t('common.confirmTitle') + ': ' + t('common.cancel') + '?')
+      return await confirm(t('scheduledTasks.unsavedConfirm'))
     }
     return true
   })
@@ -220,7 +220,7 @@ onMounted(loadSessions)
         <div v-else class="task-empty">{{ $t('scheduledTasks.emptyList') }}</div>
 
         <div class="task-save">
-          <button class="btn btn-sm btn-primary" :disabled="saving" @click="saveTasks">{{ saving ? $t('common.saving') : $t('scheduledTasks.saveTask') }}</button>
+          <button class="btn btn-sm btn-primary" :disabled="saving || !isDirty" @click="saveTasks">{{ saving ? $t('common.saving') : $t('scheduledTasks.saveTask') }}</button>
         </div>
       </div>
     </div>
@@ -233,7 +233,7 @@ onMounted(loadSessions)
 .task-row { padding: 12px 0; border-bottom: 1px solid var(--border); }
 .task-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .task-hint { font-size: 12px; color: var(--text-muted); }
-.task-textarea { margin-top: 8px; font-size: 13px; }
+.task-textarea { width: 100%; margin-top: 8px; font-size: 13px; }
 .task-empty { text-align: center; padding: 24px; color: var(--text-muted); }
 .task-save { text-align: right; padding-top: 12px; }
 </style>

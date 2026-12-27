@@ -1,10 +1,12 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { endpoints, request, getApiKey } from '@/api.js'
 import { useToastStore } from '@/stores/toast.js'
 import { useConfirm } from '@/composables/useDialog.js'
 import Icon from '@/components/Icon.vue'
 
+const { t } = useI18n()
 const toast = useToastStore()
 const confirm = useConfirm()
 const loading = ref(true)
@@ -52,26 +54,26 @@ const stepCount = computed(() => {
   return `${cur} / ${max}`
 })
 const currentStateLabel = computed(() => {
-  if (!active.value) return '空闲'
-  if (paused.value) return '已暂停'
+  if (!active.value) return t('skydive.stateIdle')
+  if (paused.value) return t('skydive.statePaused')
   if (loopRunning.value) {
     const st = String(session.value?.state || '').toLowerCase()
-    if (st === 'planning') return '规划中'
-    if (st === 'executing') return '执行中'
-    if (st === 'observing') return '等待画面'
-    return '运行中'
+    if (st === 'planning') return t('skydive.statePlanning')
+    if (st === 'executing') return t('skydive.stateExecuting')
+    if (st === 'observing') return t('skydive.stateObserving')
+    return t('skydive.stateRunning')
   }
-  return '已空闲'
+  return t('skydive.stateSessionIdle')
 })
 const currentModeLabel = computed(() => {
   const m = session.value?.mode || mode.value
-  if (m === 'drive') return '接管控制 (Drive)'
-  if (m === 'guide') return '引导模式 (Guide)'
-  if (m === 'dry_run') return '演练模式 (Dry Run)'
+  if (m === 'drive') return t('skydive.modeDrive')
+  if (m === 'guide') return t('skydive.modeGuide')
+  if (m === 'dry_run') return t('skydive.modeDryRun')
   return m
 })
 
-function _extractErr(err, fallback = '操作失败') {
+function _extractErr(err, fallback = t('skydive.errGeneric')) {
   if (!err) return fallback
   if (typeof err === 'string') return err
   const body = err.body
@@ -118,14 +120,14 @@ async function refresh() {
     lastError.value = ''
   } catch (err) {
     if (_unmounted || seq !== _refreshSeq) return
-    lastError.value = _extractErr(err, '获取桌面操作状态失败')
+    lastError.value = _extractErr(err, t('skydive.errFetchStatus'))
   }
 }
 
 async function startSession() {
   const goal = goalInput.value.trim()
   if (!goal) {
-    toast.show('请输入要执行的桌面任务目标', 'error')
+    toast.show(t('skydive.errNeedGoal'), 'error')
     return
   }
   busy.value = true
@@ -138,11 +140,11 @@ async function startSession() {
       auto_execute: mode.value === 'drive',
       auto_run_goal: true,
     })
-    toast.show('桌面操作会话已启动', 'success')
+    toast.show(t('skydive.msgStarted'), 'success')
     goalInput.value = ''
     await refresh()
   } catch (err) {
-    const msg = _extractErr(err, '启动失败')
+    const msg = _extractErr(err, t('skydive.errStart'))
     lastError.value = msg
     toast.show(msg, 'error')
   } finally {
@@ -167,11 +169,11 @@ async function sendInstruction() {
       auto_execute: mode.value === 'drive',
       continuous: true,
     })
-    toast.show('指令已发送', 'success')
+    toast.show(t('skydive.msgSent'), 'success')
     instructionInput.value = ''
     await refresh()
   } catch (err) {
-    const msg = _extractErr(err, '发送指令失败')
+    const msg = _extractErr(err, t('skydive.errSend'))
     lastError.value = msg
     toast.show(msg, 'error')
   } finally {
@@ -187,11 +189,11 @@ async function switchMode(nextMode) {
   busy.value = true
   try {
     await endpoints.skydiveMode(nextMode)
-    toast.show(`已切换为 ${nextMode}`, 'success')
+    toast.show(t('skydive.msgModeSwitched', { mode: nextMode }), 'success')
     await refresh()
   } catch (err) {
     mode.value = prevMode
-    toast.show(_extractErr(err, '切换模式失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errSwitchMode')), 'error')
   } finally {
     busy.value = false
   }
@@ -202,10 +204,10 @@ async function pauseOnly(reason = 'cancel_approval') {
   busy.value = true
   try {
     await endpoints.skydivePause(reason)
-    toast.show('已暂停并取消待确认动作', 'info')
+    toast.show(t('skydive.msgPausedCancel'), 'info')
     await refresh()
   } catch (err) {
-    toast.show(_extractErr(err, '暂停失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errPause')), 'error')
   } finally {
     busy.value = false
   }
@@ -217,42 +219,42 @@ async function togglePause() {
   try {
     if (paused.value) {
       await endpoints.skydiveResume()
-      toast.show('已恢复运行', 'success')
+      toast.show(t('skydive.msgResumed'), 'success')
     } else {
       await endpoints.skydivePause('manual_pause')
-      toast.show('已暂停', 'info')
+      toast.show(t('skydive.msgPaused'), 'info')
     }
     await refresh()
   } catch (err) {
-    toast.show(_extractErr(err, '操作失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errGeneric')), 'error')
   } finally {
     busy.value = false
   }
 }
 
 async function stopSession() {
-  if (!(await confirm('确定停止当前桌面操作会话？', '停止确认'))) return
+  if (!(await confirm(t('skydive.confirmStop'), t('skydive.confirmStopTitle')))) return
   busy.value = true
   try {
     await endpoints.skydiveStop('manual_stop')
-    toast.show('已停止桌面操作', 'info')
+    toast.show(t('skydive.msgStopped'), 'info')
     await refresh()
   } catch (err) {
-    toast.show(_extractErr(err, '停止失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errStop')), 'error')
   } finally {
     busy.value = false
   }
 }
 
 async function resetContext() {
-  if (!(await confirm('确定重置桌面操作模型上下文？未完成的步骤上下文将被清空。', '重置确认'))) return
+  if (!(await confirm(t('skydive.confirmReset'), t('skydive.confirmResetTitle')))) return
   busy.value = true
   try {
     await endpoints.skydiveResetContext()
-    toast.show('桌面操作模型上下文已重置', 'success')
+    toast.show(t('skydive.msgResetDone'), 'success')
     await refresh()
   } catch (err) {
-    toast.show(_extractErr(err, '重置上下文失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errReset')), 'error')
   } finally {
     busy.value = false
   }
@@ -266,7 +268,7 @@ async function toggleFloatingDialog() {
       ttl_ms: 0,
     })
   } catch (err) {
-    toast.show(_extractErr(err, '切换 Skydive 悬浮指令框失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errToggleDialog')), 'error')
   }
 }
 
@@ -276,10 +278,10 @@ async function approvePending() {
   busy.value = true
   try {
     await endpoints.skydiveApprove(token, true)
-    toast.show('已批准并继续执行', 'success')
+    toast.show(t('skydive.msgApproved'), 'success')
     await refresh()
   } catch (err) {
-    toast.show(_extractErr(err, '批准失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.errApprove')), 'error')
   } finally {
     busy.value = false
   }
@@ -287,12 +289,12 @@ async function approvePending() {
 
 function formatStatusLabel(st) {
   const v = String(st || '').toLowerCase()
-  if (!v) return '未知'
-  if (v === 'executed' || v === 'ok' || v === 'success' || v === 'done') return '成功'
-  if (v === 'failed' || v === 'error') return '失败'
-  if (v === 'rejected' || v === 'blocked') return '已拦截'
-  if (v === 'cancelled' || v === 'canceled') return '已取消'
-  if (v === 'pending' || v === 'running') return '执行中'
+  if (!v) return t('skydive.stUnknown')
+  if (v === 'executed' || v === 'ok' || v === 'success' || v === 'done') return t('skydive.stSuccess')
+  if (v === 'failed' || v === 'error') return t('skydive.stFailed')
+  if (v === 'rejected' || v === 'blocked') return t('skydive.stBlocked')
+  if (v === 'cancelled' || v === 'canceled') return t('skydive.stCancelled')
+  if (v === 'pending' || v === 'running') return t('skydive.stRunning')
   return v
 }
 
@@ -320,7 +322,7 @@ async function checkPermissions() {
     if (_unmounted) return
     const ax = res?.data?.permissions?.accessibility
     axPermissionMissing.value = Boolean(ax && ax.state && ax.state !== 'granted')
-    axPermissionGuide.value = ax?.message || ax?.guide || '请在 系统设置 → 隐私与安全性 → 辅助功能 中开启对应应用并重启后生效'
+    axPermissionGuide.value = ax?.message || ax?.guide || t('skydive.axDefaultGuide')
   } catch {
     // 忽略权限查询失败，避免影响主流程展示
   }
@@ -329,19 +331,19 @@ async function checkPermissions() {
 async function openAxSettings() {
   try {
     await endpoints.openSystemSettings('accessibility')
-    toast.show('已打开系统设置 → 隐私与安全性 → 辅助功能，勾选后重启生效', 'info')
+    toast.show(t('skydive.axOpenedMsg'), 'info')
   } catch (err) {
-    toast.show(_extractErr(err, '无法自动打开系统设置，请手动前往 系统设置 → 隐私与安全性 → 辅助功能'), 'error')
+    toast.show(_extractErr(err, t('skydive.axOpenFailed')), 'error')
   }
 }
 
 async function requestAxPrompt() {
   try {
     await endpoints.requestSystemPermissions(['accessibility'])
-    toast.show('已触发系统授权提示并打开辅助功能设置，勾选后重启生效', 'info')
+    toast.show(t('skydive.axPromptSent'), 'info')
     await checkPermissions()
   } catch (err) {
-    toast.show(_extractErr(err, '触发系统授权失败'), 'error')
+    toast.show(_extractErr(err, t('skydive.axPromptFailed')), 'error')
   }
 }
 
@@ -448,10 +450,10 @@ onUnmounted(() => {
 <template>
   <div class="skydive-page">
     <div class="page-header skydive-header">
-      <h2>桌面操作 (Skydive)</h2>
-      <span class="skydive-subtitle">独立桌面控制通道 · 与桌宠对话完全分离</span>
-      <button class="btn btn-sm skydive-dialog-btn" @click="toggleFloatingDialog" title="显示或隐藏桌面毛玻璃指令悬浮框">
-        <Icon name="message-square" :size="14" /> 悬浮指令框
+      <h2>{{ $t('skydive.title') }}</h2>
+      <span class="skydive-subtitle">{{ $t('skydive.subtitle') }}</span>
+      <button class="btn btn-sm skydive-dialog-btn" @click="toggleFloatingDialog" :title="$t('skydive.floatingDialogTitle')">
+        <Icon name="message-square" :size="14" /> {{ $t('skydive.floatingDialog') }}
       </button>
     </div>
 
@@ -460,46 +462,46 @@ onUnmounted(() => {
         <div class="stat-card" :class="{ 'skydive-running': active && !paused }">
           <div class="stat-icon"><Icon :name="active ? (paused ? 'pause' : 'circle') : 'stop'" :size="18" /></div>
           <div class="stat-value">{{ currentStateLabel }}</div>
-          <div class="stat-label">会话状态</div>
+          <div class="stat-label">{{ $t('skydive.statState') }}</div>
         </div>
         <div class="stat-card">
           <div class="stat-icon"><Icon name="monitor" :size="18" /></div>
           <div class="stat-value stat-value-sm">{{ currentModeLabel }}</div>
-          <div class="stat-label">控制模式</div>
+          <div class="stat-label">{{ $t('skydive.statMode') }}</div>
         </div>
         <div class="stat-card">
           <div class="stat-icon"><Icon name="clock" :size="18" /></div>
           <div class="stat-value">{{ stepCount }}</div>
-          <div class="stat-label">执行步数</div>
+          <div class="stat-label">{{ $t('skydive.statSteps') }}</div>
         </div>
         <div class="stat-card">
           <div class="stat-icon"><Icon name="shield" :size="18" /></div>
-          <div class="stat-value">{{ pendingAction ? '待确认' : '无' }}</div>
-          <div class="stat-label">审批状态</div>
+          <div class="stat-value">{{ pendingAction ? $t('skydive.approvalPending') : $t('skydive.approvalNone') }}</div>
+          <div class="stat-label">{{ $t('skydive.statApproval') }}</div>
         </div>
       </div>
 
       <div v-if="axPermissionMissing" class="skydive-perm-banner">
         <div class="skydive-perm-text">
-          <strong>需要「辅助功能」权限才能操作桌面：</strong>
+          <strong>{{ $t('skydive.axBannerTitle') }}</strong>
           <span>{{ axPermissionGuide }}</span>
         </div>
         <div class="skydive-perm-actions">
-          <button class="btn btn-primary btn-sm" @click="openAxSettings">一键打开辅助功能设置</button>
-          <button class="btn btn-sm" @click="requestAxPrompt">弹出系统授权</button>
-          <button class="btn btn-sm" @click="checkPermissions">重新检测</button>
+          <button class="btn btn-primary btn-sm" @click="openAxSettings">{{ $t('skydive.axOpenSettings') }}</button>
+          <button class="btn btn-sm" @click="requestAxPrompt">{{ $t('skydive.axRequestPrompt') }}</button>
+          <button class="btn btn-sm" @click="checkPermissions">{{ $t('skydive.axRecheck') }}</button>
         </div>
       </div>
 
       <div v-if="lastError" class="skydive-error">{{ lastError }}</div>
 
       <div class="card dash-mt">
-        <div class="card-header">控制面板</div>
+        <div class="card-header">{{ $t('skydive.panelTitle') }}</div>
 
         <div class="setting-row">
           <div class="lbl">
-            <div class="t">控制模式</div>
-            <div class="d">接管模式会直接操作鼠标键盘；引导模式仅高亮提示</div>
+            <div class="t">{{ $t('skydive.modeTitle') }}</div>
+            <div class="d">{{ $t('skydive.modeDesc') }}</div>
           </div>
           <div class="setting-ctl skydive-modes">
             <button class="btn btn-sm" :class="{ 'btn-primary': mode === 'drive' }" @click="switchMode('drive')">Drive</button>
@@ -510,15 +512,15 @@ onUnmounted(() => {
 
         <div class="setting-row">
           <div class="lbl">
-            <div class="t">授权应用（可选）</div>
-            <div class="d">留空表示允许当前桌面操作；多个应用用逗号分隔</div>
+            <div class="t">{{ $t('skydive.allowedAppsTitle') }}</div>
+            <div class="d">{{ $t('skydive.allowedAppsDesc') }}</div>
           </div>
           <div class="setting-ctl skydive-input-wrap">
             <input
               v-model="allowedAppsInput"
               class="input"
               type="text"
-              placeholder="例如：Safari, Chrome, Code"
+              :placeholder="$t('skydive.allowedAppsPlaceholder')"
               :disabled="active"
             />
           </div>
@@ -530,11 +532,11 @@ onUnmounted(() => {
               v-model="goalInput"
               class="input skydive-input"
               type="text"
-              placeholder="输入桌面操作任务，例如：打开浏览器搜索天气"
+              :placeholder="$t('skydive.goalPlaceholder')"
               @keyup.enter="startSession"
             />
             <button class="btn btn-primary btn-sm" :disabled="busy" @click="startSession">
-              <Icon name="play" :size="14" /> 启动任务
+              <Icon name="play" :size="14" /> {{ $t('skydive.startTask') }}
             </button>
           </template>
           <template v-else>
@@ -542,81 +544,81 @@ onUnmounted(() => {
               v-model="instructionInput"
               class="input skydive-input"
               type="text"
-              placeholder="向当前会话发送追加指令…"
+              :placeholder="$t('skydive.instructionPlaceholder')"
               @keyup.enter="sendInstruction"
             />
             <button class="btn btn-primary btn-sm" :disabled="busy" @click="sendInstruction">
-              <Icon name="send" :size="14" /> 发送
+              <Icon name="send" :size="14" /> {{ $t('skydive.send') }}
             </button>
             <button class="btn btn-sm" :disabled="busy" @click="togglePause">
-              <Icon :name="paused ? 'play' : 'pause'" :size="14" /> {{ paused ? '恢复' : '暂停' }}
+              <Icon :name="paused ? 'play' : 'pause'" :size="14" /> {{ paused ? $t('skydive.resume') : $t('skydive.pause') }}
             </button>
             <button class="btn btn-sm btn-danger" :disabled="busy" @click="stopSession">
-              <Icon name="stop" :size="14" /> 停止
+              <Icon name="stop" :size="14" /> {{ $t('skydive.stop') }}
             </button>
             <button class="btn btn-sm" :disabled="busy" @click="resetContext">
-              重置上下文
+              {{ $t('skydive.resetContext') }}
             </button>
           </template>
         </div>
 
         <div class="skydive-goal">
-          <span v-if="session?.goal"><strong>当前目标：</strong>{{ session.goal }}</span>
-          <span v-else class="skydive-subtitle">等待任务</span>
-          <span class="skydive-ws-tag" :class="{ on: wsConnected }">{{ wsConnected ? 'WS 实时' : '轮询' }}</span>
+          <span v-if="session?.goal"><strong>{{ $t('skydive.currentGoal') }}</strong>{{ session.goal }}</span>
+          <span v-else class="skydive-subtitle">{{ $t('skydive.waitingTask') }}</span>
+          <span class="skydive-ws-tag" :class="{ on: wsConnected }">{{ wsConnected ? $t('skydive.wsLive') : $t('skydive.wsPolling') }}</span>
         </div>
       </div>
 
       <div v-if="lastMessage && lastMessage.text" class="card dash-mt skydive-reply-card">
-        <div class="card-header">{{ lastMessage.kind === 'ask' || lastMessage.kind === 'ask_user' ? '需要确认' : lastMessage.kind === 'show_dialog' ? 'AI 提示' : 'AI 回复' }}</div>
+        <div class="card-header">{{ lastMessage.kind === 'ask' || lastMessage.kind === 'ask_user' ? $t('skydive.replyNeedConfirm') : lastMessage.kind === 'show_dialog' ? $t('skydive.replyTip') : $t('skydive.replyTitle') }}</div>
         <div class="skydive-reply-text">{{ lastMessage.text }}</div>
       </div>
 
       <div v-if="taskPlan && taskPlan.items && taskPlan.items.length" class="card dash-mt">
-        <div class="card-header">执行待办 (rev {{ taskPlan.revision }})</div>
+        <div class="card-header">{{ $t('skydive.planTitle', { rev: taskPlan.revision ?? 1 }) }}</div>
         <div v-if="taskPlan.plan_summary" class="skydive-plan-summary">{{ taskPlan.plan_summary }}</div>
         <div class="skydive-plan-list">
           <div v-for="item in taskPlan.items" :key="item.id" class="skydive-plan-item" :class="`st-${item.status}`">
             <span class="skydive-plan-mark">{{ item.status === 'done' ? '✓' : item.status === 'in_progress' ? '▸' : (item.status === 'failed' || item.status === 'blocked') ? '!' : '○' }}</span>
-            <span>{{ item.id }}. {{ item.title }}</span>
+            <span class="skydive-plan-title">{{ item.id }}. {{ item.title }}</span>
           </div>
         </div>
       </div>
 
       <div v-if="pendingAction" class="card dash-mt skydive-approval">
-        <div class="card-header">待确认动作</div>
+        <div class="card-header">{{ $t('skydive.approvalTitle') }}</div>
         <div class="skydive-approval-body">
-          <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13px;margin-bottom:10px">
+          <div class="skydive-approval-grid">
             <template v-if="pendingAction.action || pendingAction.kind">
-              <span style="color:var(--text-muted)">动作类型</span>
+              <span class="skydive-approval-label">{{ $t('skydive.approvalAction') }}</span>
               <strong>{{ pendingAction.action || pendingAction.kind }}</strong>
             </template>
             <template v-if="pendingAction.target || pendingAction.app">
-              <span style="color:var(--text-muted)">目标</span>
+              <span class="skydive-approval-label">{{ $t('skydive.approvalTarget') }}</span>
               <span>{{ pendingAction.target || pendingAction.app }}</span>
             </template>
             <template v-if="pendingAction.reason || pendingAction.summary || pendingAction.detail || pendingAction.message">
-              <span style="color:var(--text-muted)">说明</span>
-              <span style="white-space:pre-wrap">{{ pendingAction.reason || pendingAction.summary || pendingAction.detail || pendingAction.message }}</span>
+              <span class="skydive-approval-label">{{ $t('skydive.approvalReason') }}</span>
+              <span class="skydive-approval-reason">{{ pendingAction.reason || pendingAction.summary || pendingAction.detail || pendingAction.message }}</span>
             </template>
           </div>
-          <div style="margin-bottom:8px">
+          <div class="skydive-approval-toggle">
             <button type="button" class="btn btn-sm" @click="showRawApproval = !showRawApproval">
-              {{ showRawApproval ? '收起原始参数' : '查看原始参数（已脱敏）' }}
+              {{ showRawApproval ? $t('skydive.hideRaw') : $t('skydive.showRaw') }}
             </button>
           </div>
           <pre v-if="showRawApproval" class="skydive-pre">{{ JSON.stringify(sanitizedPendingAction, null, 2) }}</pre>
           <div class="skydive-approval-actions">
-            <button class="btn btn-primary btn-sm" :disabled="busy" @click="approvePending">批准执行</button>
-            <button class="btn btn-sm" :disabled="busy" @click="pauseOnly('cancel_approval')">暂停并取消</button>
+            <button class="btn btn-primary btn-sm" :disabled="busy" @click="approvePending">{{ $t('skydive.approveExec') }}</button>
+            <button class="btn btn-sm" :disabled="busy" @click="pauseOnly('cancel_approval')">{{ $t('skydive.pauseCancel') }}</button>
           </div>
         </div>
       </div>
 
       <div class="card dash-mt">
-        <div class="card-header">执行记录 ({{ auditList.length }})</div>
+        <div class="card-header">{{ $t('skydive.auditTitle', { count: auditList.length }) }}</div>
         <div v-if="auditList.length === 0" class="empty-state skydive-empty">
-          <p class="empty-text">暂无桌面操作记录</p>
+          <p class="empty-text">{{ $t('skydive.auditEmpty') }}</p>
         </div>
         <div v-else class="skydive-audit-list">
           <div v-for="(item, idx) in auditList" :key="idx" class="skydive-audit-item">
@@ -641,22 +643,24 @@ onUnmounted(() => {
 .skydive-subtitle { font-size: 12px; color: var(--text-muted); }
 .stat-grid-4 { grid-template-columns: repeat(4, 1fr); }
 .stat-value-sm { font-size: 15px; }
-.skydive-running { border-color: var(--success, #22c55e); }
+.skydive-running { border-color: color-mix(in srgb, var(--success) 55%, transparent); }
 .dash-mt { margin-top: 12px; }
 .skydive-error {
   margin-top: 12px;
   padding: 10px 12px;
-  border-radius: 8px;
-  background: rgba(239, 68, 68, 0.12);
-  color: #ef4444;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  background: var(--danger-bg);
+  color: var(--danger);
   font-size: 13px;
 }
 .skydive-perm-banner {
   margin-top: 12px;
   padding: 12px 14px;
-  border-radius: 8px;
-  border: 1px solid rgba(245, 158, 11, 0.4);
-  background: rgba(245, 158, 11, 0.12);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  border-left: 3px solid var(--warning);
+  background: var(--warning-bg);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -667,28 +671,36 @@ onUnmounted(() => {
 .skydive-perm-text { flex: 1; min-width: 240px; line-height: 1.5; }
 .skydive-perm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .skydive-modes { display: flex; gap: 6px; }
-.skydive-input-wrap { min-width: 240px; }
+.skydive-input-wrap { min-width: 280px; }
+.skydive-input-wrap .input { width: 100%; }
 .skydive-command-box { display: flex; gap: 8px; margin-top: 14px; align-items: center; }
 .skydive-input { flex: 1; }
 .skydive-goal { margin-top: 10px; font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.skydive-ws-tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); color: var(--text-muted); }
-.skydive-ws-tag.on { background: rgba(34, 197, 94, 0.16); color: #22c55e; }
-.skydive-reply-card { border-color: rgba(56, 189, 248, 0.35); }
+.skydive-ws-tag { font-size: 11px; padding: 1px 7px; border-radius: var(--radius-full); background: var(--bg-tertiary); color: var(--text-muted); }
+.skydive-ws-tag.on { background: var(--success-bg); color: var(--success); }
+.skydive-reply-card { border-color: color-mix(in srgb, var(--info) 38%, transparent); }
 .skydive-reply-text { font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
 .skydive-plan-summary { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
 .skydive-plan-list { display: flex; flex-direction: column; gap: 6px; }
-.skydive-plan-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 5px 8px; border-radius: 6px; background: var(--bg-secondary, rgba(127, 127, 127, 0.06)); }
-.skydive-plan-item.st-done { opacity: 0.65; text-decoration: line-through; }
-.skydive-plan-item.st-in_progress { background: rgba(59, 130, 246, 0.14); font-weight: 600; }
+.skydive-plan-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border-radius: var(--radius-xs); background: var(--bg-tertiary); }
+.skydive-plan-item.st-done .skydive-plan-title { opacity: 0.65; text-decoration: line-through; }
+.skydive-plan-item.st-done .skydive-plan-mark { color: var(--success); }
+.skydive-plan-item.st-in_progress { background: var(--info-bg); color: var(--info); font-weight: 600; }
 .skydive-plan-item.st-failed,
-.skydive-plan-item.st-blocked { background: rgba(239, 68, 68, 0.14); color: #ef4444; }
+.skydive-plan-item.st-blocked { background: var(--danger-bg); color: var(--danger); }
 .skydive-plan-mark { width: 14px; text-align: center; }
 .skydive-approval-body { display: flex; flex-direction: column; gap: 10px; }
+.skydive-approval-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; }
+.skydive-approval-label { color: var(--text-muted); }
+.skydive-approval-reason { white-space: pre-wrap; word-break: break-word; }
+.skydive-approval-toggle { margin-bottom: 2px; }
 .skydive-pre {
   margin: 0;
   padding: 10px;
-  border-radius: 8px;
-  background: var(--bg-secondary, rgba(127, 127, 127, 0.08));
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-light);
+  font-family: var(--font-mono);
   font-size: 12px;
   overflow-x: auto;
 }
@@ -700,17 +712,16 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--bg-secondary, rgba(127, 127, 127, 0.06));
+  padding: 6px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-tertiary);
 }
-.skydive-audit-time { color: var(--text-muted); white-space: nowrap; }
+.skydive-audit-time { color: var(--text-muted); white-space: nowrap; font-family: var(--font-mono); font-size: 11px; }
 .skydive-audit-detail { flex: 1; word-break: break-all; }
-.btn-danger { color: #ef4444; }
 .skydive-audit-meta { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 .skydive-status-badge { font-weight: 600; white-space: nowrap; }
-.skydive-status-ok { background: rgba(34, 197, 94, 0.16); color: #22c55e; }
-.skydive-status-err { background: rgba(239, 68, 68, 0.16); color: #ef4444; }
-.skydive-status-warn { background: rgba(245, 158, 11, 0.18); color: #f59e0b; }
-.skydive-status-muted { background: rgba(148, 163, 184, 0.18); color: var(--text-muted); }
+.skydive-status-ok { background: var(--success-bg); color: var(--success); }
+.skydive-status-err { background: var(--danger-bg); color: var(--danger); }
+.skydive-status-warn { background: var(--warning-bg); color: var(--warning); }
+.skydive-status-muted { background: var(--bg-tertiary); color: var(--text-muted); }
 </style>

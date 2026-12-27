@@ -6,6 +6,7 @@ const state = dialogState()
 const input = ref('')
 const inputRef = ref(null)
 const cancelBtnRef = ref(null)
+let prevFocus = null
 
 function isComposing(e) {
   return !!(e?.isComposing || e?.keyCode === 229)
@@ -13,6 +14,7 @@ function isComposing(e) {
 
 watch(() => state.visible, async (v) => {
   if (v) {
+    prevFocus = typeof document !== 'undefined' ? document.activeElement : null
     input.value = state.defaultValue || ''
     await nextTick()
     if (state.type === 'prompt' && inputRef.value) {
@@ -21,6 +23,11 @@ watch(() => state.visible, async (v) => {
     } else if (state.type === 'confirm' && cancelBtnRef.value) {
       cancelBtnRef.value.focus()
     }
+  } else if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
+    const target = prevFocus
+    prevFocus = null
+    await nextTick()
+    try { target.focus() } catch {}
   }
 })
 

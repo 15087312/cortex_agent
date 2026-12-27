@@ -150,7 +150,16 @@ function txtCfg(k, fallback) { return computed({ get: () => _str(configStore.con
 function segCfg(k, fallback) { return computed({ get: () => _str(configStore.config[k], fallback), set: (v) => saveCfg(k, v) }) }
 
 const cortexMode = segCfg('CORTEX_MODE', 'agent')
-const execMode = segCfg('EXECUTION_MODE', 'edit')
+const execMode = computed({
+  get: () => _str(configStore.config.EXECUTION_MODE, 'edit'),
+  set: async (v) => {
+    if (v === 'nocheck' && _str(configStore.config.EXECUTION_MODE, 'edit') !== 'nocheck') {
+      const ok = await confirm(t('chatInput.permNocheckConfirm'))
+      if (!ok) return
+    }
+    saveCfg('EXECUTION_MODE', v)
+  },
+})
 const cortexModeOptions = [
   { value: 'agent', labelKey: 'settings.chat.agentMode', tone: 'info' },
   { value: 'chatonly', labelKey: 'settings.chat.chatonlyMode', tone: 'neutral' },
@@ -159,8 +168,8 @@ const cortexModeOptions = [
 const execModeOptions = [
   { value: 'plan', labelKey: 'settings.chat.plan', tone: 'info' },
   { value: 'edit', labelKey: 'common.confirm', tone: 'success' },
-  { value: 'yolo', labelKey: 'settings.chat.yolo', tone: 'warning' },
   { value: 'control', labelKey: 'settings.chat.control', tone: 'warning' },
+  { value: 'yolo', labelKey: 'settings.chat.yolo', tone: 'warning' },
   { value: 'nocheck', labelKey: 'settings.chat.nocheck', tone: 'danger' },
 ]
 const userName = txtCfg('USER_NAME', '用户')
@@ -1350,14 +1359,6 @@ onMounted(async () => {
             </div>
           </template>
           <div class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.perception.memorySummary') }}</div><div class="d">{{ $t('settings.perception.memorySummaryDesc') }}</div></div>
-            <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="memorySummaryEnabled" @change="memorySummaryEnabled = !memorySummaryEnabled" /><span class="toggle-slider"></span></label></div>
-          </div>
-          <div v-if="memorySummaryEnabled" class="setting-row">
-            <div class="lbl"><div class="t">{{ $t('settings.perception.memoryExtractThreshold') }}</div><div class="d">{{ $t('settings.perception.memoryExtractThresholdDesc') }}</div></div>
-            <div class="setting-ctl"><input class="input" type="number" min="5" max="500" v-model.number="memoryExtractThreshold" /></div>
-          </div>
-          <div class="setting-row">
             <div class="lbl"><div class="t">{{ $t('settings.perception.skills') }}</div><div class="d">{{ $t('settings.perception.skillsDesc') }}</div></div>
             <div class="setting-ctl"><label class="toggle-switch"><input type="checkbox" :checked="skillsEnabled" @change="skillsEnabled = !skillsEnabled" /><span class="toggle-slider"></span></label></div>
           </div>
@@ -1791,7 +1792,7 @@ onMounted(async () => {
               />
               <div class="flex-1">
                 <div class="t">
-                  <span :style="{ color: c.ok ? '#3ba55d' : (c.severity === 'required' ? '#ed4245' : '#faa61a') }">●</span>
+                  <span :style="{ color: c.ok ? 'var(--success)' : (c.severity === 'required' ? 'var(--danger)' : 'var(--warning)') }">●</span>
                   {{ $t(doctorItemKeys[c.name] || c.name) }}
                   <span v-if="c.severity === 'optional'" class="d">（{{ $t('settings.doctor.optional') }}）</span>
                   <span v-if="c.size_hint" class="dep-badge">{{ c.size_hint }}</span>
@@ -2137,31 +2138,31 @@ onMounted(async () => {
 
 /* 依赖安装结果 */
 .install-result { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 6px; font-size: 12px; }
-.install-result.success { background: rgba(88,166,255,.08); border: 1px solid rgba(88,166,255,.2); }
-.install-result.error { background: rgba(255,88,88,.08); border: 1px solid rgba(255,88,88,.2); }
+.install-result.success { background: var(--info-bg); border: 1px solid color-mix(in srgb, var(--info) 24%, transparent); }
+.install-result.error { background: var(--danger-bg); border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent); }
 .install-item { display: flex; justify-content: space-between; gap: 12px; }
 .pkg-name { color: var(--text-primary); }
 .pkg-status { font-weight: 500; }
-.pkg-status.already_installed, .pkg-status.installed { color: #3ba55d; }
-.pkg-status.running { color: var(--link, #3b82f6); }
-.pkg-status.install_failed, .pkg-status.failed, .pkg-status.error { color: #ef4444; }
+.pkg-status.already_installed, .pkg-status.installed { color: var(--success); }
+.pkg-status.running { color: var(--link); }
+.pkg-status.install_failed, .pkg-status.failed, .pkg-status.error { color: var(--danger); }
 .pkg-status.cancelled { color: var(--text-muted); }
 .install-msg { margin-top: 4px; color: var(--text-secondary); font-style: italic; }
 
 /* 依赖选择与实时下载进度条 */
 .doctor-lbl-row { display: flex; align-items: flex-start; gap: 10px; }
-.doctor-checkbox { margin-top: 3px; width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; accent-color: var(--link, #3b82f6); }
+.doctor-checkbox { margin-top: 3px; width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; accent-color: var(--link); }
 .dep-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 11px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-secondary); vertical-align: middle; }
-.dep-badge.warn { background: rgba(250,166,26,.12); border-color: rgba(250,166,26,.35); color: #d97706; }
-.dep-ready-badge { font-size: 11px; font-weight: 500; color: #3ba55d; padding: 2px 8px; border-radius: 999px; background: rgba(59,165,93,.12); }
+.dep-badge.warn { background: var(--warning-bg); border-color: color-mix(in srgb, var(--warning) 35%, transparent); color: var(--warning); }
+.dep-ready-badge { font-size: 11px; font-weight: 500; color: var(--success); padding: 2px 8px; border-radius: 999px; background: var(--success-bg); }
 .install-progress-box { margin: 8px 0 14px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-secondary); display: flex; flex-direction: column; gap: 10px; }
 .install-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .install-progress-title { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
-.progress-track { width: 100%; height: 8px; border-radius: 999px; background: var(--bg-inset, rgba(128,128,128,.16)); overflow: hidden; }
+.progress-track { width: 100%; height: 8px; border-radius: 999px; background: var(--bg-inset); overflow: hidden; }
 .progress-track.sm { height: 5px; }
-.progress-fill { height: 100%; border-radius: 999px; background: var(--link, #3b82f6); transition: width 0.22s ease; }
-.progress-fill.done { background: #3ba55d; }
-.progress-fill.error { background: #ef4444; }
+.progress-fill { height: 100%; border-radius: 999px; background: var(--link); transition: width 0.22s ease; }
+.progress-fill.done { background: var(--success); }
+.progress-fill.error { background: var(--danger); }
 .install-items-list { display: flex; flex-direction: column; gap: 8px; }
 .install-item-card { padding: 8px 10px; border-radius: 6px; background: var(--bg-tertiary); border: 1px solid var(--border-light); display: flex; flex-direction: column; gap: 5px; }
 .install-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
@@ -2222,11 +2223,11 @@ onMounted(async () => {
   color: var(--text-secondary);
   white-space: nowrap;
 }
-.mode-tip-card.tone-info .mode-tip-badge { background: var(--info-bg, rgba(59, 130, 246, 0.12)); color: var(--info, #3b82f6); }
-.mode-tip-card.tone-success .mode-tip-badge { background: var(--success-bg, rgba(34, 197, 94, 0.12)); color: var(--success, #22c55e); }
-.mode-tip-card.tone-warning .mode-tip-badge { background: var(--warning-bg, rgba(245, 158, 11, 0.14)); color: var(--warning, #d97706); }
-.mode-tip-card.tone-danger .mode-tip-badge { background: var(--danger-bg, rgba(239, 68, 68, 0.14)); color: var(--danger, #ef4444); }
-.mode-tip-card.tone-purple .mode-tip-badge { background: rgba(168, 85, 247, 0.14); color: var(--purple, #a855f7); }
+.mode-tip-card.tone-info .mode-tip-badge { background: var(--info-bg); color: var(--info); }
+.mode-tip-card.tone-success .mode-tip-badge { background: var(--success-bg); color: var(--success); }
+.mode-tip-card.tone-warning .mode-tip-badge { background: var(--warning-bg); color: var(--warning); }
+.mode-tip-card.tone-danger .mode-tip-badge { background: var(--danger-bg); color: var(--danger); }
+.mode-tip-card.tone-purple .mode-tip-badge { background: color-mix(in srgb, var(--purple) 14%, transparent); color: var(--purple); }
 .mode-tip-summary {
   margin: 0 0 8px;
   font-size: 12px;

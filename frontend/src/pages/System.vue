@@ -46,7 +46,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
       <div class="stat-grid stat-grid-4">
         <div class="stat-card"><div class="stat-icon stat-icon-blue"><Icon name="monitor" :size="18" /></div><div class="stat-value stat-value-lg">{{ info.name || $t('app.name') }}</div><div class="stat-label">{{ $t('system.system') }}</div></div>
         <div class="stat-card"><div class="stat-icon stat-icon-yellow"><Icon name="tag" :size="18" /></div><div class="stat-value">{{ info.version || '-' }}</div><div class="stat-label">{{ $t('system.version') }}</div></div>
-        <div class="stat-card"><div class="stat-icon" :style="health.status==='healthy' ? 'background:rgba(63,185,80,.15);color:#3fb950' : 'background:rgba(248,81,73,.15);color:#f85149'"><Icon :name="health.status==='healthy' ? 'check' : 'alert'" :size="18" /></div><div class="stat-value">{{ health.status==='healthy' ? $t('system.healthy') : health.status || '-' }}</div><div class="stat-label">{{ $t('common.status') }}</div></div>
+        <div class="stat-card"><div class="stat-icon" :style="health.status==='healthy' ? 'background:var(--success-bg);color:var(--success)' : 'background:var(--danger-bg);color:var(--danger)'"><Icon :name="health.status==='healthy' ? 'check' : 'alert'" :size="18" /></div><div class="stat-value">{{ health.status==='healthy' ? $t('system.healthy') : health.status || '-' }}</div><div class="stat-label">{{ $t('common.status') }}</div></div>
         <div class="stat-card"><div class="stat-icon stat-icon-purple"><Icon name="brain" :size="18" /></div><div class="stat-value">{{ loading ? '…' : localizedStatus(think.status) }}</div><div class="stat-label">{{ $t('system.thinking') }}</div></div>
       </div>
 

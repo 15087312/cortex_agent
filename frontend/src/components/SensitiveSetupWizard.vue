@@ -1,20 +1,22 @@
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { endpoints } from '@/api.js'
 import { useSensitiveSetupStore } from '@/stores/sensitiveSetup.js'
 import { useToastStore } from '@/stores/toast.js'
 import OwnerVoiceSetup from '@/components/OwnerVoiceSetup.vue'
 
+const { t } = useI18n()
 const store = useSensitiveSetupStore()
 const toast = useToastStore()
 
-const STEPS = [
-  { id: 'credentials', label: '1. 模型与桌宠凭据' },
-  { id: 'owner', label: '2. 主人声音记忆' },
-  { id: 'voice', label: '3. 语音模式' },
-  { id: 'permissions', label: '4. 系统权限' },
-  { id: 'confirm', label: '5. 确认并应用' },
-]
+const STEPS = computed(() => [
+  { id: 'credentials', label: t('sensitiveWizard.steps.credentials') },
+  { id: 'owner', label: t('sensitiveWizard.steps.owner') },
+  { id: 'voice', label: t('sensitiveWizard.steps.voice') },
+  { id: 'permissions', label: t('sensitiveWizard.steps.permissions') },
+  { id: 'confirm', label: t('sensitiveWizard.steps.confirm') },
+])
 
 const stepIdx = ref(0)
 const submitError = ref('')
@@ -46,32 +48,32 @@ const autoSpeak = ref(false)
 
 // 权限草稿与实时检测状态
 const ALL_PERMS = ['microphone', 'notifications', 'screen_recording', 'accessibility']
-const PERM_META = {
+const PERM_META = computed(() => ({
   microphone: {
-    label: '麦克风',
-    purpose: '用于实时语音对话、主人声纹录入与语音指令控制',
-    guide: '系统设置 → 隐私与安全性 → 麦克风',
-    actionText: '立即申请 / 检测',
+    label: t('sensitiveWizard.permMeta.microphone.label'),
+    purpose: t('sensitiveWizard.permMeta.microphone.purpose'),
+    guide: t('sensitiveWizard.permMeta.microphone.guide'),
+    actionText: t('sensitiveWizard.permMeta.microphone.actionText'),
   },
   notifications: {
-    label: '系统通知',
-    purpose: '用于桌宠盯屏提醒、定时任务与异常告警横幅推送',
-    guide: '系统设置 → 通知',
-    actionText: '申请 / 发送测试通知',
+    label: t('sensitiveWizard.permMeta.notifications.label'),
+    purpose: t('sensitiveWizard.permMeta.notifications.purpose'),
+    guide: t('sensitiveWizard.permMeta.notifications.guide'),
+    actionText: t('sensitiveWizard.permMeta.notifications.actionText'),
   },
   screen_recording: {
-    label: '屏幕录制',
-    purpose: '用于屏幕理解与 Skydive 桌面辅助观察',
-    guide: '系统设置 → 隐私与安全性 → 屏幕录制（授权后需重启）',
-    actionText: '立即申请',
+    label: t('sensitiveWizard.permMeta.screen_recording.label'),
+    purpose: t('sensitiveWizard.permMeta.screen_recording.purpose'),
+    guide: t('sensitiveWizard.permMeta.screen_recording.guide'),
+    actionText: t('sensitiveWizard.permMeta.screen_recording.actionText'),
   },
   accessibility: {
-    label: '辅助功能',
-    purpose: '用于后台控件定位与键鼠辅助执行',
-    guide: '系统设置 → 隐私与安全性 → 辅助功能（授权后可能需重启）',
-    actionText: '立即申请',
+    label: t('sensitiveWizard.permMeta.accessibility.label'),
+    purpose: t('sensitiveWizard.permMeta.accessibility.purpose'),
+    guide: t('sensitiveWizard.permMeta.accessibility.guide'),
+    actionText: t('sensitiveWizard.permMeta.accessibility.actionText'),
   },
-}
+}))
 const requestPerms = ref([])
 const permBusy = ref({})
 const browserPerms = ref({ microphone: 'unknown', notifications: 'unknown' })
@@ -112,7 +114,7 @@ const orderedPermissions = computed(() => {
   }
   return keys.map(key => ({
     key,
-    meta: PERM_META[key] || { label: key, purpose: '', guide: '', actionText: '立即申请' },
+    meta: PERM_META.value[key] || { label: key, purpose: '', guide: '', actionText: t('sensitiveWizard.permMeta.accessibility.actionText') },
     info: perms[key],
   }))
 })
@@ -124,27 +126,50 @@ const micNeedsAttention = computed(() => {
 })
 
 const native = /QtWebEngine/i.test(navigator.userAgent)
-const https = location.protocol === 'https:'
+// 行业规范（W3C Secure Contexts）：HTTPS 以及本机回环（localhost / 127.0.0.1 / [::1]）均视为安全上下文；
+// 仅对非本机的明文 HTTP 禁止录入新密钥，防止局域网/公网明文窃听。
+const isLoopbackHost = (() => {
+  try {
+    const h = String(location.hostname || '').toLowerCase()
+    return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
+  } catch { return false }
+})()
+const secureContext = (() => {
+  try {
+    return location.protocol === 'https:' || isLoopbackHost || Boolean(globalThis.isSecureContext)
+  } catch { return false }
+})()
+const https = secureContext
 const unlocked = ref(false)
+const ticketExpired = ref(false)
+const showOptionalModels = ref(false)
 const extra = ref({})
-const tiers = {
-  medium: '中模型', small: '小模型', memory: '记忆模型', mental: '心智模型',
-  vision: '视觉模型', asr: '语音识别', tts: '语音合成',
-}
+const tiers = computed(() => ({
+  medium: t('sensitiveWizard.tiers.medium'),
+  small: t('sensitiveWizard.tiers.small'),
+  memory: t('sensitiveWizard.tiers.memory'),
+  mental: t('sensitiveWizard.tiers.mental'),
+  vision: t('sensitiveWizard.tiers.vision'),
+  asr: t('sensitiveWizard.tiers.asr'),
+  tts: t('sensitiveWizard.tiers.tts'),
+}))
 let timer
 let countdownTimer
 const unlockRemainingSec = ref(0)
 let entryId = 0
-function lockInputs() {
+function lockInputs({ clearDrafts = true } = {}) {
   entryId++
   clearTimeout(timer)
   clearInterval(countdownTimer)
   unlockRemainingSec.value = 0
   unlocked.value = false
-  largeKey.value = petKey.value = ''
-  for (const item of Object.values(extra.value)) item.key = ''
+  if (clearDrafts) {
+    ticketExpired.value = false
+    largeKey.value = petKey.value = ''
+    for (const item of Object.values(extra.value)) item.key = ''
+  }
 }
-onBeforeUnmount(lockInputs)
+onBeforeUnmount(() => lockInputs({ clearDrafts: true }))
 function _onWizardKeydown(e) {
   if (e.key === 'Escape' && store.wizardOpen) {
     e.stopPropagation()
@@ -162,6 +187,7 @@ async function unlock() {
     await endpoints.credentialTicket(true)
     if (current !== entryId || !store.wizardOpen) return
     unlocked.value = true
+    ticketExpired.value = false
     unlockRemainingSec.value = 55
     clearTimeout(timer)
     clearInterval(countdownTimer)
@@ -169,22 +195,25 @@ async function unlock() {
       if (unlockRemainingSec.value > 0) unlockRemainingSec.value--
       else clearInterval(countdownTimer)
     }, 1000)
+    // 行业规范：票据到期仅提醒提交时自动续签，绝不清空用户已填写的草稿
     timer = setTimeout(() => {
-      lockInputs()
-      toast.show('录入已超时，未提交的密钥已清空', 'warning')
+      clearInterval(countdownTimer)
+      unlockRemainingSec.value = 0
+      ticketExpired.value = true
+      toast.show(t('sensitiveWizard.ticketExpiredToast'), 'info')
     }, 55000)
   } catch {
-    toast.show('无法启用安全录入，请检查本机服务', 'error')
+    toast.show(t('sensitiveWizard.unlockError'), 'error')
   }
 }
 async function nativeSave(tier, url) {
   if (window.prompt('cortex:credential', JSON.stringify({ tier, url })) === 'saved') {
     await store.fetchStatus()
-    toast.show('已保存到系统凭据库', 'success')
+    toast.show(t('sensitiveWizard.nativeSaved'), 'success')
   }
 }
 function resetExtra(st) {
-  extra.value = Object.fromEntries(Object.keys(tiers).map(tier => [tier, {
+  extra.value = Object.fromEntries(Object.keys(tiers.value).map(tier => [tier, {
     url: st?.models?.[tier]?.api_url || '', key: '', clear: false,
   }]))
 }
@@ -224,7 +253,7 @@ watch(() => store.wizardOpen, (open) => {
   lockInputs()
   _hydrated = false
   if (open) {
-    const idx = STEPS.findIndex((s) => s.id === store.initialStep)
+    const idx = STEPS.value.findIndex((s) => s.id === store.initialStep)
     stepIdx.value = idx >= 0 ? idx : 0
     if (store.status) {
       _syncFromStatus()
@@ -258,13 +287,7 @@ const willHaveOwner = computed(() => {
   if (deleteOwnerFlag.value) return false
   return Boolean(store.ownerConfigured || hasReadySamples.value)
 })
-const canEnableAlwaysOn = computed(() => willHaveOwner.value && voiceprintEnabled.value)
-
-watch(canEnableAlwaysOn, (allowed) => {
-  if (!allowed && requestedMode.value === 'always_on') {
-    requestedMode.value = 'manual'
-  }
-})
+const ownerOnlyMode = computed(() => willHaveOwner.value && voiceprintEnabled.value)
 
 function buildPayload() {
   const payload = {}
@@ -296,7 +319,7 @@ function buildPayload() {
   // voice
   const voice = {
     voiceprint_enabled: voiceprintEnabled.value,
-    requested_mode: canEnableAlwaysOn.value ? requestedMode.value : 'manual',
+    requested_mode: requestedMode.value,
     voice_enabled: voiceEnabled.value,
     auto_speak: autoSpeak.value,
   }
@@ -319,18 +342,24 @@ function buildPayload() {
 const summaryLines = computed(() => {
   const lines = []
   for (const [tier, item] of Object.entries(extra.value)) {
-    if (item.clear || item.key.trim()) lines.push(tiers[tier] + (item.clear ? '：清除密钥' : '：替换密钥'))
+    if (item.clear || item.key.trim()) {
+      lines.push(t(item.clear ? 'sensitiveWizard.summaryClearKey' : 'sensitiveWizard.summaryReplaceKey', { tier: tiers.value[tier] }))
+    }
   }
-  if (largeKeyClear.value) lines.push('主模型 API Key：清除')
-  else if (largeKey.value.trim()) lines.push('主模型 API Key：更新为新密钥（不显示明文）')
-  if (petKeyClear.value) lines.push('桌宠 API Key：清除')
-  else if (petKey.value.trim()) lines.push('桌宠 API Key：更新为新密钥（不显示明文）')
-  if (deleteOwnerFlag.value) lines.push('主人声纹：删除现有主人声纹（常开麦克风将停用）')
-  else if (hasReadySamples.value) lines.push(`主人声纹：提交 3 段语音样本（称呼：${ownerName.value || '主人'}）`)
-  lines.push(`语音模式：${(canEnableAlwaysOn.value && requestedMode.value === 'always_on') ? '常开（仅主人）' : '手动录音'}`)
-  lines.push(`声纹识别开关：${voiceprintEnabled.value ? '开启' : '关闭'}`)
+  if (largeKeyClear.value) lines.push(t('sensitiveWizard.summaryLargeClear'))
+  else if (largeKey.value.trim()) lines.push(t('sensitiveWizard.summaryLargeSet'))
+  if (petKeyClear.value) lines.push(t('sensitiveWizard.summaryPetClear'))
+  else if (petKey.value.trim()) lines.push(t('sensitiveWizard.summaryPetSet'))
+  if (deleteOwnerFlag.value) lines.push(t('sensitiveWizard.summaryOwnerDelete'))
+  else if (hasReadySamples.value) lines.push(t('sensitiveWizard.summaryOwnerSamples', { name: ownerName.value || t('ownerVoice.defaultOwner') }))
+  lines.push(t('sensitiveWizard.summaryVoiceMode', {
+    mode: requestedMode.value === 'always_on'
+      ? t(ownerOnlyMode.value ? 'sensitiveWizard.summaryModeAlwaysOn' : 'sensitiveWizard.summaryModeAlwaysOnAll')
+      : t('sensitiveWizard.summaryModeManual'),
+  }))
+  lines.push(t('sensitiveWizard.summaryVoiceprintSwitch', { state: voiceprintEnabled.value ? t('sensitiveWizard.switchOn') : t('sensitiveWizard.switchOff') }))
   if (requestPerms.value.length) {
-    const labels = requestPerms.value.map(k => PERM_META[k]?.label || k)
+    const labels = requestPerms.value.map(k => PERM_META.value[k]?.label || k)
     lines.push(`申请系统权限：${labels.join('、')}`)
   }
   return lines
@@ -376,12 +405,12 @@ async function requestSinglePermission(key) {
     await detectBrowserPermissions()
     const st = data?.results?.[key] || store.status?.permissions?.[key]
     if (st?.state === 'granted') {
-      toast.show(`${PERM_META[key]?.label || key}：${st.message || '已授权'}`, 'success')
+      toast.show(`${PERM_META.value[key]?.label || key}：${st.message || t('sensitiveWizard.permState.granted')}`, 'success')
     } else if (st?.message) {
-      toast.show(`${PERM_META[key]?.label || key}：${st.message}`, 'warning')
+      toast.show(`${PERM_META.value[key]?.label || key}：${st.message}`, 'warning')
     }
   } catch (e) {
-    toast.show(e?.body?.message || e?.message || `申请 ${PERM_META[key]?.label || key} 权限失败`, 'error')
+    toast.show(e?.body?.message || e?.message || t('sensitiveWizard.permRequestFailed', { label: PERM_META.value[key]?.label || key }), 'error')
   } finally {
     permBusy.value = { ...permBusy.value, [key]: false }
   }
@@ -389,7 +418,7 @@ async function requestSinglePermission(key) {
 
 async function recheckPermissions() {
   await Promise.all([store.fetchStatus(), detectBrowserPermissions()])
-  toast.show('已重新检测系统与页面权限状态', 'info')
+  toast.show(t('sensitiveWizard.recheckedToast'), 'info')
 }
 
 async function openSettings(perm) {
@@ -401,7 +430,6 @@ async function openSettings(perm) {
 function markDeleteOwner() {
   deleteOwnerFlag.value = true
   ownerSamples.value = [null, null, null]
-  requestedMode.value = 'manual'
 }
 
 async function submitApply() {
@@ -409,25 +437,27 @@ async function submitApply() {
   submitSuccess.value = null
   const samples = hasReadySamples.value ? ownerSamples.value.filter(Boolean) : []
   try {
+    const hasNewKey = Boolean(
+      (!native && https && (largeKey.value.trim() || petKey.value.trim() || Object.values(extra.value).some(x => x.key?.trim())))
+    )
+    if (hasNewKey && ticketExpired.value) {
+      await endpoints.credentialTicket(true)
+      ticketExpired.value = false
+    }
     const payload = buildPayload()
     const res = await store.applyAll(payload, samples)
-    lockInputs()
+    lockInputs({ clearDrafts: true })
     submitSuccess.value = res
-    toast.show('敏感配置已统一应用', 'success')
+    toast.show(t('sensitiveWizard.applyToast'), 'success')
   } catch (e) {
-    submitError.value = e?.body?.message || e?.body?.error?.message || e?.message || '应用失败'
+    submitError.value = e?.body?.message || e?.body?.error?.message || e?.message || t('sensitiveWizard.applyFailed')
   }
 }
 
 function permLabel(state) {
-  const map = {
-    granted: '已授权',
-    denied: '已拒绝',
-    not_determined: '未申请',
-    restricted: '受限制',
-    unknown: '未知（需手动确认）',
-  }
-  return map[state] || state || '未知'
+  const key = `sensitiveWizard.permState.${state}`
+  const val = t(key)
+  return val !== key ? val : (state || t('sensitiveWizard.permState.unknown'))
 }
 </script>
 
@@ -435,8 +465,8 @@ function permLabel(state) {
   <div v-if="store.wizardOpen" class="modal-overlay" data-test="sensitive-setup-wizard">
     <div class="modal ssw-modal">
       <div class="modal-header ssw-header">
-        <span>敏感配置与系统权限向导</span>
-        <button type="button" class="btn btn-sm" data-test="wizard-close-btn" @click="store.closeWizard()">关闭</button>
+        <span>{{ $t('sensitiveWizard.title') }}</span>
+        <button type="button" class="btn btn-sm" data-test="wizard-close-btn" @click="store.closeWizard()">{{ $t('sensitiveWizard.close') }}</button>
       </div>
 
       <div class="ssw-steps">
@@ -456,89 +486,102 @@ function permLabel(state) {
       <div class="modal-body ssw-body">
         <!-- Step 1: 模型与桌宠凭据 -->
         <div v-if="stepIdx === 0" class="ssw-section" data-test="wizard-step-credentials">
-          <p v-if="native">在系统窗口输入密钥并立即保存对应服务地址。录入将停止 Skydive，暂停截屏和工具调用 65 秒。其他设置请单独应用。</p>
-          <p v-else-if="!https">录入密钥请使用桌面客户端或本机 HTTPS 页面。普通 HTTP 页面无法输入新密钥。</p>
+          <p v-if="native">{{ $t('sensitiveWizard.nativeHint') }}</p>
+          <p v-else-if="!https">{{ $t('sensitiveWizard.httpBlockedHint') }}</p>
           <div v-else>
-            <button type="button" class="btn" data-test="unlock" @click="unlock">开启 55 秒安全录入</button>
+            <button type="button" class="btn" data-test="unlock" @click="unlock">{{ ticketExpired ? $t('sensitiveWizard.renewTicketBtn') : $t('sensitiveWizard.unlockBtn') }}</button>
             <span v-if="unlocked && unlockRemainingSec > 0" style="margin-left:10px;font-size:12px;color:var(--warning);font-weight:600">
-              剩余 {{ unlockRemainingSec }} 秒（超时自动清空）
+              {{ $t('sensitiveWizard.ticketValidSec', { sec: unlockRemainingSec }) }}
             </span>
-            <p>开启后将停止 Skydive，暂停截屏和工具调用 65 秒。超时会清空未提交的密钥。</p>
+            <span v-else-if="ticketExpired" style="margin-left:10px;font-size:12px;color:var(--text-muted)">
+              {{ $t('sensitiveWizard.ticketExpiredHint') }}
+            </span>
+            <p>{{ $t('sensitiveWizard.unlockDesc') }}</p>
           </div>
           <div class="ssw-card">
-            <div class="ssw-card-title">主模型凭据 (Large Model)</div>
+            <div class="ssw-card-title">{{ $t('sensitiveWizard.largeTitle') }}</div>
             <div class="ssw-status-line">
-              状态：{{ store.status?.models?.large?.configured ? `已配置（尾号 ${store.status.models.large.key_last4}）` : '未配置' }}
+              {{ $t('sensitiveWizard.statusLabel') }}{{ store.status?.models?.large?.configured ? $t('sensitiveWizard.statusConfigured', { last4: store.status.models.large.key_last4 }) : $t('sensitiveWizard.statusMissing') }}
             </div>
             <div class="ssw-field">
-              <label>API Key（留空保持不变）</label>
+              <label>{{ $t('sensitiveWizard.apiKeyKeep') }}</label>
               <div class="ssw-inline">
-                <button v-if="native" class="btn" type="button" @click="nativeSave('large', largeUrl)">安全输入并保存</button>
+                <button v-if="native" class="btn" type="button" @click="nativeSave('large', largeUrl)">{{ $t('sensitiveWizard.nativeSaveBtn') }}</button>
                 <input v-else autocomplete="new-password"
                   type="password"
                   class="input"
                   data-test="large-api-key-input"
                   v-model="largeKey"
                   :disabled="!unlocked || largeKeyClear"
-                  placeholder="输入新 API Key（不回显旧值）"
+                  :placeholder="$t('sensitiveWizard.apiKeyPlaceholder')"
                 />
                 <button type="button" class="btn btn-sm" @click="largeKeyClear = !largeKeyClear; if (largeKeyClear) largeKey = ''">
-                  {{ largeKeyClear ? '取消清除' : '清除' }}
+                  {{ largeKeyClear ? $t('sensitiveWizard.cancelClear') : $t('sensitiveWizard.clear') }}
                 </button>
               </div>
             </div>
             <div class="ssw-field">
-              <label>API URL</label>
+              <label>{{ $t('sensitiveWizard.apiUrl') }}</label>
               <input class="input" v-model="largeUrl" placeholder="https://..." />
             </div>
             <div class="ssw-field">
-              <label>模型名称</label>
-              <input class="input" v-model="largeModel" placeholder="例如 gemini-2.5-flash / deepseek-chat" />
+              <label>{{ $t('sensitiveWizard.modelName') }}</label>
+              <input class="input" v-model="largeModel" :placeholder="$t('sensitiveWizard.largeModelPlaceholder')" />
             </div>
           </div>
 
           <div class="ssw-card">
-            <div class="ssw-card-title">桌宠独立凭据</div>
+            <div class="ssw-card-title">{{ $t('sensitiveWizard.petTitle') }}</div>
             <div class="ssw-status-line">
-              状态：{{ store.status?.pet?.configured ? `已配置（尾号 ${store.status.pet.key_last4}）` : '未配置（回退主模型）' }}
+              {{ $t('sensitiveWizard.statusLabel') }}{{ store.status?.pet?.configured ? $t('sensitiveWizard.statusConfigured', { last4: store.status.pet.key_last4 }) : $t('sensitiveWizard.statusMissingPet') }}
             </div>
             <div class="ssw-field">
-              <label>桌宠 API Key（留空保持不变）</label>
+              <label>{{ $t('sensitiveWizard.petApiKeyKeep') }}</label>
               <div class="ssw-inline">
-                <button v-if="native" class="btn" type="button" @click="nativeSave('pet', petUrl)">安全输入并保存</button>
+                <button v-if="native" class="btn" type="button" @click="nativeSave('pet', petUrl)">{{ $t('sensitiveWizard.nativeSaveBtn') }}</button>
                 <input v-else autocomplete="new-password"
                   type="password"
                   class="input"
                   data-test="pet-api-key-input"
                   v-model="petKey"
                   :disabled="!unlocked || petKeyClear"
-                  placeholder="输入新桌宠 API Key"
+                  :placeholder="$t('sensitiveWizard.petApiKeyPlaceholder')"
                 />
                 <button type="button" class="btn btn-sm" @click="petKeyClear = !petKeyClear; if (petKeyClear) petKey = ''">
-                  {{ petKeyClear ? '取消清除' : '清除' }}
+                  {{ petKeyClear ? $t('sensitiveWizard.cancelClear') : $t('sensitiveWizard.clear') }}
                 </button>
               </div>
             </div>
             <div class="ssw-field">
-              <label>桌宠 API URL</label>
+              <label>{{ $t('sensitiveWizard.petApiUrl') }}</label>
               <input class="input" v-model="petUrl" placeholder="https://..." />
             </div>
             <div class="ssw-field">
-              <label>桌宠模型名称</label>
-              <input class="input" v-model="petModel" placeholder="例如 deepseek-chat" />
+              <label>{{ $t('sensitiveWizard.petModelName') }}</label>
+              <input class="input" v-model="petModel" :placeholder="$t('sensitiveWizard.petModelPlaceholder')" />
             </div>
           </div>
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-test="toggle-optional-models"
+            @click="showOptionalModels = !showOptionalModels"
+          >
+            {{ showOptionalModels ? $t('sensitiveWizard.toggleOptionalHide') : $t('sensitiveWizard.toggleOptionalShow') }}
+          </button>
+          <div v-show="showOptionalModels" class="ssw-optional-models">
           <div v-for="(title, tier) in tiers" :key="tier" class="ssw-card">
             <div class="ssw-card-title">{{ title }}</div>
-            <div class="ssw-status-line">{{ store.status?.models?.[tier]?.configured ? '已配置 · 尾号 ' + store.status.models[tier].key_last4 : '未配置' }}</div>
-            <label class="ssw-field">API URL<input class="input" v-model="extra[tier].url" placeholder="https://…" /></label>
+            <div class="ssw-status-line">{{ store.status?.models?.[tier]?.configured ? $t('sensitiveWizard.statusConfiguredShort', { last4: store.status.models[tier].key_last4 }) : $t('sensitiveWizard.statusMissing') }}</div>
+            <label class="ssw-field">{{ $t('sensitiveWizard.apiUrl') }}<input class="input" v-model="extra[tier].url" placeholder="https://…" /></label>
             <div class="ssw-inline">
-              <button v-if="native" type="button" class="btn" @click="nativeSave(tier, extra[tier].url)">安全输入并保存</button>
+              <button v-if="native" type="button" class="btn" @click="nativeSave(tier, extra[tier].url)">{{ $t('sensitiveWizard.nativeSaveBtn') }}</button>
               <input v-else class="input" type="password" autocomplete="new-password" :aria-label="title + ' API Key'"
-                     :data-test="tier + '-api-key-input'" v-model="extra[tier].key" placeholder="新 API Key（留空保持不变）"
+                     :data-test="tier + '-api-key-input'" v-model="extra[tier].key" :placeholder="$t('sensitiveWizard.extraKeyPlaceholder')"
                      :disabled="!unlocked || extra[tier].clear" />
-              <button type="button" class="btn btn-sm" @click="extra[tier].clear = !extra[tier].clear; extra[tier].key = ''">{{ extra[tier].clear ? '取消清除' : '清除' }}</button>
+              <button type="button" class="btn btn-sm" @click="extra[tier].clear = !extra[tier].clear; extra[tier].key = ''">{{ extra[tier].clear ? $t('sensitiveWizard.cancelClear') : $t('sensitiveWizard.clear') }}</button>
             </div>
+          </div>
           </div>
         </div>
 
@@ -546,10 +589,10 @@ function permLabel(state) {
         <div v-else-if="stepIdx === 1" class="ssw-section" data-test="wizard-step-owner">
           <div v-if="micNeedsAttention" class="ssw-warn ssw-inline-guide" data-test="owner-mic-permission-guide">
             <div>
-              <strong>麦克风权限尚未就绪：</strong>
-              系统状态「{{ permLabel(store.status?.permissions?.microphone?.state) }}」
-              <span v-if="browserPerms.microphone !== 'unknown'"> · 页面状态「{{ permLabel(browserPerms.microphone) }}」</span>。
-              录入主人声音前请先完成麦克风授权（{{ PERM_META.microphone.guide }}）。
+              <strong>{{ $t('sensitiveWizard.ownerMicNotReady') }}</strong>
+              {{ $t('sensitiveWizard.sysState', { state: permLabel(store.status?.permissions?.microphone?.state) }) }}
+              <span v-if="browserPerms.microphone !== 'unknown'">{{ $t('sensitiveWizard.pageState', { state: permLabel(browserPerms.microphone) }) }}</span>。
+              {{ $t('sensitiveWizard.ownerMicGuidePrefix', { guide: PERM_META.microphone.guide }) }}
             </div>
             <div class="ssw-perm-actions">
               <button
@@ -559,9 +602,9 @@ function permLabel(state) {
                 :disabled="permBusy.microphone"
                 @click="requestSinglePermission('microphone')"
               >
-                {{ permBusy.microphone ? '检测中...' : '立即检测并授权麦克风' }}
+                {{ permBusy.microphone ? $t('sensitiveWizard.checking') : $t('sensitiveWizard.detectMicNow') }}
               </button>
-              <button type="button" class="btn btn-sm" @click="openSettings('microphone')">打开系统设置</button>
+              <button type="button" class="btn btn-sm" @click="openSettings('microphone')">{{ $t('sensitiveWizard.openSettings') }}</button>
             </div>
           </div>
           <OwnerVoiceSetup
@@ -574,7 +617,7 @@ function permLabel(state) {
             @delete-owner="markDeleteOwner"
           />
           <div v-if="deleteOwnerFlag" class="ssw-warn">
-            已标记删除现有主人声纹，点击最后一步「确认并应用」后立即生效并停用常开麦克风。
+            {{ $t('sensitiveWizard.ownerDeletePending') }}
           </div>
         </div>
 
@@ -583,36 +626,35 @@ function permLabel(state) {
           <div class="ssw-card">
             <label class="ssw-check-row">
               <input type="checkbox" v-model="voiceprintEnabled" data-test="wizard-voiceprint-enabled" />
-              <span>启用声纹识别验证（开启常开麦克风的必要条件）</span>
+              <span>{{ $t('sensitiveWizard.voiceprintEnable') }}</span>
             </label>
 
             <div class="ssw-radio-group">
               <label class="ssw-radio">
                 <input type="radio" value="manual" v-model="requestedMode" data-test="wizard-mode-manual" />
-                <span>手动录音（点击录音，录完即停）</span>
+                <span>{{ $t('sensitiveWizard.modeManual') }}</span>
               </label>
-              <label class="ssw-radio" :class="{ disabled: !canEnableAlwaysOn }">
+              <label class="ssw-radio">
                 <input
                   type="radio"
                   value="always_on"
                   v-model="requestedMode"
-                  :disabled="!canEnableAlwaysOn"
                   data-test="wizard-mode-always-on"
                 />
-                <span>常开麦克风（仅主人声音进入上下文）</span>
+                <span>{{ ownerOnlyMode ? $t('sensitiveWizard.modeAlwaysOn') : $t('sensitiveWizard.modeAlwaysOnAll') }}</span>
               </label>
             </div>
-            <div v-if="!canEnableAlwaysOn" class="ssw-warn" data-test="wizard-always-on-blocked">
-              {{ !willHaveOwner ? '先录入主人声音记忆，才能开启常开麦克风。' : '请先开启声纹识别开关，才能开启常开麦克风。' }}
+            <div v-if="!ownerOnlyMode" class="ssw-warn" data-test="wizard-always-on-open-note">
+              {{ !willHaveOwner ? $t('sensitiveWizard.needOwnerFirst') : $t('sensitiveWizard.needVoiceprintFirst') }}
             </div>
 
             <label class="ssw-check-row">
               <input type="checkbox" v-model="voiceEnabled" />
-              <span>启用桌宠语音回复播报</span>
+              <span>{{ $t('sensitiveWizard.voiceEnabled') }}</span>
             </label>
             <label class="ssw-check-row">
               <input type="checkbox" v-model="autoSpeak" />
-              <span>自动朗读桌宠文本输出</span>
+              <span>{{ $t('sensitiveWizard.autoSpeak') }}</span>
             </label>
           </div>
         </div>
@@ -621,14 +663,14 @@ function permLabel(state) {
         <div v-else-if="stepIdx === 3" class="ssw-section" data-test="wizard-step-permissions">
           <div class="ssw-perm-toolbar">
             <button type="button" class="btn btn-primary btn-sm" data-test="request-all-perms-btn" @click="toggleRequestAllPerms">
-              {{ requestPerms.length === ALL_PERMS.length ? '已加入提交：全部 4 项权限（含麦克风与通知）' : '一键加入全部权限（麦克风/通知/录屏/辅助）' }}
+              {{ requestPerms.length === ALL_PERMS.length ? $t('sensitiveWizard.permsAllAdded') : $t('sensitiveWizard.permsAddAll') }}
             </button>
             <button type="button" class="btn btn-sm" data-test="recheck-perms-btn" @click="recheckPermissions">
-              重新检测（不弹窗）
+              {{ $t('sensitiveWizard.permsRecheck') }}
             </button>
           </div>
           <div class="ssw-status-line">
-            可点击每项右侧「立即申请 / 检测」当场完成授权测试，也可勾选后随最后一步统一申请。
+            {{ $t('sensitiveWizard.permsHint') }}
           </div>
 
           <div class="ssw-perm-list">
@@ -655,14 +697,14 @@ function permLabel(state) {
                     class="ssw-perm-badge"
                     :data-test="`perm-web-badge-${item.key}`"
                   >
-                    页面：{{ permLabel(browserPerms[item.key]) }}
+                    {{ $t('sensitiveWizard.pageBadge', { state: permLabel(browserPerms[item.key]) }) }}
                   </span>
-                  <span v-if="item.info.restart_required && item.info.state !== 'granted'" class="ssw-perm-restart">需重启生效</span>
+                  <span v-if="item.info.restart_required && item.info.state !== 'granted'" class="ssw-perm-restart">{{ $t('sensitiveWizard.restartRequired') }}</span>
                 </div>
                 <div v-if="item.meta.purpose" class="ssw-perm-purpose">{{ item.meta.purpose }}</div>
                 <div class="ssw-perm-msg">{{ item.info.message }}</div>
                 <div v-if="item.info.guide || item.meta.guide" class="ssw-perm-guide">
-                  引导路径：{{ item.info.guide || item.meta.guide }}
+                  {{ $t('sensitiveWizard.guidePath', { guide: item.info.guide || item.meta.guide }) }}
                 </div>
               </div>
               <div class="ssw-perm-actions">
@@ -674,7 +716,7 @@ function permLabel(state) {
                   :disabled="permBusy[item.key]"
                   @click="requestSinglePermission(item.key)"
                 >
-                  {{ permBusy[item.key] ? '检测中...' : item.meta.actionText }}
+                  {{ permBusy[item.key] ? $t('sensitiveWizard.checking') : item.meta.actionText }}
                 </button>
                 <button
                   v-if="(item.info.state !== 'granted' || item.key === 'notifications') && item.info.settings_url"
@@ -683,7 +725,7 @@ function permLabel(state) {
                   :data-test="`open-settings-${item.key}`"
                   @click="openSettings(item.key)"
                 >
-                  打开系统设置
+                  {{ $t('sensitiveWizard.openSettings') }}
                 </button>
               </div>
             </div>
@@ -693,7 +735,7 @@ function permLabel(state) {
         <!-- Step 5: 确认并应用 -->
         <div v-else class="ssw-section" data-test="wizard-step-confirm">
           <div class="ssw-card">
-            <div class="ssw-card-title">变更摘要（不展示任何密钥明文）</div>
+            <div class="ssw-card-title">{{ $t('sensitiveWizard.summaryTitle') }}</div>
             <ul class="ssw-summary-list">
               <li v-for="(line, i) in summaryLines" :key="i">{{ line }}</li>
             </ul>
@@ -701,16 +743,16 @@ function permLabel(state) {
 
           <div v-if="submitError" class="ssw-error" data-test="wizard-submit-error">{{ submitError }}</div>
           <div v-if="submitSuccess" class="ssw-success" data-test="wizard-submit-success">
-            <div>已成功应用配置！</div>
+            <div>{{ $t('sensitiveWizard.applySuccess') }}</div>
             <div v-if="submitSuccess.requires_restart" class="ssw-warn" data-test="wizard-restart-notice">
-              部分系统权限（如屏幕录制/辅助功能）需要重启应用后生效。
+              {{ $t('sensitiveWizard.restartNotice') }}
             </div>
           </div>
         </div>
       </div>
 
       <div class="modal-footer ssw-footer">
-        <button type="button" class="btn" :disabled="stepIdx === 0" @click="stepIdx--">上一步</button>
+        <button type="button" class="btn" :disabled="stepIdx === 0" @click="stepIdx--">{{ $t('sensitiveWizard.prev') }}</button>
         <div style="flex:1"></div>
         <button
           v-if="stepIdx < STEPS.length - 1"
@@ -719,7 +761,7 @@ function permLabel(state) {
           data-test="wizard-next-btn"
           @click="stepIdx++"
         >
-          下一步
+          {{ $t('sensitiveWizard.next') }}
         </button>
         <button
           v-else-if="!submitSuccess"
@@ -729,7 +771,7 @@ function permLabel(state) {
           :disabled="store.applying"
           @click="submitApply"
         >
-          {{ store.applying ? '应用中...' : '确认并一次性应用' }}
+          {{ store.applying ? $t('sensitiveWizard.applying') : $t('sensitiveWizard.confirmApply') }}
         </button>
         <button
           v-else
@@ -738,7 +780,7 @@ function permLabel(state) {
           data-test="wizard-done-btn"
           @click="store.closeWizard()"
         >
-          完成
+          {{ $t('sensitiveWizard.done') }}
         </button>
       </div>
     </div>

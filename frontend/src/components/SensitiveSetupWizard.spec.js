@@ -48,8 +48,22 @@ describe('SensitiveSetupWizard', () => {
     }
   }
 
-  it('does not echo plaintext API keys and disables always_on when owner is missing', async () => {
-    vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus())
+  it('does not echo plaintext API keys and allows always_on open mode when owner is missing', async () => {
+    vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus({
+      voice: {
+        owner_configured: false,
+        owner_name: '',
+        voiceprint_enabled: true,
+        requested_mode: 'manual',
+        effective_mode: 'manual',
+        always_on_allowed: true,
+        owner_only: false,
+        listen_scope: 'all',
+        blocked_reason: '',
+        voice_enabled: false,
+        auto_speak: false,
+      },
+    }))
     const store = useSensitiveSetupStore()
     store.openWizard('credentials')
 
@@ -60,11 +74,11 @@ describe('SensitiveSetupWizard', () => {
     expect(wrapper.find('[data-test="large-api-key-input"]').element.value).toBe('')
     expect(wrapper.text()).toContain('尾号 ab12')
 
-    // 切到语音模式步骤：无主人时常开选项必须 disabled
+    // 切到语音模式步骤：无主人时也允许选择常开，并明确提示将录入所有人声音
     await wrapper.find('[data-test="wizard-tab-voice"]').trigger('click')
     const alwaysOnRadio = wrapper.find('[data-test="wizard-mode-always-on"]')
-    expect(alwaysOnRadio.element.disabled).toBe(true)
-    expect(wrapper.find('[data-test="wizard-always-on-blocked"]').exists()).toBe(true)
+    expect(alwaysOnRadio.element.disabled).toBe(false)
+    expect(wrapper.find('[data-test="wizard-always-on-open-note"]').exists()).toBe(true)
   })
 
   it('submits apply once with key changes and shows restart warning', async () => {
@@ -189,22 +203,38 @@ describe('SensitiveSetupWizard', () => {
     wrapper.unmount()
   })
 
-  it('removes unsaved key values after the HTTPS entry timeout', async () => {
-    vi.stubGlobal('location', { protocol: 'https:' })
+  it('preserves draft keys after ticket expiry, auto-renews on apply, and collapses optional tiers', async () => {
+    vi.stubGlobal('location', { protocol: 'http:', hostname: '127.0.0.1' })
     vi.spyOn(endpoints, 'sensitiveSetupStatus').mockResolvedValue(mockStatus())
-    vi.spyOn(endpoints, 'credentialTicket').mockResolvedValue({ ticket: 'mock' })
+    const ticketSpy = vi.spyOn(endpoints, 'credentialTicket').mockResolvedValue({ ticket: 'mock' })
+    const applySpy = vi.spyOn(endpoints, 'applySensitiveSetup').mockResolvedValue({
+      success: true, applied: ['models.vision'], requires_restart: false, warnings: [],
+    })
     useSensitiveSetupStore().openWizard('credentials')
     const wrapper = mount(SensitiveSetupWizard)
     await flushPromises()
+    // 默认折叠 7 项可选模型
+    expect(wrapper.find('.ssw-optional-models').attributes('style')).toContain('display: none')
+    await wrapper.find('[data-test="toggle-optional-models"]').trigger('click')
+    expect(wrapper.find('.ssw-optional-models').attributes('style') || '').not.toContain('display: none')
+    // 本机回环 HTTP（127.0.0.1）按 W3C Secure Context 允许解锁录入
     vi.useFakeTimers()
     await wrapper.find('[data-test="unlock"]').trigger('click')
     await vi.advanceTimersByTimeAsync(0)
     const input = wrapper.find('[data-test="vision-api-key-input"]')
     expect(input.element.disabled).toBe(false)
     await input.setValue('test-placeholder')
+    // 55s 票据到期绝不清空用户草稿
     await vi.advanceTimersByTimeAsync(55000)
-    expect(input.element.value).toBe('')
-    expect(input.element.disabled).toBe(true)
+    expect(input.element.value).toBe('test-placeholder')
+    expect(input.element.disabled).toBe(false)
+    // 提交时自动续签一次票据
+    vi.useRealTimers()
+    await wrapper.find('[data-test="wizard-tab-confirm"]').trigger('click')
+    await wrapper.find('[data-test="wizard-apply-btn"]').trigger('click')
+    await flushPromises()
+    expect(ticketSpy).toHaveBeenCalledTimes(2)
+    expect(applySpy).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

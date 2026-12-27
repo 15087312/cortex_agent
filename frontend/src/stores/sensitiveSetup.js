@@ -26,7 +26,11 @@ export const useSensitiveSetupStore = defineStore('sensitiveSetup', () => {
   const lastApplyResult = ref(null)
 
   const ownerConfigured = computed(() => Boolean(status.value?.voice?.owner_configured))
-  const alwaysOnAllowed = computed(() => Boolean(status.value?.voice?.always_on_allowed))
+  const alwaysOnAllowed = computed(() => Boolean(status.value?.voice?.always_on_allowed ?? true))
+  const ownerOnly = computed(() => Boolean(
+    status.value?.voice?.owner_only
+    ?? (status.value?.voice?.owner_configured && status.value?.voice?.voiceprint_enabled),
+  ))
   const effectiveMode = computed(() => status.value?.voice?.effective_mode || 'manual')
   const blockedReason = computed(() => status.value?.voice?.blocked_reason || '')
   const requiresSetup = computed(() => Boolean(status.value?.requires_setup))
@@ -130,6 +134,7 @@ export const useSensitiveSetupStore = defineStore('sensitiveSetup', () => {
     lastApplyResult,
     ownerConfigured,
     alwaysOnAllowed,
+    ownerOnly,
     effectiveMode,
     blockedReason,
     requiresSetup,
