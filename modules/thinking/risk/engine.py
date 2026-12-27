@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol
 
 from modules.database.risk_repo import RiskRepository, get_risk_repo
-from modules.thinking.risk.budget import RiskBudgetTracker
+from modules.thinking.risk.budget import RiskBudgetTracker, TurnBudget, TurnBudgetExhausted
 from modules.thinking.risk.contracts import (
     MemberSpec,
     RunSpec,
@@ -93,6 +93,9 @@ class ModelTurnResult:
     tokens_used: Optional[int] = None
     private_requests: List[Dict[str, Any]] = field(default_factory=list)
     assigned_supervisors: List[str] = field(default_factory=list)
+    assigned_experts: List[str] = field(default_factory=list)
+    # 调度模式 override：""=跟随配置；"parallel"=并发；"sequential"=顺序（后者可见前者刚发帖）
+    dispatch_mode: str = ""
     # 总指挥开场时自行决定：False = 无需主管协作，直接给用户答复（仅 min_rounds=0 的自适应策略生效）
     need_supervisors: bool = True
 
@@ -106,6 +109,7 @@ class RiskModelCaller(Protocol):
         user_input: str,
         board_posts: List[Dict[str, Any]],
         interjections: List[Dict[str, Any]],
+        meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
     async def call_supervisor_report(
@@ -116,6 +120,7 @@ class RiskModelCaller(Protocol):
         round_no: int,
         question: str,
         board_posts: List[Dict[str, Any]],
+        meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
     async def call_commander_review(
@@ -127,6 +132,7 @@ class RiskModelCaller(Protocol):
         reports: List[Dict[str, Any]],
         missing_members: List[str],
         board_posts: List[Dict[str, Any]],
+        meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
     async def call_commander_finalize(
@@ -136,6 +142,7 @@ class RiskModelCaller(Protocol):
         user_input: str,
         board_posts: List[Dict[str, Any]],
         stop_reason: str,
+        meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
 
@@ -162,6 +169,8 @@ async def run_risk_session(
     private_repo: Optional[Any] = None,
     decision_fn: Optional[Any] = None,
     autonomous_runner_fn: Optional[Any] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+    conscience_guidance: str = "",
 ) -> Dict[str, Any]:
     """执行一次完整的 Risk 多轮协作运行。"""
     db = repo or get_risk_repo()
@@ -213,6 +222,43 @@ async def run_risk_session(
         except Exception as exc:
             logger.debug("[risk_engine] 事件推送失败 (非致命): %s", exc)
 
+    _stream_loop = asyncio.get_running_loop()
+    _stream_tasks: list = []
+
+    def _emit_chunk(delta: str) -> None:
+        if emit_event is None or not delta:
+            return
+        payload = {
+            "type": "chunk",
+            "content": delta,
+            "role": "assistant",
+            "session_id": spec.session_id,
+            "data": {
+                "identity_name": commander.display_name,
+                "tier": "large",
+                "turn": 0,
+                "run_id": spec.run_id,
+                "risk_stream": True,
+            },
+        }
+        try:
+            res = emit_event(payload)
+            if asyncio.iscoroutine(res):
+                task = _stream_loop.create_task(res)
+                _stream_tasks.append(task)
+                if len(_stream_tasks) > 64:
+                    _stream_tasks[:] = [t for t in _stream_tasks if not t.done()]
+        except Exception as exc:
+            logger.debug("[risk_engine] 流式块推送失败 (非致命): %s", exc)
+
+    async def _flush_stream_tasks() -> None:
+        if not _stream_tasks:
+            return
+        pending = [t for t in _stream_tasks if not t.done()]
+        _stream_tasks.clear()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     attempted_rounds = 0
     completed_rounds = 0
     consecutive_stagnant = 0
@@ -227,6 +273,13 @@ async def run_risk_session(
         max_total_tokens=cfg.max_total_tokens,
         reserve_final_calls=1,
     )
+
+    def _turn_options(reservation: str) -> dict:
+        # 真实适配器在消息和工具装配后才标记派发。外部单次调用适配器仍由调度器计费。
+        if getattr(caller, "metered_turns", False) is True:
+            return {"meter": TurnBudget(budget, reservation, active.cancel_event)}
+        budget.mark_dispatched(reservation)
+        return {}
 
     try:
         # 2. 创建运行记录（幂等）
@@ -360,30 +413,92 @@ async def run_risk_session(
                         asg_rec if isinstance(asg_rec, dict) else {"assignment_id": f"asg_{sup_obj.member_id}", "scope_version": 1}
                     )
 
+            # 构造不落库的多轮对话历史与良知内心独白视图（仅透传给模型，不污染公开黑板持久化表）
+            _history_entries: List[Dict[str, Any]] = []
+            if history:
+                _hist_lines = []
+                for _hm in history[-12:]:
+                    if not isinstance(_hm, dict):
+                        continue
+                    _role = str(_hm.get("role") or "").strip().lower()
+                    if _role not in ("user", "assistant"):
+                        continue
+                    _txt = str(_hm.get("content") or "").strip()
+                    if _txt:
+                        _hist_lines.append(f"[{_role}]: {_txt[:500]}")
+                if _hist_lines:
+                    _history_entries.append({
+                        "kind": "history",
+                        "public_seq": 0,
+                        "round_no": 0,
+                        "sender_name": "对话历史",
+                        "body": "【对话历史】\n" + "\n".join(_hist_lines),
+                    })
+            _conscience_text = str(conscience_guidance or "").strip()
+
             async def _with_owner_memory(
                 owner_id: str,
                 query_text: str,
                 rno: int,
                 posts: List[Dict[str, Any]],
                 owner_aliases: tuple = (),
+                *,
+                include_conscience: bool = False,
             ) -> List[Dict[str, Any]]:
-                if active_recaller is None or not owner_id:
-                    return posts
-                try:
-                    rec = await active_recaller.recall_for_owner(
-                        owner_id=owner_id,
-                        query=query_text,
-                        round_no=rno,
-                        owner_aliases=owner_aliases,
-                    )
-                    if rec.formatted_text:
-                        return [{"kind": "memory", "sender_name": "记忆召回", "body": rec.formatted_text, "owner_id": owner_id}] + list(posts)
-                except Exception as _re:
-                    logger.debug("[risk_engine] owner=%s 记忆召回失败 (非致命): %s", owner_id, _re)
-                return posts
+                prefix: List[Dict[str, Any]] = []
+                if include_conscience and _conscience_text:
+                    prefix.append({
+                        "kind": "conscience",
+                        "sender_name": "内心独白",
+                        "body": _conscience_text,
+                        "owner_id": owner_id,
+                    })
+                if active_recaller is not None and owner_id:
+                    try:
+                        rec = await active_recaller.recall_for_owner(
+                            owner_id=owner_id,
+                            query=query_text,
+                            round_no=rno,
+                            owner_aliases=owner_aliases,
+                        )
+                        if rec.formatted_text:
+                            prefix.append({"kind": "memory", "sender_name": "记忆召回", "body": rec.formatted_text, "owner_id": owner_id})
+                    except Exception as _re:
+                        logger.debug("[risk_engine] owner=%s 记忆召回失败 (非致命): %s", owner_id, _re)
+                if _history_entries:
+                    prefix.extend(_history_entries)
+                return prefix + list(posts)
 
             round_no = 1
             current_question = user_input
+            _approved_experts_by_id = {e.member_id: e for e in approved_experts}
+
+            def _select_round_experts(raw_ids: Optional[List[str]]) -> List[MemberSpec]:
+                if not raw_ids or not _approved_experts_by_id:
+                    return []
+                out: List[MemberSpec] = []
+                seen_e: set[str] = set()
+                for eid in raw_ids:
+                    ek = str(eid or "").strip()
+                    if not ek or ek in seen_e:
+                        continue
+                    exp = _approved_experts_by_id.get(ek)
+                    if exp is not None:
+                        seen_e.add(exp.member_id)
+                        out.append(exp)
+                return out
+
+            def _resolve_dispatch_mode(requested: str = "") -> str:
+                if int(cfg.max_parallel) <= 1:
+                    return "sequential"
+                req = str(requested or "").strip().lower()
+                if req in ("parallel", "sequential"):
+                    return req
+                cfg_mode = str(getattr(cfg, "dispatch_mode", "parallel") or "parallel").strip().lower()
+                return "sequential" if cfg_mode == "sequential" else "parallel"
+
+            round_dispatch_mode = _resolve_dispatch_mode()
+            round_experts: List[MemberSpec] = []
             db.update_run_state(
                 spec.run_id,
                 state=RunState.DISCUSSING.value,
@@ -400,6 +515,7 @@ async def run_risk_session(
                 1,
                 db.list_recent_public_posts(spec.run_id, limit=100),
                 owner_aliases=(commander.display_name,) if commander.display_name else (),
+                include_conscience=True,
             )
             ok, _, rsv_id = budget.reserve(
                 category="required",
@@ -413,18 +529,28 @@ async def run_risk_session(
                 terminal_state = RunState.PARTIAL
                 stop_reason = StopReason.TIMEOUT
             else:
-                budget.mark_dispatched(rsv_id)
                 try:
-                    open_res = await asyncio.wait_for(
-                        caller.call_commander_open(
+                    try:
+                        open_coro = caller.call_commander_open(
+                            **_turn_options(rsv_id),
                             spec=spec,
                             round_no=1,
                             user_input=user_input,
                             board_posts=board_now,
                             interjections=[],
-                        ),
-                        timeout=rem_open,
-                    )
+                            on_delta=_emit_chunk if emit_event is not None else None,
+                        )
+                    except TypeError:
+                        # 兼容未接收 on_delta 的旧版测试桩
+                        open_coro = caller.call_commander_open(
+                            spec=spec,
+                            round_no=1,
+                            user_input=user_input,
+                            board_posts=board_now,
+                            interjections=[],
+                        )
+                    open_res = await asyncio.wait_for(open_coro, timeout=rem_open)
+                    await _flush_stream_tasks()
                     budget.settle(rsv_id, actual_tokens=open_res.tokens_used)
                     if (
                         cfg.round_policy == "adaptive"
@@ -446,8 +572,11 @@ async def run_risk_session(
                             evidence_refs=open_res.evidence_refs,
                             request_id="direct_answer",
                         )
+                        await _emit("budget.updated", 0, budget.snapshot())
                     else:
                         current_question = open_res.next_question or open_res.public_post or user_input
+                        round_dispatch_mode = _resolve_dispatch_mode(getattr(open_res, "dispatch_mode", ""))
+                        round_experts = _select_round_experts(getattr(open_res, "assigned_experts", None))
                         _explicit_owners = list(getattr(open_res, "assigned_supervisors", None) or [])
                         if _explicit_owners:
                             _assign_owners(_explicit_owners, current_question)
@@ -464,6 +593,9 @@ async def run_risk_session(
                             evidence_refs=open_res.evidence_refs,
                             request_id="open_r1",
                         )
+                except TurnBudgetExhausted:
+                    terminal_state = RunState.PARTIAL
+                    stop_reason = StopReason.BUDGET_EXHAUSTED
                 except asyncio.TimeoutError:
                     budget.settle(rsv_id, actual_tokens=None)
                     terminal_state = RunState.FAILED
@@ -505,10 +637,24 @@ async def run_risk_session(
                     if default_dec_fn is None:
                         default_dec_fn = make_default_decision_fn(caller, spec, budget, deadline)
                     if default_run_fn is None:
-                        default_run_fn = make_default_autonomous_runner_fn(
-                            caller,
-                            session_id=spec.session_id,
-                        )
+                        try:
+                            default_run_fn = make_default_autonomous_runner_fn(
+                                caller,
+                                session_id=spec.session_id,
+                                public_repo=db,
+                                private_repo=_prepo,
+                                members_by_id=all_members_by_id,
+                                private_enabled=cfg.private_enabled,
+                                private_coord=private_coord,
+                                run_id=spec.run_id,
+                            )
+                        except TypeError:
+                            default_run_fn = make_default_autonomous_runner_fn(
+                                caller,
+                                session_id=spec.session_id,
+                            )
+
+            dm_receipts_by_member: Dict[str, List[Dict[str, Any]]] = {}
 
             while (
                 not direct_answer_done
@@ -542,12 +688,13 @@ async def run_risk_session(
                         request_id=f"ij_{item.get('message_id') or uuid.uuid4().hex[:8]}",
                     )
 
+                round_members: List[MemberSpec] = list(supervisors) + list(round_experts)
                 round_deadline = min(deadline, _utcnow() + timedelta(seconds=cfg.round_timeout_s))
                 db.upsert_round(
                     run_id=spec.run_id,
                     round_no=round_no,
                     question=current_question,
-                    expected_members=[s.member_id for s in supervisors],
+                    expected_members=[m.member_id for m in round_members],
                     state="open",
                     deadline_at=round_deadline,
                 )
@@ -559,73 +706,100 @@ async def run_risk_session(
                     usage=budget.snapshot(),
                     expected_generation=spec.generation,
                 )
-                await _emit("round.opened", round_no, {"question": current_question})
+                await _emit("round.opened", round_no, {
+                    "question": current_question,
+                    "dispatch_mode": round_dispatch_mode,
+                    "members": [m.display_name for m in round_members],
+                })
 
                 rem_rounds_incl_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else max(1, cfg.min_rounds)) - completed_rounds)
-                budget.set_remaining_required_calls(rem_rounds_incl_cur * (len(supervisors) + 1) + 1)
+                future_required = max(0, rem_rounds_incl_cur - 1) * (len(supervisors) + 1) + 1
+                pending_members = {m.member_id for m in round_members}
+                budget.set_remaining_required_calls(len(pending_members) + 1 + future_required)
+                member_budget_exhausted = False
                 board_snapshot = db.list_recent_public_posts(spec.run_id, limit=100)
 
-                async def _run_sup(sup: MemberSpec) -> tuple[str, Optional[Dict[str, Any]]]:
+                async def _run_member(member: MemberSpec, *, live_board: bool = False) -> tuple[str, Optional[Dict[str, Any]]]:
+                    nonlocal member_budget_exhausted
                     async with sem:
                         for attempt in range(cfg.retry_limit + 1):
                             if active.cancel_event.is_set():
-                                return sup.member_id, None
+                                return member.member_id, None
                             rem_s = _remaining_seconds(round_deadline)
                             if rem_s <= 0:
-                                return sup.member_id, None
+                                return member.member_id, None
+                            cur_board = (
+                                db.list_recent_public_posts(spec.run_id, limit=100)
+                                if live_board else board_snapshot
+                            )
                             ok_s, _, rsv_s = budget.reserve(
-                                category="required",
-                                estimated_tokens=_estimate_call_tokens(board_snapshot, current_question),
+                                category="optional_extra" if attempt else "required",
+                                estimated_tokens=_estimate_call_tokens(cur_board, current_question),
                             )
                             if not ok_s:
-                                return sup.member_id, None
-                            budget.mark_dispatched(rsv_s)
+                                member_budget_exhausted = True
+                                return member.member_id, None
+                            pending_members.discard(member.member_id)
+                            budget.set_remaining_required_calls(len(pending_members) + 1 + future_required)
                             try:
-                                sup_board = await _with_owner_memory(
-                                    sup.owner_id,
+                                member_board = await _with_owner_memory(
+                                    member.owner_id,
                                     current_question,
                                     round_no,
-                                    board_snapshot,
-                                    owner_aliases=(sup.display_name,) if sup.display_name else (),
+                                    cur_board,
+                                    owner_aliases=(member.display_name,) if member.display_name else (),
                                 )
-                                res = await asyncio.wait_for(
-                                    caller.call_supervisor_report(
+                                own_receipts = dm_receipts_by_member.get(member.member_id)
+                                try:
+                                    sup_coro = caller.call_supervisor_report(
+                                        **_turn_options(rsv_s),
                                         spec=spec,
-                                        supervisor=sup,
+                                        supervisor=member,
                                         round_no=round_no,
                                         question=current_question,
-                                        board_posts=sup_board,
-                                    ),
+                                        board_posts=member_board,
+                                        dm_receipts=own_receipts,
+                                    )
+                                except TypeError:
+                                    sup_coro = caller.call_supervisor_report(
+                                        spec=spec,
+                                        supervisor=member,
+                                        round_no=round_no,
+                                        question=current_question,
+                                        board_posts=member_board,
+                                    )
+                                res = await asyncio.wait_for(
+                                    sup_coro,
                                     timeout=rem_s,
                                 )
                                 budget.settle(rsv_s, actual_tokens=res.tokens_used)
                                 body = str(res.public_post or "").strip()
                                 if not body:
                                     logger.warning(
-                                        "[risk_engine] 主管返回空白报告 round=%s member=%s attempt=%s",
-                                        round_no, sup.member_id, attempt,
+                                        "[risk_engine] 成员返回空白报告 round=%s member=%s attempt=%s",
+                                        round_no, member.member_id, attempt,
                                     )
                                     continue
                                 post, _ = db.append_public_post(
                                     run_id=spec.run_id,
                                     round_no=round_no,
-                                    sender_id=sup.member_id,
-                                    sender_name=sup.display_name,
-                                    sender_tier="supervisor",
+                                    sender_id=member.member_id,
+                                    sender_name=member.display_name,
+                                    sender_tier=member.tier,
                                     kind="report",
                                     body=body,
                                     evidence_refs=res.evidence_refs,
-                                    request_id=f"rep_r{round_no}_{sup.member_id}",
+                                    request_id=f"rep_r{round_no}_{member.member_id}",
                                 )
                                 await _emit("board.posted", round_no, {
                                     "post_id": post["post_id"],
                                     "public_seq": post["public_seq"],
-                                    "sender_id": sup.member_id,
-                                    "sender_name": sup.display_name,
+                                    "sender_id": member.member_id,
+                                    "sender_name": member.display_name,
                                     "kind": "report",
                                 })
-                                return sup.member_id, {
-                                    "member_id": sup.member_id,
+                                return member.member_id, {
+                                    "member_id": member.member_id,
                                     "post_id": post["post_id"],
                                     "public_post": body,
                                     "evidence_refs": res.evidence_refs,
@@ -633,16 +807,31 @@ async def run_risk_session(
                                     "has_new_evidence": res.has_new_evidence,
                                     "private_requests": list(getattr(res, "private_requests", None) or []),
                                 }
+                            except asyncio.CancelledError:
+                                if not budget.refund(rsv_s):
+                                    budget.settle(rsv_s, actual_tokens=None)
+                                raise
+                            except TurnBudgetExhausted:
+                                member_budget_exhausted = True
+                                return member.member_id, None
                             except Exception as exc:
                                 # 已发起调用异常：保守结算而非退款
                                 budget.settle(rsv_s, actual_tokens=None)
                                 logger.warning(
-                                    "[risk_engine] 主管回报失败 round=%s member=%s attempt=%s: %s",
-                                    round_no, sup.member_id, attempt, exc,
+                                    "[risk_engine] 成员回报失败 round=%s member=%s attempt=%s: %s",
+                                    round_no, member.member_id, attempt, exc,
                                 )
-                        return sup.member_id, None
+                        return member.member_id, None
 
-                sup_results = await asyncio.gather(*[_run_sup(s) for s in supervisors])
+                if round_dispatch_mode == "sequential":
+                    sup_results = []
+                    for _m in round_members:
+                        if active.cancel_event.is_set():
+                            sup_results.append((_m.member_id, None))
+                            continue
+                        sup_results.append(await _run_member(_m, live_board=True))
+                else:
+                    sup_results = await asyncio.gather(*[_run_member(_m, live_board=False) for _m in round_members])
                 reports: List[Dict[str, Any]] = []
                 report_refs: Dict[str, str] = {}
                 missing_members: List[str] = []
@@ -655,11 +844,12 @@ async def run_risk_session(
 
                 if not reports:
                     terminal_state = RunState.PARTIAL if completed_rounds > 0 else RunState.FAILED
-                    stop_reason = StopReason.ALL_SUPERVISORS_FAILED
+                    stop_reason = StopReason.BUDGET_EXHAUSTED if member_budget_exhausted else StopReason.ALL_SUPERVISORS_FAILED
                     break
 
                 # 任意两名参与 Agent 双人私聊与自主工作（单 run 共享计数器与预算，严格受必需调用数保护）
-                if private_coord is not None and not active.cancel_event.is_set():
+                round_dm_receipts: List[Dict[str, Any]] = []
+                if not active.cancel_event.is_set():
                     pending_dms: List[tuple[MemberSpec, MemberSpec, str]] = []
                     for _r in reports:
                         _init = all_members_by_id.get(str(_r.get("member_id") or ""))
@@ -668,11 +858,42 @@ async def run_risk_session(
                         for _pr in (_r.get("private_requests") or []):
                             if not isinstance(_pr, dict):
                                 continue
-                            _peer = all_members_by_id.get(str(_pr.get("to") or "").strip())
+                            _raw_to = str(_pr.get("to") or "").strip()
+                            _peer = all_members_by_id.get(_raw_to)
                             _body = str(_pr.get("body") or "").strip()
-                            if _peer is not None and _peer.member_id != _init.member_id and _body:
-                                pending_dms.append((_init, _peer, _body))
-                    if pending_dms:
+                            if not _body:
+                                continue
+                            if _peer is None or _peer.member_id == _init.member_id:
+                                _fail_rc = {
+                                    "round_no": round_no,
+                                    "from_id": _init.member_id,
+                                    "from_name": _init.display_name,
+                                    "to": _raw_to,
+                                    "delivered": False,
+                                    "exchanges_completed": 0,
+                                    "messages_posted": 0,
+                                    "stop_reason": "invalid_or_unapproved_recipient",
+                                }
+                                round_dm_receipts.append(_fail_rc)
+                                dm_receipts_by_member.setdefault(_init.member_id, []).append(_fail_rc)
+                                continue
+                            if private_coord is None:
+                                _dis_rc = {
+                                    "round_no": round_no,
+                                    "from_id": _init.member_id,
+                                    "from_name": _init.display_name,
+                                    "to_id": _peer.member_id,
+                                    "to_name": _peer.display_name,
+                                    "delivered": False,
+                                    "exchanges_completed": 0,
+                                    "messages_posted": 0,
+                                    "stop_reason": "private_disabled_or_unavailable",
+                                }
+                                round_dm_receipts.append(_dis_rc)
+                                dm_receipts_by_member.setdefault(_init.member_id, []).append(_dis_rc)
+                                continue
+                            pending_dms.append((_init, _peer, _body))
+                    if private_coord is not None and pending_dms:
                         # 本轮主管报告已收齐，至少还需 1 次本轮评审 + 剩余轮次 + 1 次最终收尾
                         rem_after_cur = max(0, (cfg.rounds if cfg.round_policy == "fixed" else max(1, cfg.min_rounds)) - completed_rounds - 1)
                         budget.set_remaining_required_calls(1 + rem_after_cur * (len(supervisors) + 1) + 1)
@@ -697,6 +918,20 @@ async def run_risk_session(
                                 runner_fn=default_run_fn,
                                 target_expert_for_member=target_expert_map or None,
                             )
+                            _receipt = {
+                                "round_no": round_no,
+                                "from_id": _init.member_id,
+                                "from_name": _init.display_name,
+                                "to_id": _peer.member_id,
+                                "to_name": _peer.display_name,
+                                "delivered": _pt_out.messages_posted > 0,
+                                "exchanges_completed": _pt_out.exchanges_completed,
+                                "messages_posted": _pt_out.messages_posted,
+                                "stop_reason": _pt_out.stop_reason,
+                            }
+                            round_dm_receipts.append(_receipt)
+                            dm_receipts_by_member.setdefault(_init.member_id, []).append(_receipt)
+                            dm_receipts_by_member.setdefault(_peer.member_id, []).append(_receipt)
                             for _crep in _pt_out.commander_reports:
                                 if extra_posts_this_round >= max_extra_posts:
                                     break
@@ -751,7 +986,9 @@ async def run_risk_session(
                     round_no,
                     db.list_recent_public_posts(spec.run_id, limit=100),
                     owner_aliases=(commander.display_name,) if commander.display_name else (),
+                    include_conscience=True,
                 )
+                budget.set_remaining_required_calls(future_required)
                 ok_rev, _, rsv_rev = budget.reserve(
                     category="required",
                     estimated_tokens=_estimate_call_tokens(board_for_review, current_question),
@@ -766,20 +1003,36 @@ async def run_risk_session(
                     stop_reason = StopReason.TIMEOUT
                     break
 
-                budget.mark_dispatched(rsv_rev)
                 try:
-                    rev_res = await asyncio.wait_for(
-                        caller.call_commander_review(
+                    try:
+                        rev_coro = caller.call_commander_review(
+                            **_turn_options(rsv_rev),
                             spec=spec,
                             round_no=round_no,
                             question=current_question,
                             reports=reports,
                             missing_members=missing_members,
                             board_posts=board_for_review,
-                        ),
+                            private_receipts=round_dm_receipts,
+                        )
+                    except TypeError:
+                        rev_coro = caller.call_commander_review(
+                            spec=spec,
+                            round_no=round_no,
+                            question=current_question,
+                            reports=reports,
+                            missing_members=missing_members,
+                            board_posts=board_for_review,
+                        )
+                    rev_res = await asyncio.wait_for(
+                        rev_coro,
                         timeout=rem_rev,
                     )
                     budget.settle(rsv_rev, actual_tokens=rev_res.tokens_used)
+                except TurnBudgetExhausted:
+                    terminal_state = RunState.PARTIAL
+                    stop_reason = StopReason.BUDGET_EXHAUSTED
+                    break
                 except asyncio.TimeoutError:
                     budget.settle(rsv_rev, actual_tokens=None)
                     terminal_state = RunState.PARTIAL if completed_rounds > 0 else RunState.FAILED
@@ -855,6 +1108,8 @@ async def run_risk_session(
                     break
 
                 round_no += 1
+                round_dispatch_mode = _resolve_dispatch_mode(getattr(rev_res, "dispatch_mode", ""))
+                round_experts = _select_round_experts(getattr(rev_res, "assigned_experts", None))
                 current_question = rev_res.next_question or f"第 {round_no} 轮：请继续核实反例、证据与约束。"
 
             # 取消优先：不再启动收尾模型
@@ -894,32 +1149,53 @@ async def run_risk_session(
                 db.update_run_state(spec.run_id, **_upd_kw)
                 final_text = draft_final
                 rem_fin = _remaining_seconds(deadline, cfg.round_timeout_s)
-                board_all = db.list_recent_public_posts(spec.run_id, limit=200)
+                board_all = await _with_owner_memory(
+                    commander.owner_id,
+                    user_input,
+                    completed_rounds,
+                    db.list_recent_public_posts(spec.run_id, limit=200),
+                    owner_aliases=(commander.display_name,) if commander.display_name else (),
+                    include_conscience=True,
+                )
                 ok_fin, _, rsv_fin = budget.reserve(
                     category="required",
                     estimated_tokens=_estimate_call_tokens(board_all, user_input),
                 )
                 if ok_fin and rem_fin > 0:
-                    budget.mark_dispatched(rsv_fin)
                     try:
-                        fin_res = await asyncio.wait_for(
-                            caller.call_commander_finalize(
+                        try:
+                            fin_coro = caller.call_commander_finalize(
+                                **_turn_options(rsv_fin),
                                 spec=spec,
                                 user_input=user_input,
                                 board_posts=board_all,
                                 stop_reason=stop_reason.value,
-                            ),
-                            timeout=rem_fin,
-                        )
+                                on_delta=_emit_chunk if emit_event is not None else None,
+                            )
+                        except TypeError:
+                            fin_coro = caller.call_commander_finalize(
+                                spec=spec,
+                                user_input=user_input,
+                                board_posts=board_all,
+                                stop_reason=stop_reason.value,
+                            )
+                        fin_res = await asyncio.wait_for(fin_coro, timeout=rem_fin)
+                        await _flush_stream_tasks()
                         budget.settle(rsv_fin, actual_tokens=fin_res.tokens_used)
                         if fin_res.draft_final or fin_res.public_post:
                             final_text = fin_res.draft_final or fin_res.public_post
+                    except TurnBudgetExhausted:
+                        terminal_state = RunState.PARTIAL
+                        stop_reason = StopReason.BUDGET_EXHAUSTED
                     except Exception:
                         budget.settle(rsv_fin, actual_tokens=None)
                         if not final_text:
                             final_text = f"已完成 {completed_rounds} 轮讨论（收尾生成失败，停止原因：{stop_reason.value}）。"
                 elif ok_fin:
                     budget.refund(rsv_fin)
+                elif terminal_state == RunState.COMPLETED:
+                    terminal_state = RunState.PARTIAL
+                    stop_reason = StopReason.BUDGET_EXHAUSTED
                 if not final_text:
                     final_text = f"已完成 {completed_rounds} 轮讨论（停止原因：{stop_reason.value}）。"
                 if output_reviewer is not None:
@@ -947,6 +1223,25 @@ async def run_risk_session(
                 logger.debug("[risk_engine] 0天私聊清理失败 (非致命): %s", _pe)
 
     if defer_finalize:
+        if terminal_state == RunState.CANCELLED:
+            # 外部取消场景下上层可能已处于 unwind 路径，无法继续收尾；
+            # 此处幂等落终态并立即释放活跃槽位，杜绝会话永久 conflict 锁死。
+            try:
+                db.finalize_run_once(
+                    spec.run_id,
+                    terminal_state=terminal_state.value,
+                    stop_reason=stop_reason.value,
+                    final_response=final_text,
+                    final_message_id="",
+                    completed_rounds=completed_rounds,
+                    attempted_rounds=attempted_rounds,
+                    usage=budget.snapshot(),
+                    expected_generation=spec.generation,
+                )
+            except Exception as _fin_err:
+                logger.debug("[risk_engine] 取消路径幂等落终态失败 (非致命): %s", _fin_err)
+            finally:
+                registry.unregister(spec.session_id, spec.run_id)
         return {
             "run_id": spec.run_id,
             "session_id": spec.session_id,

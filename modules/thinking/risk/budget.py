@@ -9,10 +9,22 @@
 """
 from __future__ import annotations
 
+import asyncio
 import threading
 import uuid
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
+
+
+class TurnBudgetExhausted(RuntimeError):
+    """本回合无法在保留必需调用的前提下继续。"""
+
+
+@dataclass(frozen=True)
+class TurnBudget:
+    tracker: RiskBudgetTracker
+    reservation: str
+    cancel_event: Optional[asyncio.Event] = None
 
 
 @dataclass
@@ -90,6 +102,24 @@ class RiskBudgetTracker:
         """动态更新主讨论+收尾必需预留调用数（优先保护主流程不被私聊/自主任务挤占）。"""
         with self._lock:
             self._protected_required_calls = max(self.reserve_final_calls, max(0, int(count)))
+
+    def has_optional_call(self) -> bool:
+        with self._lock:
+            protected = max(self.reserve_final_calls, self._protected_required_calls)
+            return self._active_calls + self._settled_calls + protected < self.max_model_calls
+
+    def resize(self, reservation_id: str, estimated_tokens: int) -> bool:
+        """装配完工具和记忆后，按完整请求修正预占，超额时由调用方降级或退款。"""
+        with self._lock:
+            res = self._reservations[reservation_id]
+            if res.status != "reserved":
+                return False
+            diff = estimated_tokens - res.estimated_tokens
+            if self._active_tokens + self._settled_tokens + diff > self.max_total_tokens:
+                return False
+            self._active_tokens += diff
+            res.estimated_tokens = estimated_tokens
+            return True
 
     def mark_dispatched(self, reservation_id: str) -> bool:
         """标记调用已真实发起；此后严禁退款，失败必须保守结算。"""

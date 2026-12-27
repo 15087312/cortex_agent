@@ -82,6 +82,7 @@ class RiskSettingsModel(BaseModel):
     # 参与者与并发
     supervisor_ids: List[str] = Field(default_factory=list)
     max_supervisors: int = Field(default=2, ge=1, le=4)
+    dispatch_mode: Literal["parallel", "sequential"] = "parallel"
     max_parallel: int = Field(default=2, ge=1, le=4)
     max_experts: int = Field(default=3, ge=0, le=8)
 
@@ -166,13 +167,12 @@ class RiskSettingsModel(BaseModel):
 
     @model_validator(mode="after")
     def _validate_combinations(self) -> "RiskSettingsModel":
+        if self.round_policy == "fixed" and "min_rounds" not in self.model_fields_set:
+            self.min_rounds = self.rounds
         if self.min_rounds > self.rounds:
-            if self.round_policy == "fixed" and "min_rounds" not in self.model_fields_set:
-                self.min_rounds = self.rounds
-            else:
-                raise ValueError(
-                    f"最小轮次 min_rounds ({self.min_rounds}) 不能大于最大轮次 rounds ({self.rounds})"
-                )
+            raise ValueError(
+                f"最小轮次 min_rounds ({self.min_rounds}) 不能大于最大轮次 rounds ({self.rounds})"
+            )
         if self.round_timeout_s > self.run_timeout_s:
             raise ValueError(
                 f"round_timeout_s ({self.round_timeout_s}) 不能大于 run_timeout_s ({self.run_timeout_s})"
@@ -278,6 +278,9 @@ class MemberSpec:
     role: str = ""
     can_delegate_experts: bool = False
     allowed_tools: Optional[tuple[str, ...]] = None  # None 继承角色，空元组明确禁用
+    # 只冻结提示词需要的身份信息，避免将模型密钥和端点带入 RunSpec。
+    identity_prompt: str = ""
+    policy_role: str = ""
 
 
 @dataclass(frozen=True)

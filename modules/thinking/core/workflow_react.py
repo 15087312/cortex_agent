@@ -16,7 +16,7 @@ import asyncio
 import inspect
 import json
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from infra.model.base_model import ChatMessage
 from modules.thinking.core.workflow_streaming import (
@@ -313,6 +313,11 @@ class ReActToolDispatchNode(StreamingNode):
         messages: List[ChatMessage] = list(state.get("messages", []))
         runner = self.runner_ref
 
+        # 受限回合由外部调度器判定报告有效性，不触发主管委派或空响应重试。
+        scoped = state.get("scoped_executor") is not None
+        if scoped and not tool_calls:
+            return {"is_finished": True, "final_output": content, "needs_retry": False}
+
         # 1. 无工具调用时的终止 / 主管拒绝重试 / 空响应自动扩容重试
         if not tool_calls:
             if tier == "large" and content.strip():
@@ -440,7 +445,10 @@ class ReActToolDispatchNode(StreamingNode):
 
         for tc in tool_calls:
             name = getattr(tc, "name", "")
-            if name in _CONTROL_CALL_NAMES:
+            if scoped:
+                # 即使模型伪造控制调用也只交给受限执行器，逐 ID 回传拒绝结果。
+                normal_calls.append(tc)
+            elif name in _CONTROL_CALL_NAMES:
                 control_calls.append(tc)
             elif name in ("delegate_task", "delegate_pipeline"):
                 delegate_calls.append(tc)
@@ -494,6 +502,17 @@ class ReActToolExecutionNode(StreamingNode):
         expert_errors = list(state.get("expert_errors") or [])
         turn = max(0, state.get("turn", 1) - 1)
         content = state.get("current_content") or ""
+
+        executor = state.get("scoped_executor")
+        if executor is not None:
+            if state["turn"] >= state["max_turns"]:
+                raise RuntimeError("模型在最终回合仍请求调用工具")
+            for call in normal_calls:
+                result = await executor(call, turn)
+                messages.append(ChatMessage(
+                    role="tool", name=call.name, tool_call_id=call.id, content=result,
+                ))
+            return {"messages": messages, "normal_calls": []}
 
         # 1. 真实运行路径：复用 ModelRunner 完整的安全门控、前端推送与控制工具链
         if self.runner_ref is not None and inspect.iscoroutinefunction(
@@ -754,6 +773,21 @@ class ReActSubflow:
             return "inference"
 
         self.engine.add_conditional_edge("execution", route_after_execution)
+
+    async def run_scoped(
+        self, *, messages: List[ChatMessage], tools: List[Dict[str, Any]],
+        tier: str, model_id: str, max_turns: int,
+        executor: Callable[[Any, int], Awaitable[str]],
+    ) -> str:
+        """单次结构化发言。复用原生工具子图，隔离 Agent 的总线、断点、委托与重试。"""
+        if self.runner_ref is not None or not callable(executor):
+            raise ValueError("受限回合要求独立客户端和受限工具执行器")
+        result = await self.engine.run_isolated({
+            "messages": messages, "tools_with_control": tools, "turn": 0,
+            "tier": tier, "model_id": model_id, "max_turns": max_turns,
+            "scoped_executor": executor,
+        })
+        return result["final_output"]
 
 # @link:block FnModulesThinkingCoreWorkflowReactRun_33c0cd = Structure
     async def run(self, initial_state: Dict[str, Any]) -> str:

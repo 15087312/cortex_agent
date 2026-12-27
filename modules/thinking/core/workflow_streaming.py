@@ -173,6 +173,23 @@ class StreamingWorkflowEngine:
         self._edges[from_node] = condition
         return self
 
+    def _next_node(self, node_id: str, state: Dict[str, Any]) -> Optional[str]:
+        edge = self._edges.get(node_id)
+        return edge(state) if callable(edge) else edge
+
+    async def run_isolated(self, initial_state: Dict[str, Any]) -> Dict[str, Any]:
+        """运行相同节点与条件边，不创建后台任务，也不在事件日志保留输入、异常或终态。"""
+        state = dict(initial_state)
+        node_id = self._entry_node
+        while node_id:
+            node = self._nodes[node_id]
+            ctx = NodeContext(node_id, self.session_id, asyncio.Queue(), self._next_seq, is_live=False)
+            delta = await node.execute(state, ctx)
+            if isinstance(delta, dict):
+                state.update(delta)
+            node_id = self._next_node(node_id, state)
+        return state
+
 # @link:block FnModulesThinkingCoreWorkflowStreamingRunStream_cfe710 = Structure
     async def run_stream(
         self,
@@ -260,13 +277,7 @@ class StreamingWorkflowEngine:
                 break
 
             # 决定下一个跳转节点 (Edge Routing)
-            edge = self._edges.get(current_node_id)
-            if callable(edge):
-                current_node_id = edge(state)
-            elif isinstance(edge, str):
-                current_node_id = edge
-            else:
-                current_node_id = None
+            current_node_id = self._next_node(current_node_id, state)
 
         # 工作流结束事件
         end_event = WorkflowStreamEvent(

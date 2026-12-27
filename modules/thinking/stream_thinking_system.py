@@ -1073,6 +1073,23 @@ class StreamThinkingSystem:
             risk_event_emitter = None
             if effective_mode == "risk":
                 async def _emit_risk_event(ev: Dict[str, Any]) -> None:
+                    nonlocal last_ctx_tokens, last_ctx_window
+                    if isinstance(ev, dict) and ev.get("event") == "budget.updated":
+                        try:
+                            bdata = ev.get("data") or {}
+                            rtok = int(bdata.get("used_tokens") or bdata.get("settled_tokens") or bdata.get("total_tokens") or 0)
+                            if rtok > 0:
+                                last_ctx_tokens = max(last_ctx_tokens, rtok)
+                                win = last_ctx_window or _resolve_context_window("large")
+                                ratio = round(min(max(rtok / win, 0.0), 1.0), 4) if win > 0 else 0.0
+                                from modules.thinking import projections as _proj
+                                _proj.emit_projection(session_id, "contextPressure", {
+                                    "tokens": last_ctx_tokens,
+                                    "window": win,
+                                    "ratio": ratio,
+                                })
+                        except Exception as _cp_err:
+                            logger.debug(f"[contextPressure] Risk 实时更新跳过: {_cp_err}")
                     await self._emit(session_id, ev, callback)
 
                 risk_event_emitter = _emit_risk_event
@@ -1274,6 +1291,10 @@ class StreamThinkingSystem:
                 if not committed:
                     logger.warning(f"[think] Risk run_id={run_id} 终态已被其他路径提交，跳过重复完成事件")
                     return final_response
+                _r_usage = risk_pending.get("usage") or {}
+                risk_usage_tokens = int(_r_usage.get("used_tokens") or _r_usage.get("settled_tokens") or _r_usage.get("total_tokens") or 0)
+                if risk_usage_tokens > 0:
+                    last_ctx_tokens = max(last_ctx_tokens, risk_usage_tokens)
                 await self._emit(
                     session_id,
                     {

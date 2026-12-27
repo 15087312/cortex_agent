@@ -156,7 +156,6 @@ async def execute_autonomous_task(
         )
 
     safe_objective = _sanitize_objective(objective, private_body_to_redact)
-    budget.mark_dispatched(rsv_id)
     try:
         args = (supervisor, safe_objective, target_expert, check_kind)
         if isinstance(runner_fn, AutonomousToolRunner):
@@ -164,6 +163,7 @@ async def execute_autonomous_task(
                 *args, budget=budget, first_reservation=rsv_id, cancel_event=cancel_event,
             )
         else:
+            budget.mark_dispatched(rsv_id)
             work = runner_fn(*args)
         out = await asyncio.wait_for(work, timeout=rem)
         out = out or {}

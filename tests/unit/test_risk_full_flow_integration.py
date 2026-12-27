@@ -1,6 +1,6 @@
 """Risk 模式完整主链路集成测试（记忆召回 + 双人私聊自主工作 + 预算优先级 + 终态提交）。
 
-仅模拟底层 LLM client.chat(...) 与检索器数据源；
+模拟底层 LLM 请求与检索器数据源。
 仓储（RiskRepository / SessionRepository / RiskPrivateRepository）、
 记忆召回器（RiskMemoryRecaller）、私聊协调器（PrivateTurnCoordinator）、
 预算账本（RiskBudgetTracker）与编排主入口（StreamThinkingSystem.think）均为真实实现。
@@ -237,6 +237,8 @@ async def test_risk_full_flow_recall_dm_autonomy_and_finalize(tmp_path, monkeypa
         client_request_id="creq_full_e2e",
     )
 
+    from tests.unit.test_risk_main_chat_integration import _stub_background_models
+    _stub_background_models(monkeypatch)
     sts = StreamThinkingSystem()
     sts._session_repo = session_repo
     sts._orchestrator._validate_security = AsyncMock(return_value=(True, ""))

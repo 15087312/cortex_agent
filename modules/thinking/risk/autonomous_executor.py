@@ -4,7 +4,7 @@
 - 默认仅允许只读查询类工具（READONLY_TOOL_ALLOWLIST）。
 - 永久禁止自主任务通过工具委派/创建/接管同级主管或绕过 Risk 调度层级。
 - 写文件、命令执行、删除、对外发送等副作用工具在只读自检或未授权场景下强制拒绝。
-- 单次自主任务工具步数有严格上限（默认 3 步），避免无限循环与 token 失控。
+- 共用原生 ReAct 子图，逐次计费，私聊来源的调用绝不写通用快照或事件。
 - 保持与既有 JSON 输出（无 action 字段）100% 向后兼容。
 """
 from __future__ import annotations
@@ -16,7 +16,9 @@ import re
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 from modules.thinking.risk.contracts import MemberSpec
-from modules.thinking.risk.budget import RiskBudgetTracker
+from infra.model.base_model import ChatMessage, ChatResponse, ToolCall
+from modules.thinking.risk.budget import RiskBudgetTracker, TurnBudget, TurnBudgetExhausted
+from modules.thinking.risk.member_turn import MemberTools, member_prompt, run_member_turn, scope_tool_params
 from utils.logger import setup_logger
 
 logger = setup_logger("risk_autonomous_executor")
@@ -125,20 +127,6 @@ def _parse_json_obj(raw_text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _extract_tokens(usage: Any) -> Optional[int]:
-    if not isinstance(usage, dict):
-        return None
-    total = usage.get("total_tokens")
-    if isinstance(total, (int, float)) and total > 0:
-        return int(total)
-    prompt = usage.get("prompt_tokens") or 0
-    completion = usage.get("completion_tokens") or 0
-    if isinstance(prompt, (int, float)) and isinstance(completion, (int, float)):
-        s = int(prompt) + int(completion)
-        return s if s > 0 else None
-    return None
-
-
 def _normalize_tool_names(tools: Iterable[str]) -> frozenset[str]:
     return frozenset(str(t).strip() for t in tools if str(t or "").strip())
 
@@ -190,24 +178,6 @@ def resolve_role_tool_allowlist(
     return base.difference(_ALWAYS_FORBIDDEN_TOOLS, _SIDE_EFFECT_TOOLS)
 
 
-def _scope_params(name: str, params: Dict[str, Any], actor: MemberSpec, session_id: str) -> str:
-    """工具门控与真实执行共用服务端限定的参数。返回非空原因时拒绝执行。"""
-    if name == "todo":
-        if params.get("action", "list") != "list":
-            return "readonly_todo_list_only"
-        params.clear()
-        params["action"] = "list"
-    if name in ("todo", "blackboard_history"):
-        if not session_id.strip():
-            return "missing_session"
-        params["session_id"] = session_id
-    if name == "event_query":
-        if not actor.owner_id.strip():
-            return "missing_owner"
-        params["owner_id"] = actor.owner_id
-    return ""
-
-
 def make_tool_security_gate_check(
     *,
     session_id: str = "",
@@ -230,7 +200,7 @@ def make_tool_security_gate_check(
             caller_tier=caller_tier,
             caller_model_id=actor.member_id,
             dialog_context="",
-            caller_role=actor.role or caller_tier,
+            caller_role=actor.policy_role or actor.role or caller_tier,
             session_id=session_id,
         )
         return bool(ok), str(reason or "")
@@ -307,8 +277,51 @@ class AutonomousToolRunner:
         return await self.run_metered(supervisor, objective, target_expert, check_kind)
 
 
-class AutonomousBudgetExhausted(RuntimeError):
-    pass
+AutonomousBudgetExhausted = TurnBudgetExhausted
+
+
+class _PrivateMemberTools(MemberTools):
+    """只使用普通工具门控和 MCP，回包只留在当前子图内，不进入会话事件。"""
+
+    status = "ok"
+
+    def _push_tool_call(self, tc, args):
+        pass
+
+    def _push_tool_result(self, tc, result, *, status="ok", **kwargs):
+        self.status = status
+
+    def _push_todo_update(self):
+        pass
+
+
+class _TextAdapter:
+    """兼容只实现 _invoke 的外部文本适配器。真实 chat 客户端绝不解析文本工具指令。"""
+
+    def __init__(self, invoke, tier):
+        self.invoke = invoke
+        self.tier = tier
+
+    async def chat(self, messages, **kwargs):
+        prompt = "\n\n".join(m.content or "" for m in messages if m.role in ("user", "tool"))
+        raw, usage = await self.invoke(self.tier, messages[0].content, prompt)
+        obj = _parse_json_obj(raw) or {}
+        msg = ChatMessage(role="assistant", content=raw)
+        if obj.get("action") == "tool_call" or (not obj.get("action") and obj.get("tool")):
+            msg.tool_calls = [ToolCall(
+                id=f"legacy_{len(messages)}", name=str(obj.get("tool") or ""),
+                arguments=json.dumps(obj.get("params") or {}, ensure_ascii=False),
+            )]
+        return ChatResponse(message=msg, usage=usage)
+
+
+def _local_schema(name, fields):
+    return {"type": "function", "function": {
+        "name": name, "description": "仅当前 Risk 运行范围内可用",
+        "parameters": {"type": "object", "properties": {
+            key: {"type": kind} for key, kind in fields.items()
+        }},
+    }}
 
 
 def make_tool_enabled_autonomous_runner_fn(
@@ -318,17 +331,21 @@ def make_tool_enabled_autonomous_runner_fn(
     security_check: Optional[SecurityCheckFn] = None,
     use_security_gate: bool = False,
     session_id: str = "",
+    public_repo: Optional[Any] = None,
+    private_repo: Optional[Any] = None,
+    members_by_id: Optional[Dict[str, MemberSpec]] = None,
+    private_enabled: bool = True,
+    private_coord: Optional[Any] = None,
+    run_id: str = "",
     allowed_tools: Optional[frozenset[str]] = None,
     role_allowlists: Optional[Dict[str, Iterable[str]]] = None,
     use_default_role_whitelists: bool = True,
-    max_tool_steps: int = 3,
+    max_tool_steps: Optional[int] = None,
     observation_max_chars: int = 2000,
 ) -> Callable[[MemberSpec, str, Optional[MemberSpec], str], Awaitable[Dict[str, Any]]]:
     """构建支持受限真实工具执行的自主任务执行回调。
 
-    - 模型可输出 `{"action":"tool_call","tool":"...","params":{...}}` 请求工具执行；
-    - 或输出 `{"action":"final","public_evidence":"...","commander_report":"...","private_reply":"...","has_new_clue":false}` 结束；
-    - 若模型直接输出不带 `action` 的结果 JSON，按 final 兼容处理。
+    - 核查使用原生 function calling，只在提交最终报告时输出 JSON。
     - `use_security_gate=True` 且未显式提供 `security_check` 时，默认接入 `ToolSecurityGate`（fail-closed）。
     """
     exec_fn = tool_executor or _default_tool_executor
@@ -336,7 +353,6 @@ def make_tool_enabled_autonomous_runner_fn(
     if effective_security_check is None and (use_security_gate or tool_executor is None):
         effective_security_check = make_tool_security_gate_check(session_id=session_id)
     base_allow = allowed_tools if allowed_tools is not None else READONLY_TOOL_ALLOWLIST
-    step_cap = max(1, min(int(max_tool_steps or 3), 5))
 
     async def _run(
         supervisor: MemberSpec,
@@ -350,17 +366,10 @@ def make_tool_enabled_autonomous_runner_fn(
     ) -> Dict[str, Any]:
         actor = target_expert if target_expert is not None else supervisor
         tier = actor.tier if actor.tier in ("large", "supervisor", "expert") else "supervisor"
-        invoke_fn = getattr(caller, "_invoke", None)
-        if invoke_fn is None:
-            return {
-                "public_evidence": "",
-                "commander_report": "",
-                "private_reply": "",
-                "has_new_clue": False,
-                "tokens_used": 0,
-                "tool_trace": [],
-            }
-
+        step_cap = max(1, int(max_tool_steps or (budget.max_model_calls if budget else 12)))
+        get_client = getattr(caller, "_get_client", None)
+        native = callable(get_client)
+        client = get_client(tier) if native else _TextAdapter(caller._invoke, tier)
         actor_allowlist = resolve_role_tool_allowlist(
             actor,
             check_kind=check_kind,
@@ -368,77 +377,216 @@ def make_tool_enabled_autonomous_runner_fn(
             role_allowlists=role_allowlists,
             use_default_role_whitelists=use_default_role_whitelists,
         )
-        allowed_list = ", ".join(sorted(actor_allowlist)) if actor_allowlist else "（无可用工具）"
+        can_read_risk_board = bool(
+            public_repo is not None
+            and str(run_id or "").strip()
+            and callable(getattr(public_repo, "list_recent_public_posts", None))
+        )
+        can_use_risk_dm = bool(
+            private_enabled
+            and private_coord is None
+            and private_repo is not None
+            and str(run_id or "").strip()
+            and callable(getattr(private_repo, "list_threads_for_member", None))
+            and callable(getattr(private_repo, "read_messages_for_member", None))
+        )
+        can_send_risk_dm = bool(
+            can_use_risk_dm
+            and members_by_id
+            and callable(getattr(private_repo, "get_or_create_thread", None))
+            and callable(getattr(private_repo, "post_message", None))
+        )
+        # 真实核查只获得脱敏目标，消息收发由 PrivateTurnCoordinator 在双人线程内完成。
+        # 独立调用仍支持显式注入私聊仓库，不把私聊工具注册到全局。
+        if native:
+            actor_allowlist = actor_allowlist.difference({"blackboard_history"})
+            runner = _PrivateMemberTools(actor, session_id, run_id, objective)
+            tools = runner.schemas(actor_allowlist)
+        else:
+            tools = [_local_schema(name, {}) for name in sorted(actor_allowlist)]
+        if can_read_risk_board:
+            tools.append(_local_schema("risk_board_read", {"limit": "integer"}))
+        if can_use_risk_dm:
+            tools.append(_local_schema("risk_dm_list", {}))
+            tools.append(_local_schema("risk_dm_read", {
+                "thread_id": "string", "after_seq": "integer", "limit": "integer",
+            }))
+        if can_send_risk_dm:
+            tools.append(_local_schema("risk_dm_send", {"to": "string", "body": "string"}))
+        allowed_list = ", ".join(t["function"]["name"] for t in tools) or "（无可用工具）"
+        board_hint = (
+            "其中 risk_board_read（参数可选 {\"limit\":20}，服务端强制锁定当前 run）可直接只读查看当前 Risk 公共黑板（risk_public_posts，不含私聊）；"
+            if can_read_risk_board else ""
+        )
+        dm_hint = (
+            "risk_dm_list（无参数）仅列出你本人参与的双人私聊线程；"
+            "risk_dm_read（参数 {\"thread_id\":\"...\",\"after_seq\":0,\"limit\":20}）仅可读取你本人参与的线程；"
+            + (
+                "risk_dm_send（参数 {\"to\":\"对方member_id\",\"body\":\"内容\"}）仅可向本轮获准成员发送隔离私聊（不触发递归唤醒）。"
+                if can_send_risk_dm else ""
+            )
+            + "严禁把任何私聊原文写入 public_evidence 或 commander_report。"
+            if can_use_risk_dm else
+            "私聊收发已由 Risk 编排器原生完成，本核查只负责用只读工具核实客观事实，禁止复述任何私聊原文。"
+        )
         sys_prompt = (
             f"你是「{actor.display_name}」（层级：{tier}），正在执行一次受限自主核查（类型：{check_kind}）。"
             f"你最多可以调用 {step_cap} 次受限只读工具，允许的工具仅限：{allowed_list}。"
-            "禁止请求委派/创建同级主管或有副作用工具，禁止复述任何私聊原文。"
-            "请仅输出 JSON：\n"
-            '1) 调用工具：{"action":"tool_call","tool":"工具名","params":{...}}\n'
-            '2) 完成核查：{"action":"final","public_evidence":"可公开的脱敏证据（可选）",'
+            f"{board_hint}"
+            f"{dm_hint}"
+            "禁止请求委派/创建同级主管或有副作用工具。"
+            "需要核查时请用原生工具调用。完成后仅输出 JSON："
+            '{"public_evidence":"可公开的脱敏证据（可选）",'
             '"commander_report":"向总指挥的简短汇报（可选）",'
             '"private_reply":"回复队友的私信摘要","has_new_clue":false}'
         )
-
-        observations: List[str] = []
         tool_trace: List[Dict[str, Any]] = []
-        total_tokens = 0
-        saw_tokens = False
 
-        for step in range(step_cap + 1):
-            parts = [f"核查目标：{objective}"]
-            if observations:
-                parts.append("已执行的工具观测结果：\n" + "\n".join(observations))
-            if step == step_cap:
-                parts.append("已达到工具调用步数上限，请立即输出 action=final 的最终结论 JSON。")
-            user_prompt = "\n\n".join(parts)
+        async def handle(call, params, turn):
+            step = len(tool_trace)
+            tool_name = call.name
 
-            if cancel_event is not None and cancel_event.is_set():
-                raise asyncio.CancelledError()
-            rid = first_reservation if step == 0 else ""
-            if budget is not None and not rid:
-                estimate = max(1024, (len(sys_prompt) + len(user_prompt)) // 2 + 512)
-                ok, reason, rid = budget.reserve(category="autonomous", estimated_tokens=estimate)
-                if not ok:
-                    raise AutonomousBudgetExhausted(reason)
-                budget.mark_dispatched(rid)
-            step_tok = None
-            try:
-                raw, usage = await invoke_fn(tier, sys_prompt, user_prompt)
-                step_tok = _extract_tokens(usage)
-            finally:
-                if budget is not None:
-                    budget.settle(rid, actual_tokens=step_tok)
-            if step_tok is not None:
-                total_tokens += step_tok
-                saw_tokens = True
+            def finish(status, reason="", observation=""):
+                tool_trace.append({
+                    "step": step + 1, "tool": tool_name, "status": status, "reason": reason,
+                })
+                return observation or f"工具 {tool_name} {status}（{reason}）"
 
-            parsed = _parse_json_obj(raw)
-            if not isinstance(parsed, dict):
-                return {
-                    "public_evidence": "",
-                    "commander_report": "",
-                    "private_reply": "",
-                    "has_new_clue": False,
-                    "tokens_used": total_tokens if saw_tokens else None,
-                    "tool_trace": tool_trace,
-                }
+            # 服务端作用域锁定的 Risk 公共黑板只读工具（仅当前 run 的 risk_public_posts，绝不读私聊或其他 run）
+            if tool_name == "risk_board_read" and can_read_risk_board:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError()
+                try:
+                    raw_limit = params.get("limit", 20)
+                    lim = 20 if isinstance(raw_limit, bool) else max(1, min(int(raw_limit or 20), 50))
+                except (TypeError, ValueError):
+                    lim = 20
+                try:
+                    rows = public_repo.list_recent_public_posts(str(run_id).strip(), limit=lim)
+                    items = [
+                        {
+                            "public_seq": p.get("public_seq"),
+                            "round_no": p.get("round_no"),
+                            "sender_id": p.get("sender_id"),
+                            "sender_name": p.get("sender_name"),
+                            "kind": p.get("kind"),
+                            "body": str(p.get("body") or "")[:400],
+                        }
+                        for p in (rows or [])
+                    ]
+                    obs = _format_observation(
+                        {"success": True, "run_id": str(run_id).strip(), "count": len(items), "posts": items},
+                        max_chars=observation_max_chars,
+                    )
+                    return finish("ok", "", obs)
+                except Exception as exc:
+                    return finish("error", type(exc).__name__)
 
-            action = str(parsed.get("action") or "").strip().lower()
-            is_tool_call = action == "tool_call" or (not action and bool(parsed.get("tool")))
-            if not is_tool_call or step == step_cap:
-                return {
-                    "public_evidence": str(parsed.get("public_evidence") or "").strip(),
-                    "commander_report": str(parsed.get("commander_report") or "").strip(),
-                    "private_reply": str(parsed.get("private_reply") or "").strip(),
-                    "has_new_clue": bool(parsed.get("has_new_clue", False)),
-                    "tokens_used": total_tokens if saw_tokens else None,
-                    "tool_trace": tool_trace,
-                }
+            # 服务端参与者隔离的双人私聊工具（仅限当前 run 与本人参与的线程；绝不暴露给第三人或全局 ToolRegistry）
+            if tool_name == "risk_dm_list" and can_use_risk_dm:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError()
+                try:
+                    threads = private_repo.list_threads_for_member(str(run_id).strip(), actor.member_id)
+                    items = [
+                        {
+                            "thread_id": t.get("thread_id"),
+                            "member_lo": t.get("member_lo"),
+                            "member_hi": t.get("member_hi"),
+                            "last_seq": t.get("last_seq", 0),
+                            "state": t.get("state", "open"),
+                        }
+                        for t in (threads or [])
+                    ]
+                    obs = _format_observation(
+                        {"success": True, "count": len(items), "threads": items},
+                        max_chars=observation_max_chars,
+                    )
+                    return finish("ok", "", obs)
+                except Exception as exc:
+                    return finish("error", type(exc).__name__)
 
-            tool_name = str(parsed.get("tool") or "").strip()
-            raw_params = parsed.get("params")
-            params = dict(raw_params) if isinstance(raw_params, dict) else {}
+            if tool_name == "risk_dm_read" and can_use_risk_dm:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError()
+                tid = str(params.get("thread_id") or "").strip()
+                if not tid:
+                    return finish("denied", "missing_thread_id")
+                try:
+                    raw_after = params.get("after_seq", 0)
+                    after_seq = 0 if isinstance(raw_after, bool) else max(0, int(raw_after or 0))
+                    raw_lim = params.get("limit", 20)
+                    lim = 20 if isinstance(raw_lim, bool) else max(1, min(int(raw_lim or 20), 50))
+                except (TypeError, ValueError):
+                    after_seq, lim = 0, 20
+                try:
+                    threads = private_repo.list_threads_for_member(run_id, actor.member_id)
+                    if not any(t.get("thread_id") == tid for t in threads):
+                        return finish("denied", "member_not_participant")
+                    msgs = private_repo.read_messages_for_member(
+                        thread_id=tid,
+                        member_id=actor.member_id,
+                        after_seq=after_seq,
+                        limit=lim,
+                    )
+                    items = [
+                        {
+                            "seq": m.get("seq"),
+                            "round_no": m.get("round_no", 0),
+                            "sender_id": m.get("sender_id"),
+                            "body": str(m.get("body") or "")[:400],
+                        }
+                        for m in (msgs or [])
+                    ]
+                    obs = _format_observation(
+                        {"success": True, "thread_id": tid, "count": len(items), "messages": items},
+                        max_chars=observation_max_chars,
+                    )
+                    return finish("ok", "", obs)
+                except PermissionError:
+                    return finish("denied", "member_not_participant")
+                except Exception as exc:
+                    return finish("error", type(exc).__name__)
+
+            if tool_name == "risk_dm_send" and can_send_risk_dm:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError()
+                to_id = str(params.get("to") or "").strip()
+                dm_body = str(params.get("body") or "").strip()[:4000]
+                peer = (members_by_id or {}).get(to_id)
+                if not dm_body:
+                    return finish("denied", "empty_dm_body")
+                if peer is None or peer.member_id == actor.member_id or peer.tier not in ("large", "supervisor", "expert"):
+                    return finish("denied", "invalid_dm_recipient")
+                try:
+                    th = private_repo.get_or_create_thread(
+                        session_id=session_id,
+                        run_id=str(run_id).strip(),
+                        member_a=actor.member_id,
+                        member_b=peer.member_id,
+                        retention_days=7,
+                    )
+                    msg, _ = private_repo.post_message(
+                        thread_id=str(th["thread_id"]),
+                        sender_id=actor.member_id,
+                        body=dm_body,
+                        round_no=0,
+                    )
+                    obs = _format_observation(
+                        {
+                            "success": True,
+                            "thread_id": th["thread_id"],
+                            "message_id": msg["message_id"],
+                            "to": peer.member_id,
+                            "seq": msg["seq"],
+                        },
+                        max_chars=observation_max_chars,
+                    )
+                    return finish("ok", "", obs)
+                except PermissionError:
+                    return finish("denied", "sender_not_participant")
+                except Exception as exc:
+                    return finish("error", type(exc).__name__)
 
             allowed, reason_code = authorize_autonomous_tool(
                 tool_name,
@@ -448,65 +596,55 @@ def make_tool_enabled_autonomous_runner_fn(
                 role_allowlists=role_allowlists,
                 use_default_role_whitelists=use_default_role_whitelists,
             )
-            if allowed:
-                denial = _scope_params(tool_name, params, actor, session_id)
-                if denial:
-                    allowed, reason_code = False, denial
             if not allowed:
-                tool_trace.append({
-                    "step": step + 1,
-                    "tool": tool_name,
-                    "status": "denied",
-                    "reason": reason_code,
-                })
-                observations.append(f"[步骤{step + 1}] 工具 {tool_name} 被拒绝（{reason_code}）。")
-                continue
-
+                return finish("denied", reason_code)
+            if native and tool_executor is None and security_check is None:
+                # 不走 ToolManager 的通用调用记录，复用 Runner 对 owner、审批和回执的处理。
+                obs = await runner.execute(call, params, turn)
+                return finish(runner.status, observation=obs[:observation_max_chars])
+            denial = scope_tool_params(tool_name, params, actor, session_id)
+            if denial:
+                return finish("denied", denial)
             if effective_security_check is not None:
                 try:
                     sec_ok, sec_reason = await effective_security_check(tool_name, params, actor)
-                except Exception as sec_exc:
-                    sec_ok, sec_reason = False, f"security_check_error:{type(sec_exc).__name__}"
+                except Exception as exc:
+                    return finish("denied", f"security_check_error:{type(exc).__name__}")
                 if not sec_ok:
-                    tool_trace.append({
-                        "step": step + 1,
-                        "tool": tool_name,
-                        "status": "denied",
-                        "reason": sec_reason or "security_denied",
-                    })
-                    observations.append(f"[步骤{step + 1}] 工具 {tool_name} 被安全策略拦截（{sec_reason or 'security_denied'}）。")
-                    continue
-
+                    return finish("denied", sec_reason or "security_denied")
             if cancel_event is not None and cancel_event.is_set():
                 raise asyncio.CancelledError()
             try:
                 res = await exec_fn(tool_name, params, actor)
-                res_dict = res if isinstance(res, dict) else {"result": res}
-                ok_flag = bool(res_dict.get("success", True))
-                obs = _format_observation(res_dict, max_chars=observation_max_chars)
-                tool_trace.append({
-                    "step": step + 1,
-                    "tool": tool_name,
-                    "status": "ok" if ok_flag else "error",
-                    "reason": "" if ok_flag else str(res_dict.get("error") or "tool_error"),
-                })
-                observations.append(f"[步骤{step + 1}] 工具 {tool_name} 返回：{obs}")
+                result = res if isinstance(res, dict) else {"result": res}
+                obs = _format_observation(result, max_chars=observation_max_chars)
+                if not result.get("success", True):
+                    return finish("error", str(result.get("error") or "tool_error"), obs)
+                return finish("ok", observation=obs)
             except Exception as exc:
-                logger.debug("[risk_autonomous_executor] 工具 %s 执行失败: %s", tool_name, exc)
-                tool_trace.append({
-                    "step": step + 1,
-                    "tool": tool_name,
-                    "status": "error",
-                    "reason": type(exc).__name__,
-                })
-                observations.append(f"[步骤{step + 1}] 工具 {tool_name} 执行失败（{type(exc).__name__}）。")
+                return finish("error", type(exc).__name__)
 
+        def denied(call):
+            tool_trace.append({"step": len(tool_trace) + 1, "tool": call.name,
+                               "status": "denied", "reason": "tool_not_in_allowlist"})
+
+        from modules.thinking.risk.model_caller import _evidence_rule_hint, _prepare_turn_images_for_tier
+        prompt, images = _prepare_turn_images_for_tier(tier, f"核查目标：{objective}", session_id)
+        system = member_prompt(actor, sys_prompt + "\n" + _evidence_rule_hint())
+        raw, tokens = await run_member_turn(
+            client=client, actor=actor, tools=tools, handler=handle, max_tools=step_cap,
+            messages=[ChatMessage(role="system", content=system),
+                      ChatMessage(role="user", content=prompt, images=images)],
+            meter=TurnBudget(budget, first_reservation, cancel_event) if budget else None,
+            on_denied=denied,
+        )
+        parsed = _parse_json_obj(raw) or {}
         return {
-            "public_evidence": "",
-            "commander_report": "",
-            "private_reply": "",
-            "has_new_clue": False,
-            "tokens_used": total_tokens if saw_tokens else None,
+            "public_evidence": str(parsed.get("public_evidence") or "").strip(),
+            "commander_report": str(parsed.get("commander_report") or "").strip(),
+            "private_reply": str(parsed.get("private_reply") or "").strip(),
+            "has_new_clue": bool(parsed.get("has_new_clue", False)),
+            "tokens_used": tokens,
             "tool_trace": tool_trace,
         }
 

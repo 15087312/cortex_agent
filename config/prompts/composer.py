@@ -115,6 +115,18 @@ class PromptComposer:
 
         return "\n\n".join(p for p in parts if p)
 
+    def build_member_system(self, role: RoleInfo, *, mode: str) -> str:
+        """由外部调度的单次发言，共享角色、验收和安全约束，工具与输出协议由调用方提供。"""
+        from config.settings import settings
+        req = PromptRequest(tier=role.tier, role=role.key, mode=mode)
+        parts = [settings.get_system_override(role.key) or self._build_identity(role, tool_hint=False)]
+        if role.expertise:
+            parts.append("【专长】" + "、".join(role.expertise))
+        if role.weaknesses:
+            parts.append("【能力边界】" + "、".join(role.weaknesses))
+        parts.extend(self._build_rules(req, scoped=True))
+        return "\n\n".join(parts)
+
     # @link:block Composer_GetRole = Think
     def _get_role(self, role_key: str) -> RoleInfo:
         roles = self._roles.get("roles", {})
@@ -154,7 +166,7 @@ class PromptComposer:
         )
 
     # @link:block Composer_BuildIdentity = Think
-    def _build_identity(self, role: RoleInfo) -> str:
+    def _build_identity(self, role: RoleInfo, *, tool_hint: bool = True) -> str:
         tier = self._base.get("tiers", {}).get(role.tier, {})
         identity_text = tier.get("identity", "")
         personality = role.personality
@@ -173,6 +185,8 @@ class PromptComposer:
             lines.append(f"【人格】{personality}")
         if role.speaking_style:
             lines.append(f"【风格】{role.speaking_style}")
+        if not tool_hint:
+            return "\n".join(lines)
         lines.append(
             "【工具使用】所有工具在用户本地电脑上执行。"
             "只能调用系统已列出的工具，禁止编造、推测或假设存在未列出的工具名。"
@@ -183,7 +197,7 @@ class PromptComposer:
         return "\n".join(lines)
 
     # @link:block Composer_BuildRules = Think
-    def _build_rules(self, req: PromptRequest) -> List[str]:
+    def _build_rules(self, req: PromptRequest, *, scoped: bool = False) -> List[str]:
         result = []
         base = self._base
 
@@ -195,7 +209,7 @@ class PromptComposer:
             result.append("\n".join(lines))
 
         perception = base.get("perception", [])
-        if perception:
+        if perception and not scoped:
             lines = ["【被动感知系统】"]
             for r in perception:
                 lines.append(r)
@@ -212,6 +226,10 @@ class PromptComposer:
             lines = ["【网络内容处理规则】"]
             lines.extend(network)
             result.append("\n".join(lines))
+
+        if scoped:
+            result.extend(base.get("turn_acceptance", {}).get(req.tier, []))
+            return result
 
         output_rules = base.get("output", {}).get(req.tier, [])
         if output_rules:

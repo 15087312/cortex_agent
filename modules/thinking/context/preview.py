@@ -1,7 +1,8 @@
 """上下文预览 — 真实 API 请求快照 + 下一轮上下文预估。
 
 设计原则：
-- 真实请求快照（`last_request`）：由 `ReActInferenceNode`（agent 模式）与
+- 真实请求快照（`last_request`）：由 `ReActInferenceNode`（agent 模式）、
+  `risk/member_turn`（仅公开回合）与
   `chat_light/model_runner`（chatonly 模式）在真正调用 `client.chat_stream` / `chat`
   前直接捕获实际发送的 `messages` 和完整 `tools` JSON Schema，并持久化到 SQLite
   （重启不丢），做到与真实发给模型 API 的请求逐条、逐字段一致；
@@ -178,7 +179,7 @@ def _serialize_sent_messages(
             source = "tool_result"
         elif role == "assistant" and tool_calls:
             source = "tool_call"
-        elif role == "user" and idx == last_user_idx and mode == "agent":
+        elif role == "user" and idx == last_user_idx and mode in ("agent", "risk"):
             source = "current_input"
         else:
             source = "history"
@@ -209,8 +210,7 @@ def capture_context_snapshot(
 ) -> None:
     """记录一次真实请求用到的 system prompt、工具清单与实际发送的 messages（非致命）。
 
-    由 `ModelRunner._generate_with_tools()`、`ReActInferenceNode.execute()`（agent 模式）
-    和 `chat_light/model_runner.ModelRunner.run()`（chatonly 模式）在发请求前调用。
+    Agent、Risk 公开回合和纯对话在发请求前调用。私聊与衍生核查禁止写入。
     """
     if not session_id:
         return
@@ -299,17 +299,16 @@ def _snapshot(session_id: str) -> Dict[str, Any]:
 
 
 def _current_chat_mode(snap: Dict[str, Any]) -> str:
-    """识别当前会话的运行模式（优先最近一次快照模式，其次全局 settings.CHAT_MODE）。"""
+    """识别当前会话的运行模式（优先最近一次快照模式，其次全局 settings.CORTEX_MODE）。"""
     cm = str(snap.get("capture_mode") or "").strip().lower()
-    if cm in ("agent", "chatonly"):
+    if cm in ("agent", "chatonly", "risk"):
         return cm
     try:
-        from config.settings import settings
-        cfg_mode = str(getattr(settings, "CHAT_MODE", "agent") or "agent").strip().lower()
-        return "chatonly" if cfg_mode == "chatonly" else "agent"
+        from modules.thinking.chat_gateway import _resolve_mode
+        return _resolve_mode()
     except (ImportError, AttributeError) as e:
         logger.warning(
-            "[context_preview] 读取 CHAT_MODE 失败，降级为 agent: %s: %s",
+            "[context_preview] 读取 CORTEX_MODE 失败，降级为 agent: %s: %s",
             type(e).__name__,
             e,
         )
@@ -333,10 +332,10 @@ def _assistant_name_enabled(chat_mode: str) -> bool:
 
 
 def _fallback_system_prompt(chat_mode: str = "") -> str:
-    """没跑过一轮时的近似 system prompt：尊重当前 CHAT_MODE 与激活大角色。"""
+    """没跑过一轮时的近似 system prompt：尊重当前 CORTEX_MODE 与激活大角色。"""
     try:
         from config.settings import settings
-        mode = chat_mode or str(getattr(settings, "CHAT_MODE", "agent") or "agent").strip().lower()
+        mode = chat_mode or str(getattr(settings, "CORTEX_MODE", "agent") or "agent").strip().lower()
         if mode == "chatonly":
             from modules.thinking.chat_light.prompt_composer import PromptComposer as LightComposer
             return LightComposer().build_system("")
@@ -351,6 +350,9 @@ def _fallback_system_prompt(chat_mode: str = "") -> str:
                 e,
             )
             role = "orchestrator"
+        if mode == "risk":
+            from modules.thinking.risk.member_turn import identity_fields
+            return identity_fields(role, {}, "large")["identity_prompt"]
         from config.prompts.composer import PromptComposer, PromptRequest
         return PromptComposer().build_system(PromptRequest(
             tier="large",
@@ -501,7 +503,7 @@ def build_context_preview(session_id: str) -> Dict[str, Any]:
     {
       session_id, generated_at, mode, ratio, window,
       system_source: 'captured' | 'composer',
-      capture_mode: 'agent' | 'chatonly' | '',
+      capture_mode: 'agent' | 'chatonly' | 'risk' | '',
       captured_at,
       estimated_tokens, tools_tokens, total_tokens,
       will_summarize,

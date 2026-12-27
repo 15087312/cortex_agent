@@ -1,6 +1,6 @@
 """Risk 模式主聊天链路集成测试（WS/SSE 入口、编排器、真实适配器与清理钩子）。
 
-仅替换底层模型客户端 client.chat(...)，保留主聊天、编排器、Risk 引擎、SQLite 存储与权限校验全部真实运行。
+替换底层模型客户端 chat 和后台 generate 调用，保留主聊天、编排器、Risk 引擎、SQLite 存储与权限校验全部真实运行。
 """
 from __future__ import annotations
 
@@ -22,11 +22,19 @@ from modules.thinking.risk.rounds import ActiveRiskRun, get_active_risk_run_regi
 from modules.thinking.stream_thinking_system import StreamThinkingSystem
 
 
+def _stub_background_models(monkeypatch):
+    """良知与回合结束记忆提炼另走 generate，不应依赖本机供应商配置。"""
+    monkeypatch.setattr("infra.model.small_model_client.SmallModelClient.generate", AsyncMock(return_value=""))
+    monkeypatch.setattr("infra.model.large_model_client.LargeModelClient.generate", AsyncMock(return_value='{"events":[]}'))
+
+
 def _make_temp_db(tmp_path, monkeypatch) -> DatabaseManager:
     db_file = tmp_path / "risk_integration.db"
     monkeypatch.setattr(db_config, "sqlite_path", str(db_file))
     mgr = DatabaseManager()
     mgr.initialize()
+    monkeypatch.setattr("modules.database.session_repo.get_db_manager", lambda: mgr)
+    monkeypatch.setattr("modules.database.session_repo.get_session_repo", SessionRepository)
     return mgr
 
 
@@ -113,6 +121,7 @@ async def test_main_chat_two_rounds_one_supervisor_links_real_message_id(tmp_pat
         client_request_id="creq_int_2r",
     )
 
+    _stub_background_models(monkeypatch)
     system = StreamThinkingSystem()
     system._session_repo = srepo
     # 屏蔽真实前端 WS/安全/引导依赖
@@ -147,6 +156,9 @@ async def test_main_chat_two_rounds_one_supervisor_links_real_message_id(tmp_pat
     )
 
     assert "两轮协作最终正式答复" in final_text
+    snapshot = srepo.get_context_snapshot(session_id)
+    assert snapshot["capture_mode"] == "risk" and not snapshot["tool_names"]
+    assert "两轮风险复盘" in snapshot["last_sent_messages"][-1]["content"]
     # 1 open + 2 sup reports + 2 reviews + 1 finalize = 6 calls
     assert len(call_log) == 6
     assert sum(1 for tier, _ in call_log if tier == "supervisor") == 2
@@ -253,6 +265,7 @@ async def test_risk_start_error_does_not_fallback_to_agent(tmp_path, monkeypatch
     session_id = "ses_no_fallback"
     srepo.create_session(session_id)
 
+    _stub_background_models(monkeypatch)
     system = StreamThinkingSystem()
     system._session_repo = srepo
     agent_exec = AsyncMock()
@@ -297,6 +310,7 @@ def test_gateway_risk_ws_sse_replay_and_stale_stop(tmp_path, monkeypatch):
     monkeypatch.setattr("modules.thinking.frontend_channel.confirm_frontend_delivery", AsyncMock(return_value=True))
     monkeypatch.setattr("modules.thinking.risk.recall.RiskMemoryRecaller._get_retriever",
                         lambda _: SimpleNamespace(retrieve=AsyncMock(return_value=[])))
+    _stub_background_models(monkeypatch)
     system = StreamThinkingSystem()
     system._session_repo = sessions
     system._orchestrator._validate_security = AsyncMock(return_value=(True, ""))

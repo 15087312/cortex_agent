@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from modules.database.risk_private_repo import RiskPrivateRepository
 from modules.thinking.risk.access import can_delegate
@@ -39,6 +39,7 @@ class SupervisorDecisionContext:
     is_plain_reply: bool = False
     autonomy_depth: int = 1
     target_member: Optional[MemberSpec] = None
+    thread_history: Tuple[Dict[str, Any], ...] = ()
 
 
 @dataclass

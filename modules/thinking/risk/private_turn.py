@@ -165,6 +165,33 @@ class PrivateTurnCoordinator:
 
             asg = self._assignments.get(recipient.member_id) or {}
             target_exp = (target_expert_for_member or {}).get(recipient.member_id)
+            thread_history: Tuple[Dict[str, Any], ...] = ()
+            read_for_member = getattr(self._private_repo, "read_messages_for_member", None)
+            if callable(read_for_member):
+                try:
+                    raw_hist = read_for_member(
+                        thread_id=thread_id,
+                        member_id=recipient.member_id,
+                        after_seq=0,
+                        limit=12,
+                    )
+                    cur_msg_id = str(cur_msg.get("message_id") or "")
+                    hist_items: List[Dict[str, Any]] = []
+                    for hm in (raw_hist or []):
+                        if str(hm.get("message_id") or "") == cur_msg_id:
+                            continue
+                        hs_id = str(hm.get("sender_id") or "")
+                        hs_obj = members_by_id.get(hs_id)
+                        hist_items.append({
+                            "seq": hm.get("seq"),
+                            "round_no": hm.get("round_no", 0),
+                            "sender_id": hs_id,
+                            "sender_name": hs_obj.display_name if hs_obj else hs_id,
+                            "body": str(hm.get("body") or ""),
+                        })
+                    thread_history = tuple(hist_items[-10:])
+                except Exception:
+                    thread_history = ()
             dec_ctx = SupervisorDecisionContext(
                 run_id=self._run_id,
                 round_no=round_no,
@@ -181,6 +208,7 @@ class PrivateTurnCoordinator:
                 is_plain_reply=is_plain_reply,
                 autonomy_depth=depth,
                 target_member=target_exp,
+                thread_history=thread_history,
             )
             dec = await decide_after_dm(
                 ctx=dec_ctx,

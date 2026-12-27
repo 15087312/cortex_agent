@@ -176,6 +176,8 @@ async def test_p0_3_retry_with_same_client_request_id_does_not_duplicate_message
         MemberSpec("sup_a", "sup_a", "supervisor::a", "supervisor", "主管A", "sup_a", True),
     )
 
+    from tests.unit.test_risk_main_chat_integration import _stub_background_models
+    _stub_background_models(monkeypatch)
     sts = StreamThinkingSystem()
     sts._session_repo = srepo
     sts._orchestrator._validate_security = AsyncMock(return_value=(True, ""))

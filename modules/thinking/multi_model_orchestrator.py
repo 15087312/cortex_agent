@@ -360,15 +360,27 @@ class MultiModelOrchestrator:
             return self._build_security_error(security_error, start_time)
 
         # @link:block Orch_Risk = Guard · Think · Emit
-        # ---- 1.5 Risk 模式策略分支（安全验证通过后执行） ----
+        # ---- 1.5 Risk 模式策略分支（安全验证通过后执行；对齐 agent 模式：先跑良知/情绪引导并注入多轮历史） ----
         if risk_spec is not None:
             from modules.thinking.risk.engine import run_risk_session
             from modules.thinking.risk.model_caller import RealRiskModelCaller
 
+            expert_guidance = await self._run_expert_pipeline(
+                user_input, owner_id=model_id, session_id=session_id
+            )
+            inner_thoughts = (expert_guidance or {}).get("inner_thoughts", "") if isinstance(expert_guidance, dict) else ""
+            if inner_thoughts:
+                try:
+                    from modules.thinking.probes.probe_tools import set_session_guidance
+                    set_session_guidance(session_id or "", {"inner_thoughts": inner_thoughts}, model_id=model_id)
+                except Exception as _g_err:
+                    logger.debug("[Risk] 会话良知引导注入跳过: %s", _g_err)
+                await _push_mental_activity(session_id or "", inner_thoughts)
+
             caller = risk_caller or RealRiskModelCaller()
 
             async def _risk_review(text: str) -> str:
-                return await self._review_output(text, user_input, None, None)
+                return await self._review_output(text, user_input, expert_guidance, None)
 
             risk_res = await run_risk_session(
                 spec=risk_spec,
@@ -382,6 +394,8 @@ class MultiModelOrchestrator:
                 private_repo=risk_private_repo,
                 decision_fn=risk_decision_fn,
                 autonomous_runner_fn=risk_autonomous_runner_fn,
+                history=context,
+                conscience_guidance=inner_thoughts,
             )
             final_response = str(risk_res.get("final_response") or "")
             elapsed_ms = (time.time() - start_time) * 1000
@@ -431,7 +445,7 @@ class MultiModelOrchestrator:
         # ---- 3. 专家引导 (情绪 + 价值观) ----
         # 由激活的 Skill 决定是否运行，目前默认始终运行
         expert_guidance = await self._run_expert_pipeline(
-            user_input, owner_id=model_id
+            user_input, owner_id=model_id, session_id=session_id
         )
 
         # ---- 3.5 技能匹配：不自动注入 ----
@@ -535,7 +549,12 @@ class MultiModelOrchestrator:
     # ------------------------------------------------------------------
 
 # @link:block FnModulesThinkingMultiModelOrchestratorRunExpertPipeline_d3d319 = Structure
-    async def _run_expert_pipeline(self, user_input: str, owner_id: str = "large_primary") -> dict:
+    async def _run_expert_pipeline(self, user_input: str, owner_id: str = "large_primary", session_id: str = "") -> dict:
+        if session_id:
+            try:
+                return await self._get_guidance_service().run(user_input, owner_id=owner_id, session_id=session_id)
+            except TypeError:
+                pass
         return await self._get_guidance_service().run(user_input, owner_id=owner_id)
 
     # ------------------------------------------------------------------
