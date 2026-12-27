@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 vi.mock('@/pages/Chat.vue', () => ({ default: { name: 'Chat', template: '<div />' } }))
 vi.mock('@/pages/Dashboard.vue', () => ({ default: { name: 'Dashboard', template: '<div />' } }))
 vi.mock('@/pages/Modules.vue', () => ({ default: { name: 'Modules', template: '<div />' } }))
+vi.mock('@/pages/Plugins.vue', () => ({ default: { name: 'Plugins', template: '<div />' } }))
 vi.mock('@/pages/Memory.vue', () => ({ default: { name: 'Memory', template: '<div />' } }))
 vi.mock('@/pages/Outreach.vue', () => ({ default: { name: 'Outreach', template: '<div />' } }))
 vi.mock('@/pages/ScheduledTasks.vue', () => ({ default: { name: 'ScheduledTasks', template: '<div />' } }))
@@ -64,7 +65,7 @@ describe('router', () => {
 
   it('懒加载路由可导航到全部页面（触发懒加载回调）', async () => {
     const paths = [
-      '/dashboard', '/modules', '/memory', '/outreach', '/tasks', '/skills',
+      '/dashboard', '/modules', '/plugins', '/memory', '/outreach', '/tasks', '/skills',
       '/causal', '/graph', '/orchestration', '/tools', '/security',
       '/system', '/settings',
     ]

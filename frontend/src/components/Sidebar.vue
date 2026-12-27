@@ -30,6 +30,7 @@ const devSections = [
     labelKey: 'nav.developer',
     items: [
       { route: '/modules', labelKey: 'nav.modules', icon: 'puzzle' },
+      { route: '/plugins', labelKey: 'nav.plugins', icon: 'plug' },
       { route: '/causal', labelKey: 'nav.causal', icon: 'network' },
       { route: '/orchestration', labelKey: 'nav.orchestration', icon: 'settings' },
       { route: '/security', labelKey: 'nav.security', icon: 'shield' },
@@ -43,9 +44,9 @@ function isDevRoute(path) {
 const devExpanded = ref(isDevRoute(route.path || ''))
 const mobileOpen = ref(false)
 
-watch(() => route.path, (p) => {
+watch(() => route.path, (p, oldP) => {
   if (isDevRoute(p || '')) devExpanded.value = true
-  mobileOpen.value = false
+  if (oldP && p !== oldP) mobileOpen.value = false
 })
 
 function onKeydown(e) {

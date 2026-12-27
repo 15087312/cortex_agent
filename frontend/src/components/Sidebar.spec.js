@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createTestPinia } from '@/test/helpers.js'
 import { useThemeStore } from '@/stores/theme.js'
@@ -18,6 +18,7 @@ function makeRouter() {
       { path: '/', redirect: '/chat' },
       { path: '/chat', component: { template: '<div>chat</div>' } },
       { path: '/dashboard', component: { template: '<div>dash</div>' } },
+      { path: '/plugins', component: { template: '<div>plugins</div>' } },
       { path: '/settings', component: { template: '<div>set</div>' } },
       { path: '/security', component: { template: '<div>sec</div>' } },
     ],
@@ -55,8 +56,13 @@ describe('Sidebar', () => {
     await router.isReady()
     expect(w.text()).not.toContain('因果图')
     await w.find('.dev-toggle').trigger('click')
+    expect(w.text()).toContain('插件')
     expect(w.text()).toContain('因果图')
     expect(w.text()).toContain('安全')
+    const pluginsNav = w.findAll('.nav-item').find(i => i.text().includes('插件'))
+    await pluginsNav.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/plugins')
   })
 
   it('主题切换按钮调用 store', async () => {

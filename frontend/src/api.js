@@ -269,6 +269,14 @@ export const endpoints = {
   toolInfo: (n, signal) => request('GET', '/tools/info/' + encodeURIComponent(n), undefined, signal),
   callTool: (n, p, signal) => request('POST', '/tools/call', { tool_name: n, params: p || {} }, signal),
   toolEvents: (l, signal) => request('GET', '/tools/events?limit=' + (l || 50), undefined, signal),
+  setToolEnabled: (n, enabled, signal) => request('PUT', '/tools/enabled/' + encodeURIComponent(n), { enabled: !!enabled }, signal),
+
+  // ── 插件管理（自制插件 HTTP 门面默认关闭，由 PLUGIN_AUTHORING_HTTP_ENABLED 控制）──
+  loadedPlugins: (signal) => request('GET', '/tools/plugins/loaded', undefined, signal),
+  authoredPlugins: (signal) => request('GET', '/plugins/authored', undefined, signal),
+  authoredPlugin: (name, signal) => request('GET', '/plugins/authored/' + encodeURIComponent(name), undefined, signal),
+  submitAuthoredPlugin: (payload, signal) => request('POST', '/plugins/authored', payload, signal),
+  deleteAuthoredPlugin: (name, forget = true, signal) => request('DELETE', '/plugins/authored/' + encodeURIComponent(name) + '?forget=' + (forget ? 'true' : 'false'), undefined, signal),
 
   securityStatus: (signal) => request('GET', '/security/status', undefined, signal),
   securityAudit: (l, signal) => request('GET', '/security/audit?limit=' + (l || 50), undefined, signal),
