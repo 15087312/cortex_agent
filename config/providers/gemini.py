@@ -256,10 +256,18 @@ class GeminiProvider(ProviderBase):
         except json.JSONDecodeError:
             return None
         candidates = data.get("candidates") or []
-        if not candidates:
-            return None
-        parts = candidates[0].get("content", {}).get("parts", [])
         result: Dict[str, Any] = {}
+        usage = data.get("usageMetadata")
+        if isinstance(usage, dict):
+            result["usage"] = {
+                "prompt_tokens": usage.get("promptTokenCount", 0),
+                "completion_tokens": usage.get("candidatesTokenCount", 0),
+                "total_tokens": usage.get("totalTokenCount", 0)
+                or (usage.get("promptTokenCount", 0) + usage.get("candidatesTokenCount", 0)),
+            }
+        if not candidates:
+            return result if result else None
+        parts = candidates[0].get("content", {}).get("parts", [])
         for part in parts:
             if "text" in part:
                 result["content"] = result.get("content", "") + part["text"]

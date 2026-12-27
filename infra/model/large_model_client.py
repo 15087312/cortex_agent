@@ -585,6 +585,7 @@ class LargeModelClient(BaseModelClient):
         reasoning_parts: List[str] = []
         tool_calls: List[ToolCall] = []
         finish_reason = "stop"
+        usage: Optional[Dict[str, Any]] = None
 
         async for raw_line in response.content:
             line = raw_line.decode("utf-8", errors="replace").strip()
@@ -593,6 +594,8 @@ class LargeModelClient(BaseModelClient):
             chunk = self._provider.parse_stream_line(line)
             if not chunk:
                 continue
+            if chunk.get("usage"):
+                usage = chunk["usage"]
             text = chunk.get("content") or ""
             if text:
                 text_parts.append(text)
@@ -620,6 +623,7 @@ class LargeModelClient(BaseModelClient):
                 reasoning_content="".join(reasoning_parts) if reasoning_parts else None,
             ),
             finish_reason=finish_reason,
+            usage=usage,
         )
 
 # @link:block FnInfraModelLargeModelClientParseOpenaiStream_f03629 = Structure

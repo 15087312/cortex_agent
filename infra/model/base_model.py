@@ -386,10 +386,15 @@ class BaseModelClient(ABC):
         """关闭并重置 session，用于 SSL 等连接错误后重建"""
         if self._session and not self._session.closed:
             try:
-                # 不 await close：在异常处理中同步关闭，
-                # 下次 _get_session 会重新创建
+                # 不 await close：保留 task 强引用，避免被 GC 中途回收导致 Unclosed client session
                 import asyncio
-                asyncio.ensure_future(self._session.close())
+                task = asyncio.create_task(self._session.close())
+                _closing_session_tasks = getattr(type(self), "_closing_session_tasks", None)
+                if _closing_session_tasks is None:
+                    _closing_session_tasks = set()
+                    type(self)._closing_session_tasks = _closing_session_tasks
+                _closing_session_tasks.add(task)
+                task.add_done_callback(_closing_session_tasks.discard)
             except Exception as _swallowed_err:
                 logger.debug(f"[_reset_session] ignored Exception: {_swallowed_err}")
         self._session = None

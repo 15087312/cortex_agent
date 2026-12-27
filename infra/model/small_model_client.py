@@ -17,6 +17,7 @@ from utils.logger import setup_logger
 from utils.error_reporter import report_api_error, report_exception
 import asyncio
 import json
+import aiohttp
 
 logger = setup_logger("small_model_client")
 
@@ -116,8 +117,6 @@ class SmallModelClient(BaseModelClient):
         if turn_images:
             attach_turn_images_to_api_messages(api_messages, self._api_format, turn_images)
 
-        if model != self._provider.model_name:
-            self._provider.model_name = model
         provider_kwargs: Dict[str, Any] = (
             {"enable_thinking": kwargs.get("enable_thinking", self.enable_thinking)}
             if self._api_format == "openai" else {}
@@ -131,9 +130,12 @@ class SmallModelClient(BaseModelClient):
             top_p=kwargs.get("top_p"),
             **provider_kwargs,
         )
+        if model and isinstance(payload, dict) and "model" in payload:
+            payload["model"] = model
 
         max_retries = kwargs.get("max_retries", 3)
         last_error = None
+        _non_retryable = (400, 401, 403, 404, 422)
         for attempt in range(1, max_retries + 1):
             try:
                 session = await self._get_session()
@@ -145,6 +147,8 @@ class SmallModelClient(BaseModelClient):
                     else:
                         error_text = await response.text()
                         last_error = Exception(f"API request failed: {response.status} - {error_text}")
+                        if response.status in _non_retryable:
+                            raise last_error
                         if attempt < max_retries:
                             await asyncio.sleep(2 ** attempt)
                             continue
@@ -155,8 +159,19 @@ class SmallModelClient(BaseModelClient):
                     await asyncio.sleep(2 ** attempt)
                     continue
                 raise last_error
+            except aiohttp.ClientError as e:
+                last_error = e
+                self._reset_session()
+                if attempt < max_retries:
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+                raise
             except Exception as e:
                 last_error = e
+                if "API request failed: " in str(e) and any(
+                    str(e).startswith(f"API request failed: {code} ") for code in _non_retryable
+                ):
+                    raise
                 if attempt < max_retries:
                     await asyncio.sleep(2 ** attempt)
                     continue
@@ -248,7 +263,10 @@ class SmallModelClient(BaseModelClient):
                             module="infra.model.small_model_client", function="generate",
                             status_code=response.status, request={"model": self.model_name, "api_url": self.api_url},
                             response=error_data, source="model_api")
-                        raise Exception(f"API request failed: {response.status} - {error_data}")
+                        err = Exception(f"API request failed: {response.status} - {error_data}")
+                        if response.status in (400, 401, 403, 404, 422):
+                            err._non_retryable = True  # type: ignore[attr-defined]
+                        raise err
             except asyncio.TimeoutError as e:
                 last_error = Exception(f"Small model timeout (attempt {attempt}/{max_retries})")
                 report_exception(e, module="infra.model.small_model_client", function="generate",
@@ -256,8 +274,16 @@ class SmallModelClient(BaseModelClient):
                 if attempt < max_retries:
                     await asyncio.sleep(2 ** attempt)
                     continue
+            except aiohttp.ClientError as e:
+                last_error = e
+                self._reset_session()
+                if attempt < max_retries:
+                    await asyncio.sleep(2 ** attempt)
+                    continue
             except Exception as e:
                 last_error = e
+                if getattr(e, "_non_retryable", False):
+                    break
                 if attempt < max_retries:
                     await asyncio.sleep(2 ** attempt)
                     continue

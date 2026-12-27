@@ -151,9 +151,11 @@ class TestChat:
 
     def test_model_override(self):
         client = _make_client()
-        _attach(client, responses=[_MockResponse(status=200, data=OPENAI_OK)])
+        base_model = client._provider.model_name
+        session = _attach(client, responses=[_MockResponse(status=200, data=OPENAI_OK)])
         asyncio.run(client.chat([ChatMessage(role="user", content="hi")], model="other"))
-        assert client._provider.model_name == "other"
+        assert session.captured[0]["json"]["model"] == "other"
+        assert client._provider.model_name == base_model
 
     def test_anthropic_success(self):
         client = _make_client(ANTHROPIC_URL)

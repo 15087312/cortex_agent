@@ -11,6 +11,7 @@ from .base_model import (
 )
 import asyncio
 import json
+import aiohttp
 from typing import Dict, List, Optional, Any
 from config.settings import settings
 from utils.error_reporter import report_exception
@@ -111,8 +112,6 @@ class MediumModelClient(BaseModelClient):
         if turn_images:
             attach_turn_images_to_api_messages(api_messages, self._api_format, turn_images)
 
-        if model != self._provider.model_name:
-            self._provider.model_name = model
         provider_kwargs: Dict[str, Any] = (
             {"enable_thinking": kwargs.get("enable_thinking", self.enable_thinking)}
             if self._api_format == "openai" else {}
@@ -125,10 +124,13 @@ class MediumModelClient(BaseModelClient):
             tool_choice=tool_choice,
             **provider_kwargs,
         )
+        if model and isinstance(payload, dict) and "model" in payload:
+            payload["model"] = model
 
         max_retries = kwargs.get("max_retries", 2)
         last_error = None
         data: Any = None
+        _non_retryable = (400, 401, 403, 404, 422)
 
         for attempt in range(1, max_retries + 1):
             try:
@@ -140,7 +142,9 @@ class MediumModelClient(BaseModelClient):
                     if response.status != 200:
                         error_body = await response.text()
                         logger.error(f"[MediumModelClient] chat 调用失败: status={response.status}, body={error_body[:500]}")
-                        raise Exception(f"API request failed: {response.status} - {error_body[:500]}")
+                        err = Exception(f"API request failed: {response.status} - {error_body[:500]}")
+                        err._non_retryable = response.status in _non_retryable  # type: ignore[attr-defined]
+                        raise err
                     data = await response.json()
                     break
             except asyncio.TimeoutError:
@@ -149,9 +153,19 @@ class MediumModelClient(BaseModelClient):
                     await asyncio.sleep(2 ** attempt)
                     continue
                 raise last_error
+            except aiohttp.ClientError as e:
+                last_error = e
+                self._reset_session()
+                logger.error(f"[MediumModelClient] chat attempt {attempt} connection failed: {e}")
+                if attempt < max_retries:
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+                raise
             except Exception as e:
                 last_error = e
                 logger.error(f"[MediumModelClient] chat attempt {attempt} failed: {e}")
+                if getattr(e, "_non_retryable", False):
+                    raise
                 if attempt < max_retries:
                     await asyncio.sleep(2 ** attempt)
                     continue
