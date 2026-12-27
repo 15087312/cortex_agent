@@ -523,6 +523,7 @@ class StreamThinkingSystem:
         session_id: str,
         user_input: str,
         callback: Optional[Callable[[Dict[str, Any]], Awaitable[None]]],
+        authored_text: Optional[str] = None,
     ) -> None:
         """busy 状态：保存用户消息并尝试将插话注入活跃大模型 runner。"""
         busy_msg_id = ""
@@ -530,6 +531,8 @@ class StreamThinkingSystem:
             busy_msg_id = await self._append_message(session_id, "user", user_input)
         except (SQLAlchemyError, OSError, RuntimeError) as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
+        from modules.memory.natural_state import ingest
+        ingest(self._get_session_repo(), session_id, busy_msg_id, user_input, authored_text=authored_text)
         interjected = False
         try:
             from modules.thinking.risk.rounds import get_active_risk_run_registry
@@ -895,6 +898,8 @@ class StreamThinkingSystem:
             risk_private_repo: Optional[Any] = None,
             risk_decision_fn: Optional[Any] = None,
             risk_autonomous_runner_fn: Optional[Any] = None,
+            authored_text: Optional[str] = None,
+            prepare_search: Optional[Callable[[str, str], Awaitable[None]]] = None,
     ) -> str:
         """执行真实调度链并按事件流输出"""
         import os as _os
@@ -914,7 +919,7 @@ class StreamThinkingSystem:
             await self.start(session_id)
 
         if not await self._try_acquire_session(session_id):
-            await self._handle_busy_interjection(session_id, user_input, callback)
+            await self._handle_busy_interjection(session_id, user_input, callback, authored_text)
             return ""
 
         # Risk 模式幂等前置：在写入用户消息前先按 client_request_id 检查是否已存在运行记录
@@ -990,6 +995,8 @@ class StreamThinkingSystem:
         user_msg_id = await self._append_message(session_id, "user", user_input)
 
         try:
+            from modules.memory.natural_state import ingest
+            ingest(self._get_session_repo(), session_id, user_msg_id, user_input, authored_text=authored_text)
             await self._emit(
                 session_id,
                 _build_event(
@@ -1016,6 +1023,10 @@ class StreamThinkingSystem:
                     callback,
                 )
 
+            if prepare_search and user_input:
+                from infra.user_state import restriction
+                if not restriction("web_search", session_id):
+                    await prepare_search(session_id, user_input)
             context_messages = self.get_context(session_id)
             model_context = self._budget_trim(context_messages)
             short_term_memory = [m.get("content", "") for m in model_context[-6:]]
@@ -1069,6 +1080,8 @@ class StreamThinkingSystem:
             except Exception as e:
                 logger.debug(f"[api_stream] 对话握手失败 (非致命): {e}")
 
+            last_ctx_tokens = 0
+            last_ctx_window = _resolve_context_window("large")
             active_risk_spec = risk_spec
             risk_event_emitter = None
             if effective_mode == "risk":
@@ -1147,8 +1160,6 @@ class StreamThinkingSystem:
 
             last_progress_emit = 0.0
             _last_bc_identity = None
-            last_ctx_tokens = 0
-            last_ctx_window = _resolve_context_window("large")
             while True:
                 if scheduler_task.done() and stage_queue.empty():
                     break

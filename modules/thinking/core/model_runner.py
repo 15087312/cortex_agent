@@ -1279,7 +1279,12 @@ class ModelRunner(
             for _m in _inst_hist[-12:]:
                 _dir = "上级→你" if _m.get("direction") == "in" else ("你→上级" if _m.get("direction") == "out" else "系统")
                 _h_lines.append(f"[{_dir} {_m.get('kind', 'chat')}] {str(_m.get('content', ''))[:400]}")
-            _inst_ctx = "【你的专属对话记忆（与上级往来记录）】\n" + "\n".join(_h_lines)
+            _inst_ctx = (
+                "【你的专属对话记忆（与上级往来记录）】\n"
+                + "\n".join(_h_lines)
+                + "\n【历史记录结束】此前的授权、拒绝或任务结论可能已经过期。"
+                "请按结构化记忆中的最新版本判断用户意愿，当前执行权限由工具门控核实。"
+            )
             expert_context = f"{_inst_ctx}\n\n{expert_context}".strip() if expert_context else _inst_ctx
 
         return self._build_prompt(

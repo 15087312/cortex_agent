@@ -469,12 +469,36 @@ class RunnerContextPromptMixin:
                     conscience_guidance = inner
             except Exception as _swallowed_err:
                 logger.warning(f"[ModelRunner] 良知引导读取失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}")
+            visible_tools = self._visible_tool_whitelist()
+            control_tools: List[str] = []
+            try:
+                from infra.security_gate import get_tool_permission_controller
+                _pc = get_tool_permission_controller()
+                if _pc is not None and hasattr(_pc, "get_control_tools"):
+                    _raw_ct = _pc.get_control_tools(
+                        tier=self.tier,
+                        mode=mode,
+                        delegation_available=bool(getattr(_cfg, "is_delegation_available", True)),
+                        skills_enabled=bool(getattr(_cfg, "SKILLS_ENABLED", True)),
+                        has_delegations=False,
+                        is_narrowed=False,
+                    )
+                    if isinstance(_raw_ct, (list, tuple, set)):
+                        control_tools = list(_raw_ct)
+            except Exception as _ct_err:
+                logger.debug(f"[ModelRunner] 控制工具读取跳过: {type(_ct_err).__name__}: {_ct_err}")
+            _tools_override = getattr(self, "_tools_enabled_override", None)
+            if _tools_override is not None:
+                tools_enabled = bool(_tools_override)
+            else:
+                tools_enabled = bool(visible_tools) or bool(control_tools)
             result = composer.build_system(PromptRequest(
                 tier=self.tier,
                 role=self.identity.role,
                 mode=mode,
                 skill_id=skill_id,
-                tool_count=len(self._visible_tool_whitelist()),
+                tool_count=len(visible_tools) if tools_enabled else 0,
+                tools_enabled=tools_enabled,
                 conscience_guidance=conscience_guidance,
             ))
             # 注入当前工作区提示（优先本 runner 的 workdir，其次全局设置；未设置则不限制）
@@ -488,19 +512,20 @@ class RunnerContextPromptMixin:
                     f"\n\n【当前工作区】{ws_dir}\n"
                     f"所有相对路径与命令工作目录均默认指向此工作区，且文件/目录访问限制在此目录范围内。"
                 )
-            # 非核心工具名称列表
+            # 非核心工具名称列表（无可用工具时跳过，避免诱导伪工具调用）
             non_core_section = ""
-            try:
-                non_core = ToolRegistry.list_non_core_tools(self._visible_tool_whitelist())
-                if non_core:
-                    names = [t["name"] for t in non_core]
-                    non_core_section = (
-                        f"\n\n【其他可用工具（需先查询再调用）】\n"
-                        f"以下工具可用但未附带参数定义：{', '.join(names)}\n"
-                        "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
-                    )
-            except Exception as _swallowed_err:
-                logger.warning(f"[ModelRunner] 系统提示词非核心工具列表构建失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}")
+            if tools_enabled:
+                try:
+                    non_core = ToolRegistry.list_non_core_tools(visible_tools)
+                    if non_core:
+                        names = [t["name"] for t in non_core]
+                        non_core_section = (
+                            f"\n\n【其他可用工具（需先查询再调用）】\n"
+                            f"以下工具可用但未附带参数定义：{', '.join(names)}\n"
+                            "调用前请先使用 query_tool_details(tool_name) 查询其参数和用法。"
+                        )
+                except Exception as _swallowed_err:
+                    logger.warning(f"[ModelRunner] 系统提示词非核心工具列表构建失败 (非致命): {type(_swallowed_err).__name__}: {_swallowed_err}")
 
             extra_context = ""
             try:

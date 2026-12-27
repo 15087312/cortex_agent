@@ -301,12 +301,15 @@ async def _consume_turn(
     content: str,
     web_search: bool = False,
     skill_id: str = "",
+    authored_text: Optional[str] = None,
 ) -> None:
     """消费一次思考回合：把 backend 简单事件翻译成统一 envelope 流式输出。
 
     独立任务运行，保证外层 receive_text() 不被阻塞 —— stop/新消息可随时打断。
     """
     user_msg_id = repo.save_message(session_id, "user", content)
+    from modules.memory.natural_state import ingest
+    ingest(repo, session_id, user_msg_id, content, authored_text=authored_text)
 
     # 与 api_stream 一致：先发 received ack（带 message_id 供前端删除/编辑），避免 TUI 等待超时
     if not await _safe_ws_send(websocket, _envelope(
@@ -325,6 +328,9 @@ async def _consume_turn(
             return
     except Exception as e:
         logger.debug(f"[chat_gateway] 对话握手失败 (非致命): {e}")
+    if web_search:
+        from infra.user_state import restriction
+        web_search = not restriction("web_search", session_id)
     think_task = asyncio.create_task(thinker.think(
         session_id, content, queue, enable_web_search=web_search, skill_id=skill_id,
     ))
@@ -588,6 +594,7 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
             if msg_type == "input":
                 content = msg.get("content", "")
                 attachments = msg.get("attachments") or []
+                authored_text = (content or "") if attachments else None
                 if not content and not attachments:
                     continue
                 if attachments:
@@ -646,7 +653,9 @@ async def _chatonly_ws(websocket: WebSocket, session_id: str) -> None:
                 from modules.thinking.turn_images import set_turn_images
                 set_turn_images(att_images or None)
                 active_task = asyncio.create_task(
-                    _consume_turn(websocket, session_id, repo, _get_chat_thinker(), content, web_search=bool(msg.get("web_search", False)), skill_id=str(msg.get("skill_id") or ""))
+                    _consume_turn(websocket, session_id, repo, _get_chat_thinker(), content,
+                                  web_search=bool(msg.get("web_search", False)),
+                                  skill_id=str(msg.get("skill_id") or ""), authored_text=authored_text)
                 )
                 # 注册到全局表，供 REST /stream/stop 跨连接取消
                 _CHATONLY_TASKS[session_id] = active_task
@@ -709,6 +718,8 @@ async def _chatonly_sse(session_id: str, question: str):
     repo = _get_chat_session_repo()
     repo.create_session(session_id)
     user_msg_id = repo.save_message(session_id, "user", question)
+    from modules.memory.natural_state import ingest
+    ingest(repo, session_id, user_msg_id, question)
 
     thinker = _get_chat_thinker()
 

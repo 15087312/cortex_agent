@@ -97,15 +97,12 @@ def test_execution_mode_exception(gate, monkeypatch):
 # ── check() 缓存命中 ─────────────────────────────────────────────────────
 
 async def test_check_cache_hit(gate):
-    import time
-    from infra.workspace import get_workspace_dir
     _set_mode("edit")
-    # 缓存 key 含 会话/调用者，避免跨会话复用审批结果，且带 TTL
-    key = f"edit|{get_workspace_dir()}||m1||expert|bb=0|nr=|read|{{}}"
-    gate._check_cache[key] = ((True, "cached"), time.time() + 60.0)
-    allowed, reason = await gate.check("read", {}, "expert", "m1")
-    assert allowed is True
-    assert reason == "cached"
+    # 由真实入口填充含策略版本的缓存，验证复用和跨会话隔离。
+    with patch.object(gate, "_check_impl", return_value=(True, "cached")) as review:
+        for sid in ("first", "first", "other"):
+            assert await gate.check("read", {}, "expert", "m1", session_id=sid) == (True, "cached")
+        assert review.await_count == 2
 
 
 # ── 极端危险时审计异常（241-242） ────────────────────────────────────────

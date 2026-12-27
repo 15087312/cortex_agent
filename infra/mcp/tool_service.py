@@ -47,6 +47,10 @@ class ControllerPermission(ToolPermissionPort):
             return {"allowed": False, "reason": "权限控制器不可用"}
         controller = factory()
         meta = request.metadata or {}
+        from infra.user_state import restriction
+        blocked = restriction(request.tool_name, str(meta.get("session_id") or ""))
+        if blocked:
+            return {"allowed": False, "reason": blocked}
         ctx = meta.get("_caller_context")
         allowed, reason = controller.check_execution_permission(
             request.tool_name, request.caller_role, request.caller_model_id,

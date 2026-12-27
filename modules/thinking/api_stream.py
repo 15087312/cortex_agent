@@ -365,6 +365,8 @@ async def _safe_think(
     callback=None,
     mode: Optional[str] = None,
     client_request_id: str = "",
+    authored_text: Optional[str] = None,
+    web_search: bool = False,
 ) -> None:
     """包一层 think 调用：调度抛异常时也保存一条错误回复，保证会话历史有记录。
 
@@ -377,6 +379,10 @@ async def _safe_think(
             think_kwargs["mode"] = mode
         if client_request_id:
             think_kwargs["client_request_id"] = client_request_id
+        if authored_text is not None:
+            think_kwargs["authored_text"] = authored_text
+        if web_search:
+            think_kwargs["prepare_search"] = _augment_agent_web_search
         await system.think(session_id, user_input, **think_kwargs)
     except asyncio.CancelledError:
         raise
@@ -543,6 +549,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
             if msg_type == "input":
                 user_content = msg_data.get("content", "")
                 attachments = msg_data.get("attachments") or []
+                authored_text = (user_content or "") if attachments else None
                 if user_content or attachments:
                     # 附件（图片→视觉描述 / 文件→内容）注入上下文
                     if attachments:
@@ -609,21 +616,20 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                     else:
                         clear_session_turn_images(session_id)
 
-                    if msg_data.get("web_search") and user_content:
-                        await _augment_agent_web_search(session_id, user_content)
 
 # @link:block FnModulesThinkingApiStreamRunTurn_b79704 = Structure
                     _req_id = str(msg_data.get("client_request_id") or "")
                     _turn_mode = mode
 
-                    async def _run_turn(user_content=user_content, _turn_mode=_turn_mode, _req_id=_req_id):
+                    async def _run_turn(user_content=user_content, _turn_mode=_turn_mode, _req_id=_req_id,
+                                        authored_text=authored_text, web_search=bool(msg_data.get("web_search"))):
                         try:
                             await _safe_think(
                                 system,
                                 session_id,
                                 user_content,
                                 mode=_turn_mode,
-                                client_request_id=_req_id,
+                                client_request_id=_req_id, authored_text=authored_text, web_search=web_search,
                             )
                         finally:
                             try:

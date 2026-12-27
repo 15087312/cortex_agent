@@ -15,6 +15,7 @@ class PromptRequest:
     mode: str = "edit"
     skill_id: Optional[str] = None
     tool_count: int = 0
+    tools_enabled: bool = True
     conscience_guidance: str = ""   # 良知系统内心独白
     custom_system: str = ""         # 高级覆盖：完全控制 system prompt（非空则忽略其它组装）
 
@@ -105,13 +106,20 @@ class PromptComposer:
             parts.append(f"【你回忆起的过往经验】\n{req.conscience_guidance}")
 
         role = self._get_role(req.role)
-        parts.append(self._build_identity(role))
-        parts.extend(self._build_rules(req))
+        parts.append(self._build_identity(role, tool_hint=req.tools_enabled))
+        parts.extend(self._build_rules(req, scoped=not req.tools_enabled))
         if req.skill_id:
             parts.append(self._build_skill(req.skill_id))
-        parts.append(self._build_capability_table(role, req.tier))
-        parts.append(self._build_tool_section(req))
-        parts.append(self._build_values_section())
+        if req.tools_enabled:
+            parts.append(self._build_capability_table(role, req.tier))
+            parts.append(self._build_tool_section(req))
+        else:
+            parts.append(
+                "【当前无可用工具】本轮未向你提供任何可调用工具。"
+                "禁止输出 <tool_call>、<tool_calls>、<invoke>、<todos> 等工具调用标记或假装执行工具，"
+                "仅用纯自然语言直接给出审阅结论与建议。"
+            )
+        parts.append(self._build_values_section(tools_enabled=req.tools_enabled))
 
         return "\n\n".join(p for p in parts if p)
 
@@ -355,7 +363,7 @@ class PromptComposer:
         return "\n".join(lines)
 
     # @link:block Composer_BuildValues = Think
-    def _build_values_section(self) -> str:
+    def _build_values_section(self, *, tools_enabled: bool = True) -> str:
         base = self._base
         values = base.get("values", {})
         core = values.get("core", [])
@@ -368,8 +376,9 @@ class PromptComposer:
                 lines.append(f"{i}. {r}")
             parts.append("\n".join(lines))
         if behavior:
+            filtered = behavior if tools_enabled else [r for r in behavior if "tools_search" not in str(r)]
             lines = ["【行为准则 - 必须遵循】"]
-            for i, r in enumerate(behavior, 1):
+            for i, r in enumerate(filtered, 1):
                 lines.append(f"{i}. {r}")
             parts.append("\n".join(lines))
         return "\n\n".join(parts)

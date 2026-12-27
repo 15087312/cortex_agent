@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 STATE_TYPES = {
+    "preference.pending", "permission.pending", "constraint.pending",
     "preference.changed", "permission.granted", "constraint.changed", "task.changed",
     "preference.revoked", "permission.revoked", "constraint.revoked", "task.revoked",
 }

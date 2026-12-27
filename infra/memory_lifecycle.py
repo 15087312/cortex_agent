@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-MEMORY_STATUSES = frozenset({"active", "superseded", "revoked", "expired"})
+MEMORY_STATUSES = frozenset({"active", "superseded", "revoked", "expired", "pending"})
 
 
 def parse_valid_until(value: str) -> datetime:

@@ -80,6 +80,7 @@ class StateStore:
         source_message_id: str = "",
         valid_until: str = "",
         revoke: bool = False,
+        pending: bool = False,
         task_id: str = "",
         role_id: str = "",
         instance_id: str = "",
@@ -90,6 +91,8 @@ class StateStore:
         """session_id 为空时跨会话生效。撤销追加无值版本，保留旧值仅供审计。"""
         if not owner_id.strip() or namespace not in NAMESPACES or not state_key.strip():
             raise ValueError("状态需要有效的 owner_id、namespace 和 state_key")
+        if pending and (revoke or namespace == "task"):
+            raise ValueError("待确认状态不支持撤销或任务")
         if not revoke and value is None:
             raise ValueError("set_state 需要提供 value")
         if revoke:
@@ -101,7 +104,7 @@ class StateStore:
             raise ValueError("会话状态来源与作用域不一致")
         if expected_version is not None and (type(expected_version) is not int or expected_version < 0):
             raise ValueError("expected_version 必须为非负整数")
-        operation = "撤销" if revoke else "设置"
+        operation = "待确认" if pending else "撤销" if revoke else "设置"
         event = MemoryEvent(
             id=uuid.uuid4().hex,
             owner_id=owner_id,
@@ -113,9 +116,9 @@ class StateStore:
             model_name=model_name,
             task_id=task_id,
             fact=f"{operation} {namespace}.{state_key}" + ("" if revoke else f" = {encoded}"),
-            status="revoked" if revoke else "active",
+            status="pending" if pending else "revoked" if revoke else "active",
             valid_until=valid_until,
-            event_type=state_event_type(namespace, revoke),
+            event_type=f"{namespace}.pending" if pending else state_event_type(namespace, revoke),
             state_key=state_key,
             state_value=json.loads(encoded),
         )
@@ -162,13 +165,13 @@ class StateStore:
             raise ValueError("状态事件无效或版本链不连续")
         if previous:
             retired = "revoked" if revoked else "superseded"
-            conn.execute("UPDATE memory_states SET status=? WHERE source_event_id=? AND status='active'",
+            conn.execute("UPDATE memory_states SET status=? WHERE source_event_id=? AND status IN ('active','pending')",
                          (retired, previous["source_event_id"]))
             conn.execute(
                 "INSERT INTO event_retirements SELECT source_event_id,status,? FROM memory_states "
                 "WHERE source_event_id=?", (event.id, previous["source_event_id"]),
             )
-        status = "revoked" if revoked else "active"
+        status = "pending" if action == "pending" else "revoked" if revoked else "active"
         conn.execute(
             "INSERT INTO memory_states "
             "(owner_id, session_id, namespace, state_key, version, supersedes_version, "
@@ -199,6 +202,12 @@ class StateStore:
                 count += 1
         return count
 
+    def version(self, owner_id: str, namespace: str, state_key: str, session_id: str = "") -> int:
+        """包括已过期和撤销版本。CAS 必须针对精确作用域，不能用可见快照。"""
+        with self.events.connection() as conn:
+            row = self._latest(conn, (owner_id, session_id, namespace, state_key))
+            return row["version"] if row else 0
+
     def history(
         self, owner_id: str, namespace: str, state_key: str, session_id: str = ""
     ) -> list[MemoryState]:
@@ -216,6 +225,7 @@ class StateStore:
         session_id: str = "",
         *,
         include_revocations: bool = False,
+        include_pending: bool = False,
     ) -> list[MemoryState]:
         """先选会话覆盖及最新版本，再判定有效性。撤销和到期绝不回退至旧授权。"""
         with self.events.connection() as conn:
@@ -236,6 +246,7 @@ class StateStore:
             state
             for state in latest
             if effective_status(state, now) == "active"
+            or (include_pending and state.status == "pending")
             or (include_revocations and state.namespace == "permission" and state.status == "revoked")
         ]
         return sorted(visible, key=lambda s: (NAMESPACES.index(s.namespace), s.state_key))

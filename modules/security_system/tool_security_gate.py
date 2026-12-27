@@ -341,8 +341,8 @@ class ToolSecurityGate:
         for k in [k for k in self._session_tool_grants if k[3] == session_id]:
             self._session_tool_grants.pop(k, None)
             removed += 1
-        for k in [k for k in self._session_ws_write_grants if k[3] == session_id]:
-            self._session_ws_write_grants.pop(k, None)
+        for ws_key in [k for k in self._session_ws_write_grants if k[3] == session_id]:
+            self._session_ws_write_grants.pop(ws_key, None)
             removed += 1
         return removed
 
@@ -449,6 +449,11 @@ class ToolSecurityGate:
 
         session_id: 关联审批请求到所属会话，前端断开时可批量拒绝（reject_session_reviews）。
         """
+        from infra.user_state import restriction
+        blocked = restriction(tool_name, session_id)
+        if blocked:
+            return False, blocked
+
         # ── Risk 私聊存储与只读端点系统级硬隔离（先于缓存与 nocheck，不可绕过）──
         from infra.private_isolation import check_private_data_isolation
         priv_ok, priv_reason = check_private_data_isolation(tool_name, tool_params)
@@ -536,6 +541,9 @@ class ToolSecurityGate:
         result = await self._check_impl(
             tool_name, tool_params, caller_tier, caller_model_id, dialog_context, caller_role, session_id,
         )
+        # 等待审批时可能收到撤销插话。
+        if result[0] and (blocked := restriction(tool_name, session_id)):
+            return False, blocked
         # 仅缓存明确批准的结果（绝不缓存超时/冲突/断连等瞬时拒绝，防永久死锁）；并限制缓存上限与 TTL
         if result[0]:
             if len(self._check_cache) >= 2048:
