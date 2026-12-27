@@ -4,7 +4,7 @@
 """
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from typing import Callable, List, Optional, TypeVar
 
 from infra.tool_output import MAX_TOOL_RESULT_CHARS
@@ -161,6 +161,7 @@ class Settings(BaseSettings):
     # 由 resolve_model_tier 按目录条目的 env_key 回退读取；定义成字段才能从
     # ~/.cortex/settings.json 覆盖 .env。当前接入 Numes 免费/无审查模型。
     NUMES_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = Field(default="", repr=False, exclude=True)
 
     # 中模型（必须在 .env 或 ~/.cortex/settings.json 中配置）
     MEDIUM_MODEL_API_KEY: str = ""
