@@ -228,21 +228,21 @@ if _QT_AVAILABLE:
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
             if self._state == "active":
-                p.setBrush(QBrush(QColor(255, 95, 143, 60)))
-                p.setPen(QPen(QColor(255, 126, 179, 200), 1.1))
+                p.setBrush(QBrush(QColor(248, 113, 113, 46)))
+                p.setPen(QPen(QColor(248, 113, 113, 195), 1.1))
                 p.drawEllipse(QRectF(2, 2, 32, 32))
-                color = QColor(255, 165, 195, 250)
+                color = QColor(248, 113, 113, 250)
             elif self._state == "ready":
-                p.setBrush(QBrush(QColor(56, 189, 248, 46)))
-                p.setPen(QPen(QColor(56, 189, 248, 175), 1.0))
+                p.setBrush(QBrush(QColor(122, 170, 255, 42)))
+                p.setPen(QPen(QColor(122, 170, 255, 175), 1.0))
                 p.drawEllipse(QRectF(2, 2, 32, 32))
-                color = QColor(125, 211, 252, 245)
+                color = QColor(122, 170, 255, 245)
             else:
                 if self._hovered:
-                    p.setBrush(QBrush(QColor(255, 255, 255, 22)))
+                    p.setBrush(QBrush(QColor(255, 255, 255, 20)))
                     p.setPen(Qt.PenStyle.NoPen)
                     p.drawEllipse(QRectF(2, 2, 32, 32))
-                color = QColor(215, 218, 224, 240 if self._hovered else 195)
+                color = QColor(214, 217, 222, 240 if self._hovered else 190)
 
             pen = QPen(color, 1.8)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -268,11 +268,11 @@ if _QT_AVAILABLE:
             radius = min(29.0, rect.height() / 2.0)
 
             grad = QLinearGradient(0.0, 0.0, 0.0, self.height())
-            grad.setColorAt(0.0, QColor(54, 56, 61, 228))
-            grad.setColorAt(0.5, QColor(40, 42, 46, 232))
-            grad.setColorAt(1.0, QColor(32, 34, 38, 236))
+            grad.setColorAt(0.0, QColor(44, 44, 46, 236))
+            grad.setColorAt(0.5, QColor(33, 33, 35, 238))
+            grad.setColorAt(1.0, QColor(25, 25, 27, 242))
             p.setBrush(QBrush(grad))
-            p.setPen(QPen(QColor(255, 255, 255, 58), 1.0))
+            p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
             p.drawRoundedRect(rect, radius, radius)
             p.end()
 
@@ -342,7 +342,14 @@ if _QT_AVAILABLE:
             self._input.setPlaceholderText("Control computer")
             # ClickFocus 防止窗口弹出时 Qt 自动将焦点切入输入框并抢走前台输入法焦点
             self._input.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-            self._input.setFont(QFont("SF Pro Text, PingFang SC, Helvetica Neue, Arial", 17, QFont.Weight.DemiBold))
+            _in_font = QFont()
+            if hasattr(_in_font, "setFamilies"):
+                _in_font.setFamilies(["SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue", "Arial"])
+                _in_font.setPointSize(17)
+                _in_font.setWeight(QFont.Weight.DemiBold)
+            else:
+                _in_font = QFont("SF Pro Text", 17, QFont.Weight.DemiBold)
+            self._input.setFont(_in_font)
             self._input.setStyleSheet(
                 """
                 QLineEdit {
@@ -363,7 +370,14 @@ if _QT_AVAILABLE:
             self._reply_label = QLabel(self._pill)
             self._reply_label.setWordWrap(True)
             self._reply_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self._reply_label.setFont(QFont("PingFang SC, SF Pro Text, Helvetica Neue, Arial", 15, QFont.Weight.Medium))
+            _rep_font = QFont()
+            if hasattr(_rep_font, "setFamilies"):
+                _rep_font.setFamilies(["PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "SF Pro Text", "Segoe UI", "Helvetica Neue", "Arial"])
+                _rep_font.setPointSize(15)
+                _rep_font.setWeight(QFont.Weight.Medium)
+            else:
+                _rep_font = QFont("PingFang SC", 15, QFont.Weight.Medium)
+            self._reply_label.setFont(_rep_font)
             self._reply_label.setStyleSheet("color: #f3f4f6; background: transparent; border: none;")
             self._reply_label.hide()
 
@@ -382,7 +396,13 @@ if _QT_AVAILABLE:
             sb_layout.setSpacing(6)
 
             self._status_text = QLabel("", self._status_bar)
-            self._status_text.setFont(QFont("PingFang SC, SF Pro Text, Arial", 11))
+            _st_font = QFont()
+            if hasattr(_st_font, "setFamilies"):
+                _st_font.setFamilies(["PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "SF Pro Text", "Segoe UI", "Arial"])
+                _st_font.setPointSize(11)
+            else:
+                _st_font = QFont("PingFang SC", 11)
+            self._status_text.setFont(_st_font)
             self._status_text.setStyleSheet("color: #cbd5e1; background: transparent;")
             self._status_text.setWordWrap(False)
 
@@ -509,8 +529,8 @@ if _QT_AVAILABLE:
         def showEvent(self, event) -> None:
             super().showEvent(event)
             try:
-                from frontend.pet_bridge import apply_macos_always_on_top
-                apply_macos_always_on_top(
+                from frontend.pet_bridge import apply_window_always_on_top
+                apply_window_always_on_top(
                     self,
                     level=26,
                     has_shadow=False,
@@ -518,7 +538,7 @@ if _QT_AVAILABLE:
                     order_front=True,
                 )
             except (ImportError, RuntimeError, AttributeError) as _exc:
-                import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用 macOS 置顶层级跳过: %s", _exc)
+                import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用置顶层级跳过: %s", _exc)
 
         def show_on_top(self) -> None:
             """弹窗到屏幕最上层（即使此前被点 × 关掉也重新呼出），绝不抢占当前前台输入焦点。"""
@@ -529,9 +549,9 @@ if _QT_AVAILABLE:
                 self.show()
             ordered = False
             try:
-                from frontend.pet_bridge import apply_macos_always_on_top
+                from frontend.pet_bridge import apply_window_always_on_top
                 ordered = bool(
-                    apply_macos_always_on_top(
+                    apply_window_always_on_top(
                         self,
                         level=26,
                         has_shadow=False,
@@ -540,8 +560,8 @@ if _QT_AVAILABLE:
                     )
                 )
             except (ImportError, RuntimeError, AttributeError) as _exc:
-                import logging as _logging; _logging.getLogger(__name__).debug("[show_on_top] 应用 macOS 置顶层级跳过: %s", _exc)
-            # macOS 下由 orderFrontRegardless 无激活置顶；非 macOS 回退 raise_() 避免激活抢焦点
+                import logging as _logging; _logging.getLogger(__name__).debug("[show_on_top] 应用置顶层级跳过: %s", _exc)
+            # macOS/Windows 下由原生 API 无激活置顶；其他平台回退 raise_() 避免激活抢焦点
             if not ordered:
                 self.raise_()
             self._report_exclude_region()
@@ -553,7 +573,10 @@ if _QT_AVAILABLE:
             self._report_exclude_region(clear=True)
 
         def _recompute_height(self) -> None:
-            extra_h = 26 if self._status_bar.isVisible() else 0
+            # 窗口未 show() 时 QWidget.isVisible() 为 False；必须用 not isHidden() 判断子控件是否已展开
+            extra_h = 0
+            if not self._status_bar.isHidden():
+                extra_h = max(28, self._status_bar.sizeHint().height() + 4)
             if self._showing_reply:
                 msg = self._reply_label.text()
                 avail_w = self.BASE_W - 24 - 12 - 36 - 20
@@ -619,26 +642,24 @@ if _QT_AVAILABLE:
             self._apply_voice_state(running, state, tip)
 
         def _on_overlay_event(self, cmd: dict) -> None:
-            """响应 Skydive 显式弹窗控制指令（dialog_show / dialog_hide / dialog_toggle / dialog_message）。"""
+            """响应 Skydive 显式输入框控制指令；文字消息交由独立气泡弹窗展示，不在输入框底下渲染文字。"""
             if not isinstance(cmd, dict):
                 return
             kind = str(cmd.get("kind") or "").strip().lower()
+            payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+            src = str(payload.get("source") or "").strip().lower()
             if kind == "dialog_show":
+                if src == "desktop_pet":
+                    return
                 self._user_dismissed_session = False
                 self.show_on_top()
             elif kind == "dialog_message":
-                payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
-                txt = str(payload.get("text") or "").strip()
-                if not txt:
-                    return
-                raw_ttl = cmd.get("ttl_ms", payload.get("ttl_ms", 8000))
-                try:
-                    ttl_ms = 0 if bool(payload.get("sticky")) else max(0, int(raw_ttl))
-                except (TypeError, ValueError):
-                    ttl_ms = 8000
-                self._user_dismissed_session = False
-                self._apply_ai_dialog_message(txt, ttl_ms=ttl_ms)
+                # 桌面操作文字走黑色 SkydiveBubbleWindow，桌宠文字走浅雾蓝 PetBubbleWindow；
+                # 输入框胶囊下方绝不再叠加弹出文字条。
+                return
             elif kind == "dialog_hide":
+                if src == "desktop_pet":
+                    return
                 if self._session_active:
                     self._user_dismissed_session = True
                 self.hide()
@@ -748,22 +769,8 @@ if _QT_AVAILABLE:
             return super().eventFilter(obj, event)
 
         def _apply_ai_dialog_message(self, text: str, *, ttl_ms: int = 8000) -> None:
-            """展示由 AI 主动调用 show_dialog 推送给用户的简短消息（不隐藏输入框、不倾倒思考过程）。"""
-            msg = (text or "").strip()
-            if not msg:
-                return
-            self._showing_reply = False
-            self._reply_label.hide()
-            if not self._input.isVisible():
-                self._input.show()
-            self._notice_text = msg
-            self._notice_is_error = False
-            self._refresh_status_bar()
-            if ttl_ms > 0:
-                self._notice_timer.start(int(ttl_ms))
-            else:
-                self._notice_timer.stop()
-            self.show_on_top()
+            """已废弃：AI 弹窗文字改为独立气泡窗（桌宠浅雾蓝 / Skydive 曜石黑）展示，不在输入框下方渲染文字。"""
+            return
 
         def _apply_model_message(self, text: str, is_error: bool) -> None:
             msg = (text or "").strip()
@@ -909,7 +916,7 @@ if _QT_AVAILABLE:
                             if not cmd:
                                 continue
                             kind = str(cmd.get("kind") or "").strip().lower()
-                            if kind in ("dialog_show", "dialog_hide", "dialog_toggle", "dialog_message"):
+                            if kind in ("dialog_show", "dialog_hide", "dialog_toggle"):
                                 self._overlay_cmd_signal.emit(cmd)
                 except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
                     time.sleep(1.5)

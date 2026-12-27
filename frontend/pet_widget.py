@@ -110,6 +110,8 @@ class PetWidget(QWidget):
 
     _apply_move_signal = pyqtSignal(int, int)
     _apply_resize_signal = pyqtSignal(int, int, str)
+    _apply_action_signal = pyqtSignal(str)
+    _apply_popup_signal = pyqtSignal(str)
     _pet_enabled_signal = pyqtSignal(bool)
 
     def __init__(self, backend_url: str = BACKEND_URL):
@@ -161,6 +163,8 @@ class PetWidget(QWidget):
 
         self._apply_move_signal.connect(self._apply_move)
         self._apply_resize_signal.connect(self._apply_resize)
+        self._apply_action_signal.connect(self._apply_action)
+        self._apply_popup_signal.connect(self._apply_popup)
         self._pet_enabled_signal.connect(self._on_pet_enabled_changed)
         self._exclude_timer = QTimer(self)
         self._exclude_timer.setSingleShot(True)
@@ -169,6 +173,7 @@ class PetWidget(QWidget):
         if self._bridge is not None:
             self._bridge.move_received.connect(self._apply_move)
             self._bridge.layout_received.connect(self._on_bridge_layout)
+            self._bridge.action_received.connect(lambda d: self._apply_action(json.dumps(d, ensure_ascii=False)))
             self._bridge.pet_enabled_changed.connect(self._on_pet_enabled_changed)
         else:
             self._cfg_timer = QTimer(self)
@@ -196,8 +201,18 @@ class PetWidget(QWidget):
         except Exception:
             self._dialog = None
 
-        # 禁用独立的纯黑胶囊回复气泡窗口，避免桌宠回复时在桌面弹出黑色对话框
+        # 独立文字气泡弹窗：桌宠专用浅雾蓝弹窗（pet_bubble）与 Skydive 专用曜石黑弹窗（skydive_bubble）彻底分离。
         self._bubble = None
+        self._skydive_bubble = None
+        try:
+            from frontend.pet_bubble_window import create_pet_bubble_window, create_skydive_bubble_window
+            self._bubble = create_pet_bubble_window(self.backend_url, bridge=self._bridge)
+            self._skydive_bubble = create_skydive_bubble_window(self.backend_url, bridge=self._bridge)
+        except Exception as _exc:
+            import logging as _logging
+            _logging.getLogger(__name__).warning("[PetWidget] 初始化文字弹窗失败: %s", _exc)
+            self._bubble = None
+            self._skydive_bubble = None
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._open_context_menu)
@@ -333,7 +348,11 @@ class PetWidget(QWidget):
                             m = json.loads(line[5:].strip())
                             if not isinstance(m, dict):
                                 continue
-                            if m.get("type") == "layout" or ("width" in m or "height" in m):
+                            if m.get("type") == "pet_action":
+                                self._apply_action_signal.emit(json.dumps(m, ensure_ascii=False))
+                            elif m.get("type") == "pet_popup":
+                                self._apply_popup_signal.emit(json.dumps(m, ensure_ascii=False))
+                            elif m.get("type") == "layout" or ("width" in m or "height" in m):
                                 mode = m.get("display_mode")
                                 if mode in ("both", "pet_only", "bar_only"):
                                     self._display_mode = mode
@@ -350,6 +369,46 @@ class PetWidget(QWidget):
                             import logging as _logging; _logging.getLogger(__name__).debug("[_move_sse_loop] 解析移动 SSE 帧失败: %s", _exc)
             except Exception:
                 time.sleep(1.2)
+
+    def _apply_action(self, action_json: str) -> None:
+        """将 AI 下发的桌宠动作/表情/气泡/换装/显示模式命令转发给 Live2D WebView 执行。"""
+        try:
+            payload = json.loads(action_json) if isinstance(action_json, str) else dict(action_json or {})
+        except (ValueError, TypeError):
+            return
+        mode = payload.get("display_mode")
+        if mode in ("both", "pet_only", "bar_only"):
+            self._display_mode = mode
+        try:
+            safe_js = json.dumps(payload, ensure_ascii=False)
+            self.view.page().runJavaScript(f"window.__runPetAction && window.__runPetAction({safe_js});")
+        except (RuntimeError, AttributeError) as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_apply_action] 执行桌宠动作 JS 失败: %s", _exc)
+
+    def _apply_popup(self, popup_json: str) -> None:
+        """无 PetBackendBridge 时，直接驱动独立文字气泡弹窗显示/隐藏。"""
+        if self._bubble is None:
+            return
+        try:
+            payload = json.loads(popup_json) if isinstance(popup_json, str) else dict(popup_json or {})
+        except (ValueError, TypeError):
+            return
+        if payload.get("mode") == "hide":
+            if hasattr(self._bubble, "_on_close_clicked"):
+                self._bubble._on_close_clicked()
+            else:
+                self._bubble.hide()
+            return
+        txt = str(payload.get("display_text") or payload.get("text") or "").strip()
+        if not txt:
+            return
+        from frontend.pet_bubble_window import extract_bubble_coords
+        x, y, coord_space = extract_bubble_coords(payload)
+        try:
+            dur = int(payload.get("duration_ms", 0) or 0)
+        except (TypeError, ValueError):
+            dur = 0
+        self._bubble.show_bubble(txt, x=x, y=y, coord_space=coord_space, duration_ms=dur)
 
     def _apply_move(self, dx: int, dy: int):
         try:
@@ -419,6 +478,8 @@ class PetWidget(QWidget):
                 self._dialog.close()
             if self._bubble is not None:
                 self._bubble.close()
+            if getattr(self, "_skydive_bubble", None) is not None:
+                self._skydive_bubble.close()
             if self._bridge is not None:
                 self._bridge.stop()
         except (RuntimeError, OSError, AttributeError) as _exc:
@@ -449,10 +510,10 @@ class PetWidget(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         try:
-            from frontend.pet_bridge import apply_macos_always_on_top
-            apply_macos_always_on_top(self, level=25, has_shadow=False)
+            from frontend.pet_bridge import apply_window_always_on_top
+            apply_window_always_on_top(self, level=25, has_shadow=False)
         except (ImportError, RuntimeError, AttributeError) as _exc:
-            import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用 macOS 置顶层级跳过: %s", _exc)
+            import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用置顶层级跳过: %s", _exc)
 
     def _place_default(self):
         screen = self.screen()

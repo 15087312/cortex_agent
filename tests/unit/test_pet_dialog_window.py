@@ -419,8 +419,8 @@ def test_skydive_exclude_regions_accepts_skydive_dialog():
     assert "pet_bubble" in _ALLOWED_EXCLUDE_SOURCES
 
 
-def test_black_bubble_window_disabled_on_pet_widget_and_bridge():
-    """回归：桌宠不再实例化纯黑胶囊气泡窗口，bridge 也不再自动派发 bubble_received 弹窗信号。"""
+def test_black_bubble_window_only_triggered_by_explicit_popup():
+    """回归：桌宠挂载默认隐藏的文字气泡弹窗，普通回复（_poll_loop/_events_sse_loop/_overlay_sse_loop）绝不自动弹出；仅显式 pet_popup 事件可触发。"""
     import inspect
     import frontend.pet_bridge as bridge_mod
     import frontend.pet_widget as widget_mod
@@ -428,13 +428,16 @@ def test_black_bubble_window_disabled_on_pet_widget_and_bridge():
     if not bridge_mod._QT_AVAILABLE or not isinstance(widget_mod.PetWidget, type):
         pytest.skip("PyQt6 不可用")
     init_src = inspect.getsource(widget_mod.PetWidget.__init__)
-    assert "create_pet_bubble_window" not in init_src
-    assert "self._bubble = None" in init_src
+    assert "create_pet_bubble_window" in init_src
 
-    if bridge_mod._QT_AVAILABLE:
-        for method_name in ("_poll_loop", "_events_sse_loop", "_overlay_sse_loop"):
-            src = inspect.getsource(getattr(bridge_mod.PetBackendBridge, method_name))
-            assert "bubble_received.emit" not in src
+    for method_name in ("_poll_loop", "_events_sse_loop", "_overlay_sse_loop"):
+        src = inspect.getsource(getattr(bridge_mod.PetBackendBridge, method_name))
+        assert "bubble_received.emit" not in src
+
+    move_src = inspect.getsource(bridge_mod.PetBackendBridge._move_sse_loop)
+    assert 'm.get("type") == "pet_popup"' in move_src
+    assert "bubble_received.emit" in move_src
+    assert "bubble_hidden.emit" in move_src
 
 
 def test_frosted_dialog_show_on_top_never_steals_focus(monkeypatch):
@@ -666,15 +669,26 @@ def test_frosted_dialog_real_qt_widget_lifecycle():
 
         dlg._on_overlay_event({
             "kind": "dialog_message",
-            "payload": {"text": "实时测试弹窗", "sticky": False},
+            "payload": {"text": "实时测试弹窗", "sticky": False, "source": "skydive"},
             "ttl_ms": 3000,
         })
         app.processEvents()
+        # 输入框底部绝不再挂弹出文字，也不因 dialog_message 被动弹出
+        assert dlg._status_bar.isHidden() is True
+        assert dlg._status_text.text() == ""
+        assert dlg.isVisible() is False
+
+        dlg._on_overlay_event({"kind": "dialog_show", "payload": {"source": "skydive"}, "ttl_ms": 0})
+        app.processEvents()
         assert dlg.isVisible() is True
         assert dlg._input.hasFocus() is False
-        assert dlg._status_text.text() == "实时测试弹窗"
 
-        dlg._on_overlay_event({"kind": "dialog_hide", "payload": {}, "ttl_ms": 0})
+        # 桌宠 hide 不得关闭桌面操作输入框
+        dlg._on_overlay_event({"kind": "dialog_hide", "payload": {"source": "desktop_pet"}, "ttl_ms": 0})
+        app.processEvents()
+        assert dlg.isVisible() is True
+
+        dlg._on_overlay_event({"kind": "dialog_hide", "payload": {"source": "skydive"}, "ttl_ms": 0})
         app.processEvents()
         assert dlg.isVisible() is False
     finally:

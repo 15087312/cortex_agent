@@ -4,17 +4,15 @@
 `VOICEPRINT_AUTO_REGISTER` 与 `infra.data_process.core.speaker_classifier` 接入语音输入链路
 （BackendMicListener / RealtimeVoicePipeline / VoiceDetector / HotkeyVoiceDetector / 手动录音端点）：
 
-核心策略（fail-closed）：
-- `mode="always_on"`（常开模式，默认 `owner_required=True`）：
-  1. 未开启 `VOICEPRINT_ENABLED` → 拒绝（`voiceprint_disabled`），绝不允许无验证常开；
-  2. 未配置 `role=owner` → 拒绝（`owner_not_configured`）；
-  3. 音频为空 / 声纹提取失败 / 异常 → 全部拒绝（fail-closed）；
-  4. 非主人 / 普通 member / 相似度不足 → 全部拒绝（`not_owner`），永不自动注册；
-  5. 仅当命中 `role=owner` 且相似度 >= 阈值 → 放行（`owner_matched`）。
-- `mode="manual"`（手动录音模式）：
-  1. 未配置 `role=owner` → 放行（`no_owner_configured`），走普通 ASR；
-  2. 已配置 `role=owner` → 必须命中主人，否则拒绝（fail-closed）。
-- 丢弃的非主人语音仅累计无内容计数指标，绝不记录非主人语音文本。
+核心策略：
+- 仅当 `VOICEPRINT_ENABLED=True` 且已配置 `role=owner` 时启用仅主人严格门控（fail-closed）：
+  1. 音频为空 / 声纹提取失败 / 异常 → 全部拒绝（fail-closed）；
+  2. 非主人 / 普通 member / 相似度不足 → 全部拒绝（`not_owner`），永不自动注册；
+  3. 仅当命中 `role=owner` 且相似度 >= 阈值 → 放行（`owner_matched`, `is_owner=True`, `role="owner"`）。
+- 未开启 `VOICEPRINT_ENABLED` 或未配置 `role=owner` 时（`always_on` 与 `manual` 均适用）：
+  - 开放收音直通：放行所有说话人语音进入转写/对话（`allowed=True`, `is_owner=False`, `role="any"`，
+    `reason="voiceprint_disabled"` 或 `"no_owner_configured"`）。
+- 仅主人模式下丢弃的非主人语音仅累计无内容计数指标，绝不记录非主人语音文本。
 """
 from __future__ import annotations
 
@@ -131,12 +129,15 @@ async def evaluate_voiceprint_async(
     raw_thr = getattr(settings, "VOICEPRINT_THRESHOLD", 0.75)
     threshold = 0.75 if raw_thr is None or raw_thr == "" else max(0.0, float(raw_thr))
 
-    # 常开模式：声纹开关未开启时，fail-closed 拒绝（绝不允许无验证常开）
-    if mode_norm == "always_on" and owner_required and not vp_enabled:
-        record_dropped_segment()
+    # 声纹开关未开启时：开放收音直通（常开与手动模式均接受所有说话人语音）
+    if owner_required and not vp_enabled:
         return _make_result(
             enabled=False,
-            allowed=False,
+            allowed=True,
+            identified=False,
+            is_owner=False,
+            speaker=None,
+            role="any",
             reason="voiceprint_disabled",
         )
 
@@ -153,22 +154,18 @@ async def evaluate_voiceprint_async(
             from infra.data_process.core.speaker_classifier import get_default_classifier
             classifier = await get_default_classifier()
 
-        # ── 主人严格模式（always_on / manual）──
+        # ── 主人门控（未配置主人时开放收音直通，已配置主人时严格 fail-closed）──
         if owner_required:
             owner_exists = await _has_owner_in_classifier(classifier)
             if not owner_exists:
-                if mode_norm == "manual":
-                    # 手动录音在无主人时允许走普通 ASR
-                    return _make_result(
-                        enabled=vp_enabled,
-                        allowed=True,
-                        reason="no_owner_configured",
-                    )
-                record_dropped_segment()
                 return _make_result(
                     enabled=vp_enabled,
-                    allowed=False,
-                    reason="owner_not_configured",
+                    allowed=True,
+                    identified=False,
+                    is_owner=False,
+                    speaker=None,
+                    role="any",
+                    reason="no_owner_configured",
                 )
 
             if not audio_bytes:

@@ -868,7 +868,7 @@ class RunnerToolExecutorMixin:
                         from infra.memory_scope import memory_access_context
                         from modules.thinking.context.structured_memory import runner_memory_context
                         _caller_mem_ctx = runner_memory_context(self)
-                        if tc.name == "todo":
+                        if tc.name in ("todo", "send_sticker", "pet_send_voice"):
                             tool_args["session_id"] = self.session_id
                         # 模型重试会生成新 tool_call_id。以已持久化的任务/委托和步骤序号标识同一次操作。
                         task_id = str(getattr(self, "_task_id", "") or "")

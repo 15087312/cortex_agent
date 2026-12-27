@@ -75,6 +75,14 @@ class VoiceWebSocketHandler:
 
             sender_task = asyncio.create_task(_sender())
             pipeline.start(ws_send=_sync_send)
+            # 通知 PetEngine 立即停用后端本地麦克风监听，避免与全双工 WS 双触发
+            try:
+                from modules.desktop_pet.pet_engine import get_running_pet_engine
+                _eng = get_running_pet_engine()
+                if _eng is not None:
+                    _eng.refresh_voice()
+            except Exception as _rv_err:
+                logger.debug("WS 启动时刷新后端麦状态失败 (非致命): %s", _rv_err)
 
             try:
                 while self._running:
@@ -121,6 +129,14 @@ class VoiceWebSocketHandler:
             self._running = False
             if self._pipeline:
                 self._pipeline.stop()
+            # 全双工 WS 断开后按策略恢复后端本地麦克风监听
+            try:
+                from modules.desktop_pet.pet_engine import get_running_pet_engine
+                _eng = get_running_pet_engine()
+                if _eng is not None:
+                    _eng.refresh_voice()
+            except Exception as _rv_err:
+                logger.debug("WS 关闭时恢复后端麦状态失败 (非致命): %s", _rv_err)
 
 # @link:block FnModulesDesktopPetVoiceWsHandlerHandleText_211f37 = Structure
     async def _handle_text(self, text: str):

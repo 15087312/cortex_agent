@@ -275,10 +275,10 @@ class CustomLoopToolsMixin:
 
         mgr = get_session_manager()
         if mode == "hide":
-            cmd = OverlayCommand(kind="dialog_hide", payload={}, ttl_ms=0)
+            cmd = OverlayCommand(kind="dialog_hide", payload={"source": "desktop_pet"}, ttl_ms=0)
             mgr.broadcast_overlay(cmd.to_dict())
-            logger.info("[Pet] 桌宠调用 show_dialog(hide) 收起毛玻璃对话框")
-            return "[show_dialog 结果] 已收起桌面毛玻璃对话框。"
+            logger.info("[Pet] 桌宠调用 show_dialog(hide) 收起桌宠浅色文字弹窗")
+            return "[show_dialog 结果] 已收起桌宠文字弹窗。"
 
         if text:
             cmd = OverlayCommand(
@@ -288,8 +288,8 @@ class CustomLoopToolsMixin:
             )
             mgr.broadcast_overlay(cmd.to_dict())
             ttl_desc = "常驻显示" if ttl_ms == 0 else f"约 {ttl_ms / 1000.0:g} 秒后自动淡出"
-            logger.info("[Pet] 桌宠调用 show_dialog 弹出毛玻璃对话框到最上层 (%s): %s", ttl_desc, text)
-            return f"[show_dialog 结果] 已将毛玻璃对话框弹出到最上层让用户看见（{ttl_desc}）：{text}"
+            logger.info("[Pet] 桌宠调用 show_dialog 弹出桌宠浅雾蓝文字弹窗到最上层 (%s): %s", ttl_desc, text)
+            return f"[show_dialog 结果] 已将桌宠文字弹窗弹出到最上层让用户看见（{ttl_desc}）：{text}"
 
         cmd = OverlayCommand(
             kind="dialog_show",

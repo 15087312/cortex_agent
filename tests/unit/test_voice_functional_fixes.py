@@ -50,7 +50,7 @@ def test_notify_targets_only_current_pipeline():
         pipeline_mod._active_pipelines.add(other)
         pipeline_mod._current_pipeline = owner
     pipeline_mod.notify_tts_ready("/tmp/pet.wav")
-    assert owner.urls == ["/audio/pet.wav"]
+    assert [u.split("?", 1)[0] for u in owner.urls] == ["/audio/pet.wav"]
     assert other.urls == []           # 不再全局广播串音
     pipeline_mod.notify_tts_finished()
     assert owner.finished == 1 and other.finished == 0

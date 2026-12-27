@@ -176,8 +176,9 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
         "find_definition", "find_references", "get_function_signature",
         "list_dependencies", "mcp_discover", "mcp_server_status",
         "blackboard_history", "memory_match", "memory_score", "tools_search",
-        # 桌宠自主节奏控制、自我演化、给主人发邮件与主动弹出/收起顶层毛玻璃对话框
+        # 桌宠自主节奏控制、自我演化、给主人发邮件与主动弹出/收起顶层毛玻璃对话框、动作/表情包/弹窗/语音
         "sleep", "evolve_self", "send_owner_email", "show_dialog",
+        "pet_control_action", "send_sticker", "pet_send_popup", "pet_send_voice",
     }
 
     # 自主探索类工具：屏幕/窗口/剪贴板、本地文件、代码检索、知识库、网络搜索。

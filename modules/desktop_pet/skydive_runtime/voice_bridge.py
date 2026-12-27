@@ -107,12 +107,12 @@ class SkydiveVoiceBridge:
                     logger.debug("[_stop_local_player] 终止 afplay 失败: %s", _exc)
 
     def _play_local_afplay(self, path: str, my_epoch: int) -> None:
-        """macOS 独立可打断本地播放兜底（PetEngine 未运行且无活跃 WS 时仍能出声）。"""
+        """macOS/Windows 独立可打断本地播放兜底（PetEngine 未运行且无活跃 WS 时仍能出声）。"""
         import os
         import subprocess
         import sys
 
-        if sys.platform != "darwin" or not path or not os.path.isfile(path):
+        if sys.platform not in ("darwin", "win32") or not path or not os.path.isfile(path):
             return
         with self._tts_epoch_lock:
             if self._tts_epoch != my_epoch:
@@ -123,15 +123,39 @@ class SkydiveVoiceBridge:
             with self._tts_epoch_lock:
                 if self._tts_epoch != my_epoch:
                     return
-                proc = subprocess.Popen(
-                    ["afplay", path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                if sys.platform == "win32":
+                    ps_audio = (
+                        "Add-Type -AssemblyName presentationCore;"
+                        "$mp = New-Object System.Windows.Media.MediaPlayer;"
+                        "$mp.Open([Uri]$env:CORTEX_AUDIO_PATH);"
+                        "$mp.Play();"
+                        "$t = 0;"
+                        "while (-not $mp.NaturalDuration.HasTimeSpan -and $t -lt 50) { Start-Sleep -Milliseconds 100; $t++ }"
+                        "if ($mp.NaturalDuration.HasTimeSpan) {"
+                        "$ms = [int]$mp.NaturalDuration.TimeSpan.TotalMilliseconds;"
+                        "if ($ms -gt 0 -and $ms -lt 120000) { Start-Sleep -Milliseconds ($ms + 150) }"
+                        "} else { Start-Sleep -Seconds 3 }"
+                        "$mp.Close()"
+                    )
+                    env = dict(os.environ)
+                    env["CORTEX_AUDIO_PATH"] = os.path.abspath(path)
+                    proc = subprocess.Popen(
+                        ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", ps_audio],
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    )
+                else:
+                    proc = subprocess.Popen(
+                        ["afplay", path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
                 self._local_play_proc = proc
             proc.wait()
         except Exception as exc:
-            logger.warning("[SkydiveVoiceBridge] afplay 本地播放失败: %s", exc)
+            logger.warning("[SkydiveVoiceBridge] 本地播放失败: %s", exc)
         finally:
             if proc is not None:
                 with self._tts_epoch_lock:
@@ -384,7 +408,7 @@ class SkydiveVoiceBridge:
 
             realtime_active = has_active_pipeline()
             player = getattr(eng, "_player", None) if eng is not None else None
-            can_local_afplay = sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST")
+            can_local_afplay = sys.platform in ("darwin", "win32") and not os.environ.get("PYTEST_CURRENT_TEST")
             if not realtime_active and player is None and not can_local_afplay:
                 return
 

@@ -61,6 +61,22 @@ class PetVoiceMixin:
         if auto_execute is not None:
             self._voice_auto_execute = bool(auto_execute)
 
+    def _is_owner_only(self) -> bool:
+        from infra.voice_policy import evaluate_voice_policy
+        try:
+            cfg = self.config
+        except Exception:
+            cfg = {}
+        policy = evaluate_voice_policy(pet_config=cfg)
+        if "owner_only" in policy:
+            return bool(policy["owner_only"])
+        return bool(policy.get("owner_configured") and policy.get("voiceprint_enabled"))
+
+    def _on_mic_utterance(self, text: str, vp: Optional[dict] = None) -> None:
+        is_owner = bool((vp or {}).get("is_owner"))
+        role = str((vp or {}).get("role") or ("owner" if is_owner else "member"))
+        self.submit_utterance(text, source="mic", owner_verified=is_owner, speaker_role=role)
+
 # @link:block FnModulesDesktopPetPetEngineSubmitUtterance_438fac = Structure
     def submit_utterance(
         self,
@@ -75,9 +91,11 @@ class PetVoiceMixin:
         if not text or not self._running:
             return
         if not owner_verified or (speaker_role and speaker_role != "owner"):
-            self._last_rejected_reason = "not_owner"
-            logger.info(f"[Pet] 丢弃未通过主人验证的语音输入 (source={source}, role={speaker_role})")
-            return
+            allow_open = speaker_role == "any" and not self._is_owner_only()
+            if not allow_open:
+                self._last_rejected_reason = "not_owner"
+                logger.info(f"[Pet] 丢弃未通过主人验证的语音输入 (source={source}, role={speaker_role})")
+                return
         # 主人在说话 → 立刻停掉正在播的 TTS（打断）
         player = getattr(self, "_player", None)
         if player is not None:
@@ -332,7 +350,7 @@ class PetVoiceMixin:
 
 # @link:block FnModulesDesktopPetPetEngineRefreshVoice_e00159 = Structure
     def refresh_voice(self) -> None:
-        """按集中语音策略启停常开麦克风（仅当 主人已配置 + 声纹开启 + 请求常开 时启动）"""
+        """按集中语音策略启停常开麦克风（未配置主人声纹或关闭声纹时以开放收音模式运行）"""
         if not self._running:
             return
         from infra.voice_policy import evaluate_voice_policy
@@ -342,12 +360,24 @@ class PetVoiceMixin:
             cfg = {}
         policy = evaluate_voice_policy(pet_config=cfg)
         want_always_on = policy["effective_mode"] == "always_on"
+        # 开启全双工 realtime_voice WebSocket 时停用后端本地麦，防双路同时收音触发重复回复
+        try:
+            from modules.desktop_pet.voice.pipeline import has_active_pipeline
+            ws_voice_active = bool(has_active_pipeline())
+        except Exception:
+            ws_voice_active = False
         mic = getattr(self, "_mic", None)
+        if ws_voice_active:
+            if mic is not None and mic.running:
+                logger.info("[Pet] 全双工 realtime_voice WS 已连接，停用后端本地麦克风监听防双触发")
+                mic.stop()
+            return
         if want_always_on:
             if mic is None:
                 from modules.desktop_pet.voice.mic_listener import BackendMicListener
                 mic = BackendMicListener(
                     on_utterance=self.submit_utterance,
+                    on_utterance_with_vp=self._on_mic_utterance,
                     on_speech_start=self.interrupt_speech,
                     is_tts_playing=self._is_tts_playing,
                 )
@@ -382,6 +412,7 @@ class PetVoiceMixin:
             (mic.get("last_rejected_reason") if isinstance(mic, dict) else "")
             or getattr(self, "_last_rejected_reason", "")
         )
+        owner_only = bool(policy.get("owner_only", policy["owner_configured"] and policy["voiceprint_enabled"]))
         return {
             **mic,
             "pending": len(getattr(self, "_pending_voice", [])),
@@ -396,6 +427,8 @@ class PetVoiceMixin:
             "requested_always_on": policy["requested_always_on"],
             "effective_mode": policy["effective_mode"],
             "always_on_allowed": policy["always_on_allowed"],
+            "owner_only": owner_only,
+            "listen_scope": policy.get("listen_scope", "owner_only" if owner_only else "all"),
             "blocked_reason": policy["blocked_reason"],
             "last_rejected_reason": last_rejected,
             "dropped_segments": get_dropped_segments_count(),
@@ -415,19 +448,19 @@ class PetVoiceMixin:
                 return
             owner_verified = payload.get("owner_verified")
             speaker_role = payload.get("speaker_role")
-            if owner_verified is False or (speaker_role is not None and speaker_role != "owner"):
-                self._last_rejected_reason = "not_owner"
-                logger.debug("[Pet] 丢弃非主人 SPEECH_DETECTED 事件")
-                return
-            if owner_verified is not True:
-                from infra.voice_policy import evaluate_voice_policy
-                policy = evaluate_voice_policy(pet_config=self.config)
-                if policy["owner_configured"]:
+            owner_only = self._is_owner_only()
+            allow_open = speaker_role == "any" and not owner_only
+            if not allow_open:
+                if owner_verified is False or (speaker_role is not None and speaker_role != "owner"):
+                    self._last_rejected_reason = "not_owner"
+                    logger.debug("[Pet] 丢弃非主人 SPEECH_DETECTED 事件")
+                    return
+                if owner_verified is not True and owner_only:
                     self._last_rejected_reason = "owner_not_verified"
                     logger.info("[Pet] 已配置主人声纹，丢弃未携带 owner_verified=True 的语音事件")
                     return
             clean = text.strip()[:_MAX_VOICE_TEXT_CHARS]
-            if await self._try_route_voice_to_skydive(clean, owner_verified=(owner_verified is not False)):
+            if await self._try_route_voice_to_skydive(clean, owner_verified=(owner_verified is True)):
                 return
             self._last_voice_dispatch = {
                 "time": time.time(),
@@ -456,8 +489,8 @@ class PetVoiceMixin:
 class _AudioPlayer:
     """可打断的 TTS 播放器
 
-    macOS 用 afplay 子进程（可以 terminate 实现「用户一开口就闭嘴」）；
-    Windows/其他平台退回到系统默认播放器（不可打断）。
+    macOS 用 afplay 子进程，Windows 用无窗口 PowerShell MediaPlayer 子进程
+    （均可 terminate 实现「用户一开口就闭嘴」，且不抢前台焦点）。
     """
 
 # @link:block FnModulesDesktopPetPetEngineInit_7968af = Structure
@@ -489,12 +522,33 @@ class _AudioPlayer:
         proc = None
         try:
             if os.name == "nt":
-                os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
-                return
-            proc = subprocess.Popen(
-                ["afplay", path],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+                ps_audio = (
+                    "Add-Type -AssemblyName presentationCore;"
+                    "$mp = New-Object System.Windows.Media.MediaPlayer;"
+                    "$mp.Open([Uri]$env:CORTEX_AUDIO_PATH);"
+                    "$mp.Play();"
+                    "$t = 0;"
+                    "while (-not $mp.NaturalDuration.HasTimeSpan -and $t -lt 50) { Start-Sleep -Milliseconds 100; $t++ }"
+                    "if ($mp.NaturalDuration.HasTimeSpan) {"
+                    "$ms = [int]$mp.NaturalDuration.TimeSpan.TotalMilliseconds;"
+                    "if ($ms -gt 0 -and $ms -lt 120000) { Start-Sleep -Milliseconds ($ms + 150) }"
+                    "} else { Start-Sleep -Seconds 3 }"
+                    "$mp.Close()"
+                )
+                env = dict(os.environ)
+                env["CORTEX_AUDIO_PATH"] = os.path.abspath(path)
+                proc = subprocess.Popen(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-Command", ps_audio],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                )
+            else:
+                proc = subprocess.Popen(
+                    ["afplay", path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
             stale = False
             with self._lock:
                 if gen and gen != self._gen:

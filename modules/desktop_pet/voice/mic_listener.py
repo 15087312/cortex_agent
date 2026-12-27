@@ -18,6 +18,23 @@ from utils.logger import setup_logger
 logger = setup_logger("pet_mic_listener")
 
 
+class _SoundDeviceStream:
+    """sounddevice.RawInputStream 适配层（无 PyAudio 环境下兼容 read/stop_stream/close 接口）。"""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def read(self, frames: int, exception_on_overflow: bool = False) -> bytes:
+        data, _overflow = self._stream.read(frames)
+        return bytes(data)
+
+    def stop_stream(self) -> None:
+        self._stream.stop()
+
+    def close(self) -> None:
+        self._stream.close()
+
+
 class BackendMicListener:
     """后端常驻麦克风监听
 
@@ -46,6 +63,7 @@ class BackendMicListener:
         calibration_ms: Optional[float] = None,
         is_tts_playing: Optional[Callable[[], bool]] = None,
         tts_cooldown_s: float = 0.4,
+        on_utterance_with_vp: Optional[Callable[[str, dict], None]] = None,
     ):
         import math
 
@@ -64,6 +82,7 @@ class BackendMicListener:
             return num
 
         self._on_utterance = on_utterance
+        self._on_utterance_with_vp = on_utterance_with_vp
         self._on_speech_start = on_speech_start
         self._is_tts_playing = is_tts_playing
         self._tts_cooldown_s = _finite_float(tts_cooldown_s, 0.4, 0.0, 30.0)
@@ -161,32 +180,52 @@ class BackendMicListener:
         with self._lock:
             if self._running:
                 return True
+            pa = None
+            stream = None
             try:
                 import pyaudio
             except ImportError:
-                self.last_error = "pyaudio 未安装（pip install pyaudio）"
-                logger.warning(self.last_error)
-                return False
-            pa = None
-            try:
-                pa = pyaudio.PyAudio()
-                stream = pa.open(
-                    format=pyaudio.paInt16,
-                    channels=1,
-                    rate=self._sample_rate,
-                    input=True,
-                    frames_per_buffer=self._frame,
-                    input_device_index=self._input_device,
-                )
-            except Exception as e:
-                self.last_error = f"麦克风打开失败: {e}"
-                logger.warning(self.last_error)
-                if pa is not None:
-                    try:
-                        pa.terminate()
-                    except (OSError, RuntimeError) as _exc:
-                        logger.debug("[start] 释放 PyAudio 句柄失败: %s", _exc)
-                return False
+                pyaudio = None
+            if pyaudio is not None:
+                try:
+                    pa = pyaudio.PyAudio()
+                    stream = pa.open(
+                        format=pyaudio.paInt16,
+                        channels=1,
+                        rate=self._sample_rate,
+                        input=True,
+                        frames_per_buffer=self._frame,
+                        input_device_index=self._input_device,
+                    )
+                except Exception as e:
+                    self.last_error = f"麦克风打开失败: {e}"
+                    logger.warning(self.last_error)
+                    if pa is not None:
+                        try:
+                            pa.terminate()
+                        except (OSError, RuntimeError) as _exc:
+                            logger.debug("[start] 释放 PyAudio 句柄失败: %s", _exc)
+                    return False
+            else:
+                try:
+                    import sounddevice as sd
+                    raw_sd = sd.RawInputStream(
+                        samplerate=self._sample_rate,
+                        blocksize=self._frame,
+                        device=self._input_device,
+                        channels=1,
+                        dtype="int16",
+                    )
+                    raw_sd.start()
+                    stream = _SoundDeviceStream(raw_sd)
+                except ImportError:
+                    self.last_error = "pyaudio / sounddevice 均未安装（pip install sounddevice 或 pyaudio）"
+                    logger.warning(self.last_error)
+                    return False
+                except Exception as e:
+                    self.last_error = f"麦克风打开失败: {e}"
+                    logger.warning(self.last_error)
+                    return False
 
             self._pa = pa
             self._stream = stream
@@ -315,19 +354,9 @@ class BackendMicListener:
                     tts_now = False
             if tts_now:
                 self._was_tts_playing = True
-                speaking = False
-                voice_run = 0
-                voiced_frames = 0
-                utterance = []
-                preroll = []
-                with self._lock:
-                    self._state = "idle"
-                continue
-            if self._was_tts_playing:
+            elif self._was_tts_playing:
                 self._was_tts_playing = False
                 self._tts_ended_at = time.monotonic()
-            if self._tts_ended_at > 0 and (time.monotonic() - self._tts_ended_at) < self._tts_cooldown_s:
-                continue
 
             rms = self._rms(data)
             # 启动校准：前 N 帧不管响度都当环境音，取中位数作噪声底
@@ -341,6 +370,12 @@ class BackendMicListener:
                     continue
                 self._noise_floor = max(rms, 1.0)
             thr = self._threshold()
+            # TTS 播报期间不再无条件丢弃麦克风帧：抬高起音阈值抑制外放回声，
+            # 让足够清晰的人声进入声纹校验，确认为主人后即可实时打断 TTS（barge-in）。
+            if tts_now:
+                thr = max(thr * 2.0, self._energy_threshold * 1.8)
+            elif not speaking and self._tts_ended_at > 0 and (time.monotonic() - self._tts_ended_at) < self._tts_cooldown_s:
+                thr = max(thr * 1.5, self._energy_threshold * 1.4)
             voice = rms >= thr
 
             if not speaking:
@@ -457,9 +492,13 @@ class BackendMicListener:
                 self.last_error = ""
                 self.last_transcript = text
                 self.last_transcript_time = time.time()
-                logger.info(f"麦克风识别(主人): {text[:80]}")
+                label = "主人" if vp.get("is_owner") else "开放模式"
+                logger.info(f"麦克风识别({label}): {text[:80]}")
                 try:
-                    self._on_utterance(text)
+                    if self._on_utterance_with_vp is not None:
+                        self._on_utterance_with_vp(text, vp)
+                    else:
+                        self._on_utterance(text)
                 except Exception as e:
                     # 已经打印"麦克风识别"，但识别结果没进对话 → 必须告警
                     logger.warning(f"on_utterance 回调失败，本段语音丢弃: {e}", exc_info=True)

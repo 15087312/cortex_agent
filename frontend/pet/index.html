@@ -9,7 +9,7 @@
     margin: 0; padding: 0;
     width: 100%; height: 100%;
     overflow: hidden; background: transparent;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
   }
@@ -29,21 +29,21 @@
     max-width: 900px;
   }
 
-  /* ── 桌宠气泡（自然参与布局流，展开时窗口自动向上增高不裁剪） ── */
+  /* ── 桌宠气泡（与主应用深色主题统一的曜石黑磨砂质感） ── */
   #bubble {
     display: none;
     position: relative;
     max-width: 340px;
     min-width: 80px;
-    background: rgba(15, 23, 42, 0.90);
-    color: #f8fafc;
-    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: rgba(27, 27, 28, 0.94);
+    color: #f5f7fa;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 14px;
     padding: 8px 26px 8px 12px;
     font-size: 12.5px;
     line-height: 1.5;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-    backdrop-filter: blur(14px);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(18px);
     word-break: break-word;
     user-select: text;
   }
@@ -51,10 +51,10 @@
   #bubble-close {
     position: absolute; top: 5px; right: 6px;
     width: 18px; height: 18px; border: none; border-radius: 50%;
-    background: transparent; color: #94a3b8; cursor: pointer;
+    background: transparent; color: #8f949b; cursor: pointer;
     font-size: 13px; line-height: 1; padding: 0;
   }
-  #bubble-close:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+  #bubble-close:hover { color: #f5f7fa; background: rgba(255, 255, 255, 0.12); }
 
   /* ── Live2D 角色容器（仅在 both / pet_only 模式显示，bar_only 隐藏并停帧省资源） ── */
   #stage-wrap {
@@ -85,10 +85,10 @@
     gap: 6px;
     padding: 5px 10px;
     border-radius: 999px;
-    background: rgba(15, 23, 42, 0.82);
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    backdrop-filter: blur(14px);
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.26);
+    background: rgba(27, 27, 28, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(16px);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
   }
   body[data-display-mode="pet_only"] #pet-mini-bar {
     display: inline-flex;
@@ -99,19 +99,19 @@
     display: none !important;
   }
 
-  /* ── Skydive 风格悬浮指令与语音控制框（使用固定绝对像素宽度，绝不用 vw 避免缩放振荡） ── */
+  /* ── Skydive 风格悬浮指令与语音控制框（与主应用深灰石墨风格统一） ── */
   #skydive-dock {
-    width: 412px;
+    width: 432px;
     display: flex;
     flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
     border-radius: 18px;
-    background: linear-gradient(160deg, rgba(15, 23, 42, 0.90), rgba(22, 33, 56, 0.88));
-    border: 1px solid rgba(56, 189, 248, 0.34);
-    box-shadow: 0 14px 36px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(18px);
-    color: #e2e8f0;
+    background: linear-gradient(180deg, rgba(35, 35, 36, 0.94), rgba(27, 27, 28, 0.94));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(20px);
+    color: #f5f7fa;
   }
   body[data-display-mode="pet_only"] #skydive-dock {
     display: none;
@@ -129,7 +129,7 @@
   .grip-dots {
     display: inline-flex;
     align-items: center;
-    color: #64748b;
+    color: #8f949b;
     font-size: 12px;
     letter-spacing: -1px;
     padding-right: 2px;
@@ -137,7 +137,7 @@
   .seg-group {
     display: inline-flex;
     background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(148, 163, 184, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 999px;
     padding: 2px;
     gap: 2px;
@@ -145,63 +145,63 @@
   .seg-btn {
     border: none;
     background: transparent;
-    color: #94a3b8;
+    color: #b4b8bf;
     font-size: 11px;
-    padding: 3px 8px;
+    padding: 3px 9px;
     border-radius: 999px;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background 0.16s ease, color 0.16s ease;
     white-space: nowrap;
   }
-  .seg-btn:hover { color: #f8fafc; }
+  .seg-btn:hover { color: #f5f7fa; }
   .seg-btn.active {
-    background: linear-gradient(135deg, #0ea5e9, #38bdf8);
-    color: #082f49;
+    background: #f5f7fa;
+    color: #0f1115;
     font-weight: 600;
   }
 
   .channel-select {
     margin-left: auto;
-    background: rgba(15, 23, 42, 0.72);
-    color: #e2e8f0;
-    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(21, 21, 23, 0.85);
+    color: #f5f7fa;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
     font-size: 11px;
     padding: 3px 6px;
     outline: none;
     cursor: pointer;
   }
-  .channel-select:focus { border-color: #38bdf8; }
+  .channel-select:focus { border-color: #6f9cf5; }
 
   .session-pill {
     display: none;
     align-items: center;
     gap: 4px;
     font-size: 11px;
-    color: #7dd3fc;
+    color: #7aaaff;
   }
   .session-pill.active { display: inline-flex; }
   .dot-live {
     width: 7px; height: 7px; border-radius: 50%;
-    background: #22c55e;
-    box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+    background: #4ade80;
+    box-shadow: 0 0 8px rgba(74, 222, 128, 0.65);
   }
-  .dot-live.paused { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.7); }
+  .dot-live.paused { background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.6); }
 
   .icon-chip {
-    border: 1px solid rgba(148, 163, 184, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     background: rgba(255, 255, 255, 0.06);
-    color: #cbd5e1;
+    color: #b4b8bf;
     border-radius: 7px;
     padding: 2px 6px;
     font-size: 11px;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   }
-  .icon-chip:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
-  .icon-chip.danger { border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
-  .icon-chip.danger:hover { background: rgba(239, 68, 68, 0.25); color: #fff; }
-  .icon-chip.auto-on { border-color: rgba(34, 197, 94, 0.65); color: #86efac; background: rgba(34, 197, 94, 0.16); }
+  .icon-chip:hover { background: rgba(255, 255, 255, 0.12); color: #f5f7fa; }
+  .icon-chip.danger { border-color: rgba(248, 113, 113, 0.4); color: #f87171; }
+  .icon-chip.danger:hover { background: rgba(248, 113, 113, 0.22); color: #fff; }
+  .icon-chip.auto-on { border-color: rgba(74, 222, 128, 0.55); color: #4ade80; background: rgba(74, 222, 128, 0.14); }
 
   /* 权限缺失引导提示条（未授予辅助功能/屏幕录制时直接提示并提供一键跳转系统设置） */
   #perm-banner {
@@ -282,112 +282,121 @@
     width: 34px;
     height: 34px;
     border-radius: 50%;
-    border: 1px solid rgba(148, 163, 184, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     cursor: pointer;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(255, 255, 255, 0.08);
-    color: #94a3b8;
-    transition: all 0.2s ease;
+    background: rgba(255, 255, 255, 0.07);
+    color: #b4b8bf;
+    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
   }
-  .mic-btn:hover { transform: scale(1.06); color: #f8fafc; border-color: #38bdf8; }
+  .mic-btn:hover { color: #f5f7fa; border-color: #7aaaff; }
   .mic-btn.ready {
-    background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.38));
-    border-color: #38bdf8;
-    color: #e0f2fe;
-    box-shadow: 0 0 12px rgba(56, 189, 248, 0.35);
+    background: rgba(122, 170, 255, 0.16);
+    border-color: rgba(122, 170, 255, 0.65);
+    color: #7aaaff;
+    box-shadow: 0 0 0 3px rgba(122, 170, 255, 0.14);
   }
   .mic-btn.active {
-    background: linear-gradient(135deg, #ff5f8f, #ff7eb3);
-    border-color: #fda4af;
-    color: #fff;
-    animation: micPulse 1.2s ease-in-out infinite;
+    background: rgba(248, 113, 113, 0.22);
+    border-color: #f87171;
+    color: #f87171;
+    animation: micPulse 1.4s ease-in-out infinite;
   }
   .mic-btn.mini { width: 28px; height: 28px; }
   .mic-btn .lucide { width: 15px; height: 15px; }
   @keyframes micPulse {
-    0%, 100% { box-shadow: 0 0 8px rgba(255, 95, 143, 0.45); }
-    50% { box-shadow: 0 0 18px rgba(255, 95, 143, 0.85); }
+    0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.35); }
+    50% { box-shadow: 0 0 0 6px rgba(248, 113, 113, 0.08); }
   }
 
   #cmd-input {
     flex: 1;
-    min-height: 34px;
+    min-height: 36px;
     max-height: 96px;
     resize: none;
     border-radius: 12px;
-    border: 1px solid rgba(148, 163, 184, 0.26);
-    background: rgba(2, 6, 23, 0.52);
-    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(21, 21, 23, 0.78);
+    color: #f5f7fa;
     font-family: inherit;
     font-size: 13px;
     line-height: 1.45;
-    padding: 7px 10px;
+    padding: 8px 11px;
     outline: none;
     overflow-y: auto;
     user-select: text;
   }
-  #cmd-input::placeholder { color: #64748b; }
-  #cmd-input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18); }
+  #cmd-input::placeholder { color: #8f949b; }
+  #cmd-input:focus { border-color: #6f9cf5; box-shadow: 0 0 0 3px rgba(122, 170, 255, 0.20); }
 
   #send-btn {
     height: 34px;
-    padding: 0 13px;
+    padding: 0 14px;
     border: none;
-    border-radius: 12px;
+    border-radius: 999px;
     cursor: pointer;
     flex-shrink: 0;
     font-size: 12.5px;
     font-weight: 600;
-    color: #082f49;
-    background: linear-gradient(135deg, #38bdf8, #7dd3fc);
-    transition: all 0.16s ease;
+    color: #0f1115;
+    background: #f5f7fa;
+    transition: background 0.15s ease, opacity 0.15s ease;
     display: inline-flex;
     align-items: center;
     gap: 4px;
   }
-  #send-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
-  #send-btn:disabled { opacity: 0.45; cursor: default; }
+  #send-btn:hover:not(:disabled) { background: #ffffff; }
+  #send-btn:disabled { opacity: 0.4; cursor: default; }
 
-  /* ── 模型选择器（换装：双击桌宠打开） ── */
+  /* ── 模型选择器（与主应用深色曜石风格统一，告别突兀粉白配色） ── */
   #picker {
     position: fixed; inset: 0; z-index: 20;
     display: none; align-items: center; justify-content: center;
-    background: rgba(0, 0, 0, .35);
+    background: rgba(15, 17, 21, 0.56);
+    backdrop-filter: blur(8px);
     border-radius: 18px;
   }
   .picker-card {
-    background: linear-gradient(135deg, rgba(255, 255, 255, .96), rgba(245, 240, 250, .96));
-    border-radius: 18px; padding: 16px 18px;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, .3);
-    min-width: 260px; text-align: center;
+    background: rgba(27, 27, 28, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 18px; padding: 18px 20px;
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.52);
+    min-width: 268px; text-align: center;
+    color: #f5f7fa;
   }
-  .picker-title { font-size: 15px; font-weight: 600; color: #444; margin-bottom: 12px; }
-  .picker-grid { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .picker-title { font-size: 14px; font-weight: 600; color: #f5f7fa; margin-bottom: 14px; letter-spacing: -0.01em; }
+  .picker-grid { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-bottom: 14px; }
   .picker-item {
-    width: 74px; padding: 8px 4px; border-radius: 12px; cursor: pointer;
-    background: rgba(255, 255, 255, .8); border: 2px solid transparent;
-    transition: all .18s ease;
+    width: 76px; padding: 9px 6px; border-radius: 12px; cursor: pointer;
+    background: rgba(35, 35, 36, 0.9); border: 1px solid rgba(255, 255, 255, 0.10);
+    transition: background 0.16s ease, border-color 0.16s ease;
   }
-  .picker-item:hover { transform: translateY(-2px); box-shadow: 0 4px 14px rgba(0, 0, 0, .14); }
-  .picker-item.active { border-color: #ff5f8f; background: rgba(255, 95, 143, .1); }
+  .picker-item:hover { background: rgba(44, 44, 46, 0.95); border-color: rgba(255, 255, 255, 0.22); }
+  .picker-item.active { border-color: #7aaaff; background: rgba(122, 170, 255, 0.14); }
   .picker-thumb {
-    width: 46px; height: 52px; margin: 0 auto 6px; border-radius: 8px;
-    background: radial-gradient(circle at 30% 30%, #ffb3c6, #ff5f8f);
-    display: flex; align-items: center; justify-content: center; color: #fff;
+    width: 44px; height: 48px; margin: 0 auto 6px; border-radius: 10px;
+    background: #2c2c2e;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex; align-items: center; justify-content: center; color: #d6d9de;
   }
-  .picker-thumb .lucide { width: 22px; height: 22px; }
-  .picker-name { font-size: 12px; color: #555; }
-  .picker-nav { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 10px; }
+  .picker-item.active .picker-thumb { background: rgba(122, 170, 255, 0.20); color: #7aaaff; border-color: rgba(122, 170, 255, 0.35); }
+  .picker-thumb .lucide { width: 20px; height: 20px; }
+  .picker-name { font-size: 12px; color: #b4b8bf; }
+  .picker-item.active .picker-name { color: #f5f7fa; font-weight: 600; }
+  .picker-nav { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 12px; }
   .picker-nav button, .picker-close {
-    border: none; cursor: pointer; border-radius: 8px; padding: 5px 14px;
-    font-size: 12px; color: #fff; background: linear-gradient(135deg, #ff7eb3, #ff5f8f);
+    border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer; border-radius: 999px; padding: 5px 14px;
+    font-size: 12px; font-weight: 500; color: #f5f7fa; background: rgba(255, 255, 255, 0.08);
+    transition: background 0.15s ease;
   }
+  .picker-nav button:hover:not(:disabled), .picker-close:hover { background: rgba(255, 255, 255, 0.16); }
   .picker-nav button:disabled { opacity: .4; cursor: default; }
-  .picker-page { font-size: 12px; color: #777; min-width: 34px; }
-  .picker-close { background: linear-gradient(135deg, #a0a0b0, #7a7a88); }
+  .picker-page { font-size: 12px; color: #8f949b; min-width: 34px; font-variant-numeric: tabular-nums; }
+  .picker-close { background: #f5f7fa; color: #0f1115; border-color: #f5f7fa; font-weight: 600; }
+  .picker-close:hover { background: #ffffff; }
 </style>
 </head>
 <body data-display-mode="pet_only">
@@ -457,7 +466,7 @@
 
     <div class="input-row">
       <button id="mic-btn" class="mic-btn" title="点击开启/关闭实时语音"><div data-lucide="mic"></div></button>
-      <textarea id="cmd-input" rows="1" maxlength="2000" placeholder="输入桌面操作指令（真实鼠标执行，可叠加虚拟光标提示动画）…"></textarea>
+      <textarea id="cmd-input" rows="1" maxlength="2000" placeholder="输入桌面指令或点击左侧语音…"></textarea>
       <button type="button" id="send-btn">发送</button>
     </div>
   </div>
@@ -1349,6 +1358,127 @@
       })
       .catch(function () {});
   }, 1500);
+
+  /* ═══════════ AI 控制桌宠动作 / 表情 / 气泡 / 换装 / 显示模式 ═══════════ */
+  var _moodBadgeEl = null;
+  var _moodResetTimer = null;
+  var _moodAnimTimer = null;
+  var MOOD_PARAMS = {
+    happy:     { ParamMouthForm: 1.0, ParamEyeSmile: 0.9, ParamEyeLSmile: 0.9, ParamEyeRSmile: 0.9, ParamAngleZ: 6, ParamCheek: 0.6 },
+    excited:   { ParamMouthForm: 1.0, ParamMouthOpenY: 0.7, ParamEyeLOpen: 1.2, ParamEyeROpen: 1.2, ParamAngleY: 8, ParamCheek: 0.7 },
+    shy:       { ParamCheek: 1.0, ParamAngleZ: -8, ParamAngleX: -10, ParamEyeLOpen: 0.6, ParamEyeROpen: 0.6, ParamMouthForm: 0.3 },
+    love:      { ParamCheek: 1.0, ParamEyeSmile: 1.0, ParamEyeLSmile: 1.0, ParamEyeRSmile: 1.0, ParamMouthForm: 1.0, ParamAngleZ: 10 },
+    surprised: { ParamEyeLOpen: 1.35, ParamEyeROpen: 1.35, ParamMouthOpenY: 0.85, ParamBrowLY: 0.8, ParamBrowRY: 0.8 },
+    thinking:  { ParamAngleX: 12, ParamAngleY: 6, ParamEyeBallX: 0.5, ParamEyeBallY: 0.5, ParamBrowLY: 0.4 },
+    sad:       { ParamMouthForm: -0.9, ParamAngleY: -10, ParamBrowLY: -0.8, ParamBrowRY: -0.8, ParamEyeLOpen: 0.55, ParamEyeROpen: 0.55 },
+    angry:     { ParamBrowLY: -1.0, ParamBrowRY: -1.0, ParamBrowLAngle: -0.8, ParamBrowRAngle: -0.8, ParamMouthForm: -0.8, ParamCheek: 0.4 },
+    sleepy:    { ParamEyeLOpen: 0.22, ParamEyeROpen: 0.22, ParamAngleY: -12, ParamMouthOpenY: 0.25 },
+    wave:      { ParamAngleZ: 12, ParamMouthForm: 0.9, ParamEyeLSmile: 0.8, ParamEyeRSmile: 0.8 },
+    nod:       { ParamAngleY: -14, ParamMouthForm: 0.6 },
+  };
+
+  function _showMoodBadge(emoji, durationMs) {
+    if (!emoji) return;
+    if (!_moodBadgeEl) {
+      _moodBadgeEl = document.createElement('div');
+      _moodBadgeEl.id = 'pet-mood-badge';
+      _moodBadgeEl.style.cssText = 'position:absolute;top:14px;right:20px;font-size:28px;pointer-events:none;z-index:20;filter:drop-shadow(0 2px 6px rgba(0,0,0,.35));transition:opacity .25s ease,transform .25s ease;opacity:0;transform:scale(.6)';
+      stageWrapEl.style.position = stageWrapEl.style.position || 'relative';
+      stageWrapEl.appendChild(_moodBadgeEl);
+    }
+    _moodBadgeEl.textContent = emoji;
+    _moodBadgeEl.style.opacity = '1';
+    _moodBadgeEl.style.transform = 'scale(1)';
+    clearTimeout(_moodResetTimer);
+    _moodResetTimer = setTimeout(function () {
+      if (_moodBadgeEl) {
+        _moodBadgeEl.style.opacity = '0';
+        _moodBadgeEl.style.transform = 'scale(.7)';
+      }
+      _clearMoodParams();
+    }, Math.max(800, durationMs || 3500));
+  }
+
+  function _clearMoodParams() {
+    clearInterval(_moodAnimTimer);
+    _moodAnimTimer = null;
+  }
+
+  function _applyMoodParams(moodKey, durationMs) {
+    _clearMoodParams();
+    var preset = MOOD_PARAMS[moodKey];
+    if (!preset || !model || !model.internalModel || !model.internalModel.coreModel) return;
+    var core = model.internalModel.coreModel;
+    var endAt = Date.now() + Math.max(800, durationMs || 3500);
+    _moodAnimTimer = setInterval(function () {
+      if (Date.now() > endAt || !model || !model.internalModel || !model.internalModel.coreModel) {
+        _clearMoodParams();
+        return;
+      }
+      Object.keys(preset).forEach(function (pid) {
+        try {
+          if (typeof core.setParameterValueById === 'function') {
+            core.setParameterValueById(pid, preset[pid]);
+          }
+        } catch (e) {}
+      });
+    }, 33);
+  }
+
+  window.__runPetAction = function (cmd) {
+    if (!cmd || typeof cmd !== 'object') return;
+    var act = String(cmd.action || 'expression');
+    var dur = Number(cmd.duration_ms || 4000);
+    if (act === 'display_mode' && cmd.display_mode) {
+      setDisplayMode(cmd.display_mode);
+      return;
+    }
+    if (act === 'switch_model' && cmd.model_name) {
+      var target = String(cmd.model_name).toLowerCase();
+      for (var i = 0; i < MODELS.length; i++) {
+        if (String(MODELS[i].dir || '').toLowerCase() === target || String(MODELS[i].name || '').toLowerCase() === target) {
+          loadModel(i);
+          if (cmd.text) showNotice(cmd.text, false);
+          break;
+        }
+      }
+      return;
+    }
+    if (act === 'reset_pose') {
+      _clearMoodParams();
+      if (_moodBadgeEl) _moodBadgeEl.style.opacity = '0';
+      if (model && model.internalModel && model.internalModel.coreModel) {
+        try { model.internalModel.coreModel.startRandomMotionGroup('Idle'); } catch (e) {}
+      }
+      return;
+    }
+    if (cmd.text) {
+      showNotice(cmd.text, false);
+    }
+    if (cmd.mood_emoji) {
+      _showMoodBadge(cmd.mood_emoji, dur);
+    }
+    if (cmd.expression) {
+      if (model && typeof model.expression === 'function') {
+        try { model.expression(cmd.expression); } catch (e) {}
+      }
+      _applyMoodParams(String(cmd.expression).toLowerCase(), dur);
+    }
+    if (cmd.motion_group && model) {
+      var mg = String(cmd.motion_group);
+      var idx = typeof cmd.index === 'number' && cmd.index >= 0 ? cmd.index : undefined;
+      try {
+        if (typeof model.motion === 'function') {
+          var p = idx !== undefined ? model.motion(mg, idx) : model.motion(mg);
+          if (p && typeof p.catch === 'function') {
+            p.catch(function () { try { model.motion('Idle'); } catch (e2) {} });
+          }
+        } else if (model.internalModel && model.internalModel.coreModel && typeof model.internalModel.coreModel.startRandomMotionGroup === 'function') {
+          model.internalModel.coreModel.startRandomMotionGroup(mg);
+        }
+      } catch (e) {}
+    }
+  };
 
   if (window.lucide) lucide.createIcons();
   setDisplayMode(displayMode);

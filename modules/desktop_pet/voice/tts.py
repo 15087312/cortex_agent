@@ -177,6 +177,15 @@ def _qwen3_model():
             from mlx_audio.tts.utils import load_model
 
             model = load_model(target)
+            # 防御性兼容：若 mlx_audio 未能完成 Qwen3-TTS post_load_hook 导致 tokenizer 为空，主动补调；
+            # 仍为空时立即标记失败以回退 Kokoro/Piper，避免每句话重复打印堆栈报错。
+            if getattr(model, "tokenizer", None) is None and callable(getattr(model, "post_load_hook", None)):
+                try:
+                    model = model.post_load_hook(model, Path(target)) or model
+                except (ImportError, OSError, RuntimeError, ValueError) as _hook_err:
+                    logger.warning(f"Qwen3-TTS post_load_hook 补调失败: {_hook_err}")
+            if hasattr(model, "generate_custom_voice") and getattr(model, "tokenizer", None) is None:
+                raise ValueError("Tokenizer not loaded after post_load_hook")
             _QWEN3_CACHE.clear()
             _QWEN3_CACHE.update({"key": target, "model": model})
             logger.info(f"Qwen3-TTS MLX 已加载: {model_id}")

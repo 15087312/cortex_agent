@@ -224,7 +224,7 @@ def test_chat_synthesizes_voice_when_enabled(client, store, engine, monkeypatch,
     engine.tokens = ["<think>想</think>", "你好 *世界*"]
     with client.stream("POST", "/stream/pet/chat", json={"text": "hi"}) as r:
         frames = _frames(r)
-    assert frames[-1]["audio_url"] == "/audio/reply.wav"
+    assert frames[-1]["audio_url"].split("?", 1)[0] == "/audio/reply.wav"
     spoken = fake_synth.call_args.args[0]
     assert "think" not in spoken and "*" not in spoken
     assert "你好" in spoken and "世界" in spoken
@@ -263,7 +263,7 @@ def test_chat_auto_turn_respects_proactive_speak_switch(client, store, engine, m
     engine.tokens = ["独白<say>主动搭话</say>"]
     with client.stream("POST", "/stream/pet/chat", json={"text": ""}) as r:
         frames = _frames(r)
-    assert frames[-1]["audio_url"] == "/audio/proactive.wav"
+    assert frames[-1]["audio_url"].split("?", 1)[0] == "/audio/proactive.wav"
     assert fake_synth.call_args.args[0] == "主动搭话"
 
 

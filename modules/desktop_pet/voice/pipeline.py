@@ -111,8 +111,9 @@ def notify_reply_started() -> None:
 
 
 def notify_tts_ready(audio_url: str) -> None:
-    """TTS 就绪：把 URL 推送给前端播放（本地路径转成 /audio/ URL）"""
-    audio_url = _normalize_audio_url(audio_url)
+    """TTS 就绪：把 URL 推送给前端播放（本地路径转成 /audio/ URL，启用鉴权时附短期签名）"""
+    from infra.local_session import sign_audio_url
+    audio_url = sign_audio_url(_normalize_audio_url(audio_url))
     for p in _notify_targets():
         try:
             p.notify_tts_ready(audio_url)
@@ -467,7 +468,8 @@ class RealtimeVoicePipeline:
         speaker_role = vp_result.get("role") or ("owner" if is_owner else "member")
         with _active_lock:
             _current_pipeline = self  # 本轮回复/TTS 只推给触发它的连接
-        logger.info(f"实时语音转写(主人): speaker={speaker or '-'} text={text[:80]}")
+        label = "主人" if is_owner else "开放模式"
+        logger.info(f"实时语音转写({label}): speaker={speaker or '-'} text={text[:80]}")
 
         # P0-06：若 Skydive 2.0 会话活跃，按统一路由分流，确保同一句话不会同时进入 Skydive 和普通桌宠聊天
         active_orch = _get_active_skydive_orchestrator()

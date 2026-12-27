@@ -214,6 +214,7 @@ def test_read_error_is_retried_not_fatal():
 
 def test_start_without_pyaudio_reports_reason(monkeypatch):
     monkeypatch.setitem(sys.modules, "pyaudio", None)
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
     listener = _listener()
     assert listener.start() is False
     assert "pyaudio" in listener.last_error

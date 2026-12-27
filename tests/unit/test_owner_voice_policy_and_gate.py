@@ -137,26 +137,34 @@ def test_legacy_profiles_default_to_member(tmp_path):
 def test_voice_policy_matrix():
     from infra.voice_policy import evaluate_voice_policy
 
-    # 无 owner + 请求常开 → 强制降级 manual
+    # 无 owner + 请求常开 → 允许常开（开放模式：录入所有人）
     p1 = evaluate_voice_policy(requested_always_on=True, voiceprint_enabled=True, owner_configured=False)
-    assert p1["always_on_allowed"] is False
-    assert p1["effective_mode"] == "manual"
-    assert p1["blocked_reason"] == "owner_voiceprint_required"
+    assert p1["always_on_allowed"] is True
+    assert p1["owner_only"] is False
+    assert p1["listen_scope"] == "all"
+    assert p1["effective_mode"] == "always_on"
+    assert p1["blocked_reason"] == ""
 
-    # 有 owner + 声纹关 + 请求常开 → 强制降级 manual
+    # 有 owner + 声纹关 + 请求常开 → 允许常开（开放模式：录入所有人）
     p2 = evaluate_voice_policy(requested_always_on=True, voiceprint_enabled=False, owner_configured=True)
-    assert p2["always_on_allowed"] is False
-    assert p2["effective_mode"] == "manual"
-    assert p2["blocked_reason"] == "voiceprint_disabled"
+    assert p2["always_on_allowed"] is True
+    assert p2["owner_only"] is False
+    assert p2["listen_scope"] == "all"
+    assert p2["effective_mode"] == "always_on"
+    assert p2["blocked_reason"] == ""
 
-    # 有 owner + 声纹开 + 未请求常开 → manual 但允许常开
+    # 有 owner + 声纹开 + 未请求常开 → manual 但启用仅主人模式
     p3 = evaluate_voice_policy(requested_always_on=False, voiceprint_enabled=True, owner_configured=True)
     assert p3["always_on_allowed"] is True
+    assert p3["owner_only"] is True
+    assert p3["listen_scope"] == "owner_only"
     assert p3["effective_mode"] == "manual"
 
-    # 有 owner + 声纹开 + 请求常开 → always_on
+    # 有 owner + 声纹开 + 请求常开 → always_on + 仅主人模式
     p4 = evaluate_voice_policy(requested_always_on=True, voiceprint_enabled=True, owner_configured=True)
     assert p4["always_on_allowed"] is True
+    assert p4["owner_only"] is True
+    assert p4["listen_scope"] == "owner_only"
     assert p4["effective_mode"] == "always_on"
     assert p4["blocked_reason"] == ""
 
@@ -223,15 +231,19 @@ def test_mic_listener_drops_non_owner_before_asr_and_no_tts_interrupt(monkeypatc
 
 @pytest.mark.asyncio
 async def test_pet_engine_and_integration_reject_unverified_speech(monkeypatch):
+    from config.settings import settings
     from modules.desktop_pet.pet_engine import PetEngine
     from modules.shared.events import PerceptionEvent, PerceptionEventType
 
+    monkeypatch.setattr(settings, "DESKTOP_PET_ENABLED", True)
     engine = PetEngine()
     engine._running = True
     engine.chat = AsyncMock(return_value="reply")
     engine._after_reply = AsyncMock()
+    assert engine.enabled is True
 
     # 明确未通过主人验证的事件 → 丢弃
+    engine._last_rejected_reason = ""
     ev = PerceptionEvent(
         event_type=PerceptionEventType.SPEECH_DETECTED,
         source="realtime_voice",
@@ -239,32 +251,87 @@ async def test_pet_engine_and_integration_reject_unverified_speech(monkeypatch):
     )
     await engine._on_speech(ev)
     engine.chat.assert_not_awaited()
+    assert engine._last_rejected_reason == "not_owner"
+
+    # 开放收音模式（无主人声纹）：role="any" 放行进入桌宠聊天，但不会伪装为 owner_verified=True
+    monkeypatch.setattr(
+        "infra.voice_policy.evaluate_voice_policy",
+        lambda **kw: {
+            "owner_configured": False, "owner_name": "", "voiceprint_enabled": False,
+            "requested_always_on": True, "always_on_allowed": True,
+            "owner_only": False, "listen_scope": "all",
+            "effective_mode": "always_on", "blocked_reason": "",
+        },
+    )
+    engine._try_route_voice_to_skydive = AsyncMock(return_value=False)
+    ev_open = PerceptionEvent(
+        event_type=PerceptionEventType.SPEECH_DETECTED,
+        source="realtime_voice",
+        payload={"text": "开放模式测试", "owner_verified": False, "speaker_role": "any"},
+    )
+    await engine._on_speech(ev_open)
+    engine.chat.assert_awaited_once_with("开放模式测试")
+    engine._try_route_voice_to_skydive.assert_awaited_once_with("开放模式测试", owner_verified=False)
+
+    # 仅主人模式已启用时，即使伪造 speaker_role="any" 也必须拦截
+    engine.chat.reset_mock()
+    engine._last_rejected_reason = ""
+    monkeypatch.setattr(
+        "infra.voice_policy.evaluate_voice_policy",
+        lambda **kw: {
+            "owner_configured": True, "owner_name": "主人", "voiceprint_enabled": True,
+            "requested_always_on": True, "always_on_allowed": True,
+            "owner_only": True, "listen_scope": "owner_only",
+            "effective_mode": "always_on", "blocked_reason": "",
+        },
+    )
+    await engine._on_speech(ev_open)
+    engine.chat.assert_not_awaited()
+    assert engine._last_rejected_reason == "not_owner"
+    engine._last_rejected_reason = ""
+    engine.submit_utterance("伪造开放模式", source="mic", owner_verified=False, speaker_role="any")
+    assert engine._pending_voice == []
+    assert engine._last_rejected_reason == "not_owner"
 
 
-def test_pet_api_blocks_always_on_without_owner_and_guards_manual_transcribe(monkeypatch):
+def test_pet_api_allows_always_on_without_owner_and_guards_manual_transcribe_when_owner_set(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from modules.desktop_pet.api import router as pet_router
+    from modules.desktop_pet.pet_engine import PetEngine
     from modules.desktop_pet.store import PetStore
+
+    tmp_store = PetStore(str(tmp_path / "pet.db"))
+    monkeypatch.setattr(PetStore, "get_instance", classmethod(lambda cls: tmp_store))
+    monkeypatch.setattr(PetEngine, "_instance", None, raising=False)
 
     app = FastAPI()
     app.include_router(pet_router)
     client = TestClient(app)
 
-    # 无主人开启 realtime_voice → 409 OWNER_VOICEPRINT_REQUIRED
+    # 无主人开启 realtime_voice → 允许启用常开（开放模式：录入所有人）
     monkeypatch.setattr(
         "infra.voice_policy.evaluate_voice_policy",
         lambda **kw: {
             "owner_configured": False, "owner_name": "", "voiceprint_enabled": True,
-            "requested_always_on": True, "always_on_allowed": False,
-            "effective_mode": "manual", "blocked_reason": "owner_voiceprint_required",
+            "requested_always_on": True, "always_on_allowed": True,
+            "owner_only": False, "listen_scope": "all",
+            "effective_mode": "always_on", "blocked_reason": "",
         },
     )
     resp = client.put("/stream/pet/config", json={"realtime_voice": True})
-    assert resp.status_code == 409
-    assert resp.json()["code"] == "OWNER_VOICEPRINT_REQUIRED"
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    assert resp.json()["data"]["realtime_voice"] is True
 
-    # 手动录音：非主人 → 403 NOT_OWNER 且不调用 ASR
+    # 状态接口正确暴露 owner_only / listen_scope
+    st = client.get("/stream/pet/voice/status")
+    assert st.status_code == 200
+    assert st.json()["data"]["always_on_allowed"] is True
+    assert st.json()["data"]["owner_only"] is False
+    assert st.json()["data"]["listen_scope"] == "all"
+
+    # 手动录音：已配置主人且非主人 → 403 NOT_OWNER 且不调用 ASR
     asr_called = []
     monkeypatch.setattr(
         "infra.voiceprint_gate.evaluate_voiceprint_async",
@@ -282,3 +349,91 @@ def test_pet_api_blocks_always_on_without_owner_and_guards_manual_transcribe(mon
     assert r_deny.status_code == 403
     assert r_deny.json()["code"] == "NOT_OWNER"
     assert asr_called == []
+
+
+def test_mic_listener_open_mode_passes_through_without_spoofing_owner(monkeypatch):
+    from modules.desktop_pet.pet_engine import PetEngine
+    from modules.desktop_pet.voice.mic_listener import BackendMicListener
+
+    monkeypatch.setattr(
+        "infra.voiceprint_gate.evaluate_voiceprint",
+        lambda *a, **kw: {
+            "enabled": False, "allowed": True, "is_owner": False,
+            "speaker": None, "role": "any", "similarity": 0.0, "reason": "no_owner_configured",
+        },
+    )
+    monkeypatch.setattr(
+        "infra.voice_policy.evaluate_voice_policy",
+        lambda **kw: {
+            "owner_configured": False, "owner_name": "", "voiceprint_enabled": False,
+            "requested_always_on": True, "always_on_allowed": True,
+            "owner_only": False, "listen_scope": "all",
+            "effective_mode": "always_on", "blocked_reason": "",
+        },
+    )
+    monkeypatch.setattr(
+        "modules.desktop_pet.voice.asr.transcribe_pcm",
+        lambda *a, **kw: "任何人说的话",
+    )
+
+    engine = PetEngine()
+    engine._running = True
+    engine._loop_async = None
+    engine._pending_voice = []
+    tts_interrupted = []
+
+    listener = BackendMicListener(
+        on_utterance=engine.submit_utterance,
+        on_utterance_with_vp=engine._on_mic_utterance,
+        on_speech_start=lambda: tts_interrupted.append(True),
+        calibration_ms=0,
+    )
+    listener._running = True
+    listener._asr_queue.put_nowait(b"\x01\x00" * 1000)
+    listener._asr_queue.put_nowait(b"")
+    listener._asr_loop()
+
+    assert tts_interrupted == [True]
+    assert engine._pending_voice == ["任何人说的话"]
+    assert engine._pending_voice_owner_verified is False
+
+
+def test_voice_websocket_allows_open_mode_without_owner(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from modules.desktop_pet.api import router as pet_router
+    from modules.desktop_pet.store import PetStore
+
+    tmp_store = PetStore(str(tmp_path / "pet.db"))
+    tmp_store.update_config({"realtime_voice": True})
+    monkeypatch.setattr(PetStore, "get_instance", classmethod(lambda cls: tmp_store))
+
+    app = FastAPI()
+    app.include_router(pet_router)
+    client = TestClient(app)
+
+    monkeypatch.setattr(
+        "infra.voice_policy.evaluate_voice_policy",
+        lambda **kw: {
+            "owner_configured": False, "owner_name": "", "voiceprint_enabled": False,
+            "requested_always_on": True, "always_on_allowed": True,
+            "owner_only": False, "listen_scope": "all",
+            "effective_mode": "always_on", "blocked_reason": "",
+        },
+    )
+    seen = {}
+
+    class FakeHandler:
+        def __init__(self, ws):
+            seen["ws"] = ws
+
+        async def handle(self):
+            await seen["ws"].accept()
+            await seen["ws"].send_text("open-ok")
+
+    monkeypatch.setattr("modules.desktop_pet.voice.ws_handler.VoiceWebSocketHandler", FakeHandler)
+    from config.settings import settings as _settings
+    key = getattr(_settings, "SIMPLE_API_KEY", "") or ""
+    auth = f"?api_key={key}" if key else ""
+    with client.websocket_connect(f"/stream/pet/voice{auth}") as ws:
+        assert ws.receive_text() == "open-ok"

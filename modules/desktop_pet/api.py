@@ -181,6 +181,73 @@ async def pet_window_layout_set(body: PetWindowLayoutRequest):
     return {"success": True, "data": dict(_pet_layout)}
 
 
+class PetActionRequest(BaseModel):
+    action: str = Field(default="expression", max_length=32)
+    expression: str = Field(default="", max_length=64)
+    motion_group: str = Field(default="", max_length=64)
+    index: int = Field(default=-1, ge=-1, le=200)
+    text: str = Field(default="", max_length=160)
+    model_name: str = Field(default="", max_length=64)
+    display_mode: str = Field(default="", max_length=32)
+    duration_ms: int = Field(default=4000, ge=500, le=30000)
+
+
+class PetPopupRequest(BaseModel):
+    text: str = Field(default="", max_length=300)
+    title: str = Field(default="", max_length=60)
+    duration_ms: int = Field(default=8000, ge=0, le=60000)
+    mode: str = Field(default="show", pattern=r"^(show|hide)$")
+    target: str = Field(default="bubble", pattern=r"^(bubble|skydive|dialog)$")
+    os_notify: bool = False
+
+
+@router.get("/actions")
+async def pet_list_actions():
+    """查询桌宠可用动作组、情绪/表情预设、形象列表与显示模式。"""
+    from infra.tool_manager.tools.pet_interaction_tools import (
+        PET_DISPLAY_MODES,
+        PET_MODEL_NAMES,
+        PET_MOOD_PRESETS,
+        PET_MOTION_GROUPS,
+    )
+    return {
+        "success": True,
+        "data": {
+            "moods": PET_MOOD_PRESETS,
+            "motion_groups": list(PET_MOTION_GROUPS),
+            "models": list(PET_MODEL_NAMES),
+            "display_modes": list(PET_DISPLAY_MODES),
+        },
+    }
+
+
+@router.post("/action")
+async def pet_trigger_action(body: PetActionRequest):
+    """下发桌宠动作/表情/气泡/换装/显示模式指令（经 SSE 实时推送至 Live2D 与网页）。"""
+    from infra.tool_manager.tools.pet_interaction_tools import dispatch_pet_action
+    res = dispatch_pet_action(**body.model_dump())
+    if not res.get("success"):
+        return JSONResponse(status_code=400, content=res)
+    return res
+
+
+@router.get("/stickers")
+async def pet_list_stickers():
+    """返回全部可用表情包（内置 20 款 + data/stickers/ 自定义图片）。"""
+    from infra.tool_manager.tools.pet_interaction_tools import list_available_stickers
+    return {"success": True, "data": {"stickers": list_available_stickers()}}
+
+
+@router.post("/popup")
+async def pet_trigger_popup(body: PetPopupRequest):
+    """弹出或收起桌面文字气泡弹窗（默认 bubble，可选 dialog / 系统原生通知）。"""
+    from infra.tool_manager.tools.pet_interaction_tools import pet_send_popup
+    res = pet_send_popup(**body.model_dump())
+    if not res.get("success"):
+        return JSONResponse(status_code=400, content=res)
+    return res
+
+
 @router.post("/voice/route")
 async def pet_voice_route_set(body: PetVoiceRouteRequest):
     """切换语音指令路由通道与 auto_execute（需鉴权，不放入免鉴权回环白名单）。"""
@@ -457,7 +524,8 @@ async def pet_chat_stream(body: PetChatRequest):
                         from modules.desktop_pet.voice import tts as pet_tts
                         path = await asyncio.to_thread(pet_tts.synthesize, tts_text)
                         if path:
-                            audio_url = "/audio/" + os.path.basename(path)
+                            from infra.local_session import sign_audio_url
+                            audio_url = sign_audio_url("/audio/" + os.path.basename(path))
                     except (ImportError, OSError, RuntimeError, ValueError) as e:
                         logger.debug(f"[Pet] 语音合成失败（不影响文本回复）: {e}")
             try:
@@ -490,10 +558,15 @@ async def pet_get_config():
     """桌宠独立配置（人设、API、循环类型、记忆开关）"""
     from modules.desktop_pet.store import PetStore
     cfg = PetStore.get_instance().get_config()
-    # API Key 不回显明文，仅告知是否已配置
+    # API Key 不回显明文，仅告知是否已配置；同时透传真实生效的 PET_TOOL_WHITELIST 供前端过滤
     out = dict(cfg)
     out["api_key_set"] = bool(cfg.get("api_key"))
     out.pop("api_key", None)
+    try:
+        from modules.desktop_pet.react_loop import CustomLoop
+        out["allowed_tools"] = sorted(CustomLoop.PET_TOOL_WHITELIST)
+    except (ImportError, AttributeError):
+        out["allowed_tools"] = []
     return {"success": True, "data": out}
 
 # @link:block FnModulesDesktopPetApiPetUpdateConfig_6d03d1 = Structure
@@ -501,7 +574,6 @@ async def pet_get_config():
 async def pet_update_config(body: PetConfigRequest):
     """更新桌宠独立配置（仅更新传入字段）"""
     from modules.desktop_pet.store import PetStore
-    from infra.voice_policy import evaluate_voice_policy
 
     store = PetStore.get_instance()
     patch = {k: v for k, v in body.model_dump(exclude_none=True).items()}
@@ -516,26 +588,7 @@ async def pet_update_config(body: PetConfigRequest):
         if new_url != cur_url and store.get_config().get("api_key"):
             raise HTTPException(409, "请在敏感配置向导中变更地址并重新输入或清除密钥")
 
-    # 守卫：禁止在未配置主人声纹或未开启声纹开关时开启常开麦克风
-    if patch.get("realtime_voice") is True:
-        policy = evaluate_voice_policy(requested_always_on=True)
-        if not policy["always_on_allowed"]:
-            if policy["blocked_reason"] == "owner_voiceprint_required":
-                code = "OWNER_VOICEPRINT_REQUIRED"
-                message = "请先录入主人声音记忆"
-            else:
-                code = "VOICEPRINT_DISABLED"
-                message = "请先开启声纹识别开关后再启用常开麦克风"
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "success": False,
-                    "code": code,
-                    "message": message,
-                    "error": {"code": code, "message": message},
-                },
-            )
-
+    # 开放收音：未配置主人声纹或关闭声纹识别时也允许常开，仅在两者皆启用时过滤非主人语音
     if pid is not None and store.set_active_persona(int(pid)) is None:
         return {"success": False, "error": "persona not found"}
     cfg = store.update_config(patch) if patch else store.get_config()
@@ -764,6 +817,7 @@ async def pet_voice_status():
             data = engine.voice_status()
         else:
             policy = evaluate_voice_policy()
+            owner_only = bool(policy.get("owner_only", policy["owner_configured"] and policy["voiceprint_enabled"]))
             data = {
                 "running": False, "state": "idle", "last_error": "",
                 "energy_threshold": 0, "silence_duration": 0,
@@ -774,12 +828,15 @@ async def pet_voice_status():
                 "requested_always_on": policy["requested_always_on"],
                 "effective_mode": policy["effective_mode"],
                 "always_on_allowed": policy["always_on_allowed"],
+                "owner_only": owner_only,
+                "listen_scope": policy.get("listen_scope", "owner_only" if owner_only else "all"),
                 "blocked_reason": policy["blocked_reason"],
                 "last_rejected_reason": "",
                 "dropped_segments": get_dropped_segments_count(),
             }
     except Exception as e:
         policy = evaluate_voice_policy()
+        owner_only = bool(policy.get("owner_only", policy["owner_configured"] and policy["voiceprint_enabled"]))
         data = {
             "running": False, "state": "idle", "last_error": str(e),
             "owner_configured": policy["owner_configured"],
@@ -788,6 +845,8 @@ async def pet_voice_status():
             "requested_always_on": policy["requested_always_on"],
             "effective_mode": policy["effective_mode"],
             "always_on_allowed": policy["always_on_allowed"],
+            "owner_only": owner_only,
+            "listen_scope": policy.get("listen_scope", "owner_only" if owner_only else "all"),
             "blocked_reason": policy["blocked_reason"],
             "last_rejected_reason": "",
         }
@@ -801,6 +860,12 @@ async def pet_voice_status():
         data["tts_backend"] = pet_tts.active_backend()
     except Exception:
         data["tts_backend"] = "unknown"
+    if not data.get("asr_backend"):
+        try:
+            from modules.desktop_pet.voice import asr as pet_asr
+            data["asr_backend"] = pet_asr.active_asr_backend()
+        except Exception:
+            data["asr_backend"] = "unknown"
     return {"success": True, "data": data}
 
 
@@ -890,7 +955,7 @@ async def pet_voice_transcribe(
 async def pet_voice_websocket(websocket: WebSocket):
     """实时语音 WebSocket — 前端麦克风 PCM 音频流 → VAD → ASR → PetEngine → TTS
 
-    仅当常开策略允许（已配置主人声纹 + 开启声纹识别）且启用了实时语音时可用。
+    启用实时语音即可使用；已配置主人声纹且开启声纹识别时仅识别主人，否则为开放收音模式。
     """
     # WS 握手鉴权 + 本地 Origin 防护：防跨站 WS 劫持（CSWSH）
     from modules.desktop_pet.skydive_api import _ws_local_origin_ok
@@ -904,16 +969,11 @@ async def pet_voice_websocket(websocket: WebSocket):
 
     from config.settings import settings
     from modules.desktop_pet.store import PetStore
-    from infra.voice_policy import evaluate_voice_policy
 
     pet_cfg = PetStore.get_instance().get_config()
     want_realtime = bool(pet_cfg.get("realtime_voice") or getattr(settings, "PERCEPTION_VOICE_REALTIME", False))
-    policy = evaluate_voice_policy(requested_always_on=want_realtime, pet_config=pet_cfg)
     if not want_realtime:
         await websocket.close(code=1008, reason="Realtime voice disabled")
-        return
-    if not policy["always_on_allowed"]:
-        await websocket.close(code=1008, reason=policy["blocked_reason"] or "Owner voiceprint required")
         return
 
     from modules.desktop_pet.voice.ws_handler import VoiceWebSocketHandler

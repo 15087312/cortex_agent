@@ -117,7 +117,9 @@ def active_asr_backend() -> str:
         except (ImportError, RuntimeError, OSError) as _exc:
             logger.debug("[active_asr_backend] 探测 SenseVoice 后端失败，回退 Whisper: %s", _exc)
         if resolve_whisper_size(getattr(settings, "PERCEPTION_VOICE_MODEL", "base")):
-            return "whisper"
+            import importlib.util
+            if importlib.util.find_spec("whisper") is not None:
+                return "whisper"
         return "none"
     except Exception:
         return "none"

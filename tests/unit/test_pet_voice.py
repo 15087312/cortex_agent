@@ -440,6 +440,7 @@ def test_mic_listener_reports_error_without_pyaudio(monkeypatch):
     from modules.desktop_pet.voice import mic_listener as ml_mod
 
     monkeypatch.setitem(sys.modules, "pyaudio", None)  # import 会抛 ImportError
+    monkeypatch.setitem(sys.modules, "sounddevice", None)
     listener = ml_mod.BackendMicListener(on_utterance=lambda t: None)
     assert listener.start() is False
     assert "pyaudio" in listener.last_error

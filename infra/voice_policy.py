@@ -4,11 +4,14 @@
 - owner_configured = speaker_store 是否存在 role=owner 的声纹档案
 - voiceprint_enabled = settings.VOICEPRINT_ENABLED
 - requested_always_on = pet_config.realtime_voice
-- always_on_allowed = owner_configured and voiceprint_enabled
-- effective_mode = "always_on" if (requested_always_on and always_on_allowed) else "manual"
+- owner_only = owner_configured and voiceprint_enabled
+- listen_scope = "owner_only" if owner_only else "all"
+- always_on_allowed = True（未录入主人声纹或关闭声纹时也允许常开，但会录入所有人说的话）
+- effective_mode = "always_on" if requested_always_on else "manual"
 
 任何麦克风常开路径（BackendMicListener / WebSocket 全双工 / VoiceDetector）都必须
-调用本策略：未配置主人声纹或未开启声纹验证时，禁止常开，强制降级为 manual。
+调用本策略：仅当 owner_configured 且 voiceprint_enabled 时启用仅主人声纹过滤，
+否则以开放收音模式运行（录入所有说话人语音）。
 """
 from __future__ import annotations
 
@@ -93,14 +96,11 @@ def evaluate_voice_policy(
         if owner_name is None:
             owner_name = "主人" if owner_configured else ""
 
-    always_on_allowed = bool(owner_configured and voiceprint_enabled)
-    effective_mode = "always_on" if (requested_always_on and always_on_allowed) else "manual"
-
+    owner_only = bool(owner_configured and voiceprint_enabled)
+    listen_scope = "owner_only" if owner_only else "all"
+    always_on_allowed = True
+    effective_mode = "always_on" if requested_always_on else "manual"
     blocked_reason = ""
-    if not owner_configured:
-        blocked_reason = "owner_voiceprint_required"
-    elif not voiceprint_enabled:
-        blocked_reason = "voiceprint_disabled"
 
     return {
         "owner_configured": owner_configured,
@@ -109,6 +109,8 @@ def evaluate_voice_policy(
         "voiceprint_enabled": voiceprint_enabled,
         "requested_always_on": requested_always_on,
         "always_on_allowed": always_on_allowed,
+        "owner_only": owner_only,
+        "listen_scope": listen_scope,
         "effective_mode": effective_mode,
         "blocked_reason": blocked_reason,
     }
