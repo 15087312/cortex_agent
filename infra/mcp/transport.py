@@ -11,12 +11,40 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import os
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass, field
 
 from utils.logger import setup_logger
 
 logger = setup_logger("mcp_transport")
+
+# 第三方 stdio MCP 子进程默认最小环境白名单（避免继承父进程全部 API Key / Token）
+_STDIO_SAFE_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM",
+    "TMPDIR", "TMP", "TEMP", "TZ", "PWD", "SYSTEMROOT", "WINDIR",
+    "COMSPEC", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+    "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "PYTHONPATH", "VIRTUAL_ENV",
+    "CONDA_PREFIX", "NODE_PATH", "NPM_CONFIG_CACHE",
+})
+
+
+def build_safe_stdio_env(extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """为第三方 stdio MCP 子进程构造最小安全环境变量字典。
+
+    仅透传基础运行环境白名单（及 LC_* 区域设置），再加上配置中显式声明的 `server.env`；
+    阻断父进程中的 LLM API Key、SMTP 密码、SIMPLE_API_KEY 等敏感凭据隐式泄漏给子进程。
+    """
+    safe: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        if k in _STDIO_SAFE_ENV_KEYS or k.startswith("LC_"):
+            safe[k] = v
+    if extra_env:
+        for k, v in extra_env.items():
+            if v is not None:
+                safe[str(k)] = str(v)
+    return safe
 
 
 def _structured_result(result: Any) -> Dict[str, Any]:
@@ -184,7 +212,7 @@ class MCPStdioTransport:
             params = StdioServerParameters(
                 command=self._command,
                 args=self._args,
-                env=self._env or None,
+                env=build_safe_stdio_env(self._env),
             )
             self._stdio_ctx = stdio_client(params)
             self._read, self._write = await self._stdio_ctx.__aenter__()

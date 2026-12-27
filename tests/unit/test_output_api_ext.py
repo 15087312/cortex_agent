@@ -86,7 +86,7 @@ def test_speech_output_with_audio(client, mock_io):
     with patch("modules.output_system.tts.TTSEngine", return_value=engine):
         r = _post(client, "/output/speech", json={"text": "语音"})
     assert r.status_code == 200
-    assert r.json()["data"]["audio_url"] == "/audio/a.mp3"
+    assert r.json()["data"]["audio_url"].split("?", 1)[0] == "/audio/a.mp3"
 
 
 def test_speech_output_no_audio(client, mock_io):

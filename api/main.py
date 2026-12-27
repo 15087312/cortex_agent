@@ -467,8 +467,19 @@ async def lifespan(app: FastAPI):
 # @link:block FnApiMainShutdownModels_f4a3ad = Structure
             async def _shutdown_models() -> None:
                 # 必须 await close_all：同步 shutdown() 只摘实例不关 aiohttp 会话（Unclosed client session）
-                await get_model_factory().close_all()
-                get_model_factory().shutdown()
+                factory = get_model_factory()
+                try:
+                    res = factory.close_all()
+                    if hasattr(res, "__await__"):
+                        await res
+                except Exception as _close_err:
+                    logger.warning(f"关闭模型 aiohttp 会话失败: {_close_err}")
+                factory.shutdown()
+                try:
+                    from modules.security_system.tool_security_gate import close_tool_security_gate
+                    await close_tool_security_gate()
+                except Exception as _sg_close_err:
+                    logger.debug(f"关闭安全门控客户端跳过: {_sg_close_err}")
                 logger.info("✓ 模型实例已关闭")
 
             _push_async(stack, _shutdown_models)
@@ -580,6 +591,11 @@ _PET_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend", 
 if os.path.isdir(_PET_DIR):
     app.mount("/pet", StaticFiles(directory=_PET_DIR), name="pet")
 
+# ── 自定义表情包静态挂载（data/stickers/，只读） ──
+_STICKERS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "stickers")
+os.makedirs(_STICKERS_DIR, exist_ok=True)
+app.mount("/stickers", StaticFiles(directory=_STICKERS_DIR, check_dir=False), name="stickers")
+
 # ── Dashboard 静态文件 ──
 _DASHBOARD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "dashboard")
 
@@ -632,8 +648,8 @@ _PUBLIC_READ_PATHS = frozenset({
     "/.well-known/agent.json",
     "/dashboard", "/dashboard/",
 })
-# 2) 仅限只读 GET/HEAD 的静态资源前缀（<audio> 与 Live2D 无法附带自定义请求头）
-_PUBLIC_STATIC_PREFIXES = ("/docs/", "/redoc/", "/audio/", "/pet/")
+# 2) 仅限只读 GET/HEAD 的静态资源前缀（/audio/ 独立走短期签名或凭据鉴权，不再匿名公开）
+_PUBLIC_STATIC_PREFIXES = ("/docs/", "/redoc/", "/pet/", "/stickers/")
 # 3) 本机会话换取入口：放行至处理器内，由其强制校验 loopback + local_origin + X-Cortex-Bridge
 _SESSION_BOOTSTRAP_PATH = "/config/client-session"
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -694,6 +710,35 @@ async def api_key_middleware(request: Request, call_next):
     # 桌面操控与键鼠/截屏端点：仅限本机回环（后续仍走统一凭证校验）
     if (path.startswith("/stream/pet/skydive/") or path.startswith("/output/")) and not is_loopback:
         return JSONResponse(status_code=403, content={"detail": "桌面操作仅限本机"})
+
+    # TTS 音频静态资源：支持短期 HMAC 预签名 URL（<audio> 免请求头零摩擦）或标准凭据，强制 private, no-store
+    if method in ("GET", "HEAD") and path.startswith("/audio/"):
+        from infra.local_session import trusted_proxy, valid, verify_audio_signature
+        audio_name = path[len("/audio/"):]
+        q_exp = request.query_params.get("exp", "")
+        q_sig = request.query_params.get("sig", "")
+        api_key = request.headers.get("X-API-Key", "")
+        auth_ok = False
+        if verify_audio_signature(audio_name, q_exp, q_sig, api_key=_SIMPLE_API_KEY):
+            auth_ok = True
+        elif not _SIMPLE_API_KEY:
+            force_fail_closed = bool(getattr(settings, "AUTH_FAIL_CLOSED", False))
+            auth_ok = (not force_fail_closed) and is_loopback and (not _is_cross_site_browser_request(request))
+        else:
+            if api_key.isascii() and hmac.compare_digest(api_key, _SIMPLE_API_KEY):
+                auth_ok = True
+            elif is_loopback and valid(api_key, "ui", _SIMPLE_API_KEY):
+                auth_ok = True
+            elif is_loopback and not _is_cross_site_browser_request(request) and trusted_proxy(request.headers):
+                auth_ok = True
+        if not auth_ok:
+            return JSONResponse(
+                status_code=401,
+                content=error_response(ErrorCode.UNAUTHORIZED, "音频访问未授权或签名已过期").model_dump(),
+            )
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp
 
     # 公开只读 GET/HEAD 端点与静态资源（绝不放行任何写方法）
     if method in ("GET", "HEAD") and (

@@ -214,3 +214,72 @@ def has_active_screen_lease() -> bool:
 def screen_protected() -> bool:
     """统一屏幕保护判定：凭据录入保护期 或 任一私聊观察窗口屏幕保护租约生效均返回 True。"""
     return entering_credentials() or has_active_screen_lease()
+
+
+# ── TTS 音频短期签名 URL（零交互摩擦保护 /audio/*，遵循预签名 URL 行业规范） ──
+
+import hashlib as _hashlib
+
+_EPHEMERAL_AUDIO_KEY = secrets.token_bytes(32)
+
+
+def _audio_signing_key(api_key: str = "") -> bytes:
+    """基于 SIMPLE_API_KEY 派生独立 HMAC 密钥（无 key 时退回进程级随机密钥）。"""
+    key = api_key
+    if not key:
+        try:
+            from config.settings import settings as _cfg
+            key = getattr(_cfg, "SIMPLE_API_KEY", "") or ""
+        except Exception:
+            key = ""
+    if key:
+        return _hashlib.sha256(f"cortex-audio-v1:{key}".encode("utf-8")).digest()
+    return _EPHEMERAL_AUDIO_KEY
+
+
+def sign_audio_url(url: str, *, ttl_s: float = 600.0, api_key: str = "") -> str:
+    """为本地 /audio/<filename> 附加短期 HMAC-SHA256 签名（仅在启用鉴权时附加）。
+
+    - 未配置 SIMPLE_API_KEY 且未开启 AUTH_FAIL_CLOSED 时原样返回（本机回环已受中间件保护）。
+    - 已配置鉴权时返回 `/audio/<file>?exp=<unix>&sig=<hex>`，使 <audio> 标签免自定义头零摩擦播放。
+    """
+    if not isinstance(url, str) or not url.startswith("/audio/"):
+        return url
+    # 若已携带签名则不重复拼接
+    if "sig=" in url and "exp=" in url:
+        return url
+    try:
+        from config.settings import settings as _cfg
+        effective_key = api_key or (getattr(_cfg, "SIMPLE_API_KEY", "") or "")
+        fail_closed = bool(getattr(_cfg, "AUTH_FAIL_CLOSED", False))
+    except Exception:
+        effective_key = api_key
+        fail_closed = True
+    if not effective_key and not fail_closed:
+        return url
+    path_only = url.split("?", 1)[0]
+    filename = path_only[len("/audio/"):]
+    if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+        return url
+    exp = int(time.time() + max(30.0, float(ttl_s)))
+    msg = f"{filename}:{exp}".encode("utf-8")
+    sig = hmac.new(_audio_signing_key(effective_key), msg, _hashlib.sha256).hexdigest()[:32]
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}exp={exp}&sig={sig}"
+
+
+def verify_audio_signature(filename: str, exp: str, sig: str, *, api_key: str = "") -> bool:
+    """校验 /audio/<filename> 的短期 HMAC 签名（防路径穿越、过期及伪造）。"""
+    if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+        return False
+    if not exp or not sig or not sig.isascii():
+        return False
+    try:
+        exp_ts = int(exp)
+    except ValueError:
+        return False
+    if exp_ts < int(time.time()):
+        return False
+    msg = f"{filename}:{exp_ts}".encode("utf-8")
+    expected = hmac.new(_audio_signing_key(api_key), msg, _hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(sig, expected)

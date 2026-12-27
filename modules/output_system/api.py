@@ -112,7 +112,8 @@ async def speech_output(text: str = Body(..., embed=True, min_length=1, max_leng
                     break
         if audio_path:
             from pathlib import Path as _Path
-            audio_url = f"/audio/{_Path(audio_path).name}"
+            from infra.local_session import sign_audio_url
+            audio_url = sign_audio_url(f"/audio/{_Path(audio_path).name}")
             return {"success": True, "data": {"audio_url": audio_url, "text": text, "message": "TTS 合成成功"}}
         return {"success": True, "data": {"audio_url": None, "text": text, "message": "TTS 未启用或合成失败（请检查 OUTPUT_TTS_ENABLED、本地语音模型或云端 TTS 配置）"}}
     except Exception:

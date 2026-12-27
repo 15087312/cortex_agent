@@ -45,6 +45,9 @@ SENSITIVE_CONFIG_KEYS: Set[str] = {
     "OUTPUT_TTS_API_KEY",
     "PERCEPTION_VOICE_API_KEY",
     "SIMPLE_API_KEY",
+    "EMAIL_SMTP_PASSWORD",
+    "CORTEXFLOW_PASSWORD",
+    "CORTEXFLOW_TOKEN",
 }
 
 # URL → 配对密钥映射：仅当对应密钥已配置且变更 URL 时才要求走统一向导（防 SSRF / 误把旧 Key 发往新地址）
@@ -57,6 +60,8 @@ URL_TO_KEY_BINDING: Dict[str, str] = {
     "VISION_API_URL": "VISION_API_KEY",
     "OUTPUT_TTS_API_URL": "OUTPUT_TTS_API_KEY",
     "PERCEPTION_VOICE_API_URL": "PERCEPTION_VOICE_API_KEY",
+    "EMAIL_SMTP_HOST": "EMAIL_SMTP_PASSWORD",
+    "CORTEXFLOW_URL": "CORTEXFLOW_PASSWORD",
 }
 
 MODEL_SECTIONS: Dict[str, Dict[str, str]] = {
@@ -287,6 +292,7 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
     }
 
     policy = evaluate_voice_policy(pet_config=pet_cfg)
+    owner_only = bool(policy.get("owner_only", policy["owner_configured"] and policy["voiceprint_enabled"]))
     voice_out = {
         "owner_configured": policy["owner_configured"],
         "owner_name": policy["owner_name"],
@@ -301,6 +307,8 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
         "requested_mode": "always_on" if policy["requested_always_on"] else "manual",
         "effective_mode": policy["effective_mode"],
         "always_on_allowed": policy["always_on_allowed"],
+        "owner_only": owner_only,
+        "listen_scope": policy.get("listen_scope", "owner_only" if owner_only else "all"),
         "blocked_reason": policy["blocked_reason"],
         "voice_enabled": bool(pet_cfg.get("voice_enabled")),
         "auto_speak": bool(pet_cfg.get("auto_speak")),
@@ -318,7 +326,7 @@ def get_sensitive_setup_status() -> Dict[str, Any]:
     if not models_out["large"]["configured"]:
         issues.append("未配置主模型 API Key")
     if not policy["owner_configured"]:
-        issues.append("未录入主人声音记忆（常开麦克风已禁用）")
+        issues.append("未录入主人声音记忆（当前为开放收音模式，将录入所有说话人语音）")
     else:
         import os as _os
         from infra.data_process.core.speaker_classifier import resolve_campplus_model_path
@@ -674,26 +682,7 @@ async def apply_sensitive_setup(
     from infra.data_process.core.speaker_classifier import get_default_classifier
     classifier = await get_default_classifier()
     delete_owner_req = voice_opts["delete_owner_req"]
-    will_have_owner = False if delete_owner_req else (True if owner_samples else classifier.has_owner())
-
-    if voice_opts["requested_mode"] == "always_on":
-        if not will_have_owner:
-            return 409, {
-                "success": False,
-                "code": "OWNER_VOICEPRINT_REQUIRED",
-                "message": "请先录入主人声音记忆，才能开启常开麦克风",
-                "errors": {"voice.requested_mode": "请先录入主人声音记忆"},
-            }
-        if not voice_opts["next_vp_enabled"]:
-            return 409, {
-                "success": False,
-                "code": "VOICEPRINT_DISABLED",
-                "message": "请先开启声纹识别开关，才能开启常开麦克风",
-                "errors": {"voice.requested_mode": "声纹识别开关未开启"},
-            }
-
-    if delete_owner_req:
-        pet_updates["realtime_voice"] = False
+    # 开放收音：未录入主人声纹或关闭声纹识别时也允许开启常开麦克风（将录入所有说话人语音）
 
     owner_result: Optional[Dict[str, Any]] = None
     if owner_samples:
@@ -767,6 +756,7 @@ async def apply_sensitive_setup(
         }
 
     policy = evaluate_voice_policy()
+    owner_only = bool(policy.get("owner_only", policy["owner_configured"] and policy["voiceprint_enabled"]))
     result_body = {
         "success": True,
         "applied": applied_sections,
@@ -774,6 +764,8 @@ async def apply_sensitive_setup(
         "voice": {
             "effective_mode": policy["effective_mode"],
             "always_on_allowed": policy["always_on_allowed"],
+            "owner_only": owner_only,
+            "listen_scope": policy.get("listen_scope", "owner_only" if owner_only else "all"),
             "blocked_reason": policy["blocked_reason"],
         },
         "permissions": perm_states,

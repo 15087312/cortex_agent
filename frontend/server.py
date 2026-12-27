@@ -68,6 +68,23 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             self._serve_dir = FRONTEND_DIR
         super().__init__(*args, directory=self._serve_dir, **kwargs)
 
+    def _allowed_cors_origin(self) -> str:
+        """仅回显受信任本机回环 Origin（行业规范：本地代理禁止 ACAO: *）。"""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return ""
+        from infra.local_session import local_origin
+        if local_origin(origin):
+            return origin
+        extra = [o.strip() for o in os.getenv("CORTEX_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+        return origin if origin in extra else ""
+
+    def _send_cors_headers(self) -> None:
+        origin = self._allowed_cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
     def _proxy_request(self, method):
         path = self.path[4:]
         # 代理监听所有网卡，保留真实远程来源，避免上游把远程请求当成本机。
@@ -202,7 +219,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(data)))
                 if resp.getheader('Cache-Control'):
                     self.send_header('Cache-Control', resp.getheader('Cache-Control'))
-                self.send_header('Access-Control-Allow-Origin', '*')
+                self._send_cors_headers()
                 self.end_headers()
                 headers_sent = True
                 self.wfile.write(data)
@@ -211,7 +228,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-cache')
             self.send_header('Connection', 'keep-alive')
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self._send_cors_headers()
             self.end_headers()
             headers_sent = True
             self.close_connection = True  # 流结束即关连接，客户端不必等 keep-alive 超时
@@ -271,7 +288,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     self.send_response(502)
                     self.send_header('Content-Type', 'text/event-stream')
-                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self._send_cors_headers()
                     self.end_headers()
                     self.wfile.write(b'event: error\ndata: {"error":"backend unreachable (proxy)"}\n\n')
                     self.wfile.flush()
@@ -364,20 +381,22 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         for key, value in self.headers.items():
             if key.lower() not in ('host', 'content-length', 'connection'):
                 req.add_header(key, value)
+        # 本机回环转发绝不走系统 HTTP_PROXY/ALL_PROXY，防止 X-API-Key 与配置密码经外部代理泄漏
+        _no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            response = urllib.request.urlopen(req, timeout=30)
+            response = _no_proxy_opener.open(req, timeout=30)
             self.send_response(response.status)
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self._send_cors_headers()
             for key, value in response.headers.items():
-                if key.lower() not in ('transfer-encoding',):
+                if key.lower() not in ('transfer-encoding', 'access-control-allow-origin'):
                     self.send_header(key, value)
             self.end_headers()
             self.wfile.write(response.read())
         except urllib.error.HTTPError as e:
             self.send_response(e.code)
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self._send_cors_headers()
             for key, value in e.headers.items():
-                if key.lower() not in ('transfer-encoding',):
+                if key.lower() not in ('transfer-encoding', 'access-control-allow-origin'):
                     self.send_header(key, value)
             self.end_headers()
             self.wfile.write(e.read())
@@ -389,7 +408,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
                 "error": {"code": "BACKEND_UNREACHABLE", "message": f"后端不可用: {e}"}
             }).encode()
             self.send_response(502)
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self._send_cors_headers()
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(payload)))
             self.end_headers()
@@ -397,15 +416,21 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
 
     def _proxy_audio(self, path):
         port = _resolve_backend_port()
+        fwd_headers = {}
+        for k in ("X-API-Key", "Authorization", "Cookie", "Origin", "Range", "X-Forwarded-For"):
+            v = self.headers.get(k)
+            if v:
+                fwd_headers[k] = v
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
         try:
-            conn.request("GET", path)
+            conn.request("GET", path, headers=fwd_headers)
             response = conn.getresponse()
             data = response.read()
             self.send_response(response.status)
             ctype = response.getheader("Content-Type") or "audio/wav"
             self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "private, no-store")
+            self._send_cors_headers()
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -447,7 +472,7 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
         if getattr(self, "command", "") == "GET" and path.startswith("/assets/"):
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         elif not path.startswith("/api/") and not path.startswith("/audio/"):
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self._send_cors_headers()
             self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
             self.send_header('Pragma', 'no-cache')
             self.send_header('Expires', '0')
@@ -496,8 +521,17 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404)
 
     def do_OPTIONS(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        allowed = self._allowed_cors_origin()
+        if origin and not allowed:
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
-        self.send_header('Access-Control-Allow-Origin', '*')
+        if allowed:
+            self.send_header('Access-Control-Allow-Origin', allowed)
+            self.send_header('Vary', 'Origin')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization')
         self.end_headers()
@@ -573,13 +607,17 @@ def _ensure_dist():
 # @link:block Server_Create = Emit
 def _listen(port):
     cert, key = os.getenv("CORTEX_UI_CERT"), os.getenv("CORTEX_UI_KEY")
+    # 行业规范（Vite/Jupyter/VS Code）：无 TLS 默认仅绑 127.0.0.1；需局域网访问须显式设置 CORTEX_FRONTEND_HOST
+    host = (os.getenv("CORTEX_FRONTEND_HOST") or "127.0.0.1").strip() or "127.0.0.1"
     if not cert and not key:
-        return socketserver.ThreadingTCPServer(("", port), ProxyHandler)
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            print(f"[WARN] 前端代理以非 TLS 监听 {host}:{port}（由 CORTEX_FRONTEND_HOST 显式开启），请仅在可信局域网使用", file=_sys.stderr)
+        return socketserver.ThreadingTCPServer((host, port), ProxyHandler)
     if not cert or not key:
         raise ValueError("请同时设置 CORTEX_UI_CERT 和 CORTEX_UI_KEY")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
-    server = socketserver.ThreadingTCPServer(("127.0.0.1", port), ProxyHandler)
+    server = socketserver.ThreadingTCPServer((host, port), ProxyHandler)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     return server
 

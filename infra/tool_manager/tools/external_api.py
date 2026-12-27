@@ -142,7 +142,7 @@ def http_get(url: str, headers: Optional[str] = None, timeout: Optional[int] = 3
     "data": "可选，请求体数据",
     "headers": "可选，请求头（JSON 格式字符串）",
     "timeout": "可选，超时秒数（默认30）",
-}, risk_level="LOW", category="query")
+}, risk_level="MEDIUM", category="mutation")
 def http_post(url: str, data: Optional[str] = None, headers: Optional[str] = None, timeout: Optional[int] = 30) -> Dict[str, Any]:
     """发送 HTTP POST 请求"""
     if not url: return {"error": "URL 不能为空"}

@@ -416,3 +416,62 @@ def test_unknown_session_event_falls_back_to_broadcast():
     assert len(seen) == 1
     assert seen[0]["event_type"] == "user_intent_request"
     assert seen[0]["request_id"] == "req_missing"
+
+
+def test_mcp_target_risk_handles_snake_case_destructive_hint(monkeypatch):
+    """证伪：MCP 工具使用 snake_case destructive_hint=True 时不得被误降级为 MEDIUM。"""
+    from types import SimpleNamespace
+    import infra.mcp.factory as mcp_factory
+    from modules.security_system.tool_security_gate import _resolve_mcp_target_risk
+
+    fake_mgr = SimpleNamespace(
+        get_all_tools=lambda: {
+            "wipe_snake": SimpleNamespace(annotations={"destructive_hint": True}, risk_level=None),
+            "wipe_camel": SimpleNamespace(annotations={"destructiveHint": True}, risk_level=None),
+            "write_mut": SimpleNamespace(annotations={"readOnlyHint": False}, risk_level=None),
+        }
+    )
+    monkeypatch.setattr(mcp_factory, "get_server_manager", lambda: fake_mgr)
+    assert _resolve_mcp_target_risk({"tool": "wipe_snake"}) == "HIGH"
+    assert _resolve_mcp_target_risk({"tool": "wipe_camel"}) == "HIGH"
+    assert _resolve_mcp_target_risk({"tool": "write_mut"}) == "MEDIUM"
+
+
+@pytest.mark.asyncio
+async def test_security_gate_isolates_blackboard_block_per_session():
+    """证伪：并发会话 B 注册无封锁黑板时，不得覆盖会话 A 的写操作安全封锁（fail-open）。"""
+    from unittest.mock import MagicMock
+    import modules.security_system.tool_permission_controller as tpc
+    from modules.security_system.tool_security_gate import ToolSecurityGate
+
+    g = ToolSecurityGate()
+    bb_a = MagicMock()
+    bb_a.session_id = "ses_A"
+    bb_a.has_security_block.return_value = True
+    bb_a.get_security_block.return_value = {"description": "A 触发高危拦截"}
+
+    bb_b = MagicMock()
+    bb_b.session_id = "ses_B"
+    bb_b.has_security_block.return_value = False
+
+    g.set_active_blackboard(bb_a, "ses_A")
+    # 会话 B 随后覆盖全局 _active_blackboard
+    g.set_active_blackboard(bb_b, "ses_B")
+
+    perm_ctrl = MagicMock()
+    perm_ctrl.policy_version = "test_pv"
+    perm_ctrl.check_execution_permission.return_value = (True, "")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(type(g), "_execution_mode", property(lambda self: "yolo"))
+        mp.setattr(tpc, "get_tool_permission_controller", lambda: perm_ctrl)
+        allowed_a, reason_a = await g.check(
+            tool_name="exec_command",
+            tool_params={"command": "echo hi"},
+            caller_tier="supervisor",
+            caller_model_id="supervisor_code_001",
+            caller_role="code_supervisor",
+            session_id="ses_A",
+        )
+    assert allowed_a is False
+    assert "安全系统已拦截" in reason_a

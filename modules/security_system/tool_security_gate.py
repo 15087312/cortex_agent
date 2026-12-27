@@ -150,9 +150,12 @@ def _resolve_mcp_target_risk(tool_params: Dict[str, Any]) -> Optional[str]:
         if tdef is None:
             return None
         annotations = getattr(tdef, "annotations", None) or {}
-        if isinstance(annotations, dict) and annotations.get("destructiveHint") is True:
+        if isinstance(annotations, dict) and (
+            annotations.get("destructiveHint") is True
+            or annotations.get("destructive_hint") is True
+        ):
             return "HIGH"
-        risk, _ = derive_mcp_risk_and_category(tdef)
+        risk, _ = derive_mcp_risk_and_category(annotations)
         if str(risk).upper() in ("HIGH", "CRITICAL"):
             return "HIGH"
         if str(risk).upper() == "MEDIUM":
@@ -160,6 +163,63 @@ def _resolve_mcp_target_risk(tool_params: Dict[str, Any]) -> Optional[str]:
     except (ImportError, RuntimeError, TypeError, KeyError):
         return None
     return None
+
+
+def _is_unannotated_mcp_tool(tool_name: str, tool_params: Dict[str, Any]) -> bool:
+    """判断外部 MCP 工具是否未声明 readOnlyHint=True（未声明时 edit/yolo 强制审查，禁止静默放行）。"""
+    try:
+        from infra.mcp.factory import get_server_manager
+        mgr = get_server_manager()
+        all_tools = mgr.get_all_tools() if hasattr(mgr, "get_all_tools") else {}
+        if not isinstance(all_tools, dict):
+            all_tools = {}
+    except (ImportError, RuntimeError, TypeError, AttributeError):
+        all_tools = {}
+
+    def _is_readonly_declared(tdef: Any) -> bool:
+        anns = getattr(tdef, "annotations", None) or {}
+        if not isinstance(anns, dict):
+            return False
+        if anns.get("destructiveHint") is True or anns.get("destructive_hint") is True:
+            return False
+        return anns.get("readOnlyHint") is True or anns.get("read_only_hint") is True
+
+    if tool_name == "mcp_call_tool":
+        target_name = str(
+            (tool_params or {}).get("tool")
+            or (tool_params or {}).get("tool_name")
+            or (tool_params or {}).get("name")
+            or ""
+        ).strip()
+        if not target_name:
+            return True
+        tdef = all_tools.get(target_name)
+        if tdef is None:
+            return True
+        return not _is_readonly_declared(tdef)
+
+    if tool_name in all_tools:
+        # 同名本地内置工具优先（与 CombinedToolProvider 保持一致）
+        try:
+            from infra.tool_manager.tool_registry import ToolRegistry
+            local_info = ToolRegistry.get_tool(tool_name) if hasattr(ToolRegistry, "get_tool") else None
+            if local_info is not None and getattr(local_info, "source", "") != "mcp":
+                return False
+        except (ImportError, RuntimeError, TypeError, AttributeError):
+            pass
+        return not _is_readonly_declared(all_tools[tool_name])
+    return False
+
+
+_ALLOWED_APPROVAL_SCOPES = frozenset({"once", "session_tool", "session_workspace_write"})
+_WORKSPACE_WRITE_GRANT_EXCLUDED = frozenset({
+    "exec_command", "run_command", "run_script", "run_python",
+    "kill_process", "git_push", "http_post",
+    "cortexflow_create_workflow", "cortexflow_update_workflow",
+    "cortexflow_delete_workflow", "cortexflow_rollback_workflow",
+    "cortexflow_run", "cortexflow_resume", "cortexflow_cancel",
+    "browser_execute",
+})
 
 
 def _resolve_effective_risk(tool_name: str, tool_params: Dict[str, Any]) -> str:
@@ -264,9 +324,93 @@ class ToolSecurityGate:
         self._active_blackboards: Dict[str, Any] = {}  # 按 session_id 隔离的黑板引用，防并发会话互踩
         self._cache_ttl_s: float = 300.0
         self._check_cache: Dict[str, Tuple[Tuple[bool, str], float]] = {}  # 带 TTL 的相同调用批准缓存
+        # 会话级授权缓存：
+        #   _session_tool_grants: (exec_mode, ws_dir, policy_ver, session_id, tool_name) -> reason
+        #   _session_ws_write_grants: (exec_mode, ws_dir, policy_ver, session_id) -> reason
+        self._session_tool_grants: Dict[Tuple[str, str, str, str, str], str] = {}
+        self._session_ws_write_grants: Dict[Tuple[str, str, str, str], str] = {}
         logger.info(
             f"ToolSecurityGate 初始化 (LLM={'可用' if self._model_available else '不可用'})"
         )
+
+    def clear_session_grants(self, session_id: str) -> int:
+        """清理指定会话的审批放行缓存（工具级 + 工作区写入级）。"""
+        if not session_id:
+            return 0
+        removed = 0
+        for k in [k for k in self._session_tool_grants if k[3] == session_id]:
+            self._session_tool_grants.pop(k, None)
+            removed += 1
+        for k in [k for k in self._session_ws_write_grants if k[3] == session_id]:
+            self._session_ws_write_grants.pop(k, None)
+            removed += 1
+        return removed
+
+    def _is_eligible_workspace_write_grant(self, tool_name: str, ws_dir: str) -> bool:
+        """判断当前工具调用是否可享受「本会话放行工作区写入」授权。"""
+        if not ws_dir:
+            return False
+        if tool_name in _WORKSPACE_WRITE_GRANT_EXCLUDED:
+            return False
+        if tool_name in _get_high_risk_tools():
+            return False
+        if tool_name == "mcp_call_tool":
+            return False
+        try:
+            from infra.tool_manager.tool_registry import ToolRegistry
+            tinfo = ToolRegistry.get_tool(tool_name) if hasattr(ToolRegistry, "get_tool") else None
+            if tinfo is not None and getattr(tinfo, "category", "") in ("execute", "browser", "control"):
+                return False
+        except (ImportError, RuntimeError, TypeError, AttributeError):
+            pass
+        return tool_name in _get_mutation_tools()
+
+    def _has_session_grant(
+        self,
+        *,
+        exec_mode: str,
+        ws_dir: str,
+        policy_ver: str,
+        session_id: str,
+        tool_name: str,
+    ) -> Optional[str]:
+        """检查会话级授权缓存（永远不绕过私聊隔离/工作区/记忆/极端危险/黑板封锁）。"""
+        if not session_id:
+            return None
+        tkey = (exec_mode, ws_dir, policy_ver, session_id, tool_name)
+        if tkey in self._session_tool_grants:
+            return self._session_tool_grants[tkey]
+        if self._is_eligible_workspace_write_grant(tool_name, ws_dir):
+            wkey = (exec_mode, ws_dir, policy_ver, session_id)
+            if wkey in self._session_ws_write_grants:
+                return self._session_ws_write_grants[wkey]
+        return None
+
+    def _record_session_grant(
+        self,
+        *,
+        scope: str,
+        exec_mode: str,
+        ws_dir: str,
+        policy_ver: str,
+        session_id: str,
+        tool_name: str,
+        reason: str,
+    ) -> None:
+        if not session_id:
+            return
+        if scope == "session_tool":
+            if len(self._session_tool_grants) >= 1024:
+                self._session_tool_grants.clear()
+            self._session_tool_grants[(exec_mode, ws_dir, policy_ver, session_id, tool_name)] = (
+                f"本会话已放行工具 {tool_name}: {reason}"
+            )
+        elif scope == "session_workspace_write" and self._is_eligible_workspace_write_grant(tool_name, ws_dir):
+            if len(self._session_ws_write_grants) >= 256:
+                self._session_ws_write_grants.clear()
+            self._session_ws_write_grants[(exec_mode, ws_dir, policy_ver, session_id)] = (
+                f"本会话已放行工作区写入 ({ws_dir}): {reason}"
+            )
 
 # @link:block FnModulesSecuritySystemToolSecurityGateSetActiveBlackboard_e2f89b = Structure
     def set_active_blackboard(self, blackboard, session_id: str = "") -> None:
@@ -351,6 +495,35 @@ class ToolSecurityGate:
             f"|bb={int(bb_blocked)}|pv={policy_ver}|nr={','.join(narrowed_sig)}"
             f"|{tool_name}|{json.dumps(tool_params, sort_keys=True, ensure_ascii=False)}"
         )
+        # ── 会话级授权缓存命中前仍必须先过：私聊隔离 / 工作区边界 / 记忆边界 / 极端危险 / 角色权限 / 黑板封锁 ──
+        if session_id and not bb_blocked:
+            ws_ok_pre = True
+            try:
+                from infra.workspace import check_workspace_boundary
+                ws_ok_pre, _ = check_workspace_boundary(tool_name, tool_params)
+            except Exception:
+                ws_ok_pre = False
+            if ws_ok_pre and not _check_extreme_danger(tool_name, tool_params):
+                grant_reason = self._has_session_grant(
+                    exec_mode=self._execution_mode,
+                    ws_dir=ws_dir,
+                    policy_ver=policy_ver,
+                    session_id=session_id,
+                    tool_name=tool_name,
+                )
+                if grant_reason:
+                    # 若为记忆工具仍走完整 _check_impl 校验身份边界，不走缓存直通
+                    if tool_name not in ("event_query", "deep_recall", "memory_manage"):
+                        try:
+                            from modules.security_system.tool_permission_controller import get_tool_permission_controller
+                            perm_ok, _ = get_tool_permission_controller().check_execution_permission(
+                                tool_name, caller_tier, caller_model_id, caller_role, session_id=session_id,
+                            )
+                        except Exception:
+                            perm_ok = False
+                        if perm_ok:
+                            return True, grant_reason
+
         cached_entry = self._check_cache.get(cache_key)
         # @link:block Gate_Guard = Guard
         if cached_entry is not None and not bb_blocked:
@@ -503,9 +676,12 @@ class ToolSecurityGate:
         # ── 安全最高指示：Blackboard 有安全拦截信号时，拒绝所有写操作 ──
         if tool_name in _get_mutation_tools():
             try:
-                # 检查当前活跃的 Blackboard 是否有安全拦截
-                # 通过模块级变量获取（由编排层注入）
-                bb = getattr(self, '_active_blackboard', None)
+                # 优先按 session_id 取隔离黑板，防并发会话互相覆盖安全封锁态（fail-open）
+                bb = (
+                    self._active_blackboards.get(session_id)
+                    if session_id and session_id in self._active_blackboards
+                    else getattr(self, '_active_blackboard', None)
+                )
                 if bb and bb.has_security_block():
                     block = bb.get_security_block()
                     reason = (
@@ -611,8 +787,13 @@ class ToolSecurityGate:
                 logger.warning(f"审计日志记录失败 (非致命): {e}")
             return allowed, reason
         elif effective_risk == "MEDIUM":
-            # MEDIUM 工具：edit/yolo 模式写操作需 LLM 审查
-            if exec_mode in ("edit", "yolo") and tool_name in _get_mutation_tools():
+            # MEDIUM 工具：edit/yolo 模式下，写操作工具及未声明 readOnlyHint 的外部 MCP 工具必须审查
+            is_unannotated_mcp = _is_unannotated_mcp_tool(tool_name, tool_params)
+            needs_review = (
+                exec_mode in ("edit", "yolo")
+                and (tool_name in _get_mutation_tools() or is_unannotated_mcp)
+            )
+            if needs_review:
                 if self._model_available:
                     llm_ok, llm_reason = await self._check_llm_review(
                         tool_name, tool_params, caller_tier, caller_model_id, dialog_context
@@ -634,7 +815,11 @@ class ToolSecurityGate:
                             tool_name, tool_params, caller_tier, caller_model_id, session_id
                         )
                     else:
-                        allowed, reason = False, "yolo 模式下安全专家不可用，拒绝 MEDIUM 写操作"
+                        allowed, reason = False, (
+                            f"yolo 模式下安全专家不可用，拒绝未声明只读的外部 MCP 工具 {tool_name}"
+                            if is_unannotated_mcp
+                            else "yolo 模式下安全专家不可用，拒绝 MEDIUM 写操作"
+                        )
             else:
                 allowed, reason = True, "MEDIUM 风险工具，直接放行"
             try:
@@ -796,12 +981,19 @@ class ToolSecurityGate:
             if len(params_summary) > 300:
                 params_summary = params_summary[:300] + "..."
 
+            from infra.workspace import get_workspace_dir
+            cur_ws = get_workspace_dir()
+            can_ws_write = self._is_eligible_workspace_write_grant(tool_name, cur_ws)
             _emit_security_event(
                 "等待用户审批",
                 tool_name, caller_model_id, True,
                 f"调用者: {caller_model_id} ({caller_tier})\n参数: {params_summary}",
                 request_id=request_id,
-                extra_fields={"session_id": session_id or ""},
+                extra_fields={
+                    "session_id": session_id or "",
+                    "can_grant_workspace_write": can_ws_write,
+                    "workspace_dir": cur_ws if can_ws_write else "",
+                },
             )
 
             logger.info(f"[安全门控] {tool_name} 等待用户审批 (id={request_id})")
@@ -815,8 +1007,26 @@ class ToolSecurityGate:
             result = await asyncio.wait_for(future, timeout=self.REVIEW_TIMEOUT)
             approved = result.get("approved", False) is True
             reason = result.get("reason", "用户决定")
+            scope = str(result.get("scope") or "once").strip()
+            if scope not in _ALLOWED_APPROVAL_SCOPES:
+                scope = "once"
             if approved:
-                logger.info(f"[安全门控] {tool_name} 用户批准: {reason}")
+                if session_id and scope in ("session_tool", "session_workspace_write"):
+                    try:
+                        from modules.security_system.tool_permission_controller import get_tool_permission_controller
+                        pv = str(getattr(get_tool_permission_controller(), "policy_version", "") or "")
+                    except Exception:
+                        pv = ""
+                    self._record_session_grant(
+                        scope=scope,
+                        exec_mode=self._execution_mode,
+                        ws_dir=cur_ws,
+                        policy_ver=pv,
+                        session_id=session_id,
+                        tool_name=tool_name,
+                        reason=str(reason),
+                    )
+                logger.info(f"[安全门控] {tool_name} 用户批准 (scope={scope}): {reason}")
                 # 避免"用户批准: 用户批准"重复（前端 reason 可能已带前缀）
                 msg = reason if str(reason).startswith("用户批准") else f"用户批准: {reason}"
                 return True, msg
@@ -874,12 +1084,18 @@ class ToolSecurityGate:
 # @link:block FnModulesSecuritySystemToolSecurityGateResolveReview_9ec697 = Structure
     @classmethod
     def resolve_review(
-        cls, request_id: str, approved: bool, reason: str = "", session_id: str = "",
+        cls,
+        request_id: str,
+        approved: bool,
+        reason: str = "",
+        session_id: str = "",
+        scope: str = "once",
     ) -> bool:
         """CLI 调用此方法来解决用户审查请求。
 
         ``session_id`` 非空时校验审批归属：A 会话不能批准/拒绝 B 会话的待审批
         （request_id 泄露也不至于越权）。归属未知（HTTP 无会话审批）时允许处理。
+        ``scope`` 支持 ``once`` / ``session_tool`` / ``session_workspace_write``（仅在批准时生效）。
         返回是否真正处理了一个待审批。
         """
         owner = cls._pending_review_sessions.get(request_id, "")
@@ -888,9 +1104,16 @@ class ToolSecurityGate:
                 f"[安全门控] 会话 {session_id[:8]} 试图处理不属于它的审批 {request_id}，已忽略"
             )
             return False
+        norm_scope = str(scope or "once").strip()
+        if norm_scope not in _ALLOWED_APPROVAL_SCOPES:
+            norm_scope = "once"
         future = cls._pending_reviews.get(request_id)
         if future and not future.done():
-            future.set_result({"approved": approved, "reason": reason or ("用户批准" if approved else "用户拒绝")})
+            future.set_result({
+                "approved": approved,
+                "reason": reason or ("用户批准" if approved else "用户拒绝"),
+                "scope": norm_scope if approved else "once",
+            })
             return True
         return False
 
@@ -1015,3 +1238,20 @@ def get_tool_security_gate() -> ToolSecurityGate:
             logger.debug(f"获取模型失败，安全门控将无 LLM 审批: {e}")
         _tool_security_gate = ToolSecurityGate(lite_model=lite_model)
     return _tool_security_gate
+
+
+async def close_tool_security_gate() -> None:
+    """关闭工具安全门控持有的单例 LLM 客户端（防止退出时 aiohttp 会话泄漏）。"""
+    global _tool_security_gate
+    gate = _tool_security_gate
+    if gate is None:
+        return
+    model = getattr(gate, "_lite_model", None)
+    closer = getattr(model, "close", None)
+    if callable(closer):
+        try:
+            res = closer()
+            if hasattr(res, "__await__"):
+                await res
+        except Exception as e:
+            logger.debug(f"关闭安全门控 LLM 客户端失败: {e}")

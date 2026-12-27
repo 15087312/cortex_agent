@@ -109,7 +109,9 @@ def test_sensitive_setup_status_masks_keys_and_never_leaks_plaintext(isolated_en
     assert st["pet"]["configured"] is True
     assert st["pet"]["key_last4"] == "4321"
     assert st["voice"]["owner_configured"] is False
-    assert st["voice"]["always_on_allowed"] is False
+    assert st["voice"]["always_on_allowed"] is True
+    assert st["voice"]["owner_only"] is False
+    assert st["voice"]["listen_scope"] == "all"
 
 
 @pytest.mark.asyncio

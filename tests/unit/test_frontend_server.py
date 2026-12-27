@@ -70,7 +70,7 @@ def test_proxy_uses_ipv4_not_localhost():
         resp.read.return_value = b'{"ok":true}'
         return resp
 
-    with patch("urllib.request.urlopen", fake_urlopen), \
+    with patch("urllib.request.OpenerDirector.open", lambda self, req, timeout=3: fake_urlopen(req, timeout=timeout)), \
          patch("urllib.request.Request", lambda u, data=None, method=None: type("R", (), {"full_url": u})()):
         handler._proxy_request("GET")
     assert captured["url"].startswith("http://127.0.0.1:"), f"应使用 IPv4 回环，实际 {captured['url']}"
@@ -94,14 +94,14 @@ def test_proxy_dynamic_port_reads_latest(tmp_path, monkeypatch):
         resp.read.return_value = b"ok"
         return resp
 
-    with patch("urllib.request.urlopen", fake_urlopen), \
+    with patch("urllib.request.OpenerDirector.open", lambda self, req, timeout=3: fake_urlopen(req, timeout=timeout)), \
          patch("urllib.request.Request", lambda u, data=None, method=None: type("R", (), {"full_url": u})()):
         handler._proxy_request("GET")
     assert "18081" in captured["url"], f"应动态读取最新端口，实际 {captured['url']}"
 
     # 后端端口变化 → 下一次请求跟随
     port_discovery.save_backend_port(19000)
-    with patch("urllib.request.urlopen", fake_urlopen), \
+    with patch("urllib.request.OpenerDirector.open", lambda self, req, timeout=3: fake_urlopen(req, timeout=timeout)), \
          patch("urllib.request.Request", lambda u, data=None, method=None: type("R", (), {"full_url": u})()):
         handler._proxy_request("GET")
     assert "19000" in captured["url"], f"端口变化后应跟随，实际 {captured['url']}"
@@ -122,7 +122,7 @@ def test_proxy_strips_api_prefix():
         resp.read.return_value = b"ok"
         return resp
 
-    with patch("urllib.request.urlopen", fake_urlopen), \
+    with patch("urllib.request.OpenerDirector.open", lambda self, req, timeout=3: fake_urlopen(req, timeout=timeout)), \
          patch("urllib.request.Request", lambda u, data=None, method=None: type("R", (), {"full_url": u})()):
         handler._proxy_request("GET")
     assert captured["url"].endswith("/health"), f"应剥 /api 前缀，实际 {captured['url']}"
@@ -139,7 +139,7 @@ def test_proxy_passes_through_error_status():
         raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
 
     handler.send_response = lambda code, *a: status.update(code=code)
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("urllib.request.OpenerDirector.open", lambda self, req, timeout=3: fake_urlopen(req, timeout=timeout)):
         handler._proxy_request("GET")
     assert status.get("code") == 401
 
@@ -165,7 +165,7 @@ def test_create_server_uses_port():
     with patch("socketserver.ThreadingTCPServer") as m:
         srv.create_server(9999)
     args = m.call_args[0]
-    assert args[0] == ("", 9999)
+    assert args[0] == ("127.0.0.1", 9999)
 
 
 def test_create_server_falls_back_when_port_occupied():
@@ -178,7 +178,7 @@ def test_create_server_falls_back_when_port_occupied():
     import frontend.server as srv
 
     occupant = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    occupant.bind(("0.0.0.0", 0))
+    occupant.bind(("127.0.0.1", 0))
     occupant.listen(1)
     occupied_port = occupant.getsockname()[1]
     try:

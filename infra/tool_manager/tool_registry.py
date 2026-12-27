@@ -528,9 +528,17 @@ class ToolRegistry:
 # @link:block FnInfraToolManagerToolRegistryGetMutationTools_32e7f8 = Structure
     @classmethod
     def get_mutation_tools(cls) -> set:
-        """返回所有写操作工具（category 为 mutation 或 admin）"""
+        """返回所有有副作用的写/执行/控制工具（mutation / admin / execute，以及 MEDIUM+ 的 browser / control）。"""
         with cls._tools_lock:
-            return {name for name, info in cls._tools.items() if info.category in ("mutation", "admin")}
+            return {
+                name
+                for name, info in cls._tools.items()
+                if info.category in ("mutation", "admin", "execute")
+                or (
+                    info.category in ("browser", "control")
+                    and str(info.risk_level or "").upper() in ("MEDIUM", "HIGH", "CRITICAL")
+                )
+            }
 
 # @link:block FnInfraToolManagerToolRegistryGetToolsByTag_90f623 = Structure
     @classmethod

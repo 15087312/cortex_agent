@@ -420,10 +420,13 @@ async def update_config(key: str, body: PutConfigRequest):
                     logger.warning(f"桌宠运行时切换失败: {_pet_err}")
         except Exception as e:
             logger.warning(f"系统级配置应用失败 {key}: {e}")
-        logger.info(f"配置已更新: {actual} = {validated} (旧值: {old_value})")
+        _is_secret_key = any(tok in key_upper for tok in ("SECRET", "PASSWORD", "PASSWD", "TOKEN", "API_KEY"))
+        _log_old = "***" if (_is_secret_key and old_value) else old_value
+        _log_new = "***" if (_is_secret_key and validated) else validated
+        logger.info(f"配置已更新: {actual} = {_log_new} (旧值: {_log_old})")
         return {
             "success": True,
-            "data": {"key": actual, "old_value": old_value, "new_value": validated},
+            "data": {"key": actual, "old_value": _log_old, "new_value": _log_new},
         }
     except Exception as e:
         logger.error(f"更新配置失败: {key} -> {e}")

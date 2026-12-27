@@ -61,6 +61,8 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api/, ''),
         configure: (proxy) => {
           proxy.on('proxyReq', (proxyReq, req) => {
+            // 开发代理绝不透传客户端伪造的原生客户端标识，避免普通 HTTP 页面绕过密钥录入边界
+            proxyReq.removeHeader('x-cortex-native')
             const rawPath = (req.url || '').split('?')[0]
             if (
               rawPath === '/config/client-session' ||
@@ -73,16 +75,19 @@ export default defineConfig({
             }
           })
         },
+        router: () => `http://127.0.0.1:${_readBackendPort()}`,
       },
       // /stream 保留前缀：chat_gateway 的 WS 端点是 /stream/ws/{sid}
       '/stream': {
         target: 'ws://127.0.0.1:8080',
         ws: true,
+        router: () => `ws://127.0.0.1:${_readBackendPort()}`,
       },
       // /audio 代理：桌宠 TTS 音频播放（防止开发态 404 无声）
       '/audio': {
         target: 'http://127.0.0.1:8080',
         changeOrigin: true,
+        router: () => `http://127.0.0.1:${_readBackendPort()}`,
       },
     },
   },

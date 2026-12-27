@@ -27,7 +27,7 @@ def test_speech_output_tts_ok(monkeypatch):
     monkeypatch.setattr(tts_mod, "TTSEngine", lambda: engine)
     r = _run(os_api.speech_output(text="测试"))
     assert r["success"] is True
-    assert r["data"]["audio_url"] == "/audio/a.mp3"
+    assert r["data"]["audio_url"].split("?", 1)[0] == "/audio/a.mp3"
 
 
 def test_speech_output_tts_disabled(monkeypatch):

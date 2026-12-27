@@ -731,10 +731,16 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                 request_id = msg_data.get("request_id", "")
                 approved = msg_data.get("approved", False)
                 reason = msg_data.get("reason", "")
+                scope = str(msg_data.get("scope") or "once").strip() or "once"
                 if request_id:
                     try:
                         from infra.security_gate import get_tool_security_gate_cls as _get_gate_cls
                         ToolSecurityGate = _get_gate_cls()
+                        ToolSecurityGate.resolve_review(
+                            request_id, approved, reason, session_id=session_id, scope=scope
+                        )
+                    except TypeError:
+                        # 兼容旧版测试桩（仅接收 4 参数）
                         ToolSecurityGate.resolve_review(request_id, approved, reason, session_id=session_id)
                     except Exception as e:
                         logger.warning(f"[安全审查] 响应处理失败: {e}")

@@ -38,3 +38,16 @@ def test_require_api_key_not_configured_500():
             auth_mod.require_api_key()
         assert ei.value.status_code == 500
         assert "认证未配置" in ei.value.detail
+
+
+def test_require_api_key_accepts_ephemeral_ui_token_and_rejects_wrong_kind():
+    """证伪：启用 SIMPLE_API_KEY 后，官方 UI 短期令牌必须可用，但非 ui 类别令牌必须拒绝。"""
+    from infra.local_session import issue
+
+    with patch.object(auth_mod.settings, "SIMPLE_API_KEY", "secret-key"):
+        ui_tok = issue("ui", "secret-key", 60)
+        other_tok = issue("other", "secret-key", 60)
+        assert auth_mod.require_api_key(x_api_key=ui_tok) == ui_tok
+        with pytest.raises(HTTPException) as ei:
+            auth_mod.require_api_key(x_api_key=other_tok)
+        assert ei.value.status_code == 401
