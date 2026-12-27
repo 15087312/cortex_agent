@@ -14,8 +14,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import Column, DateTime, Index, Integer, String, Text, func
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy import Column, DateTime, Index, Integer, String, Text, func, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from modules.database.connection import Base, get_db_manager
 from utils.logger import setup_logger
@@ -98,7 +98,7 @@ class SessionEventRepository:
 
 # @link:block FnModulesDatabaseSessionEventsReserveSeq_0ab612 = Structure
     def _reserve_seq(self, session_id: str) -> int:
-        """在当前进程内预留 seq（跨进程写入时由主键冲突兜底重试）。"""
+        """为瞬态帧或投影分配实时序号。持久回放只使用已提交事件的序号。"""
         with self._lock:
             nxt = self._next.get(session_id)
             if nxt is None:
@@ -147,7 +147,7 @@ class SessionEventRepository:
         seq: Optional[int] = None,
         created_at: Optional[datetime] = None,
     ) -> int:
-        """写入一条事件，返回其 seq（seq 冲突时按库内最大值重试一次）。"""
+        """在同一个写事务中分配序号并提交，旧预留只作为下限。"""
         try:
             payload = json.dumps(data or {}, ensure_ascii=False, default=str)
         except (json.JSONDecodeError, TypeError, ValueError) as e:
@@ -159,34 +159,21 @@ class SessionEventRepository:
                 {"_truncated": True, "_preview": payload[: max(0, _MAX_DATA_CHARS - 200)]},
                 ensure_ascii=False,
             )
-        text = content or ""
-        if len(text) > _MAX_CONTENT_CHARS:
-            text = text[:_MAX_CONTENT_CHARS]
-
-        assigned = int(seq) if seq else self._reserve_seq(session_id)
-        for attempt in range(2):
-            try:
-                with self._session() as s:
-                    s.add(SessionEvent(
-                        session_id=session_id,
-                        seq=assigned,
-                        type=type or "",
-                        event=event or "",
-                        role=role or "",
-                        content=text,
-                        data_json=payload,
-                        created_at=created_at or _utcnow(),
-                    ))
-                return assigned
-            except IntegrityError:
-                if attempt:
-                    raise
-                # 其他写入者已占用该 seq → 单调抬升水位后重试（不回退并发已分配值）
-                with self._lock:
-                    db_next = self._max_seq(session_id) + 1
-                    if db_next > self._next.get(session_id, 0):
-                        self._next[session_id] = db_next
-                assigned = self._reserve_seq(session_id)
+        body = (content or "")[:_MAX_CONTENT_CHARS]
+        with self._lock:
+            with self._session() as s:
+                # SQLite 的写锁跨连接和进程生效。读取最大值前取得写锁，
+                # 使其他事务无法先提交更大的序号，回放可以安全越过瞬态序号留下的空洞。
+                s.execute(text("BEGIN IMMEDIATE"))
+                committed = s.query(func.max(SessionEvent.seq)).filter(
+                    SessionEvent.session_id == session_id
+                ).scalar()
+                assigned = max(int(committed or 0) + 1, self._next.get(session_id, 1), int(seq or 0))
+                s.add(SessionEvent(
+                    session_id=session_id, seq=assigned, type=type or "", event=event or "",
+                    role=role or "", content=body, data_json=payload, created_at=created_at or _utcnow(),
+                ))
+            self._next[session_id] = assigned + 1
         return assigned
 
 # @link:block FnModulesDatabaseSessionEventsAppendEnvelope_fb5b80 = Structure
@@ -197,8 +184,7 @@ class SessionEventRepository:
         durable = (msg_type in DURABLE_TYPES) if persist is None else bool(persist)
         if msg_type == "risk":
             durable = persist is not False and envelope.get("event") in _RISK_PUBLIC_FIELDS
-        seq = self._reserve_seq(session_id)
-        envelope["_seq"] = seq
+        envelope.pop("_replay_seq", None)
         if durable:
             try:
                 data = envelope.get("data")
@@ -206,31 +192,28 @@ class SessionEventRepository:
                     fields = _RISK_PUBLIC_FIELDS[envelope["event"]]
                     data = {k: data[k] for k in fields if isinstance(data, dict) and k in data}
                     data["_risk_meta"] = {k: envelope[k] for k in _RISK_META if k in envelope}
-                persisted_seq = self.append(
+                seq = self.append(
                     session_id,
                     type=msg_type,
                     event=str(envelope.get("event") or ""),
                     role=str(envelope.get("role") or ""),
                     content="" if msg_type == "risk" else (envelope.get("content") or ""),
                     data=data if isinstance(data, dict) else {"value": data},
-                    seq=seq,
                 )
-                if persisted_seq != seq:
-                    seq = persisted_seq
-                    envelope["_seq"] = seq
+                envelope["_seq"] = envelope["_replay_seq"] = seq
+                return seq
             except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
-                logger.warning("[SessionEvent] 帧格式无效，无法回放 seq=%s (%s)", seq, type(e).__name__)
+                logger.warning("[SessionEvent] 帧格式无效，无法回放 (%s)", type(e).__name__)
             except (SQLAlchemyError, OSError, RuntimeError) as e:
-                # 保留已分配的序号，便于重新连接时识别缺失的回放帧。
-                logger.warning("[SessionEvent] 事件仅实时推送，未落库 seq=%s (%s)", seq, type(e).__name__)
+                logger.warning("[SessionEvent] 事件仅实时推送，未落库 (%s)", type(e).__name__)
+        seq = self._reserve_seq(session_id)
+        envelope["_seq"] = seq
         return seq
 
 # @link:block FnModulesDatabaseSessionEventsLastSeq_d8a45b = Structure
     def last_seq(self, session_id: str) -> int:
-        """已分配的最大 seq（含尚未落库的瞬态事件）。"""
-        with self._lock:
-            reserved = self._next.get(session_id, 1) - 1
-        return max(reserved, self._max_seq(session_id))
+        """最大已提交序号。投影与瞬态帧不会推进回放水位。"""
+        return self._max_seq(session_id)
 
 # @link:block FnModulesDatabaseSessionEventsListEvents_5ac836 = Structure
     def list_events(self, session_id: str, after_seq: int = 0,
@@ -269,13 +252,14 @@ class SessionEventRepository:
 # @link:block FnModulesDatabaseSessionEventsClear_1c732d = Structure
     def clear(self, session_id: str) -> int:
         """删除会话的全部事件（会话删除时调用），返回删除条数。"""
-        with self._lock:
-            self._next.pop(session_id, None)
         try:
-            with self._session() as s:
-                return int(s.query(SessionEvent).filter(
-                    SessionEvent.session_id == session_id
-                ).delete(synchronize_session=False) or 0)
+            with self._lock:
+                with self._session() as s:
+                    removed = s.query(SessionEvent).filter(
+                        SessionEvent.session_id == session_id
+                    ).delete(synchronize_session=False)
+                self._next.pop(session_id, None)
+                return int(removed or 0)
         except (TypeError, ValueError) as e:
             logger.warning("[SessionEvent] 清理返回值无效 session=%s (%s)", session_id, type(e).__name__)
             return 0

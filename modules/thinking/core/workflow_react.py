@@ -259,6 +259,8 @@ class ReActInferenceNode(StreamingNode):
             if content and last_chunk_len < len(content) and hasattr(runner, "_push_stream_chunk"):
                 runner._push_stream_chunk(content[last_chunk_len:], turn)
                 last_chunk_len = len(content)
+            if tier == "large" and content and content.strip() and tool_calls and hasattr(runner, "_persist_interim_message"):
+                runner._persist_interim_message(content)
             if not reasoning_streamed and hasattr(runner, "_push_reasoning"):
                 runner._push_reasoning(reasoning)
             if hasattr(runner, "_persist_reasoning"):

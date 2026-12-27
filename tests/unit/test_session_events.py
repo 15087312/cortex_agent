@@ -68,6 +68,7 @@ def test_append_envelope_sets_seq_and_returns_it(repo):
 def test_transient_event_gets_seq_but_is_not_persisted(repo):
     assert repo.append_envelope("s1", _envelope(msg_type="progress")) == 1
     assert repo.list_events("s1") == []
+    assert repo.last_seq("s1") == 0
     # 瞬态事件仍占用水位，后续持久事件 seq 更大（客户端按 seq 排序不乱）
     assert repo.append_envelope("s1", _envelope()) == 2
     assert [e["_seq"] for e in repo.list_events("s1")] == [2]
@@ -192,6 +193,8 @@ def test_events_endpoint_returns_envelopes(repo, monkeypatch):
     events = body["data"]["events"]
     assert [e["event"] for e in events] == ["tool_call", "tool_result"]
     assert body["data"]["last_seq"] == 2
+    first = asyncio.run(api_stream.get_session_events("s1", limit=1))
+    assert first["data"]["last_seq"] == 1
 
     tail = asyncio.run(api_stream.get_session_events("s1", after_seq=1))
     assert [e["event"] for e in tail["data"]["events"]] == ["tool_result"]
@@ -305,3 +308,30 @@ def test_recovered_event_repo_does_not_reuse_live_sequence_numbers(repo, monkeyp
     assert stream._record_event("s1", _envelope(event="tool_result")) == 4
     assert [event["_seq"] for event in fresh.list_events("s1", after_seq=3)] == [4]
     assert stream._record_event("s2", _envelope()) == 1
+
+
+async def test_sse_out_of_order_notification_and_transient_frames_do_not_skip_replay(repo, monkeypatch):
+    from modules.thinking import api_stream as stream
+
+    monkeypatch.setattr(se, "get_session_event_repo", lambda: repo)
+
+    class System:
+        async def start(self, session_id):
+            return None
+
+    async def think(system, sid, question, *, callback, **kwargs):
+        first = _envelope(event="first")
+        second = _envelope(event="second")
+        transient = _envelope(msg_type="progress", event="progress")
+        for event in (first, second, transient):
+            repo.append_envelope(sid, event)
+        # 两个实时通道调度顺序可与数据库事务完成顺序不同。
+        for event in (transient, second, first):
+            await callback(event)
+
+    monkeypatch.setattr(stream, "get_thinking_system", System)
+    monkeypatch.setattr(stream, "_safe_think", think)
+    frames = [frame async for frame in stream._stream_sse("s1", "question")]
+    assert [(f["event"], f.get("id")) for f in frames if f["event"] != "requests_snapshot"] == [
+        ("progress", None), ("first", "1"), ("second", "2"),
+    ]

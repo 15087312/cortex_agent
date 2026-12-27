@@ -272,3 +272,37 @@ def test_supervisor_empty_response_with_reasoning_auto_bumps_max_tokens():
     assert seen_max_tokens[1] >= 40000
     mock_runner._thinker.record_delegation.assert_called_once()
 
+
+def test_large_tier_persists_interim_message_only_when_calling_tools():
+    """主模型在调用工具前输出正文时应持久化 interim；最终直答轮不重复写入 interim。"""
+    tc = type("ToolCall", (), {"id": "call_1", "name": "echo_tool", "arguments": "{}"})()
+    saved_interim = []
+
+    class TwoTurnClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return _make_msg(content="先调用工具核实", tool_calls=[tc], reasoning="思考1")
+            return _make_msg(content="最终答复", tool_calls=[], reasoning="思考2")
+
+    mock_runner = MagicMock()
+    mock_runner._thinker = MagicMock()
+    mock_runner._persist_interim_message = MagicMock(side_effect=saved_interim.append)
+    mock_runner._execute_tool_call = MagicMock(return_value="ok")
+
+    subflow = ReActSubflow(client=TwoTurnClient(), runner_ref=mock_runner)
+    result = _run(subflow.run({
+        "session_id": "s_interim",
+        "model_id": "large_primary_001",
+        "tier": "large",
+        "messages": [ChatMessage(role="user", content="帮我核实")],
+        "tools_with_control": [],
+        "max_turns": 5,
+    }))
+
+    assert result == "最终答复"
+    assert saved_interim == ["先调用工具核实"]
+

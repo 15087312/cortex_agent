@@ -1175,6 +1175,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
         messages = _get_chat_session_repo().get_messages(
             session_id, limit=limit, before_id=before_id or None,
             exclude_roles=("thought",), include_delegation=True,
+            include_reasoning=True,
         )
         return {"success": True, "data": messages}
     from modules.thinking import api_stream
@@ -1193,7 +1194,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         from modules.database.session_events import get_session_event_repo
         repo = get_session_event_repo()
         events = repo.list_events(session_id, after_seq=after_seq, limit=limit)
-        last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
+        last_seq = events[-1]["_seq"] if events else max(0, after_seq)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
     except (SQLAlchemyError, ImportError, OSError) as e:
         logger.warning(f"[EventLog] 读取会话事件失败: {e}")

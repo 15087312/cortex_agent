@@ -8,7 +8,6 @@ import json
 import threading
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 
 import modules.database.connection as conn
 import modules.database.session_events as se
@@ -68,13 +67,19 @@ def test_append_retries_once_on_seq_collision(repo):
     assert repo.append("s1", type="tool", event="tool_call", seq=1) == 2
 
 
-def test_append_raises_when_collision_persists(repo, monkeypatch):
-    """重试后仍撞号 → 抛出 IntegrityError（调用方决定是否降级）"""
-    repo.append("s1", type="tool", event="tool_call")
-    monkeypatch.setattr(repo, "_max_seq", lambda sid: 0)
-    monkeypatch.setattr(repo, "_reserve_seq", lambda sid: 1)
-    with pytest.raises(IntegrityError):
-        repo.append("s1", type="tool", event="tool_call", seq=1)
+def test_late_reserved_seq_is_reassigned_after_committed_watermark(repo):
+    assert repo.append("s1", event="first") == 1
+    pending = repo.next_seq("s1")
+    assert pending == 2
+    other_writer = se.SessionEventRepository()
+    assert other_writer.append("s1", event="early_commit", seq=3) == 3
+    reader = se.SessionEventRepository()
+    before = reader.list_events("s1")
+    assert [event["_seq"] for event in before] == [1, 3]
+
+    assert repo.append("s1", event="late_commit", seq=pending) == 4
+    after = reader.list_events("s1", after_seq=before[-1]["_seq"])
+    assert [(event["_seq"], event["event"]) for event in after] == [(4, "late_commit")]
 
 
 def test_append_envelope_swallows_persist_failure(repo, monkeypatch):

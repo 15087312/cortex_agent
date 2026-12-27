@@ -1497,6 +1497,30 @@ class ModelRunner(
         except Exception as _swallowed_err:
             logger.warning(f"[_persist_reasoning] ignored Exception: {_swallowed_err}", exc_info=True)
 
+    def _persist_interim_message(self, content: str) -> str:
+        """把主模型在调用工具前输出的中间正文落库为 interim，供切会话/刷新后恢复。"""
+        if self.tier != "large":
+            return ""
+        text = (content or "").strip()
+        if not text:
+            return ""
+        try:
+            from modules.database.session_repo import get_session_repo
+            repo = get_session_repo()
+            if not repo:
+                return ""
+            identity = self._tool_identity_name() if hasattr(self, "_tool_identity_name") else ""
+            return repo.save_message(
+                self.session_id,
+                "thought",
+                text,
+                tier="large",
+                metadata={"entry_type": "interim", "identity_name": identity},
+            )
+        except Exception as _swallowed_err:
+            logger.warning(f"[_persist_interim_message] ignored Exception: {_swallowed_err}", exc_info=True)
+            return ""
+
 # @link:block FnModulesThinkingCoreModelRunnerRecordUsage_504296 = Structure
     def _record_usage(self, usage: Any) -> None:
         """累计一次响应的 token 用量并推送 `tokenUsage` 投影（Phase 4）。

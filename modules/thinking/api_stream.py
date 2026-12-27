@@ -233,6 +233,7 @@ def _record_event(session_id: str, envelope: Dict[str, Any]) -> int:
         logger.warning("[EventLog] 事件仓储不可用，使用进程内序号 (%s)", type(e).__name__)
     if seq is None:
         seq = _event_seq.get(session_id, 0) + 1
+        envelope.pop("_replay_seq", None)
         envelope["_seq"] = seq
     _event_seq[session_id] = max(_event_seq.get(session_id, 0), int(seq))
     buf = _event_buffers.get(session_id)
@@ -671,10 +672,10 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                 _page_size = 1000
                 _max_pages = 100
                 _truncated = False
+                _cursor = last_seq
                 try:
                     from modules.database.session_events import get_session_event_repo
                     _repo = get_session_event_repo()
-                    _cursor = last_seq
                     for _ in range(_max_pages):
                         page = _repo.list_events(
                             session_id, after_seq=_cursor, limit=_page_size
@@ -696,7 +697,8 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                 if buf:
                     for ev in buf:
                         seq = int(ev.get("_seq", 0) or 0)
-                        if seq > last_seq:
+                        # 持久事件只从仓储分页返回。缓冲帧不能把游标推进到尚未读取的事件之后。
+                        if seq > last_seq and not ev.get("_replay_seq"):
                             merged.setdefault(seq, ev)
                 missed = [merged[k] for k in sorted(merged) if k > last_seq]
                 for ev in missed:
@@ -709,7 +711,7 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
                         content=f"已补发 {len(missed)} 条事件",
                         role="system",
                         data={
-                            "last_seq": missed[-1].get("_seq", last_seq) if missed else last_seq,
+                            "last_seq": _cursor,
                             "truncated": _truncated,
                         },
                     ),
@@ -801,6 +803,30 @@ async def websocket_chat(websocket: WebSocket, session_id: str, mode: Optional[s
             _cleanup_session_on_disconnect(session_id)
 
 
+def _iter_committed_events(repo, session_id: str, after_seq: int, through: Optional[int] = None):
+    """按提交序分页。实时通知可乱序，只用它触发读取已提交的前缀。"""
+    page_size = 500
+    for _ in range(100):
+        events = repo.list_events(session_id, after_seq=after_seq, limit=page_size)
+        for event in events:
+            after_seq = int(event["_seq"])
+            if through is not None and after_seq > through:
+                return
+            yield event
+        if len(events) < page_size:
+            return
+
+
+def _sse_event(event: Dict[str, Any], replay_seq: Optional[int] = None) -> Dict[str, Any]:
+    frame = {
+        "event": event.get("event", event.get("type", "message")),
+        "data": json.dumps(event, ensure_ascii=False),
+    }
+    if replay_seq is not None:
+        frame["id"] = str(replay_seq)
+    return frame
+
+
 # @link:block FnModulesThinkingApiStreamStreamSse_1163ca = Structure
 async def _stream_sse(
     session_id: str,
@@ -814,6 +840,7 @@ async def _stream_sse(
     # 0) 若为持续流式订阅（含 question），必须先订阅再查 DB 补发，消除“补发与订阅之间”漏帧竞态。
     stream_queue: Optional[asyncio.Queue] = None
     replayed_max_seq = 0
+    initial_cursor = 0
     if question:
         stream_queue = connection_manager.subscribe_stream(session_id)
 
@@ -826,37 +853,27 @@ async def _stream_sse(
             except (TypeError, ValueError):
                 after_seq = -1
             if after_seq >= 0:
+                replayed_max_seq = after_seq
                 try:
                     from modules.database.session_events import get_session_event_repo
 
                     _sse_repo = get_session_event_repo()
-                    _cursor = after_seq
-                    _page_size = 500
-                    for _ in range(100):
-                        missed = _sse_repo.list_events(
-                            session_id, after_seq=_cursor, limit=_page_size
-                        )
-                        if not missed:
-                            break
-                        for ev in missed:
-                            ev_seq = int(ev.get("_seq", 0) or 0)
-                            if ev_seq > _cursor:
-                                _cursor = ev_seq
-                            if ev_seq > replayed_max_seq:
-                                replayed_max_seq = ev_seq
-                            yield {
-                                "id": str(ev.get("_seq", "")),
-                                "event": ev.get("event", ev.get("type", "message")),
-                                "data": json.dumps(ev, ensure_ascii=False),
-                            }
-                        if len(missed) < _page_size:
-                            break
+                    for ev in _iter_committed_events(_sse_repo, session_id, after_seq):
+                        replayed_max_seq = int(ev["_seq"])
+                        yield _sse_event(ev, replayed_max_seq)
                 except Exception as e:
                     logger.warning(f"[SSE] Last-Event-ID={last_event_id} 断点补发失败 (非致命): {e}")
 
         # 纯补发模式（无新 question）：补完即结束，避免空问题重复触发思考
         if not question:
             return
+        if not last_event_id:
+            try:
+                from modules.database.session_events import get_session_event_repo
+
+                initial_cursor = get_session_event_repo().last_seq(session_id)
+            except (SQLAlchemyError, OSError, RuntimeError, AttributeError) as e:
+                logger.debug("[SSE] 无法读取初始回放水位 (%s)", type(e).__name__)
     except GeneratorExit:
         if stream_queue is not None:
             connection_manager.unsubscribe_stream(session_id, stream_queue)
@@ -919,21 +936,25 @@ async def _stream_sse(
                     continue
             if any(e is event for e in seen):
                 continue
-            seq_val = event.get("_seq")
-            if replayed_max_seq > 0 and seq_val is not None:
-                try:
-                    if 0 < int(seq_val) <= replayed_max_seq:
-                        continue
-                except (TypeError, ValueError):
-                    pass
             seen.append(event)
-            frame: Dict[str, Any] = {
-                "event": event.get("event", event.get("type", "message")),
-                "data": json.dumps(event, ensure_ascii=False),
-            }
-            if seq_val is not None:
-                frame["id"] = str(seq_val)
-            yield frame
+            seq_val = event.get("_replay_seq")
+            if isinstance(seq_val, int) and seq_val > 0:
+                if seq_val <= replayed_max_seq:
+                    continue
+                try:
+                    if seq_val > initial_cursor:
+                        from modules.database.session_events import get_session_event_repo
+
+                        start_seq = max(initial_cursor, replayed_max_seq)
+                        for row in _iter_committed_events(get_session_event_repo(), session_id, start_seq, seq_val):
+                            replayed_max_seq = int(row["_seq"])
+                            # 保留实时帧原有字段，补齐的帧使用数据库中的公开形态。
+                            yield _sse_event(event if replayed_max_seq == seq_val else row, replayed_max_seq)
+                except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
+                    logger.warning("[SSE] 回放读取失败，本帧不推进游标 (%s)", type(e).__name__)
+                if seq_val <= replayed_max_seq:
+                    continue
+            yield _sse_event(event)
 
         if task.done():
             await task
@@ -1227,6 +1248,7 @@ async def get_session_messages(session_id: str, limit: int = 100, before_id: str
         messages = repo.get_messages(
             session_id, limit=limit, before_id=before_id,
             exclude_roles=("thought",), include_delegation=True,
+            include_reasoning=True,
         )
         return {"success": True, "data": messages}
     except (SQLAlchemyError, OSError, RuntimeError) as e:
@@ -1271,7 +1293,7 @@ async def get_session_events(session_id: str, after_seq: int = 0, limit: int = 5
         from modules.database.session_events import get_session_event_repo
         repo = get_session_event_repo()
         events = repo.list_events(session_id, after_seq=after_seq, limit=limit)
-        last_seq = max(repo.last_seq(session_id), events[-1]["_seq"] if events else 0)
+        last_seq = events[-1]["_seq"] if events else max(0, after_seq)
         return {"success": True, "data": {"events": events, "last_seq": last_seq}}
     except (SQLAlchemyError, ImportError, OSError, RuntimeError) as e:
         logger.warning(f"[EventLog] 读取会话事件失败: {e}", exc_info=True)

@@ -430,7 +430,8 @@ class SessionRepository:
     def get_messages(self, session_id: str, limit: int = 100,
                      before_id: str = None,
                      exclude_roles: Optional[tuple] = None,
-                     include_delegation: bool = False) -> List[Dict[str, Any]]:
+                     include_delegation: bool = False,
+                     include_reasoning: bool = False) -> List[Dict[str, Any]]:
         """获取会话消息（按时间正序返回）
 
         无 before_id：返回【最近】limit 条（首屏，必须倒序取再反转，
@@ -439,6 +440,9 @@ class SessionRepository:
         exclude_roles：可选排除角色（如 ("thought",)），在 SQL LIMIT 前过滤，避免轨迹挤占消息分页窗口。
         include_delegation：配合 exclude_roles 使用，保留任务分配/委托对话与上下级最终回复
         （entry_type="response" 或含【委托】/【创建主管】/【主管异常】），使会话内可可视化还原协作过程。
+        include_reasoning：配合 exclude_roles 使用，保留主模型（tier="large" 或空 tier）的真实深度思考
+        （metadata.source="reasoning"）以及调用工具前的中间正文（metadata.entry_type="interim"），
+        使刷新/切换会话后仍可查看思考过程与中途消息，且不放行主管/专家大量推理挤占分页窗口。
 
         排序用 (created_at, id) 二级键，保证同一微秒内写入的多行也有确定顺序，
         分页边界不会因排序不稳定而重复/漏条。
@@ -452,17 +456,32 @@ class SessionRepository:
             q = s.query(ChatMessage).filter_by(session_id=session_id)
             if exclude_roles:
                 base_cond = ChatMessage.role.notin_(tuple(exclude_roles))
+                keep_conds = [base_cond]
                 if include_delegation:
-                    q = q.filter(or_(
-                        base_cond,
+                    keep_conds.extend([
                         ChatMessage.metadata_json.like('%"entry_type": "response"%'),
                         ChatMessage.metadata_json.like('%"entry_type":"response"%'),
                         ChatMessage.content.like('%【委托】%'),
                         ChatMessage.content.like('%【创建主管】%'),
                         ChatMessage.content.like('%【主管异常】%'),
+                    ])
+                if include_reasoning:
+                    metadata = case(
+                        (func.json_valid(ChatMessage.metadata_json) == 1, ChatMessage.metadata_json),
+                        else_="{}",
+                    )
+                    keep_conds.append(and_(
+                        or_(
+                            ChatMessage.tier == "large",
+                            ChatMessage.tier == "",
+                            ChatMessage.tier.is_(None),
+                        ),
+                        or_(
+                            func.json_extract(metadata, "$.source") == "reasoning",
+                            func.json_extract(metadata, "$.entry_type") == "interim",
+                        ),
                     ))
-                else:
-                    q = q.filter(base_cond)
+                q = q.filter(or_(*keep_conds)) if len(keep_conds) > 1 else q.filter(base_cond)
             if before_id:
                 anchor = s.query(ChatMessage).filter_by(
                     session_id=session_id, id=before_id

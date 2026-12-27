@@ -126,7 +126,7 @@ CREATE TABLE session_events (
 CREATE INDEX ix_session_events_type ON session_events(session_id, type, seq);
 ```
 
-`seq` 由服务端在 append 时分配（`SELECT MAX(seq)+1` 在单写锁内，或内存计数器启动时对齐 DB）。**客户端永远不生成 seq**。
+`seq` 由服务端在 append 时分配。SQLite 在同一个写事务里读取会话已提交最大值、分配序号并写入。提前预留的序号只作下限，晚提交的事件取得新的序号。HTTP 返回的游标只到当前页最后一条事件，SSE 按提交序补发，只有持久帧携带 SSE ID。投影与瞬态帧可继续使用实时序号，回放游标只跟随持久事件。
 
 保留策略（避免 chunk 无限膨胀）：
 
