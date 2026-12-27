@@ -26,6 +26,14 @@ const formFields = ref([])
 const formValues = ref({})
 const showJson = ref(false)
 
+function formatEventTime(event) {
+  const ts = event.timestamp ?? event.time ?? event.datetime
+  // 当前 /tools/events 的 timestamp 是 Unix 秒，旧记录还可能使用毫秒或 ISO 字符串。
+  const isSeconds = typeof event.timestamp === 'number' &&
+    ts >= 1_000_000_000 && ts < 10_000_000_000
+  return formatTime(isSeconds ? ts * 1000 : ts)
+}
+
 async function loadData() {
   loading.value = true
   try {
@@ -192,7 +200,7 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
       </div>
 
       <div class="card dash-mt"><div class="card-header">{{ $t('tools.history') }} ({{ events.length }})</div>
-        <table class="data-table" v-if="events.length > 0"><thead><tr><th>{{ $t('tools.tool') }}</th><th>{{ $t('common.time') }}</th></tr></thead><tbody><tr v-for="e in events" :key="e.id || e.timestamp"><td>{{ e.tool_name || e.name || '' }}</td><td>{{ formatTime(e.timestamp || e.time) }}</td></tr></tbody></table>
+        <table class="data-table" v-if="events.length > 0"><thead><tr><th>{{ $t('tools.tool') }}</th><th>{{ $t('common.time') }}</th></tr></thead><tbody><tr v-for="e in events" :key="e.id || e.timestamp"><td>{{ e.tool_name || e.tool || e.name || '' }}</td><td>{{ formatEventTime(e) }}</td></tr></tbody></table>
         <div v-else class="empty-state tool-empty"><p class="empty-text">{{ $t('tools.historyEmpty') }}</p></div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import Tools from './Tools.vue'
 import { routeFetch } from '@/test/helpers.js'
@@ -202,6 +202,27 @@ describe('Tools 页面', () => {
     await w.vm.$nextTick()
     expect(w.find('.data-table').exists()).toBe(true)
     expect(w.text()).toContain('exec')
+  })
+
+  it.each([
+    ['后端返回的浮点秒', { tool: 'calc_expr', timestamp: 1798331633.58214 }, 'calc_expr', 1798331633582],
+    ['整数秒', { tool: 'read', timestamp: 1700000000 }, 'read', 1700000000000],
+    ['旧版毫秒', { tool_name: 'edit', timestamp: 1700000000123 }, 'edit', 1700000000123],
+    ['2000 年的毫秒', { name: 'read', timestamp: 946701296000 }, 'read', 946701296000],
+    ['旧版 ISO 时间', { name: 'edit', time: '2026-12-27T00:13:32Z' }, 'edit', 1798330412000],
+    ['仅有 datetime', { tool: 'read', datetime: '2026-12-27T00:13:32Z' }, 'read', 1798330412000],
+  ])('调用历史显示正确的工具名和时间（%s）', async (_, event, name, ms) => {
+    routeFetch([
+      { match: '/tools/events?limit=20', data: { data: { events: [event] } } },
+      { match: '/tools', data: { data: { tools: {} } } },
+    ])
+    const w = mountPage()
+    await flushPromises()
+    const cells = w.findAll('.dash-mt tbody tr td').map((cell) => cell.text())
+    const expected = new Date(ms).toLocaleString('zh-CN', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    })
+    expect(cells).toEqual([name, expected])
   })
 
   it('切换工具重置 jsonText、校验必填参数并渲染参数说明', async () => {
