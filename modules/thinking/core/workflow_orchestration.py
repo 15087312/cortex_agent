@@ -1075,8 +1075,17 @@ def cancel_session_pipelines(session_id: str, reason: str = "会话结束") -> i
 def recover_delegation_pipeline(
     session_id: str, model_id: str, pipeline_id: str, root_task_id: str,
     checkpoint_mgr: WorkflowCheckpointManager, *, bus: Any = None, delegation_adapter: Any = None,
+    receipt_verifier: Any = None,
+    current_authority_granted: bool = True,
 ) -> DelegationPipelineRunner | None:
-    """只从当前父任务明确等待的接力 ID 接管，避免扫描并启动不相关任务。"""
+    """只从当前父任务明确等待的接力 ID 接管，避免扫描并启动不相关任务。
+
+    若检查点记录了 `pending_operation_id`，在恢复派发前先经五步回执核验：
+    - `reuse_receipt`：记录历史回执跳过重发；
+    - `execute_once`：仅在确认未执行且当前授权有效时继续；
+    - `deny` / 任一安全暂停（`pause_*` / `hold_unknown`）：保持检查点 SUSPENDED 并写回
+      缺失/阻断步骤证据，严禁盲目重派或伪装为已完成。
+    """
     from infra.runtime_sqlite import owner_alive
 
     if pipeline_id in _active_pipelines:
@@ -1087,7 +1096,38 @@ def recover_delegation_pipeline(
             or cp.status not in (CheckpointStatus.SUSPENDED, CheckpointStatus.ACTIVE)
             or owner_alive(int(cp.state.get("executor_pid", 0)))):
         return None
-    state = cp.state
+    state = dict(cp.state)
+    pending_op = str(state.get("pending_operation_id") or "").strip()
+    if pending_op and receipt_verifier is not None:
+        raw_rep = receipt_verifier(pending_op, state)
+        rep = raw_rep.to_dict() if hasattr(raw_rep, "to_dict") else dict(raw_rep or {})
+        rec_action = str(rep.get("recommended_action") or "hold_unknown")
+        state["last_receipt_verification"] = rep
+        if rec_action == "reuse_receipt":
+            state["reused_operation_ids"] = sorted({*(state.get("reused_operation_ids") or []), pending_op})
+            state["pending_operation_id"] = ""
+        elif rec_action == "execute_once" and current_authority_granted:
+            state["pending_operation_id"] = ""
+        else:
+            # deny / pause_retry_fetch / pause_reverify / reconcile_mismatch / pause_wait_receipt / hold_unknown
+            state["recovery_decision"] = "deny" if (rec_action == "deny" or not current_authority_granted) else rec_action
+            checkpoint_mgr.save_checkpoint(
+                cp.session_id,
+                cp.model_id,
+                cp.node_id,
+                state=state,
+                status=CheckpointStatus.SUSPENDED,
+                waiting_delegation_id=cp.waiting_delegation_id,
+                scope=f"pipeline:{pipeline_id}",
+                expected_revision=cp.revision,
+            )
+            logger.info(
+                "[Pipeline:%s] 恢复前五步回执核验未通过 (op=%s, action=%s, missing=%s)，保持 SUSPENDED",
+                pipeline_id, pending_op, state["recovery_decision"], rep.get("missing_or_blocked_steps"),
+            )
+            return None
+    from dataclasses import replace as _dc_replace
+
     runner = DelegationPipelineRunner(
         session_id=session_id, caller_model_id=model_id, caller_tier=state["caller_tier"],
         steps=[PipelineStep(**row) for row in state["steps"]], on_error=state["on_error"],
@@ -1096,7 +1136,7 @@ def recover_delegation_pipeline(
         origin_task_id=root_task_id, pipeline_id=pipeline_id, checkpoint_mgr=checkpoint_mgr,
         bus=bus, delegation_adapter=delegation_adapter,
     )
-    runner._recovery = cp
+    runner._recovery = cp if not pending_op else _dc_replace(cp, state=state)
     runner.start()
     return runner
 

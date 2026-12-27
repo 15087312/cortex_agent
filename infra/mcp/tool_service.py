@@ -11,7 +11,8 @@ from infra.runtime_sqlite import owner_alive
 from utils.logger import setup_logger
 
 from .operation_store import (
-    Observation, OperationReconciler, OperationStore, Receipt, needs_receipt, operation_identity, receipt_fields,
+    Observation, OperationReconciler, OperationStore, Receipt,
+    evaluate_receipt_gate, needs_receipt, operation_identity, receipt_fields,
 )
 from .ports import ToolEventSinkPort, ToolExecutorPort, ToolPermissionPort, ToolProviderPort
 from .types import ToolCallRequest, ToolCallResult, ToolSpec
@@ -77,6 +78,7 @@ class MCPToolService:
         self._operation_db_path = operation_db_path
         self._operations: OperationStore | None = None
         self.reconciler = reconciler
+        self._last_verifications: Dict[str, Dict] = {}
 
     @property
     def operations(self) -> OperationStore:
@@ -175,9 +177,19 @@ class MCPToolService:
         except Exception as exc:
             logger.warning("[MCP] 回执核对失败 (%s)", type(exc).__name__)
             return receipt
-        if not isinstance(observed, Observation) or observed.outcome == "unknown":
+        if not isinstance(observed, Observation):
             return receipt
-        return self.operations.record(receipt, observed) or self.operations.get(receipt.operation_id) or receipt
+        gate = evaluate_receipt_gate(receipt, observed)
+        if gate.get("steps"):
+            if len(self._last_verifications) >= 256:
+                self._last_verifications.clear()
+            self._last_verifications[receipt.operation_id] = gate
+        else:
+            self._last_verifications.pop(receipt.operation_id, None)
+        if not gate.get("allow_record") or gate.get("outcome") == "unknown":
+            return receipt
+        eff = Observation(str(gate["outcome"]), observed.ack_ref, verification=observed.verification)
+        return self.operations.record(receipt, eff) or self.operations.get(receipt.operation_id) or receipt
 
     @staticmethod
     def _reject(request: ToolCallRequest, error: str, outcome: str, operation_id: str = "") -> ToolCallResult:
@@ -208,9 +220,17 @@ class MCPToolService:
             return receipt, ToolCallResult(True, result=ack, tool_name=tool.name, source=request.source,
                                            metadata={**ack, "idempotent_replay": True})
         if receipt.status not in ("prepared", "not_accepted"):
-            return receipt, self._reject(
+            gate = self._last_verifications.get(receipt.operation_id)
+            rej = self._reject(
                 request, "外部操作结果尚未确认，请按操作 ID 核对，禁止重复发送", "unknown", receipt.operation_id,
             )
+            if gate:
+                meta = dict(rej.metadata)
+                meta["recommended_action"] = gate.get("recommended_action", "hold_unknown")
+                meta["missing_or_blocked_steps"] = list(gate.get("missing_or_blocked_steps") or [])
+                meta["verification_steps"] = dict(gate.get("steps") or {})
+                rej = replace(rej, metadata=meta)
+            return receipt, rej
         return receipt, None
 
     def check_receipt(self, request: ToolCallRequest) -> ToolCallResult | None:

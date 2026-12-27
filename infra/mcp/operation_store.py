@@ -52,10 +52,72 @@ END;
 
 @dataclass(frozen=True)
 class Observation:
-    """只能由服务端的外部回执查询适配器提供，不接受模型传入的执行状态。"""
+    """只能由服务端的外部回执查询适配器提供，不接受模型传入的执行状态。
+
+    `verification` 为可选的五步独立核验报告（existence / retrievability / authenticity /
+    binding / timeliness）。缺省 None 时完全兼容历史 reconciler 返回值。
+    """
 
     outcome: Literal["accepted", "not_accepted", "unknown"]
     ack_ref: str = ""
+    verification: dict[str, Any] | None = None
+
+
+def evaluate_receipt_gate(
+    receipt: "Receipt",
+    observed: Observation,
+    *,
+    expected_policy_version: str = "",
+) -> dict[str, Any]:
+    """在生产恢复入口校验五步独立核验结果（无法验证 != 验证失败 != 未执行）。"""
+    ver = observed.verification
+    if not isinstance(ver, Mapping) or not isinstance(ver.get("steps"), Mapping):
+        # 旧版简洁 reconciler：按 outcome 如实映射，不伪造细粒度核验通过
+        if observed.outcome == "accepted":
+            return {"allow_record": True, "outcome": "accepted", "recommended_action": "reuse_receipt", "missing_or_blocked_steps": [], "steps": {}}
+        if observed.outcome == "not_accepted":
+            return {"allow_record": True, "outcome": "not_accepted", "recommended_action": "execute_once", "missing_or_blocked_steps": [], "steps": {}}
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "hold_unknown", "missing_or_blocked_steps": ["existence"], "steps": {}}
+
+    steps = ver["steps"]
+    def _st(name: str) -> str:
+        rec = steps.get(name)
+        return str(rec.get("status") if isinstance(rec, Mapping) else "unverifiable")
+
+    ex, ret, auth, bind, tim = (_st("existence"), _st("retrievability"), _st("authenticity"), _st("binding"), _st("timeliness"))
+    blocked = [n for n, s in (("existence", ex), ("retrievability", ret), ("authenticity", auth), ("binding", bind), ("timeliness", tim)) if s in ("unverifiable", "failed")]
+    if ex == "unverifiable":
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "hold_unknown", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+    if ex == "failed" and tim == "passed":
+        return {"allow_record": True, "outcome": "not_accepted", "recommended_action": "execute_once", "missing_or_blocked_steps": [], "steps": dict(steps)}
+    if ret in ("unverifiable", "failed"):
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_retry_fetch", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+    if tim == "unverifiable":
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_wait_receipt", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+    if auth in ("failed", "unverifiable"):
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_reverify", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+    if bind == "failed":
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "reconcile_mismatch", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+    if tim == "failed":
+        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_reverify", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+    # 五步全通过：仍核对 expected_policy_version（若调用方显式指定且与账本不一致，仅保留历史、禁止误作新授权）
+    if (
+        observed.outcome == "accepted"
+        and ex == "passed"
+        and ret == "passed"
+        and auth == "passed"
+        and bind == "passed"
+        and tim == "passed"
+    ):
+        return {
+            "allow_record": True,
+            "outcome": "accepted",
+            "recommended_action": "reuse_receipt",
+            "missing_or_blocked_steps": [],
+            "steps": dict(steps),
+            "policy_changed": bool(expected_policy_version and receipt.policy_version and receipt.policy_version != expected_policy_version),
+        }
+    return {"allow_record": False, "outcome": "unknown", "recommended_action": "hold_unknown", "missing_or_blocked_steps": blocked or ["existence"], "steps": dict(steps)}
 
 
 class OperationReconciler(Protocol):
