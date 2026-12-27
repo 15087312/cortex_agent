@@ -14,11 +14,32 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from PIL import Image
 
 from modules.desktop_pet.skydive_runtime.access import DiveError
-from modules.desktop_pet.skydive_runtime.primitives import Frame, _DECISION, execute as legacy_execute
+from modules.desktop_pet.skydive_runtime.primitives import Frame, _DECISION, _input_permission_hint, execute as legacy_execute
 from modules.desktop_pet.skydive_runtime.planner import SAFE_HOTKEYS
 from modules.desktop_pet.skydive_runtime.scheduler import ExecutionResult, ScheduledAction
 from modules.desktop_pet.skydive_runtime.takeover import UserTakeoverMonitor, release_held_inputs
 
+_WIN_COMMAND_TO_CTRL_KEYS = frozenset({"l", "t", "w", "f", "r", "c", "v", "a", "z"})
+
+
+def normalize_hotkey_for_platform(
+    keys: Tuple[str, ...],
+    platform: Optional[str] = None,
+) -> Tuple[str, ...]:
+    """将模型沿用 macOS 示例输出的 command 组合键在 Windows 上安全映射到对应快捷键。"""
+    plat = platform or sys.platform
+    norm = tuple(str(k).strip().lower() for k in keys if str(k).strip())
+    if plat != "win32" or not norm or norm[0] != "command":
+        return norm
+    if norm == ("command", "space"):
+        return ("win", "s")
+    if norm == ("command", "tab"):
+        return ("alt", "tab")
+    if len(norm) == 2 and norm[1] in _WIN_COMMAND_TO_CTRL_KEYS:
+        return ("ctrl", norm[1])
+    if norm in (("command", "shift", "t"), ("command", "shift", "z")):
+        return ("ctrl", "shift", norm[2])
+    return norm
 
 
 def _execute_safe_hotkey_sync(keys: Tuple[str, ...], cancelled: Callable[[], bool]) -> None:
@@ -28,6 +49,9 @@ def _execute_safe_hotkey_sync(keys: Tuple[str, ...], cancelled: Callable[[], boo
 
     if keys not in SAFE_HOTKEYS:
         raise DiveError(f"快捷键 {'+'.join(keys)} 不在安全白名单内")
+    effective_keys = normalize_hotkey_for_platform(keys)
+    if effective_keys not in SAFE_HOTKEYS:
+        raise DiveError(f"快捷键 {'+'.join(effective_keys)} 不在安全白名单内")
     if not ToolRegistry.is_tool_enabled("keyboard_press"):
         raise DiveError("键盘操作工具已停用")
     status = input_controller.get_status()
@@ -52,9 +76,9 @@ def _execute_safe_hotkey_sync(keys: Tuple[str, ...], cancelled: Callable[[], boo
             raise DiveError("请在系统设置中授予辅助功能权限")
     if cancelled():
         raise DiveError("会话已停止")
-    ok = input_controller.hotkey(*keys)
+    ok = input_controller.hotkey(*effective_keys)
     if not ok:
-        raise DiveError("快捷键执行失败，请检查辅助功能权限")
+        raise DiveError(f"快捷键执行失败，{_input_permission_hint()}")
 
 
 class PhysicalExecutor:
@@ -95,6 +119,7 @@ class PhysicalExecutor:
                     executor="physical",
                     message=f"快捷键 {'+'.join(norm_keys)} 不在安全白名单内",
                 )
+            display_keys = normalize_hotkey_for_platform(norm_keys)
 
             def _run_hotkey() -> None:
                 if self._takeover is not None:
@@ -105,7 +130,7 @@ class PhysicalExecutor:
 
             try:
                 await asyncio.to_thread(_run_hotkey)
-                return ExecutionResult(ok=True, status="executed", executor="physical", message=f"已执行快捷键 {'+'.join(norm_keys)}")
+                return ExecutionResult(ok=True, status="executed", executor="physical", message=f"已执行快捷键 {'+'.join(display_keys)}")
             except Exception as e:
                 release_held_inputs()
                 return ExecutionResult(ok=False, status="failed", executor="physical", message=str(e))

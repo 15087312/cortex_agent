@@ -148,23 +148,27 @@ def test_is_electron_darwin_capability_exception(monkeypatch):
     assert lw._is_electron("X") is False
 
 
-# ── _is_electron：win32 ─────────────────────────────────────────────────────
+# ── _is_electron：win32（已从 wmic 切换为 psutil，防 Win11 24H2 移除与 WQL 注入）────
 
 def test_is_electron_win32_electron(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(
         "subprocess.run",
-        lambda *a, **k: types.SimpleNamespace(stdout="c:\\program files\\electron\\app.exe"),
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("wmic must not be invoked")),
     )
+    fake_proc = types.SimpleNamespace(
+        info={"name": "SomeApp.exe", "cmdline": [r"C:\Program Files\Electron\app.exe"]}
+    )
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda _attrs: [fake_proc]))
     assert lw._is_electron("SomeApp") is True
 
 
 def test_is_electron_win32_native(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(
-        "subprocess.run",
-        lambda *a, **k: types.SimpleNamespace(stdout="c:\\windows\\notepad.exe"),
+    fake_proc = types.SimpleNamespace(
+        info={"name": "Notepad.exe", "cmdline": [r"C:\Windows\notepad.exe"]}
     )
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=lambda _attrs: [fake_proc]))
     assert lw._is_electron("Notepad") is False
     assert lw._electron_cache["Notepad"] is False
 
@@ -172,10 +176,10 @@ def test_is_electron_win32_native(monkeypatch):
 def test_is_electron_win32_exception(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
 
-    def boom(*a, **k):
-        raise OSError("wmic failed")
+    def boom(_attrs):
+        raise OSError("psutil failed")
 
-    monkeypatch.setattr("subprocess.run", boom)
+    monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(process_iter=boom))
     assert lw._is_electron("X") is False
 
 

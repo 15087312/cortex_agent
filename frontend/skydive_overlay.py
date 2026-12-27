@@ -398,10 +398,10 @@ if _QT_AVAILABLE:
         def showEvent(self, event) -> None:
             super().showEvent(event)
             try:
-                from frontend.pet_bridge import apply_macos_always_on_top
-                apply_macos_always_on_top(self, level=27, has_shadow=False)
+                from frontend.pet_bridge import apply_window_always_on_top
+                apply_window_always_on_top(self, level=27, has_shadow=False)
             except (ImportError, RuntimeError, AttributeError) as _exc:
-                import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用 macOS 置顶层级跳过: %s", _exc)
+                import logging as _logging; _logging.getLogger(__name__).debug("[showEvent] 应用置顶层级跳过: %s", _exc)
 
         def stop(self) -> None:
             self._running = False

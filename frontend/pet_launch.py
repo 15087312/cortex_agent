@@ -47,11 +47,11 @@ def _start_watchdog():
     parent = os.getppid()
 
     def _loop():
+        from infra.watchdog import _parent_alive
+
         while True:
             time.sleep(3)
-            try:
-                os.kill(parent, 0)  # 父进程仍存活？
-            except OSError:
+            if not _parent_alive(parent):
                 os._exit(0)  # 父进程已退出，桌宠随之退出，避免残留
 
     t = threading.Thread(target=_loop, daemon=True)

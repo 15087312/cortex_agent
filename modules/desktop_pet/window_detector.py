@@ -29,7 +29,13 @@ class WindowDetector:
                 import win32gui  # noqa: F401
                 self._backend = "win32"
             except ImportError:
-                logger.debug("pywin32 不可用")
+                import ctypes
+                windll = getattr(ctypes, "windll", None)
+                if windll is not None and hasattr(getattr(windll, "user32", None), "GetForegroundWindow"):
+                    self._backend = "win32_ctypes"
+                    logger.debug("pywin32 不可用，已启用 Win32 ctypes 回退")
+                else:
+                    logger.debug("pywin32 与 Win32 ctypes 均不可用")
         elif self._platform == "Darwin":
             try:
                 from Quartz import CGWindowListCopyWindowInfo  # noqa: F401
@@ -89,11 +95,90 @@ class WindowDetector:
         try:
             if self._backend == "win32":
                 return self._get_window_win32()
+            if self._backend == "win32_ctypes":
+                title, app, _ = self._get_window_win32_ctypes()
+                return title, app
             if self._backend == "quartz":
                 return self._get_window_quartz()
         except Exception as e:
             logger.warning(f"获取窗口信息失败: {type(e).__name__}: {e}")
         return None, None
+
+    @staticmethod
+    def _query_win32_process_identity(pid: int):
+        """查询 Windows PID 的 (app_name, exe_path)，优先 psutil，缺包时回退 kernel32。"""
+        if not pid or pid <= 0:
+            return "", None
+        try:
+            import psutil
+
+            proc = psutil.Process(pid)
+            app = proc.name() or ""
+            exe = proc.exe() or app or None
+            return app, exe
+        except Exception as _exc:
+            logger.debug("[WindowDetector] psutil 查询 Windows 进程信息跳过: %s", _exc)
+        try:
+            import ctypes
+            import ntpath
+
+            windll = getattr(ctypes, "windll", None)
+            kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+            if kernel32 is None or not hasattr(kernel32, "OpenProcess"):
+                return "", None
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return "", None
+            try:
+                if hasattr(kernel32, "QueryFullProcessImageNameW"):
+                    kernel32.QueryFullProcessImageNameW.argtypes = [
+                        ctypes.c_void_p,
+                        ctypes.c_uint32,
+                        ctypes.c_wchar_p,
+                        ctypes.POINTER(ctypes.c_uint32),
+                    ]
+                    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
+                    size = ctypes.c_uint32(1024)
+                    buf = ctypes.create_unicode_buffer(size.value)
+                    if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                        exe = buf.value or ""
+                        return ntpath.basename(exe), exe or None
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception as _exc:
+            logger.debug("[WindowDetector] kernel32 查询 Windows 进程路径跳过: %s", _exc)
+        return "", None
+
+    @classmethod
+    def _get_window_win32_ctypes(cls):
+        """零依赖 Windows 前台窗口检测（不依赖 pywin32）。"""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None, None, None
+        length = int(user32.GetWindowTextLengthW(hwnd) or 0)
+        buf = ctypes.create_unicode_buffer(max(1, length + 1))
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value or ""
+        pid_var = ctypes.c_uint32(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_var))
+        app, identity = cls._query_win32_process_identity(int(pid_var.value))
+        return title or app, app, identity
 
     @staticmethod
     def _get_window_win32():
@@ -102,13 +187,15 @@ class WindowDetector:
         import win32process
 
         hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            return None, None
         title = win32gui.GetWindowText(hwnd)
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
         try:
             app = psutil.Process(pid).name()
         except Exception:
             app = ""
-        return title, app
+        return title or app, app
 
     @staticmethod
     def _get_window_quartz():
@@ -143,6 +230,8 @@ class WindowDetector:
                 import win32process
 
                 hwnd = win32gui.GetForegroundWindow()
+                if not hwnd:
+                    return None, None, None
                 title = win32gui.GetWindowText(hwnd)
                 _, pid = win32process.GetWindowThreadProcessId(hwnd)
                 app = ""
@@ -153,7 +242,9 @@ class WindowDetector:
                     identity = proc.exe() or app
                 except (psutil.Error, OSError, ValueError) as _exc:
                     logger.debug("[get_active_window_with_identity] psutil 查询进程信息失败: %s", _exc)
-                return title, app, identity or None
+                return title or app, app, identity or None
+            if self._backend == "win32_ctypes":
+                return self._get_window_win32_ctypes()
             if self._backend == "quartz":
                 from Quartz import (
                     CGWindowListCopyWindowInfo,

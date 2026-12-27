@@ -140,6 +140,10 @@ def _drop_excluded(entries):
 datas = _drop_excluded(datas)
 binaries = _drop_excluded(binaries)
 hiddenimports = [h for h in hiddenimports if not any(h == m or h.startswith(m + ".") for m in _EXCLUDE_MODULES)]
+# 打包版桌宠与 Skydive 悬浮窗经 `--pet-window` 分流启动
+for _pet_mod in ("frontend.pet_launch", "frontend.pet_widget", "frontend.skydive_overlay", "frontend.pet_dialog_window", "frontend.pet_bubble_window"):
+    if _pet_mod not in hiddenimports:
+        hiddenimports.append(_pet_mod)
 print(f"[spec] slimmed: datas={len(datas)} binaries={len(binaries)} hiddenimports={len(hiddenimports)}")
 
 # ── 前端产物 / 桌宠资源 / 默认配置 ────────────────────────

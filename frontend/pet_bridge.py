@@ -163,6 +163,7 @@ if _QT_AVAILABLE:
 
         reply_received = pyqtSignal(str, float)
         bubble_received = pyqtSignal(str, object)
+        bubble_hidden = pyqtSignal()
         voice_status_changed = pyqtSignal(dict)
         session_status_changed = pyqtSignal(dict, bool)
         permissions_changed = pyqtSignal(str, str)
@@ -170,6 +171,7 @@ if _QT_AVAILABLE:
         subtitle_received = pyqtSignal(str)
         move_received = pyqtSignal(int, int)
         layout_received = pyqtSignal(int, int, str, str)
+        action_received = pyqtSignal(dict)
         pet_enabled_changed = pyqtSignal(bool)
 
         def __init__(self, backend_url: str = "http://127.0.0.1:8080", parent=None):
@@ -374,7 +376,16 @@ if _QT_AVAILABLE:
                             m = parse_sse_data(raw_line)
                             if not m:
                                 continue
-                            if m.get("type") == "layout" or ("width" in m or "height" in m):
+                            if m.get("type") == "pet_action":
+                                self.action_received.emit(dict(m))
+                            elif m.get("type") == "pet_popup":
+                                if m.get("mode") == "hide":
+                                    self.bubble_hidden.emit()
+                                else:
+                                    txt = str(m.get("display_text") or m.get("text") or "").strip()
+                                    if txt:
+                                        self.bubble_received.emit(txt, dict(m))
+                            elif m.get("type") == "layout" or ("width" in m or "height" in m):
                                 mode = str(m.get("display_mode") or "")
                                 w = int(float(m.get("width", 0) or 0))
                                 h = int(float(m.get("height", 0) or 0))
@@ -539,3 +550,89 @@ def activate_macos_window(widget) -> bool:
     except Exception as exc:
         logger.debug("[pet_bridge] activate_macos_window 失败: %s", exc)
         return False
+
+
+def apply_windows_always_on_top(
+    widget,
+    *,
+    non_activating: bool = False,
+    order_front: bool = False,
+) -> bool:
+    """使用原生 Win32 API 强制 Windows 悬浮窗置顶且支持无激活展示（不抢输入焦点）。"""
+    import sys
+
+    if sys.platform != "win32" or widget is None:
+        return False
+    try:
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        user32 = getattr(windll, "user32", None) if windll is not None else None
+        if user32 is None or not hasattr(user32, "SetWindowPos"):
+            return False
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return False
+
+        # 显式声明 64 位 HWND / LONG_PTR 签名
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_int
+
+        if non_activating:
+            gwl_exstyle = -20
+            ws_ex_noactivate = 0x08000000
+            get_long = getattr(user32, "GetWindowLongPtrW", None) or getattr(user32, "GetWindowLongW", None)
+            set_long = getattr(user32, "SetWindowLongPtrW", None) or getattr(user32, "SetWindowLongW", None)
+            if get_long is not None and set_long is not None:
+                get_long.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                get_long.restype = ctypes.c_ssize_t
+                set_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+                set_long.restype = ctypes.c_ssize_t
+                cur = int(get_long(ctypes.c_void_p(hwnd), gwl_exstyle) or 0)
+                if not (cur & ws_ex_noactivate):
+                    set_long(ctypes.c_void_p(hwnd), gwl_exstyle, cur | ws_ex_noactivate)
+
+        # HWND_TOPMOST = -1, SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010
+        swp_flags = 0x0001 | 0x0002
+        if non_activating or order_front:
+            swp_flags |= 0x0010
+        return bool(user32.SetWindowPos(ctypes.c_void_p(hwnd), ctypes.c_void_p(-1), 0, 0, 0, 0, swp_flags))
+    except Exception as exc:
+        logger.warning("[pet_bridge] apply_windows_always_on_top 失败: %s", exc)
+        return False
+
+
+def apply_window_always_on_top(
+    widget,
+    *,
+    level: int = 25,
+    has_shadow: bool = False,
+    non_activating: bool = False,
+    order_front: bool = False,
+) -> bool:
+    """跨平台悬浮窗置顶入口：macOS 走 AppKit/objc，Windows 走 Win32 SetWindowPos。"""
+    import sys
+
+    if sys.platform == "darwin":
+        return apply_macos_always_on_top(
+            widget,
+            level=level,
+            has_shadow=has_shadow,
+            non_activating=non_activating,
+            order_front=order_front,
+        )
+    if sys.platform == "win32":
+        return apply_windows_always_on_top(
+            widget,
+            non_activating=non_activating,
+            order_front=order_front,
+        )
+    return False

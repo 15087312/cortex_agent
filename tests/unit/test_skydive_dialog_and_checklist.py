@@ -190,42 +190,70 @@ def test_show_dialog_is_ai_controlled_and_continues_goal_loop():
 
 
 def test_skydive_dialog_window_handles_ai_dialog_message_and_overlay_ignores_it():
-    """验证毛玻璃弹窗接收 dialog_message 时展示内容且不隐藏输入框，全屏覆盖层忽略 dialog_message。"""
+    """证伪式回归：
+    1) SkydiveDialogWindow 输入框绝不在底部渲染 dialog_message 文字；
+    2) 黑色 SkydiveBubbleWindow 仅响应非 desktop_pet 的 dialog_message；
+    3) 浅雾蓝 PetBubbleWindow 仅响应 desktop_pet 的 dialog_message；
+    4) SkydiveOverlayWindow 全屏覆盖层忽略 dialog_message。
+    """
+    import frontend.pet_bubble_window as pbw_mod
     import frontend.pet_dialog_window as dlg_mod
     import frontend.skydive_overlay as ov_mod
 
     if not dlg_mod._QT_AVAILABLE:
         pytest.skip("PyQt6 不可用")
 
+    # 1) 输入框忽略 dialog_message（输入框底下绝不挂文字）
     fake_dlg = MagicMock()
-    fake_dlg._input.isVisible.return_value = True
-    fake_dlg._notice_timer = MagicMock()
-    fake_dlg._apply_ai_dialog_message = lambda txt, ttl_ms=8000: dlg_mod.SkydiveDialogWindow._apply_ai_dialog_message(
-        fake_dlg, txt, ttl_ms=ttl_ms
-    )
-
-    # 1) 常驻 AI 消息（sticky=True / ttl_ms=0）
     dlg_mod.SkydiveDialogWindow._on_overlay_event(
         fake_dlg,
-        {"kind": "dialog_message", "ttl_ms": 0, "payload": {"text": "任务已完成", "sticky": True}},
+        {"kind": "dialog_message", "ttl_ms": 0, "payload": {"text": "任务已完成", "sticky": True, "source": "skydive"}},
     )
-    assert fake_dlg._notice_text == "任务已完成"
-    assert fake_dlg._notice_is_error is False
-    fake_dlg._notice_timer.stop.assert_called_once()
-    fake_dlg._input.hide.assert_not_called()
-    fake_dlg.show_on_top.assert_called_once()
+    fake_dlg._refresh_status_bar.assert_not_called()
+    fake_dlg.show_on_top.assert_not_called()
 
-    # 2) 自动淡出 AI 消息（ttl_ms=5000）
-    fake_dlg.reset_mock()
-    fake_dlg._input.isVisible.return_value = True
+    # 1b) 桌宠 hide 不得关闭桌面操作输入框
     dlg_mod.SkydiveDialogWindow._on_overlay_event(
         fake_dlg,
-        {"kind": "dialog_message", "ttl_ms": 5000, "payload": {"text": "正在打开浏览器"}},
+        {"kind": "dialog_hide", "payload": {"source": "desktop_pet"}},
     )
-    assert fake_dlg._notice_text == "正在打开浏览器"
-    fake_dlg._notice_timer.start.assert_called_once_with(5000)
+    fake_dlg.hide.assert_not_called()
 
-    # 3) 全屏覆盖层忽略 dialog_message，不唤醒透明画布
+    # 2) 黑色 SkydiveBubbleWindow 只接 Skydive，拒接 desktop_pet
+    fake_skydive_bubble = MagicMock()
+    fake_skydive_bubble._theme = "skydive"
+    fake_skydive_bubble._matches_overlay_source = lambda pl: pbw_mod.PetBubbleWindow._matches_overlay_source(fake_skydive_bubble, pl)
+    pbw_mod.PetBubbleWindow._on_overlay_event(
+        fake_skydive_bubble,
+        {"kind": "dialog_message", "ttl_ms": 5000, "payload": {"text": "桌宠消息", "source": "desktop_pet"}},
+    )
+    fake_skydive_bubble.show_bubble.assert_not_called()
+    pbw_mod.PetBubbleWindow._on_overlay_event(
+        fake_skydive_bubble,
+        {"kind": "dialog_message", "ttl_ms": 5000, "payload": {"text": "正在打开浏览器", "source": "skydive"}},
+    )
+    fake_skydive_bubble.show_bubble.assert_called_once_with(
+        "正在打开浏览器", x=None, y=None, coord_space="screen", duration_ms=5000
+    )
+
+    # 3) 浅雾蓝 PetBubbleWindow 只接 desktop_pet，拒接 skydive
+    fake_pet_bubble = MagicMock()
+    fake_pet_bubble._theme = "pet"
+    fake_pet_bubble._matches_overlay_source = lambda pl: pbw_mod.PetBubbleWindow._matches_overlay_source(fake_pet_bubble, pl)
+    pbw_mod.PetBubbleWindow._on_overlay_event(
+        fake_pet_bubble,
+        {"kind": "dialog_message", "ttl_ms": 5000, "payload": {"text": "桌面操作消息", "source": "skydive"}},
+    )
+    fake_pet_bubble.show_bubble.assert_not_called()
+    pbw_mod.PetBubbleWindow._on_overlay_event(
+        fake_pet_bubble,
+        {"kind": "dialog_message", "ttl_ms": 0, "payload": {"text": "喝口水吧", "sticky": True, "source": "desktop_pet"}},
+    )
+    fake_pet_bubble.show_bubble.assert_called_once_with(
+        "喝口水吧", x=None, y=None, coord_space="screen", duration_ms=0
+    )
+
+    # 4) 全屏覆盖层忽略 dialog_message，不唤醒透明画布
     fake_ov = MagicMock()
     ov_mod.SkydiveOverlayWindow._on_command(
         fake_ov,

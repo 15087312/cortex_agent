@@ -82,13 +82,20 @@ def _resolve_qt_python() -> str:
     except (ImportError, ValueError, AttributeError) as _exc:
         logger.debug("[_resolve_qt_python] find_spec(PyQt6) 失败: %s", _exc)
 
-    candidates = [
-        shutil.which("python3"),
-        "/opt/anaconda3/bin/python3",
-        "/opt/miniconda3/bin/python3",
-        "/opt/homebrew/bin/python3",
-        "/usr/local/bin/python3",
-    ]
+    if sys.platform == "win32":
+        candidates = [
+            shutil.which("python"),
+            shutil.which("py"),
+            shutil.which("python3"),
+        ]
+    else:
+        candidates = [
+            shutil.which("python3"),
+            "/opt/anaconda3/bin/python3",
+            "/opt/miniconda3/bin/python3",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+        ]
     seen = {os.path.realpath(sys.executable)}
     for cand in candidates:
         if not cand or not os.path.isfile(cand):
@@ -119,10 +126,40 @@ def _log_file() -> Path:
     return Path.home() / ".cortex" / "pet_window.log"
 
 
+def _win32_pid_alive(pid: int) -> bool:
+    """Windows 零依赖进程存活检查（规避 os.kill(pid, 0) 在 Windows 上误报/异常）。"""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+    if kernel32 is None or not hasattr(kernel32, "OpenProcess"):
+        return False
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        # ERROR_ACCESS_DENIED(5) 说明进程存在但当前无权限查询
+        get_err = getattr(kernel32, "GetLastError", None)
+        return bool(callable(get_err) and int(get_err() or 0) == 5)
+    try:
+        exit_code = ctypes.c_uint32(0)
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return int(exit_code.value) == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 # @link:block FnModulesDesktopPetWindowSupervisorPidAlive_743555 = Structure
 def _pid_alive(pid: int) -> bool:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         return False
+    if sys.platform == "win32":
+        return _win32_pid_alive(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -149,19 +186,29 @@ def _pid_is_pet(pid: int) -> bool:
     """校验 PID 确为桌宠进程（防 PID 复用误杀），失败时保守返回 False。"""
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         return False
+    if sys.platform == "win32":
+        try:
+            import psutil
+
+            cmdline = " ".join(psutil.Process(pid).cmdline() or [])
+            return _PET_SCRIPT in cmdline or "--pet-window" in cmdline
+        except Exception as _exc:
+            logger.debug("[_pid_is_pet] Windows psutil 校验 PID 失败: %s", _exc)
+            return False
     try:
         r = subprocess.run(
             ["ps", "-p", str(pid), "-o", "command="],
             capture_output=True, text=True, timeout=5,
         )
-        return _PET_SCRIPT in (r.stdout or "")
+        out = r.stdout or ""
+        return _PET_SCRIPT in out or "--pet-window" in out
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         return False
 
 
 # @link:block FnModulesDesktopPetWindowSupervisorTerminatePid_900b2b = Structure
 def _terminate_pid(pid: int, timeout: float = _STOP_TIMEOUT) -> bool:
-    """SIGTERM → 等待 → SIGKILL，返回是否已死。"""
+    """跨平台优雅终止 → 等待 → 强杀（Windows 避免调用不存在的 SIGKILL）。"""
     import math as _math
     import signal as _signal
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
@@ -172,6 +219,48 @@ def _terminate_pid(pid: int, timeout: float = _STOP_TIMEOUT) -> bool:
             timeout_val = _STOP_TIMEOUT
     except (TypeError, ValueError):
         timeout_val = _STOP_TIMEOUT
+    if sys.platform == "win32":
+        try:
+            import psutil
+
+            proc = psutil.Process(pid)
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout_val)
+                return True
+            except psutil.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.5)
+                except psutil.TimeoutExpired:
+                    pass
+                return not _pid_alive(pid)
+            except psutil.NoSuchProcess:
+                return True
+        except Exception as _exc:
+            logger.debug("[_terminate_pid] Windows psutil 终止失败，回退 taskkill: %s", _exc)
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T"],
+                    capture_output=True, timeout=5, creationflags=no_win,
+                )
+            except (OSError, subprocess.SubprocessError) as _tk_exc:
+                logger.debug("[_terminate_pid] taskkill 优雅终止失败: %s", _tk_exc)
+            deadline = time.monotonic() + timeout_val
+            while time.monotonic() < deadline:
+                if not _pid_alive(pid):
+                    return True
+                time.sleep(0.2)
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    capture_output=True, timeout=5, creationflags=no_win,
+                )
+            except (OSError, subprocess.SubprocessError) as _tk_exc:
+                logger.debug("[_terminate_pid] taskkill 强制终止失败: %s", _tk_exc)
+            time.sleep(0.2)
+            return not _pid_alive(pid)
     try:
         os.kill(pid, _signal.SIGTERM)
     except OSError:
@@ -399,8 +488,9 @@ class PetWindowSupervisor:
 
 # @link:block FnModulesDesktopPetWindowSupervisorSpawnLocked_44b013 = Structure
     def _spawn_locked(self) -> Optional[subprocess.Popen]:
+        is_frozen = bool(getattr(sys, "frozen", False))
         script = _project_root() / "frontend" / _PET_SCRIPT
-        if not script.is_file():
+        if not is_frozen and not script.is_file():
             logger.error(f"[PetWindow] 桌宠脚本不存在: {script}")
             return None
         env = dict(os.environ)
@@ -416,15 +506,21 @@ class PetWindowSupervisor:
             logger.error(f"[PetWindow] 日志文件打不开: {e}")
             return None
         try:
-            py_exe = _resolve_qt_python()
-            proc = subprocess.Popen(
-                [py_exe, str(script)],
-                cwd=str(_project_root()),
-                env=env,
-                stdout=logf,
-                stderr=subprocess.STDOUT,
-                start_new_session=(os.name != "nt"),
-            )
+            cmd = [sys.executable, "--pet-window"] if is_frozen else [_resolve_qt_python(), str(script)]
+            popen_kwargs: Dict[str, Any] = {
+                "cwd": str(_project_root()),
+                "env": env,
+                "stdout": logf,
+                "stderr": subprocess.STDOUT,
+                "start_new_session": (os.name != "nt"),
+            }
+            if sys.platform == "win32":
+                # Windows 下避免弹出黑框；不与 DETACHED_PROCESS 混用（MSDN 规定二者互斥）
+                popen_kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                )
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             return proc
         except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
             logger.error(f"[PetWindow] Popen 失败: {e}")

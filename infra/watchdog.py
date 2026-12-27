@@ -49,8 +49,32 @@ _bound = False
 
 # @link:block FnInfraWatchdogParentAlive_161c3d = Structure
 def _parent_alive(pid: int) -> bool:
-    if pid <= 1:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         return False
+    if sys.platform == "win32":
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+        if kernel32 is None or not hasattr(kernel32, "OpenProcess"):
+            return True
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            get_err = getattr(kernel32, "GetLastError", None)
+            return bool(callable(get_err) and int(get_err() or 0) == 5)
+        try:
+            code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return int(code.value) == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

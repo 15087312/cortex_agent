@@ -52,6 +52,8 @@ SAFE_HOTKEYS = frozenset(
         ("ctrl", "z"),
         ("ctrl", "tab"),
         ("ctrl", "shift", "t"),
+        ("ctrl", "shift", "z"),
+        ("win", "s"),
         ("alt", "tab"),
     }
 )

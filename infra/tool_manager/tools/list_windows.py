@@ -54,20 +54,24 @@ def _is_electron(app_name: str) -> bool:
         except Exception as _swallowed_err:
             logger.debug(f"[_is_electron] ignored Exception: {_swallowed_err}")
 
-    # Windows: 通过 wmic 查询进程命令行
+    # Windows: 改用 psutil 遍历命令行（避免已从 Win11 24H2 移除的 wmic 及 WQL 注入风险）
     elif sys.platform == "win32":
-        try:
-            result = subprocess.run(
-                ["wmic", "process", "where",
-                 f"name like '%{app_name}%'", "get", "commandline"],
-                capture_output=True, text=True, timeout=5,
-            )
-            cmdline = result.stdout.lower()
-            if "electron" in cmdline or "cef" in cmdline:
-                _electron_cache[app_name] = True
-                return True
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as _swallowed_err:
-            logger.debug(f"[_is_electron] ignored Exception: {_swallowed_err}")
+        target = (app_name or "").strip().lower()
+        if target:
+            try:
+                import psutil
+
+                for proc in psutil.process_iter(["name", "cmdline"]):
+                    info = proc.info or {}
+                    pname = str(info.get("name") or "").lower()
+                    if target not in pname:
+                        continue
+                    cmdline = " ".join(str(x) for x in (info.get("cmdline") or [])).lower()
+                    if "electron" in cmdline or "cef" in cmdline:
+                        _electron_cache[app_name] = True
+                        return True
+            except Exception as _swallowed_err:
+                logger.debug(f"[_is_electron] Windows psutil 检测失败: {_swallowed_err}")
 
     _electron_cache[app_name] = False
     return False

@@ -1049,6 +1049,18 @@ def _stop_pet():
     # 所以最多 3 轮「API 停止 + 击杀」，每轮间隔 6s 覆盖复活窗口：
     # API 恢复 → 当轮 break（监管器状态已同步）；API 持续不通 → 多轮击杀后大概率收敛无残留。
     if os.name == "nt":
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+            from modules.desktop_pet.window_supervisor import _pid_alive, _pid_is_pet, _terminate_pid
+
+            pf = _Path.home() / ".cortex" / "pet_window_pid.json"
+            pid = int(_json.loads(pf.read_text(encoding="utf-8")).get("pid", 0))
+            if pid > 1 and _pid_alive(pid) and _pid_is_pet(pid):
+                _terminate_pid(pid)
+            pf.unlink(missing_ok=True)
+        except Exception as _exc:
+            import logging as _logging; _logging.getLogger(__name__).debug("[_stop_pet_window] Windows 兜底停止桌宠跳过: %s", _exc)
         return
 
     def _kill_pet_via_pid_file() -> bool:
@@ -1120,9 +1132,33 @@ def _stop_backend():
 
 
 def _pid_alive(pid: int) -> bool:
-    """检查目标 PID 是否仍存活（不依赖 watchdog 私有函数）。"""
-    if pid <= 1:
+    """检查目标 PID 是否仍存活（Windows 使用 OpenProcess/GetExitCodeProcess 规避 os.kill(0) 误报）。"""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
         return False
+    if sys.platform == "win32":
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        kernel32 = getattr(windll, "kernel32", None) if windll is not None else None
+        if kernel32 is None or not hasattr(kernel32, "OpenProcess"):
+            return False
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            get_err = getattr(kernel32, "GetLastError", None)
+            return bool(callable(get_err) and int(get_err() or 0) == 5)
+        try:
+            code = ctypes.c_uint32(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return int(code.value) == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -1139,6 +1175,14 @@ def _pid_looks_like_backend(pid: int) -> bool:
     if not _pid_alive(pid):
         return False
     if os.name == "nt":
+        try:
+            import psutil
+
+            cmd = " ".join(psutil.Process(pid).cmdline() or []).lower()
+            if cmd:
+                return any(k in cmd for k in ("uvicorn", "api.main", "cortex"))
+        except Exception:
+            pass
         return True
     try:
         import subprocess as _sp
@@ -1342,6 +1386,10 @@ def _setup_qtwebengine_paths():
 # @link:block Main_Emit = Emit
 def main():
     global _server_thread, _server_instance
+    # 打包版桌宠/Skydive 悬浮窗子进程入口：必须在单实例锁与后端启动之前分流
+    if "--pet-window" in sys.argv:
+        from frontend import pet_launch as _pet_launch
+        sys.exit(int(_pet_launch.main() or 0))
     from utils.startup_timer import mark as _mark
     _mark("Qt 进程起点→main()")  # 含 PyQt6/WebEngine import（模块级）
 
@@ -1466,10 +1514,6 @@ def main():
     def _create_pet_later():
         if os.environ.get("CORTEX_DISABLE_PET", "0") == "1":
             print("[..] 桌宠已禁用 (CORTEX_DISABLE_PET=1)")
-            return
-        if getattr(sys, "frozen", False):
-            # 打包版不内置桌宠进程（避免额外打包一个 Qt 可执行文件）
-            print("[..] 打包版跳过独立桌宠进程")
             return
         import json as _json
         import urllib.request as _urlreq

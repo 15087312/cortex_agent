@@ -656,12 +656,10 @@ _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 def _should_auto_launch_pet_window() -> bool:
-    """判断当前运行环境是否应自动拉起桌宠 GUI 窗口（测试/禁用/打包版不自动拉起）。"""
+    """判断当前运行环境是否应自动拉起桌宠 GUI 窗口（测试/禁用不自动拉起；打包版通过 --pet-window 子进程启动）。"""
     if os.environ.get("CORTEX_DISABLE_PET", "0") == "1":
         return False
     if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
-        return False
-    if getattr(sys, "frozen", False):
         return False
     return True
 

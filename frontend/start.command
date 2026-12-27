@@ -7,8 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_DIR" || exit 1
 
-# 测试时跳过视觉模型加载（设为 "mock" 可跳过）
-export VISION_BACKEND="${VISION_BACKEND:-mock}"
+# 如需测试跳过视觉模型加载，可在启动前手动设置 VISION_BACKEND=mock
 
 # ── 1. 查找 Python 3.11+ ───────────────────────────────────
 PYTHON=""

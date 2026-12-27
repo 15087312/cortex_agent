@@ -1106,7 +1106,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
         ttl_ms = 0 if ttl_val <= 0 else max(1000, min(60000, ttl_val))
         if mode == "hide":
             self.session.emit_overlay(
-                OverlayCommand(kind="dialog_hide", payload={}, ttl_ms=0, generation=self.session.generation)
+                OverlayCommand(kind="dialog_hide", payload={"source": "skydive"}, ttl_ms=0, generation=self.session.generation)
             )
             audit_reason = step.reason or "收起悬浮对话框"
         else:
@@ -1120,7 +1120,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                 self.session.emit_overlay(
                     OverlayCommand(
                         kind="dialog_message",
-                        payload={"text": text, "sticky": ttl_ms == 0},
+                        payload={"text": text, "sticky": ttl_ms == 0, "source": "skydive"},
                         ttl_ms=ttl_ms,
                         generation=self.session.generation,
                     )
