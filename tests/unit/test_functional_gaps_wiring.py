@@ -284,10 +284,10 @@ class TestVoiceprintWiring:
         })
         clf.register_speaker_from_embedding = AsyncMock()
 
-        # 1) 常开模式 + 声纹关闭 → fail-closed 拒绝（禁止无验证常开）
+        # 1) 常开模式 + 声纹关闭 → 开放收音直通（所有人语音进入转写，is_owner=False, role="any"）
         monkeypatch.setattr(settings, "VOICEPRINT_ENABLED", False)
         r = await evaluate_voiceprint_async(b"\x00\x01" * 100, mode="always_on", owner_required=True, classifier=clf)
-        assert r["allowed"] is False and r["reason"] == "voiceprint_disabled"
+        assert r["allowed"] is True and r["is_owner"] is False and r["role"] == "any" and r["reason"] == "voiceprint_disabled"
         clf.verify_owner.assert_not_called()
 
         # 2) 常开模式 + 声纹开启 + 命中主人 → 放行
@@ -306,11 +306,11 @@ class TestVoiceprintWiring:
         assert r["allowed"] is False and r["reason"] == "not_owner"
         clf.register_speaker_from_embedding.assert_not_awaited()
 
-        # 4) 常开模式 + 无主人 → fail-closed 拒绝
+        # 4) 常开模式 + 无主人 → 开放收音直通（所有人语音进入转写，is_owner=False, role="any"）
         clf.has_owner = MagicMock(return_value=False)
         clf.list_speakers = AsyncMock(return_value=[])
         r = await evaluate_voiceprint_async(b"\x00\x01" * 100, mode="always_on", owner_required=True, classifier=clf)
-        assert r["allowed"] is False and r["reason"] == "owner_not_configured"
+        assert r["allowed"] is True and r["is_owner"] is False and r["role"] == "any" and r["reason"] == "no_owner_configured"
 
         # 5) 手动模式 + 无主人 → 放行（走普通 ASR）
         r = await evaluate_voiceprint_async(b"\x00\x01" * 100, mode="manual", owner_required=True, classifier=clf)
