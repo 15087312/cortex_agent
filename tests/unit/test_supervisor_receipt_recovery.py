@@ -219,6 +219,9 @@ def test_supervisor_recover_delegation_pipeline_respects_five_step_gate(tmp_path
     assert cp_after.status == CheckpointStatus.SUSPENDED
     assert cp_after.waiting_delegation_id == "dlg_wait_1"
     assert cp_after.state["recovery_decision"] == "pause_retry_fetch"
+    assert cp_after.state["retry_step"] == "fetch_receipt_blob"
+    assert cp_after.state["stale_on_wakeup"] is True
+    assert cp_after.state["requires_reauthorization"] is False
     assert cp_after.state["last_receipt_verification"]["missing_or_blocked_steps"] == ["retrievability"]
 
     # 2) 确认未执行但当前授权已撤销 -> 拒绝恢复，保持 SUSPENDED
@@ -230,6 +233,9 @@ def test_supervisor_recover_delegation_pipeline_respects_five_step_gate(tmp_path
     assert r2 is None and started == []
     cp_denied = mgr.get_checkpoint("s1_sup_1::pipeline:pipe_1", strict=True)
     assert cp_denied.state["recovery_decision"] == "deny"
+    assert cp_denied.state["requires_reauthorization"] is True
+    assert cp_denied.state["retry_step"] == ""
+    assert cp_denied.state["stale_on_wakeup"] is False
 
     # 3) 五步验证通过 reuse_receipt -> 跳过重发，记录 reused_operation_ids 并恢复接力
     r3 = recover_delegation_pipeline(

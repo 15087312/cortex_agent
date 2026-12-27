@@ -1076,16 +1076,21 @@ def recover_delegation_pipeline(
     session_id: str, model_id: str, pipeline_id: str, root_task_id: str,
     checkpoint_mgr: WorkflowCheckpointManager, *, bus: Any = None, delegation_adapter: Any = None,
     receipt_verifier: Any = None,
-    current_authority_granted: bool = True,
+    current_authority_granted: bool = False,
+    retry_credential: Any = None,
+    decision_time: float | None = None,
 ) -> DelegationPipelineRunner | None:
     """只从当前父任务明确等待的接力 ID 接管，避免扫描并启动不相关任务。
 
     若检查点记录了 `pending_operation_id`，在恢复派发前先经五步回执核验：
     - `reuse_receipt`：记录历史回执跳过重发；
-    - `execute_once`：仅在确认未执行且当前授权有效时继续；
+    - `execute_once`：仅在确认未执行、未被禁重试、重试凭证有效且当前授权有效时继续；
     - `deny` / 任一安全暂停（`pause_*` / `hold_unknown`）：保持检查点 SUSPENDED 并写回
-      缺失/阻断步骤证据，严禁盲目重派或伪装为已完成。
+      缺失/阻断步骤证据，且历史暂停决策以只追加形式保留在 `decision_history` 中。
     """
+    import time as _time
+    import uuid as _uuid
+    from infra.mcp.operation_store import _is_finite_number, validate_retry_binding
     from infra.runtime_sqlite import owner_alive
 
     if pipeline_id in _active_pipelines:
@@ -1098,19 +1103,119 @@ def recover_delegation_pipeline(
         return None
     state = dict(cp.state)
     pending_op = str(state.get("pending_operation_id") or "").strip()
-    if pending_op and receipt_verifier is not None:
-        raw_rep = receipt_verifier(pending_op, state)
-        rep = raw_rep.to_dict() if hasattr(raw_rep, "to_dict") else dict(raw_rep or {})
+    if pending_op:
+        now = _time.time() if decision_time is None else float(decision_time)
+        try:
+            raw_rep = receipt_verifier(pending_op, state) if receipt_verifier else None
+            as_dict = getattr(raw_rep, "to_dict", None)
+            rep = dict(as_dict() if callable(as_dict) else raw_rep or {})
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.warning("[Pipeline:%s] 回执服务不可用 (%s)", pipeline_id, type(exc).__name__)
+            rep = {}
         rec_action = str(rep.get("recommended_action") or "hold_unknown")
+        request_hash = str(state.get("pending_request_hash") or "")
+        # 核验器给出的建议不能覆盖矛盾证据，也不能代替当前授权。
+        if (("operation_id" in rep and rep["operation_id"] != pending_op)
+                or ("request_hash" in rep and rep["request_hash"] != request_hash)):
+            rec_action = "reconcile_mismatch"
+        elif rec_action in ("execute_once", "reuse_receipt"):
+            reuse = rec_action == "reuse_receipt"
+            expected = "accepted" if reuse else "not_accepted"
+            if rep.get("evidence_outcome", expected) != expected:
+                rec_action = "hold_unknown"
+            if reuse and (rep.get("missing_or_blocked_steps") or rep.get("can_reuse_history", True) is not True):
+                rec_action = "hold_unknown"
+            if not reuse and rep.get("confirmed_not_executed", True) is not True:
+                rec_action = "hold_unknown"
+            # 完整报告需逐项自洽。权威查无记录时不会存在可下载的原件。
+            if "steps" in rep:
+                steps = rep["steps"]
+                required = ("existence", "retrievability", "authenticity", "binding", "timeliness")
+                statuses = (("passed",) * 5 if reuse else
+                            ("failed", "not_applicable", "not_applicable", "not_applicable", "passed"))
+                if not isinstance(steps, dict) or any(
+                    not isinstance(steps.get(name), dict) or steps[name].get("status") != status
+                    for name, status in zip(required, statuses, strict=True)
+                ):
+                    rec_action = "hold_unknown"
+        can_new = rep.get("can_initiate_new") is True and rep.get("safe_to_retry", True) is True
+        cred_reason = ""
+        if rec_action == "execute_once":
+            for cred in (retry_credential, rep.get("retry_credential")):
+                if cred is None:
+                    continue
+                ok, cred_reason = validate_retry_binding(pending_op, request_hash, cred, now=now)
+                if not ok:
+                    break
+            exp = rep.get("retry_expires_at")
+            if exp is not None and (not _is_finite_number(exp) or now >= exp):
+                cred_reason = "retry_credential_expired"
+        invalid_credential = bool(cred_reason)
+
+        prior_history = list(state.get("decision_history") or [])
+        parent_dec_id = str(prior_history[-1].get("decision_id") or "") if prior_history else ""
+        dec_id = "pdec_" + _uuid.uuid4().hex
         state["last_receipt_verification"] = rep
+        state.update(recovery_decision=rec_action, requires_reauthorization=False,
+                     retry_step="", stale_on_wakeup=False)
         if rec_action == "reuse_receipt":
             state["reused_operation_ids"] = sorted({*(state.get("reused_operation_ids") or []), pending_op})
             state["pending_operation_id"] = ""
-        elif rec_action == "execute_once" and current_authority_granted:
+            prior_history.append({
+                "decision_id": dec_id,
+                "parent_decision_id": parent_dec_id,
+                "operation_id": pending_op,
+                "decision": "reuse_receipt",
+                "evidence_outcome": str(rep.get("evidence_outcome") or "accepted"),
+                "can_initiate_new": False,
+                "recorded_at": now,
+            })
+            state["decision_history"] = prior_history
+        elif rec_action == "execute_once" and current_authority_granted is True and can_new and not invalid_credential:
             state["pending_operation_id"] = ""
+            prior_history.append({
+                "decision_id": dec_id,
+                "parent_decision_id": parent_dec_id,
+                "operation_id": pending_op,
+                "decision": "execute_once",
+                "evidence_outcome": str(rep.get("evidence_outcome") or "not_accepted"),
+                "can_initiate_new": True,
+                "recorded_at": now,
+            })
+            state["decision_history"] = prior_history
         else:
-            # deny / pause_retry_fetch / pause_reverify / reconcile_mismatch / pause_wait_receipt / hold_unknown
-            state["recovery_decision"] = "deny" if (rec_action == "deny" or not current_authority_granted) else rec_action
+            # deny / pause_retry_fetch / pause_reverify / reconcile_mismatch / pause_wait_receipt / hold_unknown / pause_retry_expired
+            is_retry_forbidden = rec_action == "execute_once" and not can_new
+            is_denied = rec_action == "deny" or (rec_action == "execute_once" and current_authority_granted is not True) or is_retry_forbidden
+            if rec_action == "execute_once" and invalid_credential and not is_denied:
+                decision = "pause_retry_expired" if "expired" in cred_reason else "pause_retry_forbidden"
+            else:
+                decision = "deny" if is_denied else rec_action
+            _default_retry_map = {
+                "pause_retry_fetch": ("fetch_receipt_blob", True),
+                "pause_wait_receipt": ("verify_timeliness", True),
+                "pause_reverify": ("verify_receipt_evidence", True),
+                "hold_unknown": ("query_receipt_index", True),
+                "reconcile_mismatch": ("reconcile_binding", False),
+            }
+            def_step, def_stale = _default_retry_map.get(decision, ("", False))
+            requires_reauth = bool(is_denied or invalid_credential)
+            state["recovery_decision"] = decision
+            state["requires_reauthorization"] = requires_reauth
+            state["retry_step"] = "" if requires_reauth else str(rep.get("retry_step") or def_step)
+            state["stale_on_wakeup"] = False if requires_reauth else bool(rep.get("stale_on_wakeup", def_stale))
+            prior_history.append({
+                "decision_id": dec_id,
+                "parent_decision_id": parent_dec_id,
+                "operation_id": pending_op,
+                "decision": decision,
+                "evidence_outcome": str(rep.get("evidence_outcome") or ("not_accepted" if rec_action == "execute_once" else "unknown")),
+                "can_initiate_new": False,
+                "reason": cred_reason if invalid_credential else ("retry_forbidden_by_evidence" if is_retry_forbidden else ""),
+                "missing_or_blocked_steps": list(rep.get("missing_or_blocked_steps") or ([] if not invalid_credential else ["retry_credential"])),
+                "recorded_at": now,
+            })
+            state["decision_history"] = prior_history
             checkpoint_mgr.save_checkpoint(
                 cp.session_id,
                 cp.model_id,
@@ -1122,8 +1227,9 @@ def recover_delegation_pipeline(
                 expected_revision=cp.revision,
             )
             logger.info(
-                "[Pipeline:%s] 恢复前五步回执核验未通过 (op=%s, action=%s, missing=%s)，保持 SUSPENDED",
-                pipeline_id, pending_op, state["recovery_decision"], rep.get("missing_or_blocked_steps"),
+                "[Pipeline:%s] 恢复前五步回执核验未通过 (op=%s, action=%s, retry_step=%s, requires_reauth=%s, missing=%s)，保持 SUSPENDED",
+                pipeline_id, pending_op, state["recovery_decision"], state["retry_step"],
+                state["requires_reauthorization"], rep.get("missing_or_blocked_steps"),
             )
             return None
     from dataclasses import replace as _dc_replace

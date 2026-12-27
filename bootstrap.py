@@ -226,6 +226,11 @@ def register_business_capabilities() -> None:
         from modules.security_system.tool_permission_controller import _default_tool_permission_controller
         return _default_tool_permission_controller
 
+    # ── 外部操作五步回执核对器（fail-closed 默认路由）──
+    def _tool_operation_reconciler():
+        from infra.mcp.reconciler import _default_operation_reconciler
+        return _default_operation_reconciler
+
     # ── 自制插件存储 ──
     def _authored_plugin_store():
         from modules.shared.plugin_authoring import _default_plugin_store
@@ -377,6 +382,7 @@ def register_business_capabilities() -> None:
     _safe_register("security_api", _security_api)
     _safe_register("security_port", _security_port)
     _safe_register("tool_permission_controller", _tool_permission_controller)
+    _safe_register("tool_operation_reconciler", _tool_operation_reconciler)
     _safe_register("authored_plugin_store", _authored_plugin_store)
     _safe_register("thinking_system", _thinking_system)
     _safe_register("conscience", _conscience)
@@ -408,7 +414,7 @@ def register_business_capabilities() -> None:
         "tool_security_gate", "turn_images",
         "context_controller", "event_store", "state_store", "collab_store", "causal_graph", "knowledge_base",
         "embedding_engine",
-        "session_repo", "message_bus", "event_bus", "prompt_loader", "compression_engine", "identities", "model_factory", "mcp_tool_service", "mcp_server_manager", "video_analyzer", "cdp_scanner", "db_manager", "session_event_repo", "projection_repo", "event_reducer", "security_api", "security_port", "tool_permission_controller", "authored_plugin_store", "thinking_system", "conscience", "session_graph_store", "probe_permission_manager", "task_manager",
+        "session_repo", "message_bus", "event_bus", "prompt_loader", "compression_engine", "identities", "model_factory", "mcp_tool_service", "mcp_server_manager", "video_analyzer", "cdp_scanner", "db_manager", "session_event_repo", "projection_repo", "event_reducer", "security_api", "security_port", "tool_permission_controller", "tool_operation_reconciler", "authored_plugin_store", "thinking_system", "conscience", "session_graph_store", "probe_permission_manager", "task_manager",
         "pet_store", "pet_memory", "pet_memory_bank", "pet_task_queue", "pet_engine", "pet_window_supervisor", "skydive_screen_capture", "skydive_screen_understand", "api_log_store", "knowledge_store", "error_bus", "disk_cache", "tts_output_dir", "context_history_read_limit", "prevent_sleep", "external_identities",
     ])
 

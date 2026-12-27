@@ -5,7 +5,7 @@ import sqlite3
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from infra.runtime_sqlite import owner_alive
 from utils.logger import setup_logger
@@ -13,6 +13,7 @@ from utils.logger import setup_logger
 from .operation_store import (
     Observation, OperationReconciler, OperationStore, Receipt,
     evaluate_receipt_gate, needs_receipt, operation_identity, receipt_fields,
+    validate_retry_credential,
 )
 from .ports import ToolEventSinkPort, ToolExecutorPort, ToolPermissionPort, ToolProviderPort
 from .types import ToolCallRequest, ToolCallResult, ToolSpec
@@ -74,6 +75,7 @@ class MCPToolService:
         *,
         operation_db_path: str | Path | None = None,
         reconciler: OperationReconciler | None = None,
+        clock: Callable[[], float] | None = None,
     ):
         self.provider = provider
         self.executor = executor
@@ -82,6 +84,7 @@ class MCPToolService:
         self._operation_db_path = operation_db_path
         self._operations: OperationStore | None = None
         self.reconciler = reconciler
+        self._clock = clock or time.time
         self._last_verifications: Dict[str, Dict] = {}
 
     @property
@@ -160,7 +163,7 @@ class MCPToolService:
             self.event_sink.record(request, result)
             return result
 
-    def _recover(self, receipt: Receipt, tool: ToolSpec) -> Receipt:
+    def _recover(self, receipt: Receipt, tool: ToolSpec, *, retry_credential: object = None) -> Receipt:
         if receipt.status == "inflight" and owner_alive(receipt.owner_pid):
             return receipt
         if receipt.status not in ("inflight", "unknown"):
@@ -183,16 +186,29 @@ class MCPToolService:
             return receipt
         if not isinstance(observed, Observation):
             return receipt
-        gate = evaluate_receipt_gate(receipt, observed)
-        if gate.get("steps"):
+        now = float(self._clock())
+        gate = evaluate_receipt_gate(
+            receipt,
+            observed,
+            decision_time=now,
+            retry_credential=retry_credential,
+        )
+        decision = self.operations.record_decision(receipt, gate, recorded_at=now)
+        gate_with_decision = {
+            **gate,
+            "decision_id": decision["decision_id"],
+            "parent_decision_id": decision["parent_decision_id"],
+        }
+        if gate_with_decision.get("steps") or not gate_with_decision.get("allow_record"):
             if len(self._last_verifications) >= 256:
                 self._last_verifications.clear()
-            self._last_verifications[receipt.operation_id] = gate
+            self._last_verifications[receipt.operation_id] = gate_with_decision
         else:
             self._last_verifications.pop(receipt.operation_id, None)
-        if not gate.get("allow_record") or gate.get("outcome") == "unknown":
+        outcome = gate.get("outcome")
+        if gate.get("allow_record") is not True or outcome not in ("accepted", "not_accepted"):
             return receipt
-        eff = Observation(str(gate["outcome"]), observed.ack_ref, verification=observed.verification)
+        eff = Observation("accepted" if outcome == "accepted" else "not_accepted", observed.ack_ref, verification=observed.verification)
         return self.operations.record(receipt, eff) or self.operations.get(receipt.operation_id) or receipt
 
     @staticmethod
@@ -211,7 +227,8 @@ class MCPToolService:
         try:
             operation_id, fingerprint = operation_identity(request, tool)
             receipt = self.operations.prepare(operation_id, fingerprint, request.tool_name)
-            receipt = self._recover(receipt, tool)
+            retry_credential = (request.metadata or {}).get("retry_credential")
+            receipt = self._recover(receipt, tool, retry_credential=retry_credential)
         except (TypeError, ValueError) as exc:
             logger.warning("[MCP] 无法确认操作身份 (%s)", type(exc).__name__)
             return None, self._reject(request, "操作标识与原请求不一致或参数无效，未发送", "blocked")
@@ -221,6 +238,10 @@ class MCPToolService:
         if receipt.status == "accepted":
             # 即使授权已撤销也可确认是否已受理，回放不能取回原始私有数据。
             ack = {"operation_id": receipt.operation_id, "operation_status": "accepted", "ack_ref": receipt.ack_ref}
+            latest_dec = self.operations.latest_decision(receipt.operation_id)
+            if latest_dec:
+                ack["decision_id"] = latest_dec["decision_id"]
+                ack["parent_decision_id"] = latest_dec["parent_decision_id"]
             return receipt, ToolCallResult(True, result=ack, tool_name=tool.name, source=request.source,
                                            metadata={**ack, "idempotent_replay": True})
         if receipt.status not in ("prepared", "not_accepted"):
@@ -233,6 +254,9 @@ class MCPToolService:
                 meta["recommended_action"] = gate.get("recommended_action", "hold_unknown")
                 meta["missing_or_blocked_steps"] = list(gate.get("missing_or_blocked_steps") or [])
                 meta["verification_steps"] = dict(gate.get("steps") or {})
+                for key in ("evidence_outcome", "confirmed_not_executed", "can_initiate_new", "requires_reauthorization", "reason", "decision_id", "parent_decision_id"):
+                    if key in gate:
+                        meta[key] = gate[key]
                 rej = replace(rej, metadata=meta)
             return receipt, rej
         return receipt, None
@@ -256,8 +280,41 @@ class MCPToolService:
                                                    "idempotency_key": operation_id})
 
         try:
-            if receipt and receipt.status == "not_accepted" and isinstance(self.permission, AllowAllToolPermission):
-                return self._reject(request, "恢复操作必须重新确认当前权限", "denied", operation_id)
+            if receipt and receipt.status == "not_accepted":
+                retry_cred = (request.metadata or {}).get("retry_credential")
+                if retry_cred is not None:
+                    now = float(self._clock())
+                    ok_cred, cred_reason = validate_retry_credential(receipt, retry_cred, now=now)
+                    if not ok_cred:
+                        act = "pause_retry_expired" if "expired" in cred_reason else "pause_retry_forbidden"
+                        gate = {
+                            "allow_record": False,
+                            "outcome": "unknown",
+                            "evidence_outcome": "not_accepted",
+                            "confirmed_not_executed": True,
+                            "can_initiate_new": False,
+                            "recommended_action": act,
+                            "reason": cred_reason,
+                            "missing_or_blocked_steps": ["retry_credential"],
+                            "requires_reauthorization": True,
+                        }
+                        dec = self.operations.record_decision(receipt, gate, recorded_at=now)
+                        rej = self._reject(request, "重试凭证无效或已过期，保持暂停", "unknown", operation_id)
+                        meta = {
+                            **rej.metadata,
+                            "recommended_action": act,
+                            "evidence_outcome": "not_accepted",
+                            "confirmed_not_executed": True,
+                            "can_initiate_new": False,
+                            "requires_reauthorization": True,
+                            "reason": cred_reason,
+                            "missing_or_blocked_steps": ["retry_credential"],
+                            "decision_id": dec["decision_id"],
+                            "parent_decision_id": dec["parent_decision_id"],
+                        }
+                        return replace(rej, metadata=meta)
+                if isinstance(self.permission, AllowAllToolPermission):
+                    return self._reject(request, "恢复操作必须重新确认当前权限", "denied", operation_id)
             perm = self.permission.check(request, tool)
             if perm.get("allowed") is not True:
                 return self._reject(request, f"权限拒绝: {perm.get('reason', '')}", "denied", operation_id)

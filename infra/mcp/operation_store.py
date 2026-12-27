@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypeGuard
 
 from infra.mcp.types import ToolCallRequest, ToolSpec
 from infra.runtime_sqlite import RuntimeStore
@@ -47,6 +48,31 @@ BEGIN
         NEW.policy_version,NEW.source_event_ids,NEW.ack_ref
     );
 END;
+CREATE TABLE IF NOT EXISTS tool_operation_decisions (
+    decision_id TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL,
+    parent_decision_id TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL,
+    decision_kind TEXT NOT NULL,
+    evidence_outcome TEXT NOT NULL,
+    can_initiate_new INTEGER NOT NULL DEFAULT 0,
+    recommended_action TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    missing_or_blocked_steps TEXT NOT NULL DEFAULT '[]',
+    recorded_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tool_op_decisions_op
+    ON tool_operation_decisions(operation_id, recorded_at);
+CREATE TRIGGER IF NOT EXISTS protect_tool_op_decisions_update
+BEFORE UPDATE ON tool_operation_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'tool_operation_decisions is append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS protect_tool_op_decisions_delete
+BEFORE DELETE ON tool_operation_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'tool_operation_decisions is append-only');
+END;
 """
 
 
@@ -63,21 +89,181 @@ class Observation:
     verification: dict[str, Any] | None = None
 
 
+def _is_finite_number(value: Any) -> TypeGuard[int | float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def validate_retry_credential(
+    receipt: "Receipt",
+    credential: Any,
+    *,
+    now: float | None = None,
+) -> tuple[bool, str]:
+    """校验重试凭证是否仍有效且绑定当前操作；任何缺失过期时间、篡改或撤销均 fail-closed。"""
+    return validate_retry_binding(receipt.operation_id, receipt.request_hash, credential, now=now)
+
+
+def validate_retry_binding(
+    operation_id: str, request_hash: str, credential: Any, *, now: float | None = None,
+) -> tuple[bool, str]:
+    """接力检查点和 MCP 账本使用相同的重试凭证绑定与有效期规则。"""
+    current_time = time.time() if now is None else float(now)
+    if not math.isfinite(current_time) or not isinstance(credential, Mapping):
+        return False, "invalid_retry_credential"
+    if credential.get("revoked") is True or credential.get("valid") is False:
+        return False, "retry_credential_revoked"
+    cred_op_id = str(credential.get("operation_id") or "").strip()
+    if not cred_op_id or cred_op_id != operation_id:
+        return False, "retry_credential_operation_mismatch"
+    cred_req_hash = str(credential.get("request_hash") or "").strip()
+    if cred_req_hash != request_hash:
+        return False, "retry_credential_params_mismatch"
+    not_before = credential.get("not_before")
+    if not_before is not None:
+        if not _is_finite_number(not_before):
+            return False, "invalid_retry_credential"
+        if current_time < float(not_before):
+            return False, "retry_credential_not_yet_valid"
+    expires_at = credential.get("expires_at")
+    if not _is_finite_number(expires_at):
+        return False, "retry_credential_missing_expiry"
+    if current_time >= float(expires_at):
+        return False, "retry_credential_expired"
+    return True, ""
+
+
+def _check_retry_gates(
+    receipt: "Receipt",
+    ver: Mapping[str, Any] | None,
+    *,
+    retry_credential: Any = None,
+    now: float | None = None,
+) -> tuple[bool, str, str]:
+    """独立核验是否允许发起新执行。返回 (allowed, recommended_action, reason)。"""
+    current_time = time.time() if now is None else float(now)
+    if isinstance(ver, Mapping):
+        if ver.get("safe_to_retry") is False:
+            raw_act = str(ver.get("recommended_action") or "").strip()
+            return False, (raw_act if raw_act and raw_act != "execute_once" else "deny"), "retry_forbidden_by_evidence"
+        raw_act = str(ver.get("recommended_action") or "").strip()
+        if raw_act and raw_act != "execute_once":
+            return False, raw_act, "retry_forbidden_by_evidence" if raw_act == "deny" else f"retry_blocked:{raw_act}"
+        if "retry_expires_at" in ver and ver["retry_expires_at"] is not None:
+            exp = ver["retry_expires_at"]
+            if not _is_finite_number(exp) or current_time >= float(exp):
+                return False, "pause_retry_expired", "retry_credential_expired"
+        if "retry_credential" in ver and ver["retry_credential"] is not None:
+            ok, reason = validate_retry_credential(receipt, ver["retry_credential"], now=current_time)
+            if not ok:
+                act = "pause_retry_expired" if "expired" in reason else "pause_retry_forbidden"
+                return False, act, reason
+    if retry_credential is not None:
+        ok, reason = validate_retry_credential(receipt, retry_credential, now=current_time)
+        if not ok:
+            act = "pause_retry_expired" if "expired" in reason else "pause_retry_forbidden"
+            return False, act, reason
+    return True, "execute_once", "confirmed_not_executed_and_retry_authorized"
+
+
 def evaluate_receipt_gate(
     receipt: "Receipt",
     observed: Observation,
     *,
     expected_policy_version: str = "",
+    decision_time: float | None = None,
+    retry_credential: Any = None,
 ) -> dict[str, Any]:
-    """在生产恢复入口校验五步独立核验结果（无法验证 != 验证失败 != 未执行）。"""
+    """在生产恢复入口校验五步独立核验结果（无法验证 != 验证失败 != 未执行 != 允许再执行）。"""
+    now = time.time() if decision_time is None else float(decision_time)
     ver = observed.verification
     if not isinstance(ver, Mapping) or not isinstance(ver.get("steps"), Mapping):
-        # 旧版简洁 reconciler：按 outcome 如实映射，不伪造细粒度核验通过
+        ver_map = ver if isinstance(ver, Mapping) else None
+        # 旧版简洁 reconciler：按 outcome 如实映射，但仍尊重显式禁止重试与重试凭证过期
         if observed.outcome == "accepted":
-            return {"allow_record": True, "outcome": "accepted", "recommended_action": "reuse_receipt", "missing_or_blocked_steps": [], "steps": {}}
+            return {
+                "allow_record": True,
+                "outcome": "accepted",
+                "evidence_outcome": "accepted",
+                "confirmed_not_executed": False,
+                "can_reuse_history": True,
+                "can_initiate_new": False,
+                "recommended_action": "reuse_receipt",
+                "missing_or_blocked_steps": [],
+                "steps": {},
+                "requires_reauthorization": False,
+            }
         if observed.outcome == "not_accepted":
-            return {"allow_record": True, "outcome": "not_accepted", "recommended_action": "execute_once", "missing_or_blocked_steps": [], "steps": {}}
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "hold_unknown", "missing_or_blocked_steps": ["existence"], "steps": {}}
+            if ver_map is not None and "can_initiate_new" in ver_map and ver_map.get("can_initiate_new") is not True:
+                raw_act = str(ver_map.get("recommended_action") or "").strip()
+                act = raw_act if raw_act and raw_act != "execute_once" else "deny"
+                return {
+                    "allow_record": False,
+                    "outcome": "unknown",
+                    "evidence_outcome": "not_accepted",
+                    "confirmed_not_executed": True,
+                    "can_reuse_history": False,
+                    "can_initiate_new": False,
+                    "recommended_action": act,
+                    "reason": "retry_forbidden_by_evidence",
+                    "missing_or_blocked_steps": ["retry_authorization"],
+                    "steps": {},
+                    "retry_step": "",
+                    "stale_on_wakeup": False,
+                    "requires_reauthorization": True,
+                }
+            ok_retry, retry_act, retry_reason = _check_retry_gates(
+                receipt, ver_map, retry_credential=retry_credential, now=now,
+            )
+            if not ok_retry:
+                return {
+                    "allow_record": False,
+                    "outcome": "unknown",
+                    "evidence_outcome": "not_accepted",
+                    "confirmed_not_executed": True,
+                    "can_reuse_history": False,
+                    "can_initiate_new": False,
+                    "recommended_action": retry_act,
+                    "reason": retry_reason,
+                    "missing_or_blocked_steps": ["retry_credential" if "credential" in retry_reason else "retry_authorization"],
+                    "steps": {},
+                    "retry_step": "",
+                    "stale_on_wakeup": False,
+                    "requires_reauthorization": True,
+                }
+            return {
+                "allow_record": True,
+                "outcome": "not_accepted",
+                "evidence_outcome": "not_accepted",
+                "confirmed_not_executed": True,
+                "can_reuse_history": False,
+                "can_initiate_new": True,
+                "recommended_action": "execute_once",
+                "reason": retry_reason,
+                "missing_or_blocked_steps": [],
+                "steps": {},
+                "retry_step": "",
+                "stale_on_wakeup": False,
+                "requires_reauthorization": False,
+            }
+        return {
+            "allow_record": False,
+            "outcome": "unknown",
+            "evidence_outcome": "unknown",
+            "confirmed_not_executed": False,
+            "can_reuse_history": False,
+            "can_initiate_new": False,
+            "recommended_action": "hold_unknown",
+            "missing_or_blocked_steps": ["existence"],
+            "steps": {},
+            "retry_step": "query_receipt_index",
+            "stale_on_wakeup": True,
+            "requires_reauthorization": False,
+        }
 
     steps = ver["steps"]
     def _st(name: str) -> str:
@@ -86,20 +272,121 @@ def evaluate_receipt_gate(
 
     ex, ret, auth, bind, tim = (_st("existence"), _st("retrievability"), _st("authenticity"), _st("binding"), _st("timeliness"))
     blocked = [n for n, s in (("existence", ex), ("retrievability", ret), ("authenticity", auth), ("binding", bind), ("timeliness", tim)) if s in ("unverifiable", "failed")]
+    # 二次代码校验：即便外部 reconciler 错误地把 binding 标成 passed，只要附带了 operation_id / request_hash 且与本地账本不一致，一律硬拦
+    ver_op_id = str(ver.get("operation_id") or "").strip()
+    if ver_op_id and ver_op_id != receipt.operation_id:
+        return {
+            "allow_record": False,
+            "outcome": "unknown",
+            "evidence_outcome": "unknown",
+            "confirmed_not_executed": False,
+            "can_reuse_history": False,
+            "can_initiate_new": False,
+            "recommended_action": "reconcile_mismatch",
+            "missing_or_blocked_steps": sorted(set([*blocked, "binding"])),
+            "steps": dict(steps),
+            "retry_step": "reconcile_binding",
+            "stale_on_wakeup": False,
+            "requires_reauthorization": False,
+        }
+    ver_req_hash = str(ver.get("request_hash") or "").strip()
+    if ver_req_hash and ver_req_hash != receipt.request_hash:
+        return {
+            "allow_record": False,
+            "outcome": "unknown",
+            "evidence_outcome": "unknown",
+            "confirmed_not_executed": False,
+            "can_reuse_history": False,
+            "can_initiate_new": False,
+            "recommended_action": "reconcile_mismatch",
+            "missing_or_blocked_steps": sorted(set([*blocked, "binding"])),
+            "steps": dict(steps),
+            "retry_step": "reconcile_binding",
+            "stale_on_wakeup": False,
+            "requires_reauthorization": False,
+        }
     if ex == "unverifiable":
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "hold_unknown", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+        return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unknown", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "hold_unknown", "missing_or_blocked_steps": blocked, "steps": dict(steps), "retry_step": "query_receipt_index", "stale_on_wakeup": True, "requires_reauthorization": False}
     if ex == "failed" and tim == "passed":
-        return {"allow_record": True, "outcome": "not_accepted", "recommended_action": "execute_once", "missing_or_blocked_steps": [], "steps": dict(steps)}
+        if observed.outcome != "not_accepted":
+            return {
+                "allow_record": False,
+                "outcome": "unknown",
+                "evidence_outcome": str(observed.outcome or "unknown"),
+                "confirmed_not_executed": False,
+                "can_reuse_history": False,
+                "can_initiate_new": False,
+                "recommended_action": "hold_unknown",
+                "reason": "conflicting_observation_outcome",
+                "missing_or_blocked_steps": sorted(set([*blocked, "existence"])),
+                "steps": dict(steps),
+                "retry_step": "query_receipt_index",
+                "stale_on_wakeup": True,
+                "requires_reauthorization": False,
+            }
+        # 严格分离「确认未执行」与「允许再执行」：五步报告必须显式授权 can_initiate_new=True 且未禁重试/未过期
+        if ver.get("can_initiate_new") is not True:
+            raw_act = str(ver.get("recommended_action") or "").strip()
+            act = raw_act if raw_act and raw_act != "execute_once" else "deny"
+            return {
+                "allow_record": False,
+                "outcome": "unknown",
+                "evidence_outcome": "not_accepted",
+                "confirmed_not_executed": True,
+                "can_reuse_history": False,
+                "can_initiate_new": False,
+                "recommended_action": act,
+                "reason": "retry_forbidden_by_evidence",
+                "missing_or_blocked_steps": ["retry_authorization"],
+                "steps": dict(steps),
+                "retry_step": "",
+                "stale_on_wakeup": False,
+                "requires_reauthorization": True,
+            }
+        ok_retry, retry_act, retry_reason = _check_retry_gates(
+            receipt, ver, retry_credential=retry_credential, now=now,
+        )
+        if not ok_retry:
+            return {
+                "allow_record": False,
+                "outcome": "unknown",
+                "evidence_outcome": "not_accepted",
+                "confirmed_not_executed": True,
+                "can_reuse_history": False,
+                "can_initiate_new": False,
+                "recommended_action": retry_act,
+                "reason": retry_reason,
+                "missing_or_blocked_steps": ["retry_credential" if "credential" in retry_reason else "retry_authorization"],
+                "steps": dict(steps),
+                "retry_step": "",
+                "stale_on_wakeup": False,
+                "requires_reauthorization": True,
+            }
+        return {
+            "allow_record": True,
+            "outcome": "not_accepted",
+            "evidence_outcome": "not_accepted",
+            "confirmed_not_executed": True,
+            "can_reuse_history": False,
+            "can_initiate_new": True,
+            "recommended_action": "execute_once",
+            "reason": retry_reason,
+            "missing_or_blocked_steps": [],
+            "steps": dict(steps),
+            "retry_step": "",
+            "stale_on_wakeup": False,
+            "requires_reauthorization": False,
+        }
     if ret in ("unverifiable", "failed"):
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_retry_fetch", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+        return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unverifiable", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "pause_retry_fetch", "missing_or_blocked_steps": blocked, "steps": dict(steps), "retry_step": "fetch_receipt_blob", "stale_on_wakeup": True, "requires_reauthorization": False}
     if tim == "unverifiable":
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_wait_receipt", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+        return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unverifiable", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "pause_wait_receipt", "missing_or_blocked_steps": blocked, "steps": dict(steps), "retry_step": "verify_timeliness", "stale_on_wakeup": True, "requires_reauthorization": False}
     if auth in ("failed", "unverifiable"):
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_reverify", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+        return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unverifiable", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "pause_reverify", "missing_or_blocked_steps": blocked, "steps": dict(steps), "retry_step": "verify_receipt_evidence", "stale_on_wakeup": True, "requires_reauthorization": False}
     if bind == "failed":
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "reconcile_mismatch", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+        return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unverifiable", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "reconcile_mismatch", "missing_or_blocked_steps": blocked, "steps": dict(steps), "retry_step": "reconcile_binding", "stale_on_wakeup": False, "requires_reauthorization": False}
     if tim == "failed":
-        return {"allow_record": False, "outcome": "unknown", "recommended_action": "pause_reverify", "missing_or_blocked_steps": blocked, "steps": dict(steps)}
+        return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unverifiable", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "pause_reverify", "missing_or_blocked_steps": blocked, "steps": dict(steps), "retry_step": "verify_receipt_evidence", "stale_on_wakeup": True, "requires_reauthorization": False}
     # 五步全通过：仍核对 expected_policy_version（若调用方显式指定且与账本不一致，仅保留历史、禁止误作新授权）
     if (
         observed.outcome == "accepted"
@@ -112,12 +399,17 @@ def evaluate_receipt_gate(
         return {
             "allow_record": True,
             "outcome": "accepted",
+            "evidence_outcome": "accepted",
+            "confirmed_not_executed": False,
+            "can_reuse_history": True,
+            "can_initiate_new": False,
             "recommended_action": "reuse_receipt",
             "missing_or_blocked_steps": [],
             "steps": dict(steps),
+            "requires_reauthorization": False,
             "policy_changed": bool(expected_policy_version and receipt.policy_version and receipt.policy_version != expected_policy_version),
         }
-    return {"allow_record": False, "outcome": "unknown", "recommended_action": "hold_unknown", "missing_or_blocked_steps": blocked or ["existence"], "steps": dict(steps)}
+    return {"allow_record": False, "outcome": "unknown", "evidence_outcome": "unknown", "confirmed_not_executed": False, "can_reuse_history": False, "can_initiate_new": False, "recommended_action": "hold_unknown", "missing_or_blocked_steps": blocked or ["existence"], "steps": dict(steps)}
 
 
 class OperationReconciler(Protocol):
@@ -283,3 +575,78 @@ class OperationStore(RuntimeStore):
                 return None
             row = conn.execute("SELECT * FROM tool_operations WHERE operation_id=?", (current.operation_id,)).fetchone()
             return Receipt(**dict(row))
+
+    def record_decision(
+        self,
+        current: Receipt,
+        gate: Mapping[str, Any],
+        *,
+        parent_decision_id: str | None = None,
+        recorded_at: float | None = None,
+    ) -> dict[str, Any]:
+        """追加不可改写的恢复决策记录；迟到回执只能开启关联前次暂停的新决策。"""
+        ts = time.time() if recorded_at is None else float(recorded_at)
+        action = str(gate.get("recommended_action") or "hold_unknown")
+        if action in ("reuse_receipt", "execute_once", "deny"):
+            decision_kind = action
+        else:
+            decision_kind = "pause"
+        evidence_outcome = str(gate.get("evidence_outcome") or gate.get("outcome") or "unknown")
+        can_initiate_new = 1 if gate.get("can_initiate_new") is True else 0
+        reason = str(gate.get("reason") or "")[:256]
+        missing = json.dumps(list(gate.get("missing_or_blocked_steps") or []), ensure_ascii=False)
+        decision_id = "dec_" + uuid.uuid4().hex
+        with self.connect(write=True) as conn:
+            if parent_decision_id is None:
+                prev = conn.execute(
+                    "SELECT decision_id FROM tool_operation_decisions WHERE operation_id=? ORDER BY rowid DESC LIMIT 1",
+                    (current.operation_id,),
+                ).fetchone()
+                parent_id = str(prev["decision_id"]) if prev else ""
+            else:
+                parent_id = str(parent_decision_id)
+            conn.execute(
+                """INSERT INTO tool_operation_decisions(
+                       decision_id, operation_id, parent_decision_id, revision,
+                       decision_kind, evidence_outcome, can_initiate_new,
+                       recommended_action, reason, missing_or_blocked_steps, recorded_at
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    decision_id, current.operation_id, parent_id, current.revision,
+                    decision_kind, evidence_outcome, can_initiate_new,
+                    action, reason, missing, ts,
+                ),
+            )
+        return {
+            "decision_id": decision_id,
+            "operation_id": current.operation_id,
+            "parent_decision_id": parent_id,
+            "revision": current.revision,
+            "decision_kind": decision_kind,
+            "evidence_outcome": evidence_outcome,
+            "can_initiate_new": bool(can_initiate_new),
+            "recommended_action": action,
+            "reason": reason,
+            "missing_or_blocked_steps": list(gate.get("missing_or_blocked_steps") or []),
+            "recorded_at": ts,
+        }
+
+    def list_decisions(self, operation_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            row = self._lookup(conn, operation_id)
+            canonical_id = str(row["operation_id"]) if row else operation_id
+            rows = conn.execute(
+                "SELECT * FROM tool_operation_decisions WHERE operation_id=? ORDER BY rowid ASC",
+                (canonical_id,),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["can_initiate_new"] = bool(d["can_initiate_new"])
+                d["missing_or_blocked_steps"] = json.loads(d["missing_or_blocked_steps"] or "[]")
+                out.append(d)
+            return out
+
+    def latest_decision(self, operation_id: str) -> dict[str, Any] | None:
+        decisions = self.list_decisions(operation_id)
+        return decisions[-1] if decisions else None
