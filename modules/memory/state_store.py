@@ -208,6 +208,21 @@ class StateStore:
             row = self._latest(conn, (owner_id, session_id, namespace, state_key))
             return row["version"] if row else 0
 
+    def owner_versions(self, owner_id: str, session_id: str):
+        """单次读取各作用域最新版本，用于异步候选的 compare-and-set。"""
+        from collections import defaultdict
+
+        with self.events.connection() as conn:
+            rows = conn.execute(
+                """SELECT namespace, state_key, session_id, MAX(version) AS version FROM memory_states
+                   WHERE owner_id=? AND session_id IN ('', ?) GROUP BY namespace, state_key, session_id""",
+                (owner_id, session_id),
+            ).fetchall()
+        return defaultdict(int, {
+            (r["namespace"], r["state_key"], "session" if r["session_id"] else "owner"): r["version"]
+            for r in rows
+        })
+
     def history(
         self, owner_id: str, namespace: str, state_key: str, session_id: str = ""
     ) -> list[MemoryState]:

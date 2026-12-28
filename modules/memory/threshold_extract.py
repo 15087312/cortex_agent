@@ -14,7 +14,10 @@ import os
 import sqlite3
 import time
 import uuid
-from typing import Any, Literal
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from typing import Any, ContextManager, Literal
 
 from infra.runtime_sqlite import RuntimeStore, owner_alive, runtime_path
 
@@ -48,6 +51,13 @@ CREATE TABLE IF NOT EXISTS memory_turn_extract_queue (
     completed_at REAL,
     UNIQUE(owner_id, turn_key)
 );
+CREATE TABLE IF NOT EXISTS memory_turn_extract_leases (
+    owner_id TEXT PRIMARY KEY,
+    fence INTEGER NOT NULL,
+    turn_seq INTEGER NOT NULL,
+    owner_pid INTEGER NOT NULL,
+    expires_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_turn_extract_owner_status
     ON memory_turn_extract_queue(owner_id, status, seq);
 """
@@ -55,11 +65,29 @@ CREATE INDEX IF NOT EXISTS idx_turn_extract_owner_status
 EnqueueStatus = Literal["enqueued", "duplicate_completed", "duplicate_pending", "overflow"]
 
 
+class TurnLeaseLost(RuntimeError):
+    """提取结果的租约已被回收。"""
+
+
+_turn_write_guard: ContextVar[Callable[[], ContextManager] | None] = ContextVar(
+    "turn_extract_write_guard", default=None
+)
+
+
+def turn_write_guard():
+    guard = _turn_write_guard.get()
+    return guard() if guard else nullcontext()
+
+
 class TurnExtractQueue(RuntimeStore):
     """回合结束记忆抽取的持久化待处理队列（成功入库后才标记 completed，失败与溢出均可重试）。"""
 
-    def __init__(self, path: str | None = None):
+    def __init__(self, path: str | None = None, *, lease_seconds: float = 90, clock=time.time):
+        if not 0 < lease_seconds < float("inf"):
+            raise ValueError("租约时长必须为正且有限")
         super().__init__(path, _TURN_EXTRACT_SCHEMA)
+        self.lease_seconds = lease_seconds
+        self.clock = clock
 
     def enqueue(
         self,
@@ -77,12 +105,11 @@ class TurnExtractQueue(RuntimeStore):
             ).fetchone()
             if row is not None:
                 st = str(row["status"])
-                pid = int(row["owner_pid"] or 0)
                 if st == "completed":
                     return "duplicate_completed"
-                if st == "pending" or (st == "inflight" and owner_alive(pid)):
+                if st in ("pending", "inflight"):
                     return "duplicate_pending"
-                # failed 或旧进程崩溃遗留的 inflight：重置回 pending 允许重试
+                # inflight 只能由 claim_next 回收，不能在入队时改写原消息。
                 conn.execute(
                     """UPDATE memory_turn_extract_queue
                        SET session_id=?, user_text=?, assistant_text=?, user_msg_id=?, assistant_msg_id=?,
@@ -117,58 +144,113 @@ class TurnExtractQueue(RuntimeStore):
             return "enqueued"
 
     def claim_next(self, owner_id: str) -> dict[str, Any] | None:
-        now = time.time()
         with self.connect(write=True) as conn:
-            stale_rows = conn.execute(
-                "SELECT seq, owner_pid FROM memory_turn_extract_queue WHERE owner_id=? AND status='inflight'",
-                (owner_id,),
-            ).fetchall()
-            for sr in stale_rows:
-                if not owner_alive(int(sr["owner_pid"] or 0)):
-                    conn.execute(
-                        "UPDATE memory_turn_extract_queue SET status='pending', owner_pid=0, updated_at=? WHERE seq=?",
-                        (now, sr["seq"]),
-                    )
+            now = self.clock()
+            lease = conn.execute(
+                "SELECT * FROM memory_turn_extract_leases WHERE owner_id=?", (owner_id,)
+            ).fetchone()
+            if lease and lease["expires_at"] > now and owner_alive(lease["owner_pid"]):
+                return None
+            if not lease:
+                # 老版本运行中的消费者未持有租约。等其退出后才能接管。
+                legacy = conn.execute(
+                    "SELECT owner_pid FROM memory_turn_extract_queue WHERE owner_id=? AND status='inflight'",
+                    (owner_id,),
+                )
+                if any(owner_alive(row["owner_pid"]) for row in legacy):
+                    return None
+            # 失败回合保持原顺序，重试前不得消费其后的回合。
             row = conn.execute(
                 """SELECT * FROM memory_turn_extract_queue
-                   WHERE owner_id=? AND status='pending' ORDER BY seq ASC LIMIT 1""",
+                   WHERE owner_id=? AND status!='completed' ORDER BY seq LIMIT 1""",
                 (owner_id,),
             ).fetchone()
-            if row is None:
+            if not row or row["status"] == "failed":
                 return None
+            # 旧版可能留下多个 inflight。接管时恢复其余回合的原始排队位置。
+            conn.execute(
+                """UPDATE memory_turn_extract_queue SET status='pending', owner_pid=0, updated_at=?
+                   WHERE owner_id=? AND status='inflight' AND seq!=?""",
+                (now, owner_id, row["seq"]),
+            )
+            fence = (lease["fence"] if lease else 0) + 1
+            conn.execute(
+                """INSERT INTO memory_turn_extract_leases VALUES (?,?,?,?,?)
+                   ON CONFLICT(owner_id) DO UPDATE SET
+                       fence=excluded.fence, turn_seq=excluded.turn_seq,
+                       owner_pid=excluded.owner_pid, expires_at=excluded.expires_at""",
+                (owner_id, fence, row["seq"], os.getpid(), now + self.lease_seconds),
+            )
             conn.execute(
                 """UPDATE memory_turn_extract_queue
                    SET status='inflight', attempts=attempts+1, owner_pid=?, updated_at=?
-                   WHERE seq=?""",
-                (os.getpid(), now, row["seq"]),
+                   WHERE seq=?""", (os.getpid(), now, row["seq"]),
             )
-            return dict(row)
+            return dict(row, fence=fence, status="inflight", attempts=row["attempts"] + 1,
+                        owner_pid=os.getpid())
 
-    def mark_completed(self, owner_id: str, turn_key: str) -> bool:
-        now = time.time()
-        with self.connect(write=True) as conn:
-            cur = conn.execute(
-                """UPDATE memory_turn_extract_queue
-                   SET status='completed', user_text='', assistant_text='',
-                       owner_pid=0, last_error='', completed_at=?, updated_at=?
-                   WHERE owner_id=? AND turn_key=?""",
-                (now, now, owner_id, turn_key),
-            )
-            return cur.rowcount == 1
+    def _renew(self, conn, owner_id: str, fence: int) -> bool:
+        now = self.clock()
+        result = conn.execute(
+            """UPDATE memory_turn_extract_leases SET expires_at=?
+               WHERE owner_id=? AND fence=? AND owner_pid=? AND expires_at>?""",
+            (now + self.lease_seconds, owner_id, fence, os.getpid(), now),
+        )
+        return result.rowcount == 1
 
-    def mark_failed(self, owner_id: str, turn_key: str, error: str = "") -> bool:
-        now = time.time()
+    def renew(self, owner_id: str, fence: int) -> bool:
         with self.connect(write=True) as conn:
-            cur = conn.execute(
-                """UPDATE memory_turn_extract_queue
-                   SET status='failed', owner_pid=0, last_error=?, updated_at=?
-                   WHERE owner_id=? AND turn_key=?""",
-                (str(error or "")[:500], now, owner_id, turn_key),
+            return self._renew(conn, owner_id, fence)
+
+    @contextmanager
+    def guard_writes(self, owner_id: str, fence: int):
+        # 模型调用在事务外执行。打开写事务后验证租约，并阻止接管者
+        # 在 EventReducer 同步写入事件和因果图期间获得新版本。
+        with self.connect(write=True) as conn:
+            if not self._renew(conn, owner_id, fence):
+                raise TurnLeaseLost("提取结果已过期")
+            yield
+            conn.execute(
+                "UPDATE memory_turn_extract_leases SET expires_at=? WHERE owner_id=? AND fence=?",
+                (self.clock() + self.lease_seconds, owner_id, fence),
             )
-            return cur.rowcount == 1
+
+    def _finish(self, owner_id: str, turn_key: str, fence: int, *, error: str | None) -> bool:
+        with self.connect(write=True) as conn:
+            now = self.clock()
+            lease = conn.execute(
+                """SELECT turn_seq FROM memory_turn_extract_leases
+                   WHERE owner_id=? AND fence=? AND owner_pid=? AND expires_at>?""",
+                (owner_id, fence, os.getpid(), now),
+            ).fetchone()
+            if not lease:
+                return False
+            changed = conn.execute(
+                """UPDATE memory_turn_extract_queue
+                   SET status=?, owner_pid=0, last_error=?, updated_at=?, completed_at=?,
+                       user_text=CASE WHEN ? THEN '' ELSE user_text END,
+                       assistant_text=CASE WHEN ? THEN '' ELSE assistant_text END
+                   WHERE seq=? AND turn_key=? AND status='inflight'""",
+                ("failed" if error is not None else "completed", (error or "")[:500], now,
+                 now if error is None else None, error is None, error is None, lease["turn_seq"], turn_key),
+            )
+            if changed.rowcount != 1:
+                return False
+            # 保留单调递增的版本，即使 owner 的待处理队列已清空。
+            conn.execute(
+                "UPDATE memory_turn_extract_leases SET owner_pid=0, expires_at=0 WHERE owner_id=?",
+                (owner_id,),
+            )
+            return True
+
+    def mark_completed(self, owner_id: str, turn_key: str, *, fence: int) -> bool:
+        return self._finish(owner_id, turn_key, fence, error=None)
+
+    def mark_failed(self, owner_id: str, turn_key: str, error: str = "", *, fence: int) -> bool:
+        return self._finish(owner_id, turn_key, fence, error=error)
 
     def requeue_failed(self, owner_id: str | None = None) -> int:
-        now = time.time()
+        now = self.clock()
         with self.connect(write=True) as conn:
             if owner_id:
                 cur = conn.execute(
@@ -181,6 +263,16 @@ class TurnExtractQueue(RuntimeStore):
                     (now,),
                 )
             return int(cur.rowcount)
+
+    def requeue_transient_failures(self) -> int:
+        """恢复短暂失败。有限重试后保留队首和原文供显式重试。"""
+        with self.connect(write=True) as conn:
+            now = self.clock()
+            return conn.execute(
+                """UPDATE memory_turn_extract_queue SET status='pending', updated_at=?
+                   WHERE status='failed' AND attempts<3 AND updated_at+30*attempts<=?""",
+                (now, now),
+            ).rowcount
 
     def pending_owners(self, *, include_failed: bool = False) -> list[str]:
         statuses = "('pending','inflight','failed')" if include_failed else "('pending','inflight')"
@@ -210,6 +302,13 @@ def get_turn_extract_queue() -> TurnExtractQueue:
     return _turn_extract_queue
 
 
+async def _renew_turn_lease(queue: TurnExtractQueue, owner_id: str, fence: int) -> None:
+    while True:
+        await asyncio.sleep(queue.lease_seconds / 3)
+        if not queue.renew(owner_id, fence):
+            return
+
+
 async def _drain_owner_queue(canonical_owner: str, queue: TurnExtractQueue) -> tuple[int, bool]:
     """串行消费指定 owner 的持久化待处理队列；成功入库后才标记 completed。"""
     _in_flight_owners.add(canonical_owner)
@@ -229,34 +328,37 @@ async def _drain_owner_queue(canonical_owner: str, queue: TurnExtractQueue) -> t
             refs.append({"message_id": current["assistant_msg_id"], "session_id": current["session_id"], "time": ""})
             parts.append(f"[消息 {len(refs)}] assistant: {current['assistant_text']}")
             text = "\n".join(parts)
+            fence = current["fence"]
+            guard_token = _turn_write_guard.set(lambda: queue.guard_writes(canonical_owner, fence))
+            renewal = asyncio.create_task(_renew_turn_lease(queue, canonical_owner, fence))
             try:
                 ok = await _summarize(current["session_id"], text, canonical_owner, source_refs=refs)
-            except BaseException as exc:
-                queue.mark_failed(canonical_owner, turn_key, error=f"{type(exc).__name__}: {exc}")
-                if current["assistant_msg_id"]:
-                    _extracted_turn_ids.discard((canonical_owner, str(current["assistant_msg_id"])))
-                if not isinstance(exc, Exception):
-                    raise
+            except asyncio.CancelledError:
+                queue.mark_failed(canonical_owner, turn_key, "cancelled", fence=fence)
+                raise
+            except Exception as exc:
                 logger.warning(
-                    "[事件记忆] 回合记忆抽取异常，保留为 failed 可重试 (owner=%s, turn=%s, err=%s)",
+                    "[事件记忆] 回合提取失败 (owner=%s, turn=%s, err=%s)",
                     canonical_owner, turn_key, type(exc).__name__,
                 )
-                continue
-            if ok:
-                queue.mark_completed(canonical_owner, turn_key)
-                if current["assistant_msg_id"]:
-                    if len(_extracted_turn_ids) >= _MAX_EXTRACTED_TURN_IDS:
-                        _extracted_turn_ids.clear()
-                    _extracted_turn_ids.add((canonical_owner, str(current["assistant_msg_id"])))
-                completed_count += 1
-                any_ok = True
-                logger.info(
-                    f"[事件记忆] 回合结束总结完成 (owner={canonical_owner}, session={current['session_id'][:8]})"
-                )
-            else:
-                queue.mark_failed(canonical_owner, turn_key, error="summarize_returned_false")
-                if current["assistant_msg_id"]:
-                    _extracted_turn_ids.discard((canonical_owner, str(current["assistant_msg_id"])))
+                ok = False
+            finally:
+                _turn_write_guard.reset(guard_token)
+                renewal.cancel()
+                renewed = await asyncio.gather(renewal, return_exceptions=True)
+                if isinstance(renewed[0], Exception):
+                    logger.warning("[事件记忆] 续约失败 (%s)", type(renewed[0]).__name__)
+            if not ok:
+                queue.mark_failed(canonical_owner, turn_key, "extraction_failed", fence=fence)
+                break
+            if not queue.mark_completed(canonical_owner, turn_key, fence=fence):
+                break
+            if current["assistant_msg_id"]:
+                if len(_extracted_turn_ids) >= _MAX_EXTRACTED_TURN_IDS:
+                    _extracted_turn_ids.clear()
+                _extracted_turn_ids.add((canonical_owner, str(current["assistant_msg_id"])))
+            completed_count += 1
+            any_ok = True
     finally:
         _in_flight_owners.discard(canonical_owner)
     return completed_count, any_ok
@@ -291,6 +393,20 @@ async def drain_pending_turn_extractions(
         done_n, _ = await _drain_owner_queue(owner, queue)
         total += done_n
     return total
+
+
+async def maintain_turn_extract_queue() -> None:
+    """启动时接手崩溃残留，定期回收租约并恢复可重试的队首。"""
+    from config.settings import settings
+
+    while True:
+        if settings.MEMORY_SUMMARY_ENABLED:
+            try:
+                get_turn_extract_queue().requeue_transient_failures()
+                await drain_pending_turn_extractions()
+            except (sqlite3.Error, OSError) as exc:
+                logger.warning("[事件记忆] 回合队列补偿失败 (%s)", type(exc).__name__)
+        await asyncio.sleep(15)
 
 
 async def extract_turn_memory(
@@ -558,10 +674,10 @@ async def _summarize(session_id: str, conversation_text: str, owner_id: str, *,
                      source_refs: list[dict[str, str]] | None = None) -> bool:
     """调用 EventReducer 总结并落库（只总结传入文本，owner_id 统一规范化）。"""
     try:
+        from config.settings import settings
+        from modules.memory.embedding import get_embedding_engine
         from modules.memory.event_reducer import EventReducer, get_memory_model_client
         from modules.memory.event_store import EventStore
-        from modules.memory.embedding import get_embedding_engine
-        from config.settings import settings
 
         canonical_owner = _normalize_extracted_owner(owner_id)
         model_client = get_memory_model_client()

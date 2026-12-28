@@ -17,6 +17,7 @@ import asyncio
 import sqlite3
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -625,7 +626,7 @@ async def test_p1_durable_turn_extract_failure_cancel_and_crash_recovery(monkeyp
     owner = "large::large_primary"
     queue = te.get_turn_extract_queue()
 
-    # 1) _summarize 抛异常时保留 failed 且继续排空后续回合，重试 m_err 成功
+    # 1) 首回合失败后保持 FIFO，重试成功后才消费下一回合
     seen: list[str] = []
 
     async def flaky_sum(_sid: str, _text: str, _owner: str, *, source_refs: list[dict[str, str]] | None = None) -> bool:
@@ -641,13 +642,15 @@ async def test_p1_durable_turn_extract_failure_cancel_and_crash_recovery(monkeyp
     queue.enqueue(owner, "m_err", {"session_id": "s1", "user_text": "u1", "assistant_text": "a1", "user_msg_id": "", "assistant_msg_id": "m_err"})
     queue.enqueue(owner, "m_ok", {"session_id": "s1", "user_text": "u2", "assistant_text": "a2", "user_msg_id": "", "assistant_msg_id": "m_ok"})
     done = await te.drain_pending_turn_extractions(owner)
-    assert done == 1
+    assert done == 0
     assert queue.get_turn(owner, "m_err")["status"] == "failed"
-    assert queue.get_turn(owner, "m_ok")["status"] == "completed"
+    assert queue.get_turn(owner, "m_ok")["status"] == "pending"
     # 失败后正文仍在，重试可成功入库并清理正文
     assert await te.extract_turn_memory("s1", owner, user_text="u1", assistant_text="a1", assistant_msg_id="m_err") is True
     assert queue.get_turn(owner, "m_err")["status"] == "completed"
     assert queue.get_turn(owner, "m_err")["assistant_text"] == ""
+    assert queue.get_turn(owner, "m_ok")["status"] == "completed"
+    assert seen == ["m_err", "m_err", "m_ok"]
 
     # 2) 协程取消（CancelledError）后不得卡在 inflight
     t_cancel = asyncio.create_task(
@@ -658,6 +661,8 @@ async def test_p1_durable_turn_extract_failure_cancel_and_crash_recovery(monkeyp
     with pytest.raises(asyncio.CancelledError):
         await t_cancel
     assert queue.get_turn(owner, "m_cancel")["status"] == "failed"
+    monkeypatch.setattr(te, "_summarize", AsyncMock(return_value=True))
+    assert await te.drain_pending_turn_extractions(owner, include_failed=True) == 1
 
     # 3) 模拟旧进程崩溃遗留 inflight（死亡 PID）-> drain_pending_turn_extractions 自动回收抽取
     with queue.connect(write=True) as conn:

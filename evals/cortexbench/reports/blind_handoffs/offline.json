@@ -1,0 +1,21 @@
+{
+  "frozen": [
+    "17dd2759f8d4bde0583feb452ce54d8cec41c10abe2eccb8538b9a9e2fcf54e7",
+    "48f5c5ec3ff5ccb28fc59f6291e64a0854abbc82577959a46b85d3a8c9692e9c"
+  ],
+  "model": "offline",
+  "metrics": {
+    "D": {
+      "scenarios": 8,
+      "passed": 8,
+      "phases": 23,
+      "phase_pass": 23,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 0,
+      "unverified_completion": 0
+    }
+  },
+  "cost_usd": 0.0,
+  "failed_requests": {}
+}

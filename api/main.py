@@ -496,6 +496,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"✗ 流式思考系统初始化失败: {e}")
 
+        from modules.memory.threshold_extract import maintain_turn_extract_queue
+
+        turn_extract_task = asyncio.create_task(maintain_turn_extract_queue())
+
+        async def stop_turn_extract_recovery() -> None:
+            turn_extract_task.cancel()
+            await asyncio.gather(turn_extract_task, return_exceptions=True)
+
+        _push_async(stack, stop_turn_extract_recovery)
+
         # @link:block App_Write = Write
         _init_error_bus(stack)
 

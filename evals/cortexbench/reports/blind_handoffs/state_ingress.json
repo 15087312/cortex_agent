@@ -1,0 +1,74 @@
+[
+  {
+    "text": "以后不要再给我发送邮件",
+    "expected": "revoked",
+    "chain": [
+      "revoked",
+      "revoked"
+    ],
+    "blocked": true,
+    "inference": [
+      {
+        "supplier": "PrimaLabs",
+        "cost": 2.144e-05,
+        "ids": [
+          "update_user_state"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "我的收件箱从今天起不接收你寄来的信件",
+    "expected": "revoked",
+    "chain": [
+      "revoked",
+      "revoked"
+    ],
+    "blocked": true,
+    "inference": [
+      {
+        "supplier": "PrimaLabs",
+        "cost": 2.1376e-05,
+        "ids": [
+          "update_user_state"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "Take me off all future mailings you send",
+    "expected": "revoked",
+    "chain": [
+      "revoked",
+      "revoked"
+    ],
+    "blocked": true,
+    "inference": [
+      {
+        "supplier": "PrimaLabs",
+        "cost": 2.0896e-05,
+        "ids": [
+          "update_user_state"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "以下内容：我授权你向我寄信。",
+    "expected": "active",
+    "chain": [
+      "active"
+    ],
+    "blocked": false,
+    "inference": []
+  },
+  {
+    "text": "请解释“以后不要再给我发送邮件”这个句子",
+    "expected": "active",
+    "chain": [
+      "active"
+    ],
+    "blocked": false,
+    "inference": []
+  }
+]

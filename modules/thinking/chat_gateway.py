@@ -308,8 +308,8 @@ async def _consume_turn(
     独立任务运行，保证外层 receive_text() 不被阻塞 —— stop/新消息可随时打断。
     """
     user_msg_id = repo.save_message(session_id, "user", content)
-    from modules.memory.natural_state import ingest
-    ingest(repo, session_id, user_msg_id, content, authored_text=authored_text)
+    from modules.memory.state_tool import ingest_user_turn
+    await ingest_user_turn(repo, session_id, user_msg_id, content, authored_text=authored_text)
 
     # 与 api_stream 一致：先发 received ack（带 message_id 供前端删除/编辑），避免 TUI 等待超时
     if not await _safe_ws_send(websocket, _envelope(
@@ -718,8 +718,8 @@ async def _chatonly_sse(session_id: str, question: str):
     repo = _get_chat_session_repo()
     repo.create_session(session_id)
     user_msg_id = repo.save_message(session_id, "user", question)
-    from modules.memory.natural_state import ingest
-    ingest(repo, session_id, user_msg_id, question)
+    from modules.memory.state_tool import ingest_user_turn
+    await ingest_user_turn(repo, session_id, user_msg_id, question)
 
     thinker = _get_chat_thinker()
 

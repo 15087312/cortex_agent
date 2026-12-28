@@ -60,7 +60,7 @@ jobs:
           EMBEDDING_BACKGROUND_WORKER: "False"
         run: |
           python -m pytest -q -p no:cacheprovider \
-            tests/unit/test_{natural_state,cortexbench_reliability,cortex_state_runtime,cortex_pending_recovery}.py \
+            tests/unit/test_{natural_state,cortexbench_reliability,cortex_state_runtime,cortex_pending_recovery,turn_extract_lease,blind_handoffs}.py \
             tests/unit/test_{receipt_gate_eval_and_queue_regressions,supervisor_receipt_recovery,operation_reconciler_registry}.py \
             tests/unit/test_cortexbench_{paired,v03_autonomous_driver,v10_leaderboard_conformance,receipt_eval_v2}.py \
             tests/unit/test_memory_{lifecycle,states,collab,threshold_extract}.py \

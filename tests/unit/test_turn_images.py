@@ -122,3 +122,17 @@ def test_anthropic_skips_tool_result_user_message():
 def test_parse_image_dataurl():
     assert LargeModelClient._parse_image_dataurl("data:image/jpeg;base64,YWJj") == ("image/jpeg", "YWJj")
     assert LargeModelClient._parse_image_dataurl("rawbase64") == ("image/jpeg", "rawbase64")
+
+
+def test_state_tool_serializes_text_only_without_consuming_turn_image():
+    client = _client()
+    image = "data:image/png;base64,QUJD"
+    set_turn_images([image])
+    try:
+        payload = client._messages_to_api(
+            [ChatMessage(role="user", content="请记住我的用语偏好")], include_turn_images=False
+        )
+        assert payload[-1]["content"] == "请记住我的用语偏好"
+        assert get_turn_images() == [image]
+    finally:
+        clear_turn_images()

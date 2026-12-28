@@ -7,7 +7,7 @@
 import/调用关系算出来的，不是人写的。它按「今天能不能真的接管」分三档：
 
 - 端口 74 个（业务 56 / 门面 18）：有人经端口取用 74 个，**死端口 0 个**
-- 候选缝隙 197 处：单例访问器 71 处，端口优先访问器 87 处，端口包装的对象 37 处，import 期快照 3 处
+- 候选缝隙 198 处：单例访问器 71 处，端口优先访问器 88 处，端口包装的对象 37 处，import 期快照 3 处
 - ✅ 已可接管（端口在用、无人硬 import）：**129 处**
 - ❌ 还没有端口、又被别的文件硬 import：**13 处**
 - ⚠️ 有端口但代码**行为上**绕过它（只接了一半）：**3 处**
@@ -43,7 +43,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `mcp_server_manager` | 业务 | `_mcp_server_manager` | `infra.mcp.factory:_default_server_manager` | `infra/mcp/factory.py` | 在用 |
 | `mcp_tool_service` | 业务 | `_mcp_tool_service` | `infra.mcp.factory:_default_mcp_tool_service` | `infra/mcp/factory.py` | 在用 |
 | `message_bus` | 业务 | `_message_bus` | `modules.thinking.communication.message_bus:_default_message_bus` | `modules/thinking/communication/message_bus.py` | 在用 |
-| `model_factory` | 业务 | `_model_factory` | `modules.thinking.model_factory:_default_model_factory` | `modules/thinking/model_factory.py` | 在用 |
+| `model_factory` | 业务 | `_model_factory` | `modules.thinking.model_factory:_default_model_factory` | `modules/memory/state_tool.py`, `modules/thinking/model_factory.py` | 在用 |
 | `pet_engine` | 业务 | `_pet_engine` | （对象）`modules.desktop_pet.pet_engine:PetEngine`, （对象）`modules.desktop_pet.pet_engine:PetEngine._builtin_instance` | `modules/desktop_pet/pet_engine.py` | 在用 |
 | `pet_memory` | 业务 | `_pet_memory` | （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory`, （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory._builtin_instance` | `modules/desktop_pet/skydive_runtime/pet_memory.py` | 在用 |
 | `pet_memory_bank` | 业务 | `_pet_memory_bank` | （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory`, （对象）`modules.desktop_pet.skydive_runtime.pet_memory:SkydivePetMemory._builtin_instance` | `infra/tool_manager/tools/event_query.py`, `infra/tool_manager/tools/memory_manage.py` | 在用 |
@@ -62,7 +62,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `skill_manager` | 业务 | `_skill_manager` | （对象）`modules.thinking.skills:_default_skill_manager` | `infra/tool_manager/tools/create_skill.py`, `infra/tool_manager/tools/skill_tools.py`, `modules/thinking/chat_light/continuous_thinker.py`, `modules/thinking/skills/__init__.py` | 在用 |
 | `skydive_screen_capture` | 业务 | `_skydive_screen_capture` | （对象）`modules.desktop_pet.skydive_runtime.screen_understand:skydive_capture_screen` | `infra/tool_manager/tools/perception_tools.py` | 在用 |
 | `skydive_screen_understand` | 业务 | `_skydive_screen_understand` | （对象）`modules.desktop_pet.skydive_runtime.screen_understand:skydive_vision_understand` | `infra/tool_manager/tools/perception_tools.py` | 在用 |
-| `state_store` | 业务 | `_state_store` | （对象）`modules.memory.state_store:default_state_store` | `infra/tool_manager/tools/memory_manage.py`, `infra/user_state.py`, `modules/memory/natural_state.py`, `modules/thinking/context/structured_memory.py` | 在用 |
+| `state_store` | 业务 | `_state_store` | （对象）`modules.memory.state_store:default_state_store` | `infra/tool_manager/tools/memory_manage.py`, `infra/user_state.py`, `modules/memory/natural_state.py`, `modules/memory/state_tool.py` 等 5 处 | 在用 |
 | `task_manager` | 业务 | `_task_manager` | `modules.thinking.scheduled_tasks:_default_task_manager` | `modules/thinking/scheduled_tasks.py` | 在用 |
 | `thinking_system` | 业务 | `_thinking_system` | `modules.thinking.api_stream:_default_thinking_system` | `modules/thinking/api_stream.py` | 在用 |
 | `tool_operation_reconciler` | 业务 | `_tool_operation_reconciler` | `infra.mcp.reconciler:_default_operation_reconciler` | `infra/mcp/reconciler.py`, `infra/mcp/tool_service.py` | 在用 |
@@ -201,7 +201,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.memory.event_retrieval:get_event_retrieval` | 端口访问器 | `event_retrieval` | 3 | — |
 | `modules.memory.event_store:EventStore._builtin_instance` | 端口包装 | `event_store` | — | — |
 | `modules.memory.event_store:EventStore.get_instance` | 端口访问器 | `event_store` | 14 | — |
-| `modules.memory.natural_state:ingest` | 端口访问器 | `state_store` | 2 | — |
+| `modules.memory.natural_state:ingest` | 端口访问器 | `state_store` | 1 | — |
 | `modules.memory.state_store:default_state_store` | 端口包装 | `state_store` | — | — |
 
 （本表列前 80 行，共 129 处。）
@@ -218,10 +218,10 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `modules.database.risk_private_repo:get_risk_private_repo` | `modules/database/risk_private_repo.py` | `api/main.py`, `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py` |
 | `modules.database.risk_repo:get_risk_repo` | `modules/database/risk_repo.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py`, `modules/thinking/risk/engine.py`, `modules/thinking/stream_thinking_system.py` |
 | `infra.observability.otel_tracer:get_tracer` | `infra/observability/otel_tracer.py` | `api/routers/system.py`, `infra/mcp/tool_service.py`, `infra/model/large_model_client.py` |
+| `modules.memory.event_reducer:get_memory_model_client` | `modules/memory/event_reducer.py` | `modules/memory/state_tool.py`, `modules/memory/threshold_extract.py`, `modules/thinking/chat_light/continuous_thinker.py` |
 | `modules.thinking.core.workflow_checkpoint:get_checkpoint_manager` | `modules/thinking/core/workflow_checkpoint.py` | `modules/thinking/core/model_runner.py`, `modules/thinking/core/runner_wakeup.py`, `modules/thinking/core/workflow_orchestration.py` |
 | `modules.thinking.risk.rounds:get_active_risk_run_registry` | `modules/thinking/risk/rounds.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/engine.py`, `modules/thinking/stream_thinking_system.py` |
 | `infra.voiceprint_gate:get_dropped_segments_count` | `infra/voiceprint_gate.py` | `modules/desktop_pet/api.py`, `modules/desktop_pet/pet_voice_mixin.py` |
-| `modules.memory.event_reducer:get_memory_model_client` | `modules/memory/event_reducer.py` | `modules/memory/threshold_extract.py`, `modules/thinking/chat_light/continuous_thinker.py` |
 | `modules.thinking.conscience:get_mental_model_client` | `modules/thinking/conscience.py` | `modules/thinking/adapters.py`, `modules/thinking/chat_light/continuous_thinker.py` |
 | `modules.thinking.risk.access:get_private_view_grant_store` | `modules/thinking/risk/access.py` | `modules/thinking/chat_gateway.py`, `modules/thinking/risk/api.py` |
 | `modules.thinking.risk.config_store:get_risk_config_store` | `modules/thinking/risk/config_store.py` | `modules/thinking/risk/api.py`, `modules/thinking/risk/model_caller.py` |
@@ -269,7 +269,7 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 
 （本表列前 60 行，共 2 处。）
 
-其余 52 处不进表：没有硬 import 的读者，
+其余 53 处不进表：没有硬 import 的读者，
 也没有「在用的端口」——要么是模块内部自己的封装，要么端口注册了却没人经端口取。
 口径限制见生成器 docstring：端口名要写成字面量；第三方、局部同名遮蔽等
 解析不出来源的引用不算读者。

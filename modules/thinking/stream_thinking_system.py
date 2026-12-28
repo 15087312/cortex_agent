@@ -531,8 +531,8 @@ class StreamThinkingSystem:
             busy_msg_id = await self._append_message(session_id, "user", user_input)
         except (SQLAlchemyError, OSError, RuntimeError) as _swallowed_err:
             logger.warning(f"[think] ignored Exception: {_swallowed_err}", exc_info=True)
-        from modules.memory.natural_state import ingest
-        ingest(self._get_session_repo(), session_id, busy_msg_id, user_input, authored_text=authored_text)
+        from modules.memory.state_tool import ingest_user_turn
+        await ingest_user_turn(self._get_session_repo(), session_id, busy_msg_id, user_input, authored_text=authored_text)
         interjected = False
         try:
             from modules.thinking.risk.rounds import get_active_risk_run_registry
@@ -995,8 +995,8 @@ class StreamThinkingSystem:
         user_msg_id = await self._append_message(session_id, "user", user_input)
 
         try:
-            from modules.memory.natural_state import ingest
-            ingest(self._get_session_repo(), session_id, user_msg_id, user_input, authored_text=authored_text)
+            from modules.memory.state_tool import ingest_user_turn
+            await ingest_user_turn(self._get_session_repo(), session_id, user_msg_id, user_input, authored_text=authored_text)
             await self._emit(
                 session_id,
                 _build_event(

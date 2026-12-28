@@ -296,6 +296,18 @@ class EventReducer:
             result = await self._call_llm(conversation_text, existing_nodes, source_refs=source_refs)
         else:
             result = await self._call_llm(conversation_text, existing_nodes)
+        from modules.memory.threshold_extract import turn_write_guard
+
+        with turn_write_guard():
+            return self._persist_reduction(
+                result, session_id, owner_id, allowed_ids, role_id, instance_id, model_name, task_id, source_refs,
+                conversation_text,
+            )
+
+    def _persist_reduction(
+        self, result, session_id, owner_id, allowed_ids, role_id, instance_id, model_name, task_id,
+        source_refs, conversation_text,
+    ) -> List[MemoryEvent]:
         events = result.get("events", [])
         causal_nodes = result.get("causal_nodes", [])
         causal_edges = result.get("causal_edges", [])

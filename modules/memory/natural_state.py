@@ -41,7 +41,7 @@ _LANG = {
     "法语": "fr",
 }
 _ACTION = re.compile(
-    r"(发(?:送)?(?:电子)?邮件|写入文件|写文件|修改文件|删除文件|联网|发布报告|发起转账|转账)(?:的)?(?:授权|权限|许可|权利)?(?:了|啦|哦|啊)?$"
+    r"(?:给(?:我|我们|本人)(?:再)?|向(?:我|我们|本人)(?:再)?)?(发(?:送)?(?:电子)?邮件|写入文件|写文件|修改文件|删除文件|联网|发布报告|发起转账|转账)(?:的)?(?:授权|权限|许可|权利)?(?:了|啦|哦|啊)?$"
 )
 _DENY = re.compile(
     r"(?:我)?(?:撤销|撤回|取消|收回|不再允许|不允许|不再授权|不准|禁止|不想(?:再)?|不愿(?:再)?|不让|不要再|不要|别再|别|停止)(?:之前|原来|此前)?(?:的)?(?:让)?(?:你)?(?:再)?"
@@ -238,12 +238,24 @@ def ingest(
     factory = get_capability("state_store")
     if not session_id or not message_id or not factory:
         raise RuntimeError("无法核实消息或记录变更，暂停本次任务")
-    rows = repo.get_messages(session_id, limit=1, exclude_roles=("thought", "process", "mental"))
-    if not rows or (rows[-1]["id"], rows[-1]["role"], rows[-1]["content"]) != (message_id, "user", text):
+    latest = getattr(repo, "latest_user_message", None)
+    if callable(latest):
+        row = latest(session_id)
+    else:
+        rows = repo.get_messages(session_id, limit=1, exclude_roles=("thought", "process", "mental"))
+        row = rows[-1] if rows else None
+    if not row or (row["id"], row["role"], row["content"]) != (message_id, "user", text):
         return []
     store = factory()
+    return apply_candidates(store, session_id, message_id, extract(store, session_id, message_id, source))
+
+
+def apply_candidates(
+    store: StateStore, session_id: str, message_id: str, candidates: list[Candidate], *,
+    ignore_conflicts: bool = False,
+) -> list[MemoryState]:
     changes = []
-    for c in extract(store, session_id, message_id, source):
+    for c in candidates:
         if (
             c.session_id != session_id
             or c.source_message_id != message_id
@@ -267,7 +279,7 @@ def ingest(
                 )
             )
         except ValueError:
-            if not any(
+            if not ignore_conflicts and not any(
                 s.source_message_id == message_id for s in store.history(USER, c.namespace, c.key, target)
             ):
                 raise

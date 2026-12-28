@@ -1,6 +1,7 @@
 """通过 StateStore 能力读取单用户库的约束。仅用于收紧既有审批。"""
 
 import sqlite3
+from contextlib import contextmanager
 from typing import Any
 
 from infra.tool_manager.service_registry import get_capability
@@ -48,6 +49,21 @@ TOOLS: dict[str, str | tuple[str, ...]] = {
 }
 
 
+# An incoming turn may revoke an owner-wide permission. While the model is
+# choosing a state update, concurrent runners must defer mapped side effects.
+_active_state_checks = 0
+
+
+@contextmanager
+def checking_user_state():
+    global _active_state_checks
+    _active_state_checks += 1
+    try:
+        yield
+    finally:
+        _active_state_checks -= 1
+
+
 def _tool_keys(tool_name: str) -> tuple[str, ...]:
     entry = TOOLS.get(tool_name.split("__")[-1])
     if not entry:
@@ -76,6 +92,8 @@ def restriction(tool_name: str, session_id: str) -> str:
     keys = _tool_keys(tool_name)
     if not keys:
         return ""
+    if _active_state_checks:
+        return "正在核对用户状态更新，请稍后重试。"
     key_set = set(keys)
     factory = get_capability("state_store")
     if not factory:

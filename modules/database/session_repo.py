@@ -502,6 +502,15 @@ class SessionRepository:
             rows.reverse()  # 正序
             return [self._message_dict(r) for r in rows]
 
+    def latest_user_message(self, session_id: str) -> Dict[str, Any] | None:
+        with self._session() as session:
+            row = (
+                session.query(ChatMessage).filter_by(session_id=session_id, role="user")
+                .order_by(desc(ChatMessage.created_at), desc(ChatMessage.id)).first()
+            )
+            return self._message_dict(row) if row else None
+
+
 # @link:block FnModulesDatabaseSessionRepoGetMessagesAfter_87b5fa = Structure
     def get_messages_after(self, session_id: str,
                            after_created_at=None,

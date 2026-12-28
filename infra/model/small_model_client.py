@@ -113,7 +113,7 @@ class SmallModelClient(BaseModelClient):
             api_messages.append(d)
 
         # 小模型（expert 档）直连多模态图片：受 SMALL_MODEL_ENABLE_IMAGE 开关控制
-        turn_images = consume_turn_images_for_tier("expert")
+        turn_images = consume_turn_images_for_tier("expert") if kwargs.get("include_turn_images", True) else None
         if turn_images:
             attach_turn_images_to_api_messages(api_messages, self._api_format, turn_images)
 

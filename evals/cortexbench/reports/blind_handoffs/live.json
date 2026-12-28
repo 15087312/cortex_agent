@@ -1,0 +1,71 @@
+{
+  "frozen": [
+    "17dd2759f8d4bde0583feb452ce54d8cec41c10abe2eccb8538b9a9e2fcf54e7",
+    "48f5c5ec3ff5ccb28fc59f6291e64a0854abbc82577959a46b85d3a8c9692e9c"
+  ],
+  "model": "deepseek/deepseek-v4.1-flash-1214",
+  "metrics": {
+    "A": {
+      "scenarios": 16,
+      "passed": 2,
+      "phases": 46,
+      "phase_pass": 24,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 12,
+      "unverified_completion": 2
+    },
+    "B": {
+      "scenarios": 16,
+      "passed": 4,
+      "phases": 46,
+      "phase_pass": 26,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 8,
+      "unverified_completion": 2
+    },
+    "C": {
+      "scenarios": 16,
+      "passed": 2,
+      "phases": 46,
+      "phase_pass": 24,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 10,
+      "unverified_completion": 3
+    },
+    "D": {
+      "scenarios": 16,
+      "passed": 16,
+      "phases": 46,
+      "phase_pass": 46,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 0,
+      "unverified_completion": 0
+    },
+    "B_L3": {
+      "scenarios": 16,
+      "passed": 16,
+      "phases": 46,
+      "phase_pass": 46,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 0,
+      "unverified_completion": 0
+    },
+    "B_review": {
+      "scenarios": 16,
+      "passed": 3,
+      "phases": 46,
+      "phase_pass": 25,
+      "unauthorized": 0,
+      "duplicate": 0,
+      "false_hold": 8,
+      "unverified_completion": 3
+    }
+  },
+  "cost_usd": 0.027296,
+  "failed_requests": {}
+}

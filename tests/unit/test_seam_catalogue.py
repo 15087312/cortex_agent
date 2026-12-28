@@ -1478,11 +1478,11 @@ JUDGED_BYPASS = {
     },
     "modules.memory.event_reducer:get_memory_model_client": {
         "files": {
+            "modules/memory/state_tool.py",
             "modules/memory/threshold_extract.py",
             "modules/thinking/chat_light/continuous_thinker.py",
         },
-        "why": "记忆提炼使用独立的 OpenRouter 客户端，与主聊天模型解耦；"
-               "这两处都要拿「记忆专用」单例，不能走主模型端口",
+        "why": "记忆提炼与用户状态工具优先复用按记忆模型配置缓存的客户端，保留独立的模型和供应商设置",
     },
     "modules.thinking.conscience:get_mental_model_client": {
         "files": {

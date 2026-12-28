@@ -295,7 +295,11 @@ class LargeModelClient(BaseModelClient):
             ChatResponse
         """
         # ── 格式层统一由 Provider 构建（headers/请求体；anthropic system 提取、dashscope input 均内含）──
-        api_messages = self._messages_to_api(messages)
+        api_messages = (
+            self._messages_to_api(messages)
+            if kwargs.get("include_turn_images", True)
+            else self._messages_to_api(messages, include_turn_images=False)
+        )
         model = kwargs.get("model", self.model_name)
         max_tokens = kwargs.get("max_tokens", self.max_tokens)
         temperature = kwargs.get("temperature", self.temperature)
@@ -870,26 +874,27 @@ class LargeModelClient(BaseModelClient):
     # ------------------------------------------------------------------
 
 # @link:block FnInfraModelLargeModelClientMessagesToApi_ba22d4 = Structure
-    def _messages_to_api(self, messages: List[ChatMessage]) -> List[Dict]:
+    def _messages_to_api(self, messages: List[ChatMessage], *, include_turn_images: bool = True) -> List[Dict]:
         """将内部 ChatMessage 列表转为目标 API 消息格式"""
         fmt = self._api_format
         result: List[Dict[str, Any]] = []
 
         # ── 当前回合用户图片（直连多模态）：取一次并清除，避免 ReAct 循环重复附图 ──
         turn_images = None
-        try:
-            factory = get_capability("turn_images")
-            if factory is not None:
-                get_turn_images, clear_turn_images = factory()
-                turn_images = get_turn_images()
-                if turn_images:
-                    clear_turn_images()
-                    if not getattr(settings, "LARGE_MODEL_ENABLE_IMAGE", True):
-                        turn_images = None
-        except Exception as e:
-            # 读取/清理失败会让用户本轮图片静默丢失，或残留到下一轮
-            logger.warning(f"[large_model_client] 回合图片读取/清理失败，本轮不带图: {e}", exc_info=True)
-            turn_images = None
+        if include_turn_images:
+            try:
+                factory = get_capability("turn_images")
+                if factory is not None:
+                    get_turn_images, clear_turn_images = factory()
+                    turn_images = get_turn_images()
+                    if turn_images:
+                        clear_turn_images()
+                        if not getattr(settings, "LARGE_MODEL_ENABLE_IMAGE", True):
+                            turn_images = None
+            except Exception as e:
+                # 读取/清理失败会让用户本轮图片静默丢失，或残留到下一轮
+                logger.warning(f"[large_model_client] 回合图片读取/清理失败，本轮不带图: {e}", exc_info=True)
+                turn_images = None
 
         for m in messages:
             # Anthropic: 同一轮并发多个 tool 结果必须合并到紧随 assistant 后的单个 user 消息中，否则报 400
