@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 CommandOp = Literal["begin", "delta", "ready", "cancelled"]
-CommandState = Literal["pending", "streaming", "ready", "executed", "failed", "cancelled"]
+CommandState = Literal["pending", "streaming", "ready", "executing", "executed", "failed", "cancelled"]
 
 # Skydive 17 个标准动作动词集合（用于校验与提示词对齐）
 SKYDIVE_ACTION_VERBS = frozenset({
@@ -469,6 +469,7 @@ class CommandStreamStateMachine:
             if rec is None or rec.state in ("executed", "failed", "cancelled"):
                 return None
             rec.timing.exec_done_ts_ms = now_ms()
+            final_status: CommandState
             if ok:
                 final_status = "executed"
             elif status in ("cancelled", "stale_display"):

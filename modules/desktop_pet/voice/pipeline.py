@@ -498,11 +498,11 @@ class RealtimeVoicePipeline:
 
         if self._ws_send:
             try:
-                ws_payload: dict[str, Any] = {"final_text": text, "owner_verified": is_owner}
+                final_payload: dict[str, Any] = {"final_text": text, "owner_verified": is_owner}
                 if speaker:
-                    ws_payload["speaker"] = speaker
-                    ws_payload["speaker_similarity"] = similarity
-                self._ws_send(ws_payload)
+                    final_payload["speaker"] = speaker
+                    final_payload["speaker_similarity"] = similarity
+                self._ws_send(final_payload)
             except Exception as _swallowed_err:
                 logger.warning(f"[_on_final] 最终结果推送失败: {_swallowed_err}")
 

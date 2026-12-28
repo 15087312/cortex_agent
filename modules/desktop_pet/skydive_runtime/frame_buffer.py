@@ -20,7 +20,7 @@ from PIL import Image
 class BufferedFrame:
     image: Image.Image
     timestamp: float
-    window: Tuple[Optional[str], Optional[str]] = (None, None)
+    window: Tuple[Optional[str], ...] = (None, None)
     tier: str = "medium"
     score: float = 0.0
     tag: str = ""  # "observation" | "before_action" | "after_action" | "watch_alert"
@@ -29,8 +29,8 @@ class BufferedFrame:
 @dataclass
 class WindowTransition:
     timestamp: float
-    from_window: Tuple[Optional[str], Optional[str]]
-    to_window: Tuple[Optional[str], Optional[str]]
+    from_window: Tuple[Optional[str], ...]
+    to_window: Tuple[Optional[str], ...]
 
 
 @dataclass
@@ -55,7 +55,7 @@ class SessionFrameBuffer:
         self._window_transitions: Deque[WindowTransition] = deque(maxlen=64)
         self._voice_commands: Deque[Dict[str, Any]] = deque(maxlen=64)
         self._action_snapshots: Deque[ActionSnapshot] = deque(maxlen=48)
-        self._last_window: Optional[Tuple[Optional[str], Optional[str]]] = None
+        self._last_window: Optional[Tuple[Optional[str], ...]] = None
 
     def _prune_unlocked(self, now: float) -> None:
         cutoff = now - self.retention_seconds
@@ -72,7 +72,7 @@ class SessionFrameBuffer:
         self,
         image: Image.Image,
         *,
-        window: Tuple[Optional[str], Optional[str]] = (None, None),
+        window: Tuple[Optional[str], ...] = (None, None),
         tier: str = "medium",
         score: float = 0.0,
         tag: str = "observation",
@@ -91,10 +91,11 @@ class SessionFrameBuffer:
             self._prune_unlocked(ts)
             has_win = bool(window and ((len(window) >= 1 and window[0]) or (len(window) >= 2 and window[1])))
             win_key = tuple(window[:2]) if len(window) >= 2 else tuple(window)
-            last_key = (tuple(self._last_window[:2]) if len(self._last_window) >= 2 else tuple(self._last_window)) if self._last_window is not None else None
-            if last_key is not None and has_win and win_key != last_key:
+            last_window = self._last_window
+            last_key = (tuple(last_window[:2]) if len(last_window) >= 2 else tuple(last_window)) if last_window is not None else None
+            if last_key is not None and has_win and win_key != last_key and last_window is not None:
                 self._window_transitions.append(
-                    WindowTransition(timestamp=ts, from_window=self._last_window, to_window=window)
+                    WindowTransition(timestamp=ts, from_window=last_window, to_window=window)
                 )
             if has_win:
                 self._last_window = window
@@ -124,7 +125,7 @@ class SessionFrameBuffer:
                 frames = [f for f in frames if f.timestamp >= cutoff]
             return frames[-max(1, int(limit)):]
 
-    def previous_window(self) -> Optional[Tuple[Optional[str], Optional[str]]]:
+    def previous_window(self) -> Optional[Tuple[Optional[str], ...]]:
         """回溯“刚才那个页面/窗口”。"""
         with self._lock:
             if not self._window_transitions:

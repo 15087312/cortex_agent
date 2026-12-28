@@ -58,6 +58,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
         self._event_listeners: set = set()
         self._event_listeners_lock = threading.Lock()
         self.last_submitted_history_id: int = 0
+        self.last_chat_error: str = ""
         # 定时自驱单次循环（替代 while True 无限循环）：每轮结束后用 call_later 定时拉起下一轮
         self._auto_think_timer: Optional[asyncio.TimerHandle] = None
         self._auto_think_epoch: int = 0
@@ -350,6 +351,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             return
         self.cancel_auto_think_timer()
         epoch = int(getattr(self, "_auto_think_epoch", 0) or 0)
+        ev_loop: Optional[asyncio.AbstractEventLoop]
         try:
             ev_loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -477,6 +479,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             import inspect
 
             loop = self.loop
+            sig: Any
             try:
                 sig = inspect.signature(loop.run).parameters
             except (TypeError, ValueError, AttributeError):
@@ -704,6 +707,7 @@ class PetEngine(PetVoiceMixin, PetContextMixin):
             import inspect
 
             loop = self.loop
+            sig: Any
             try:
                 sig = inspect.signature(loop.run).parameters
             except (TypeError, ValueError, AttributeError):

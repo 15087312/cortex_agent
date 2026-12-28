@@ -181,8 +181,8 @@ class ScheduledTaskManager:
                     if min_ok and hour_ok and self._last_fired.get(key) != minute_mark:
                         self._last_fired[key] = minute_mark
                         return True
-        except (TypeError, ValueError, KeyError, AttributeError) as _swallowed_err:
-            logger.debug(f"[_due_cron] ignored Exception: {_swallowed_err}")
+        except (TypeError, ValueError, AttributeError, RuntimeError) as _swallowed_err:
+            logger.debug(f"[_due_cron] ignored failure: {_swallowed_err}")
         return False
 
     # ── 执行 ──

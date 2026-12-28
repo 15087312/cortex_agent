@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Type
 
 from utils.logger import setup_logger
 from modules.desktop_pet.react_loop_tools import CustomLoopToolsMixin
+from utils.catch_log import catching
 
 # on_message 有两种调用约定：普通一轮回复 on_message(text)，工具观察
 # on_message(obs, is_tool=True)（见 pet_engine.stream_chat 的同名回调）
@@ -405,13 +406,11 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                     raw_call_id = tc_item.get("tool_call_id")
                     tool_call_id = raw_call_id or f"pet_{step}_{tc_idx}_{tool_name}"
                     if on_tool:
-                        try:
+                        with catching(lambda e: logger.warning(f"[Pet] on_tool(tool_call) 失败，工具卡片可能不显示: {e}")):
                             on_tool("tool_call", {
                                 "call_id": tool_call_id, "name": tool_name,
                                 "args": tool_params, "status": "running",
                             })
-                        except Exception as e:
-                            logger.warning(f"[Pet] on_tool(tool_call) 失败，工具卡片可能不显示: {e}")
                     tool_ok = True
                     if tools_enabled and tool_name in allowed:
                         # @link:block PetTool = Tool
@@ -426,14 +425,12 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                         obs = f"工具 {tool_name} 不可用（未启用或不在桌宠白名单）"
                         tool_ok = False
                     if on_tool:
-                        try:
+                        with catching(lambda e: logger.warning(f"[Pet] on_tool(tool_result) 失败，工具结果卡片可能不显示: {e}")):
                             on_tool("tool_result", {
                                 "call_id": tool_call_id, "name": tool_name,
                                 "args": tool_params, "status": "ok" if tool_ok else "error",
                                 "preview": str(obs)[:400],
                             })
-                        except Exception as e:
-                            logger.warning(f"[Pet] on_tool(tool_result) 失败，工具结果卡片可能不显示: {e}")
                     # @link:block PetObserve = Observe
                     obs = self._observe(obs, max_chars=obs_limit)
                     if raw_call_id:
@@ -462,7 +459,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 role="user",
                 content="（本轮工具查看次数已到上限，请直接基于刚才看到的内容自然回复主人，不要再调用工具。）",
             )]
-            try:
+            with catching(lambda e: logger.warning(f"[Pet] 工具上限收尾总结失败: {e}")):
                 final_out = await self._think(
                     engine, wrap_msgs, max_tokens, max_steps + 1, obs,
                     on_token, on_reasoning, tools=None,
@@ -471,8 +468,6 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 if final_text:
                     messages.append(ChatMessage(role="assistant", content=final_text))
                     return final_text
-            except Exception as e:
-                logger.warning(f"[Pet] 工具上限收尾总结失败: {e}")
         return ""
 
     # @link:block PetLoop
@@ -545,10 +540,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             logger.info(f"[Pet] 上下文超预算 ({total_chars} > {budget_chars} chars)，跳过本轮思考")
             self.compute_next_delay(cfg, consume_extra_sleep=False)
             if on_cycle_done:
-                try:
+                with catching(lambda _exc: logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)):
                     on_cycle_done(1, "")
-                except Exception as _exc:
-                    logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
             return ""
 
         # 2. 冷却保护：外层定时器已经等待过 next_delay 时 wait<=0 直接执行；
@@ -610,10 +603,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 f"用户连续无回复 {self._no_reply_streak} 次），下次定时延迟 {next_delay:.1f}s"
             )
             if on_cycle_done:
-                try:
+                with catching(lambda _exc: logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)):
                     on_cycle_done(1, "")
-                except Exception as _exc:
-                    logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
             return ""
 
         self._empty_cycle_streak = 0
@@ -633,10 +624,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                 logger.info("[Pet] 本轮主动思考答案与上一条重复，跳过上报")
                 self.compute_next_delay(cfg, consume_extra_sleep=True)
                 if on_cycle_done:
-                    try:
+                    with catching(lambda _exc: logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)):
                         on_cycle_done(1, "")
-                    except Exception as _exc:
-                        logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
                 return ""
 
         self.compute_next_delay(cfg, consume_extra_sleep=True)
@@ -646,10 +635,8 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
             # 仅当外部未挂 on_message（独立调用 CustomLoop）时补发，避免与 pet_engine.on_message 双重发射
             on_token("\x00ROUND_DONE\x00")
         if on_cycle_done:
-            try:
+            with catching(lambda _exc: logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)):
                 on_cycle_done(1, answer)
-            except Exception as _exc:
-                logger.debug("[Pet] on_cycle_done 回调异常: %s", _exc)
         logger.info(f"[Pet] Custom 单轮思考完成 (input_len={len(text)}, reply_len={len(answer)})")
         # @link:block PetEmit = Emit
         return answer
@@ -884,7 +871,7 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                     except (RuntimeError, AttributeError, ValueError) as _exc:
                         logger.debug("[Pet] reset_fn 调用跳过: %s", _exc)
         elif callable(getattr(engine, "is_vision_same_as_text_api", None)):
-            try:
+            with catching(lambda _img_err: logger.debug(f"[Pet] 持续多帧视觉注入跳过: {_img_err}")):
                 if engine.is_vision_same_as_text_api():
                     visual_inject_active = True
                     collect_fn = getattr(engine, "collect_continuous_visual_injection", None)
@@ -926,8 +913,6 @@ class CustomLoop(CustomLoopToolsMixin, PetReactLoop):
                                         images=list(getattr(target, "images", None) or []) + injected_images,
                                     )
                                     break
-            except Exception as _img_err:
-                logger.debug(f"[Pet] 持续多帧视觉注入跳过: {_img_err}")
         collected: list = []
 
 # @link:block FnModulesDesktopPetReactLoopEmitToken_ae3620 = Structure

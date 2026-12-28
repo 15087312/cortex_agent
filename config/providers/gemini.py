@@ -235,6 +235,8 @@ class GeminiProvider(ProviderBase):
 # @link:block FnConfigProvidersGeminiExtractReasoning_0addef = Structure
     @staticmethod
     def _extract_reasoning(candidates: List[Dict]) -> Optional[str]:
+        if not candidates:
+            return None
         try:
             thought = candidates[0].get("content", {}).get("parts", [])
             for p in thought:

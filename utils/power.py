@@ -43,7 +43,11 @@ def apply(enabled: bool) -> bool:
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 logger.info("[防休眠] 已启用 (caffeinate)")
-            except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+            except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+                logger.warning(f"[防休眠] 启动失败: {e}")
+                _proc = None
+                return False
+            except (ValueError, TypeError) as e:
                 logger.warning(f"[防休眠] 启动失败: {e}")
                 _proc = None
                 return False
@@ -58,8 +62,11 @@ def apply(enabled: bool) -> bool:
                         _proc.wait(timeout=2)
                     except subprocess.TimeoutExpired as _exc:
                         logger.debug("[apply] 忽略 subprocess.TimeoutExpired: %s", _exc)
-            except (subprocess.SubprocessError, OSError, ValueError, TypeError) as e:
+            except (subprocess.SubprocessError, OSError, RuntimeError) as e:
                 # 进程可能仍在防休眠，_proc 置 None 会让状态查询误报"已关闭"
+                logger.warning(f"[防休眠] 停止 caffeinate 失败，进程可能仍在运行: {e}", exc_info=True)
+                return False
+            except (ValueError, TypeError) as e:
                 logger.warning(f"[防休眠] 停止 caffeinate 失败，进程可能仍在运行: {e}", exc_info=True)
                 return False
             _proc = None

@@ -15,7 +15,7 @@ def test_module_info_defaults():
 def test_registry_discover():
     r = ModuleRegistry()
     assert "thinking" in r.modules
-    assert "perception" in r.modules
+    assert "database" in r.modules
     assert all(hasattr(m, "name") for m in r.modules.values())
 
 
@@ -39,7 +39,7 @@ def test_status_collector_collect_all(monkeypatch):
     assert "memory" in results
     assert results["memory"]["status"] == "healthy"
     assert results["thinking"]["status"] == "healthy"
-    assert "perception" in results
+    assert "security_system" in results
 
 
 def test_status_collector_generic():

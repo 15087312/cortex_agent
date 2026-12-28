@@ -222,14 +222,15 @@ def parse_recall_directive(plan: str) -> Optional[Dict[str, Any]]:
         return bool(_FULL_DT_RE.match(s) or _DATE_ONLY_RE.match(s) or _TIME_ONLY_RE.match(s))
 
     if cleaned and _is_ts(cleaned[0]):
-        start = cleaned[0]
+        start_val = cleaned[0]
+        end_val: Optional[str]
         if len(cleaned) >= 2 and _is_ts(cleaned[1]):
-            end = cleaned[1]
+            end_val = cleaned[1]
             kw = " ".join(cleaned[2:]).strip()
         else:
-            end = start if _DATE_ONLY_RE.match(start) else None
+            end_val = start_val if _DATE_ONLY_RE.match(start_val) else None
             kw = " ".join(cleaned[1:]).strip()
-        return {**base_res, "start": start, "end": end, "keyword": kw}
+        return {**base_res, "start": start_val, "end": end_val, "keyword": kw}
 
     if cleaned:
         secs = _parse_relative_seconds(cleaned[0])
@@ -796,6 +797,7 @@ class SkydiveHistoryStore:
 
         sampled_frames = _sample_evenly(all_frames, max_images)
         kept_lines = all_lines[-max_lines:] if len(all_lines) > max_lines else all_lines
+        assert start_dt is not None and end_dt is not None
         return HistoryRecallResult(
             start_ts_str=start_dt.strftime("%Y-%m-%d %H:%M:%S"),
             end_ts_str=end_dt.strftime("%Y-%m-%d %H:%M:%S"),

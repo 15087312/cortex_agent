@@ -20,7 +20,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -286,7 +286,7 @@ class DualModeVisionLLM:
             payload["chat_template_kwargs"] = template_kwargs
         return payload
 
-    async def stream_fast_action(self, messages: List[Dict[str, Any]]) -> AsyncIterator[str]:
+    async def stream_fast_action(self, messages: List[Dict[str, Any]]) -> AsyncGenerator[str, None]:
         """Fast 模式流式输出内容增量（记录 TTFT 与 usage）。"""
         cfg = self._resolve_config()
         client = self._get_client(cfg["base_url"])
@@ -336,7 +336,7 @@ class DualModeVisionLLM:
                     async for tok in deltas:
                         yield tok
 
-    async def _iter_sse_deltas(self, resp: httpx.Response, t0: float) -> AsyncIterator[str]:
+    async def _iter_sse_deltas(self, resp: httpx.Response, t0: float) -> AsyncGenerator[str, None]:
         from contextlib import aclosing
 
         data_buf: List[str] = []
@@ -451,7 +451,8 @@ class DualModeVisionLLM:
             raise RuntimeError(f"Slow Reflect LLM invalid JSON response: {_redact_error_text(str(exc), 180)}") from None
         if not isinstance(data, dict):
             raise RuntimeError("Slow Reflect LLM response JSON must be an object")
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        raw_usage = data.get("usage")
+        usage: Dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
         self.last_usage = usage
         raw_choices = data.get("choices")
         choices = raw_choices if isinstance(raw_choices, list) else []

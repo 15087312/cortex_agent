@@ -201,11 +201,12 @@ def test_frontend_server_proxy_uses_longer_timeout_and_502_content_length():
 
     captured_timeout = {}
 
-    def fake_urlopen(req, timeout=None):
-        captured_timeout["value"] = timeout
-        raise urllib.error.URLError("connection refused")
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            captured_timeout["value"] = timeout
+            raise urllib.error.URLError("connection refused")
 
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("urllib.request.build_opener", lambda *_a, **_k: _FakeOpener()):
         handler._proxy_request("GET")
 
     assert captured_timeout["value"] >= 30

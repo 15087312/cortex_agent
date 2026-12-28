@@ -353,10 +353,11 @@ async def pet_unified_send(body: PetChatRequest):
         reply = await engine.send_and_continue(text)
     else:
         reply = await engine.chat(text)
-    if not reply and getattr(engine, "last_chat_error", ""):
+    chat_error = str(getattr(engine, "last_chat_error", "") or "")
+    if not reply and chat_error:
         return JSONResponse(
             status_code=502,
-            content={"success": False, "detail": f"桌宠回复失败：{engine.last_chat_error}"},
+            content={"success": False, "detail": f"桌宠回复失败：{chat_error}"},
         )
     if reply:
         try:

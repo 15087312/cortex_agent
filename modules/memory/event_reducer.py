@@ -8,6 +8,7 @@ EventReducer — 接收一段对话文本 → LLM 总结 → 生成 MemoryEvent�
 """
 import json
 import threading
+from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from modules.memory.event_store import EventStore, MemoryEvent
@@ -43,10 +44,8 @@ def _close_memory_client_safely(client) -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        try:
+        with suppress(Exception):
             result.close()
-        except Exception:
-            pass
         return
     task = loop.create_task(result)
     _closing_memory_tasks.add(task)

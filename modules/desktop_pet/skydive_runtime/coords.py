@@ -14,6 +14,7 @@ import math
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple
+from utils.catch_log import catching
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def ensure_windows_dpi_awareness() -> bool:
     windll = getattr(ctypes, "windll", None)
     if windll is None:
         return False
-    try:
+    with catching(lambda _exc: logger.debug("[ensure_windows_dpi_awareness] SetProcessDpiAwarenessContext 跳过: %s", _exc)):
         user32 = getattr(windll, "user32", None)
         if user32 is not None and hasattr(user32, "SetProcessDpiAwarenessContext"):
             fn = user32.SetProcessDpiAwarenessContext
@@ -43,9 +44,7 @@ def ensure_windows_dpi_awareness() -> bool:
             if fn(ctypes.c_void_p(-4)):
                 _WIN_DPI_AWARE_DONE = True
                 return True
-    except Exception as _exc:
-        logger.debug("[ensure_windows_dpi_awareness] SetProcessDpiAwarenessContext 跳过: %s", _exc)
-    try:
+    with catching(lambda _exc: logger.debug("[ensure_windows_dpi_awareness] SetProcessDpiAwareness 跳过: %s", _exc)):
         shcore = getattr(windll, "shcore", None)
         if shcore is not None and hasattr(shcore, "SetProcessDpiAwareness"):
             fn = shcore.SetProcessDpiAwareness
@@ -56,9 +55,7 @@ def ensure_windows_dpi_awareness() -> bool:
             if hr in (0, -2147024891):
                 _WIN_DPI_AWARE_DONE = True
                 return True
-    except Exception as _exc:
-        logger.debug("[ensure_windows_dpi_awareness] SetProcessDpiAwareness 跳过: %s", _exc)
-    try:
+    with catching(lambda _exc: logger.debug("[ensure_windows_dpi_awareness] SetProcessDPIAware 跳过: %s", _exc)):
         user32 = getattr(windll, "user32", None)
         if user32 is not None and hasattr(user32, "SetProcessDPIAware"):
             fn = user32.SetProcessDPIAware
@@ -67,8 +64,6 @@ def ensure_windows_dpi_awareness() -> bool:
             if fn():
                 _WIN_DPI_AWARE_DONE = True
                 return True
-    except Exception as _exc:
-        logger.debug("[ensure_windows_dpi_awareness] SetProcessDPIAware 跳过: %s", _exc)
     return False
 
 
@@ -85,7 +80,7 @@ class DesktopRect:
 
 def detect_primary_desktop_rect() -> DesktopRect:
     """探测当前主屏坐标尺寸（macOS 逻辑点 / Windows DPI-aware 物理像素 / 通用 pyautogui 回退）。"""
-    try:
+    with catching(lambda _exc: logger.debug("[detect_primary_desktop_rect] Quartz 获取主屏尺寸失败，回退 pyautogui: %s", _exc)):
         if sys.platform == "darwin":
             from Quartz import CGDisplayBounds, CGMainDisplayID
 
@@ -97,11 +92,9 @@ def detect_primary_desktop_rect() -> DesktopRect:
                 height=max(1, int(bounds.size.height)),
                 scale=1.0,
             )
-    except Exception as _exc:
-        logger.debug("[detect_primary_desktop_rect] Quartz 获取主屏尺寸失败，回退 pyautogui: %s", _exc)
     if sys.platform == "win32":
         ensure_windows_dpi_awareness()
-        try:
+        with catching(lambda _exc: logger.debug("[detect_primary_desktop_rect] Win32 GetSystemMetrics 获取主屏尺寸失败，回退 pyautogui: %s", _exc)):
             windll = getattr(ctypes, "windll", None)
             user32 = getattr(windll, "user32", None) if windll is not None else None
             if user32 is not None and hasattr(user32, "GetSystemMetrics"):
@@ -112,19 +105,15 @@ def detect_primary_desktop_rect() -> DesktopRect:
                 sh = int(sm(1))  # SM_CYSCREEN
                 scale = 1.0
                 if hasattr(user32, "GetDpiForSystem"):
-                    try:
+                    with catching(lambda _exc: logger.debug("[detect_primary_desktop_rect] GetDpiForSystem 跳过: %s", _exc)):
                         dpi_fn = user32.GetDpiForSystem
                         dpi_fn.argtypes = []
                         dpi_fn.restype = ctypes.c_uint
                         dpi = int(dpi_fn() or 96)
                         if dpi > 0:
                             scale = round(dpi / 96.0, 3)
-                    except Exception as _exc:
-                        logger.debug("[detect_primary_desktop_rect] GetDpiForSystem 跳过: %s", _exc)
                 if sw > 0 and sh > 0:
                     return DesktopRect(x=0, y=0, width=sw, height=sh, scale=scale)
-        except Exception as _exc:
-            logger.debug("[detect_primary_desktop_rect] Win32 GetSystemMetrics 获取主屏尺寸失败，回退 pyautogui: %s", _exc)
     try:
         import pyautogui
 

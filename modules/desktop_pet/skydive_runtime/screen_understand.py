@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import io
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, List
 
 import httpx
 from PIL import Image, UnidentifiedImageError
@@ -105,7 +105,7 @@ async def skydive_vision_understand(
         if focus:
             user_text += f"\n重点描述：{focus}"
 
-        messages = [
+        messages: List[Dict[str, Any]] = [
             {"role": "system", "content": _SYSTEM_PROMPT},
             {
                 "role": "user",

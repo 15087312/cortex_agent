@@ -38,6 +38,8 @@ class SecurityAuditLogger:
             content_preview = content_preview.encode('utf-8', errors='replace').decode('utf-8')
         except (OSError, UnicodeError, ValueError, TypeError):
             content_preview = "[内容包含无法编码的字符]"
+        except AttributeError:
+            content_preview = "[内容包含无法编码的字符]"
         
         log_entry = {
             "timestamp": datetime.now().isoformat(),

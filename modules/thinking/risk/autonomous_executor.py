@@ -369,7 +369,7 @@ def make_tool_enabled_autonomous_runner_fn(
         step_cap = max(1, int(max_tool_steps or (budget.max_model_calls if budget else 12)))
         get_client = getattr(caller, "_get_client", None)
         native = callable(get_client)
-        client = get_client(tier) if native else _TextAdapter(caller._invoke, tier)
+        client = get_client(tier) if callable(get_client) else _TextAdapter(caller._invoke, tier)
         actor_allowlist = resolve_role_tool_allowlist(
             actor,
             check_kind=check_kind,

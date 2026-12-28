@@ -49,6 +49,7 @@ _SKIP_SUFFIX = (".spec.js", ".test.js")
 _PATH_PREFIXES = (
     "/api", "/stream", "/config", "/management", "/tools", "/security", "/system",
     "/health", "/data-process", "/audio", "/output", "/difference", "/setup",
+    "/plugins",
 )
 
 # vite dev proxy 把 /api 前缀剥掉再转发（frontend/vite.config.js）
@@ -276,10 +277,20 @@ def _iter_routes(routes, parent_prefix: str = ""):
 
 
 def _app_routes():
+    from fastapi import FastAPI
+
     from api.main import app
 
     out = set()
-    for prefix, r in _iter_routes(app.routes):
+    # PLUGIN_AUTHORING_HTTP_ENABLED 默认关闭时 /plugins/authored 不挂到 app 上，
+    # 但前端插件页对关闭态有显式降级（见 Plugins.vue 的 authoringDisabled 文案），
+    # 路由本身仍是后端契约的一部分；按“开关开启时”的形状并入路由表校验。
+    from modules.shared.plugin_authoring_api import router as authored_plugin_router
+
+    probe = FastAPI()
+    probe.include_router(authored_plugin_router)
+    all_routes = list(_iter_routes(app.routes)) + list(_iter_routes(probe.routes))
+    for prefix, r in all_routes:
         path = getattr(r, "path", None)
         if not path:
             continue

@@ -6,6 +6,7 @@
 2. 状态收集器 - 聚合所有模块状态
 3. 健康检查 - 检查各模块运行状态
 """
+import sqlite3
 import time
 import os
 from pathlib import Path as FilePath

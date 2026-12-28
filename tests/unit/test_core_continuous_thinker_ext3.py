@@ -140,8 +140,7 @@ def test_collect_final_context_no_thoughts():
 async def test_run_final_synthesis_empty_text(monkeypatch):
     t = _thinker(think_fn=AsyncMock(return_value="   "))
     record = await t._run_final_synthesis("q", [])
-    assert record is not None
-    assert record["thought"] == ""
+    assert record is None
 
 
 async def test_run_final_synthesis_no_notebook_no_dialog(monkeypatch):

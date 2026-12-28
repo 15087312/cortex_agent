@@ -51,7 +51,7 @@ class ActionFrame:
     """精确操作通路输出的高清原始单帧。"""
 
     image: Image.Image
-    window: Tuple[Optional[str], Optional[str]]
+    window: Tuple[Optional[str], ...]
     timestamp: float
     allow_coordinates: bool = True
     region_offset: Tuple[int, int] = (0, 0)
@@ -172,7 +172,7 @@ class DualPathVisionStream:
         self,
         frame_buffer: SessionFrameBuffer,
         *,
-        capture_fn: Optional[Callable[[], Optional[Tuple[Image.Image, Tuple[Optional[str], Optional[str]]]]]] = None,
+        capture_fn: Optional[Callable[[], Optional[Tuple[Image.Image, Tuple[Optional[str], ...]]]]] = None,
         selector: Optional[KeyframeSelector] = None,
         idle_interval_s: float = 0.60,
         active_interval_s: float = 0.12,
@@ -309,7 +309,7 @@ class DualPathVisionStream:
     def set_exclude_regions_fn(self, fn: Callable[[], List[Tuple[int, int, int, int]]]) -> None:
         self._exclude_regions_fn = fn
 
-    def _check_window_privacy(self, window: Tuple[Optional[str], Optional[str]]) -> bool:
+    def _check_window_privacy(self, window: Tuple[Optional[str], ...]) -> bool:
         if self._privacy_guard is None:
             self._last_blocked_verdict = None
             return True

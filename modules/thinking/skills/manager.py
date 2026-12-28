@@ -270,7 +270,7 @@ class SkillManager:
             if len(parts) >= 3:
                 try:
                     front = yaml.safe_load(parts[1].strip()) or {}
-                except (ValueError, TypeError, KeyError, AttributeError) as e:
+                except (ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError) as e:
                     logger.warning(f"技能 {name or path} 的 YAML front-matter 解析失败，按无元数据处理: {e}")
                 body = parts[2].strip() if len(parts) == 3 else ""
         if name is not None:

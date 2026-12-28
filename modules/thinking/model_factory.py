@@ -5,6 +5,7 @@
 不再使用全局单例模式，每个模型都是独立个体。
 """
 import threading as _threading
+from contextlib import suppress
 from typing import Dict, Optional, Any
 from dataclasses import dataclass
 
@@ -35,10 +36,8 @@ def _close_client_safely(client: Any) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         # 无运行中事件循环：销毁协程对象避免 'never awaited' 警告，会话将由 GC 回收
-        try:
+        with suppress(Exception):
             result.close()
-        except Exception:
-            pass
         return
     task = loop.create_task(result)
     _closing_tasks.add(task)

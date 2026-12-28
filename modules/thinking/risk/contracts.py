@@ -238,7 +238,7 @@ class RiskSettingsModel(BaseModel):
             if shortfall > 0
             else ""
         )
-        return {
+        budget: Dict[str, Any] = {
             "supervisor_count": s,
             "base_discussion_calls": base_discussion,
             "reserve_final_calls": reserve_final,
@@ -249,6 +249,7 @@ class RiskSettingsModel(BaseModel):
             "budget_shortfall_for_full_private": shortfall,
             "private_budget_warning": warning,
         }
+        return budget
 
     def effective_limits(self, *, private_isolation_ok: bool = True, deep_recall_ok: bool = True) -> Dict[str, Any]:
         """计算关闭父开关或隔离未就绪后的实际生效值（保留子项偏好）。"""

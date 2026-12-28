@@ -11,7 +11,7 @@
 import queue
 import threading
 import time
-from typing import Callable, Optional
+from typing import Callable, Optional, Any
 
 from utils.logger import setup_logger
 
@@ -112,7 +112,7 @@ class BackendMicListener:
         self._thread: Optional[threading.Thread] = None
         self._asr_queue: "queue.Queue[bytes]" = queue.Queue(maxsize=8)
         self._asr_thread: Optional[threading.Thread] = None
-        self._stream = None
+        self._stream: Optional[Any] = None
         self._pa = None
         self._lock = threading.Lock()
         self._state = "idle"           # idle / listening / transcribing

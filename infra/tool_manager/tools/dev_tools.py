@@ -310,7 +310,8 @@ def install_dependency(package: str, upgrade: bool = False) -> Dict[str, Any]:
         r = subprocess.run([sys.executable, "-m"] + cmd, capture_output=True, text=True, timeout=120)
         return {"success": r.returncode == 0, "stdout": r.stdout[-2000:], "stderr": r.stderr[-2000:] if r.stderr else "", "package": package, "installed": r.returncode == 0}
     except subprocess.TimeoutExpired: return {"error": "安装超时（120秒）"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e: return {"error": str(e)}
+    except (ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsListDependencies_2d0f01 = Structure
 @ToolRegistry.register("list_dependencies", description=(
@@ -439,7 +440,8 @@ def run_pytest(path: Optional[str] = None, verbose: bool = True, args: Optional[
         }
     except subprocess.TimeoutExpired: return {"error": "测试超时（300秒）"}
     except FileNotFoundError: return {"error": "pytest 未安装"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e: return {"error": str(e)}
+    except (ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsRunRuff_cf2e42 = Structure
 @ToolRegistry.register("run_ruff", description="运行 Ruff 静态代码检查，返回错误和警告。", params={"path": "可选，文件或目录路径"}, risk_level="LOW", category="query")
@@ -452,7 +454,8 @@ def run_ruff(path: Optional[str] = None) -> Dict[str, Any]:
         issues = [l for l in output.split("\n") if l.strip() and ":" in l and l.split(":")[0].strip().endswith(".py")]
         return {"success": r.returncode == 0, "stdout": output, "stderr": (r.stderr or "")[:5000], "issues_count": len(issues)}
     except FileNotFoundError: return {"error": "ruff 未安装"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e: return {"error": str(e)}
+    except (ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsRunBlack_cbf589 = Structure
 @ToolRegistry.register("run_black", description="运行 Black 代码格式化。检查模式默认不修改文件。", params={"path": "文件或目录路径", "check": "可选，仅检查不修改（默认 True）"}, risk_level="LOW", category="query")
@@ -465,7 +468,8 @@ def run_black(path: str, check: bool = True) -> Dict[str, Any]:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         return {"success": r.returncode == 0, "stdout": (r.stdout or "")[:MAX_OUTPUT], "stderr": (r.stderr or "")[:MAX_OUTPUT], "would_reformat": r.returncode != 0 and check}
     except FileNotFoundError: return {"error": "black 未安装"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e: return {"error": str(e)}
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e: return {"error": str(e)}
+    except (ValueError, TypeError) as e: return {"error": str(e)}
 
 # @link:block FnInfraToolManagerToolsDevToolsDebugCode_504565 = Structure
 @ToolRegistry.register("debug_code", description="单步调试 Python 代码：逐行执行并返回变量状态。", params={"code": "要调试的 Python 代码", "max_steps": "可选，最大步数（默认20）"}, risk_level="MEDIUM", category="admin")
@@ -510,7 +514,7 @@ print('__DEBUG_RESULT__' + json.dumps(tracer.steps, ensure_ascii=False))
             data = json.loads(output.split("__DEBUG_RESULT__")[1].strip())
             return {"success": True, "steps": data, "exit_code": r.returncode}
         return {"success": True, "stdout": output[:MAX_OUTPUT], "stderr": (r.stderr or "")[:5000], "exit_code": r.returncode}
-    except (subprocess.SubprocessError, OSError) as e: return {"error": str(e)}
+    except (subprocess.SubprocessError, OSError, RuntimeError) as e: return {"error": str(e)}
     finally: os.unlink(tmp.name)
 
 
@@ -1046,7 +1050,9 @@ def npm_run(script: str, cwd: Optional[str] = None, args: str = "") -> Dict[str,
         return {"error": "npm run 超时（600秒）"}
     except FileNotFoundError:
         return {"error": "npm 未安装或不在 PATH 中"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+        return {"error": str(e)}
+    except (ValueError, TypeError) as e:
         return {"error": str(e)}
 
 
@@ -1094,7 +1100,9 @@ def npm_install(package: str, cwd: Optional[str] = None, dev: bool = False) -> D
         return {"error": "npm install 超时（600秒）"}
     except FileNotFoundError:
         return {"error": "npm 未安装或不在 PATH 中"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+        return {"error": str(e)}
+    except (ValueError, TypeError) as e:
         return {"error": str(e)}
 
 

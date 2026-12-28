@@ -31,6 +31,7 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from utils.logger import setup_logger
+from utils.catch_log import catching
 
 logger = setup_logger("sensitive_setup")
 
@@ -186,7 +187,7 @@ def _write_setup_state(data: Dict[str, Any]) -> None:
 def _append_audit_entry(applied_sections: List[str], source: str = "wizard") -> None:
     """只记录修改的 section 名称、时间与来源，绝不记录任何值。"""
     path = _audit_file_path()
-    try:
+    with catching(lambda e: logger.debug(f"[sensitive_setup] 审计日志写入失败: {e}")):
         path.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -195,8 +196,6 @@ def _append_audit_entry(applied_sections: List[str], source: str = "wizard") -> 
         }
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception as e:
-        logger.debug(f"[sensitive_setup] 审计日志写入失败: {e}")
 
 
 def _parse_secret_op(val: Any, field_name: str) -> Tuple[Optional[str], Optional[str]]:
@@ -565,12 +564,10 @@ def _persist_setup_transaction(
     except Exception as e:
         logger.error(f"[sensitive_setup] 写入失败，触发回滚: {redact_sensitive_text(str(e))}")
         if settings_written and settings_snapshot:
-            try:
+            with catching(lambda rb_err: logger.error(f"[sensitive_setup] settings 回滚失败: {rb_err}")):
                 settings.save_user_config(list(settings_snapshot.keys()), values=settings_snapshot)
                 for k, v in settings_snapshot.items():
                     object.__setattr__(settings, k, v)
-            except Exception as rb_err:
-                logger.error(f"[sensitive_setup] settings 回滚失败: {rb_err}")
         if pet_written and pet_snapshot:
             try:
                 restore_patch = {k: pet_snapshot.get(k) for k in pet_updates if k in pet_snapshot}
@@ -593,17 +590,13 @@ async def _run_setup_side_effects(
 ) -> None:
     """运行配置落盘后的热重载与缓存刷新副作用。"""
     if any(k.startswith(("LARGE_MODEL_", "MEDIUM_MODEL_", "SMALL_MODEL_", "MEMORY_MODEL_")) for k in settings_updates):
-        try:
+        with catching(lambda e: logger.debug(f"[sensitive_setup] 模型工厂热重载跳过: {e}")):
             from modules.thinking.model_factory import get_model_factory
             await get_model_factory().reload_from_config()
-        except Exception as e:
-            logger.debug(f"[sensitive_setup] 模型工厂热重载跳过: {e}")
     if any(k.startswith(("MEMORY_MODEL_", "VISION_API_")) for k in settings_updates):
-        try:
+        with catching(lambda e: logger.debug(f"[sensitive_setup] 记忆模型缓存重置跳过: {e}")):
             from modules.memory.event_reducer import reset_memory_model_client
             reset_memory_model_client()
-        except Exception as e:
-            logger.debug(f"[sensitive_setup] 记忆模型缓存重置跳过: {e}")
     if "SIMPLE_API_KEY" in settings_updates:
         try:
             import api.main as _api_main
@@ -611,14 +604,12 @@ async def _run_setup_side_effects(
         except ImportError as _exc:
             logger.debug("[apply_sensitive_setup] api.main 未加载，跳过内存 Key 同步: %s", _exc)
     if owner_samples or delete_owner_req or "VOICEPRINT_ENABLED" in settings_updates or "realtime_voice" in pet_updates:
-        try:
+        with catching(lambda e: logger.debug(f"[sensitive_setup] 刷新桌宠语音状态失败: {e}")):
             from infra.ports import resolve
             get_engine = resolve("desktop_pet.engine")
             engine = get_engine() if callable(get_engine) else None
             if engine is not None:
                 engine.refresh_voice()
-        except Exception as e:
-            logger.debug(f"[sensitive_setup] 刷新桌宠语音状态失败: {e}")
 
 
 async def apply_sensitive_setup(
@@ -737,13 +728,11 @@ async def apply_sensitive_setup(
             applied_sections.append("permissions")
 
     now_iso = datetime.datetime.now().isoformat(timespec="seconds")
-    try:
+    with catching(lambda e: logger.debug(f"[sensitive_setup] 更新完成标记失败: {e}")):
         state_data = _read_setup_state()
         state_data["setup_completed_at"] = now_iso
         state_data["last_applied"] = applied_sections
         _write_setup_state(state_data)
-    except Exception as e:
-        logger.debug(f"[sensitive_setup] 更新完成标记失败: {e}")
 
     _append_audit_entry(applied_sections, source=source)
 

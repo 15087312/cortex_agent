@@ -112,7 +112,7 @@ async def execute_autonomous_task(
             )
 
     # 2. 先校验剩余时间与共享预算，避免后续失败白白扣减自主任务配额
-    rem = settings.round_timeout_s
+    rem: float = float(settings.round_timeout_s)
     if deadline is not None:
         rem = min(rem, (deadline - _utcnow()).total_seconds())
     if rem <= 0:

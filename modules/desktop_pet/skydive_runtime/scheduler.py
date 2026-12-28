@@ -214,7 +214,11 @@ class ActionScheduler:
                 return ExecutionResult(ok=True, status="executed", executor="overlay_guide", message="已在桌面虚拟标注指引")
 
             self._session.state = SessionState.EXECUTING
-            task = asyncio.create_task(self._runner(item))
+
+            async def _run_item() -> ExecutionResult:
+                return await self._runner(item)
+
+            task = asyncio.create_task(_run_item())
             self._current_task = task
             self._session.register_task(task)
             try:

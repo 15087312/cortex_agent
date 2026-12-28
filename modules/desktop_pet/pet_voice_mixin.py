@@ -28,6 +28,8 @@ class PetVoiceMixin:
         _VOICE_SEND_MAX_DELAY_S: float
         _running: bool
         _pending_voice: list
+        _loop_async: Optional[asyncio.AbstractEventLoop]
+        _wake_task: Optional[asyncio.Task[Any]]
         _last_voice_dispatch: Any
         @property
         def config(self) -> Dict[str, Any]: ...

@@ -31,7 +31,7 @@ import uuid
 import wave
 from array import array
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional, Tuple
 
 from utils.logger import setup_logger
 
@@ -748,6 +748,7 @@ def synthesize(text: str) -> Optional[str]:
     if not text:
         return None
     pref = _tts_engine_pref()
+    chain: Tuple[Callable[[str], Optional[str]], ...]
     if pref == "kokoro":
         chain = (_synth_api, _synth_kokoro, _synth_piper, _synth_say, _synth_edge)
     elif pref == "piper":

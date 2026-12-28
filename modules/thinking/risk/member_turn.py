@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, List
 
 from config.prompts.composer import PromptComposer, RoleInfo
 from config.settings import settings
@@ -132,7 +132,7 @@ class MemberTools(ModelRunner):
             self._push_tool_result(call, "", status="denied", error=denial, args=params)
             return f"工具被拒绝（{denial}）"
         scoped = ToolCall(id=call.id, name=call.name, arguments=json.dumps(params, ensure_ascii=False))
-        results = []
+        results: List[ChatMessage] = []
         await self._exec_normal_tool_calls(
             messages=results, turn=turn, mcp=self.mcp, normal_calls=[scoped],
             expert_errors=[], chat_message_cls=ChatMessage,

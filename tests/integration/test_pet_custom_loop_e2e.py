@@ -273,20 +273,23 @@ def test_chat_sse_direct_loop_default(app, monkeypatch, _pet_db):
 
 
 def test_chat_sse_continuous_loop_multiple_rounds(app, monkeypatch, _pet_db):
-    """多轮思考循环：每轮文本全部流式返回并逐轮持久化
+    """多轮思考循环：单次 run() 一轮，前端/定时器逐轮发起，逐轮流式返回并持久化
 
-    注：无限持续循环（max_loop_rounds=0）在 FakeClient 输出耗尽后会进入
-    空拍退避永续空转（真实语义如此，等待真实模型的新想法），HTTP 层无法
-    自然收尾；无限循环语义由单元测试 test_consecutive_empty_output_keeps_loop_alive
-    覆盖，这里用 max_loop_rounds=3 验证多轮流式 + 落库。
+    架构约定（见 tests/unit/test_pet_react_custom_loop.py::test_continuous_loop_rounds_cap）：
+    后端每次 /stream/pet/chat 只执行一轮并结束，由页面 autoTimer 触发下一轮（空输入
+    = 主动思考）。这里按前端同样节奏连续请求三轮，验证每轮 SSE 完整收尾且历史按轮落库。
     """
     _setup_custom(monkeypatch, max_loop_rounds=3)
     PetEngine.get_instance()._client.outputs = ["第一轮", "第二轮", "第三轮"]
+    replies = []
     with TestClient(app) as c:
-        with c.stream("POST", "/stream/pet/chat", json={"text": "hi"}) as r:
-            body = r.read().decode()
-            assert _tokens_of(body) == "第一轮第二轮第三轮"
+        for payload in ({"text": "hi"}, {"text": ""}, {"text": ""}):
+            with c.stream("POST", "/stream/pet/chat", json=payload) as r:
+                body = r.read().decode()
+            assert body.count("event: round_complete") == 1
             assert "done" in body
+            replies.append(_tokens_of(body))
+    assert "".join(replies) == "第一轮第二轮第三轮"
     hist = _pet_db.get_history(limit=10)
     roles = [m["role"] for m in hist]
     assert roles == ["user", "assistant", "assistant", "assistant"]

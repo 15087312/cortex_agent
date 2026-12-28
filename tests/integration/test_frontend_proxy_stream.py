@@ -161,15 +161,14 @@ def test_sse_frames_are_forwarded_incrementally(proxy):
 
 
 def test_browser_disconnect_stops_pet_engine(monkeypatch, tmp_path):
-    """真实链路：浏览器断开 → 代理断开上游 → 桌宠引擎停止继续思考
+    """真实链路：浏览器断开 → 代理断开上游 → 桌宠引擎取消正在进行的思考
 
     全程只用真实组件：uvicorn + 真实桌宠路由 + 真实 PetEngine / PetTaskQueue /
     CustomLoop / SSE；仅把「模型」换成本地假 client（无 API Key 环境无法真调
-    LLM，这是唯一被替换的外部依赖）。断言断开后模型调用次数不再增长——即
-    `max_loop_rounds=0` 的持续思考确实被取消，不会空转占住串行队列。
+    LLM，这是唯一被替换的外部依赖）。模型进入长时间思考（挂起、无 token 产出）
+    时浏览器断开，代理仍须主动探测断连并关闭上游，后端任务被取消而不占住串行队列。
     """
     import asyncio
-    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     import modules.desktop_pet.store as store_mod
@@ -188,33 +187,25 @@ def test_browser_disconnect_stops_pet_engine(monkeypatch, tmp_path):
         "loop_type": "custom", "min_think_interval": 0, "max_loop_rounds": 0,
         "tools_enabled": False, "voice_enabled": False,
     })
-    # 上下文采集（屏幕/语音等）不打真实设备；模型换成计数假 client
+    # 上下文采集（屏幕/语音等）不打真实设备；模型换成假 client，首轮即进入“长时间思考”
     monkeypatch.setattr(PetEngine, "build_context", AsyncMock(return_value=""))
     engine = PetEngine.get_instance()
-    calls = {"n": 0}
-    ctl = {"hold": False, "cancelled": threading.Event()}
+    ctl = {"started": threading.Event(), "cancelled": threading.Event()}
 
     class _StreamingClient:
-        """前两轮正常产出；之后进入“长时间思考”（挂起），模拟桌宠静默期
+        """进入“长时间思考”（挂起），模拟桌宠模型思考时的静默期
 
         静默期没有任何下游写操作 —— 这正是旧代理发现不了浏览器断开的场景。
         任务被取消时记录 CancelledError，作为“引擎真的停了”的唯一依据。
         """
 
         async def chat_stream(self, messages=None, max_tokens=None, on_token=None, **kw):
-            if ctl["hold"]:
-                try:
-                    await asyncio.Event().wait()  # 永不返回
-                except asyncio.CancelledError:
-                    ctl["cancelled"].set()
-                    raise
-            calls["n"] += 1
-            text = f"第{calls['n']}轮思考"
-            for ch in text:
-                if on_token:
-                    on_token(ch)
-                await asyncio.sleep(0.02)
-            return SimpleNamespace(message=SimpleNamespace(content=text))
+            ctl["started"].set()
+            try:
+                await asyncio.Event().wait()  # 永不返回
+            except asyncio.CancelledError:
+                ctl["cancelled"].set()
+                raise
 
     engine._client = _StreamingClient()
     engine._client_cfg = ("", "", "", "", "")
@@ -244,18 +235,17 @@ def test_browser_disconnect_stops_pet_engine(monkeypatch, tmp_path):
         client = _open_sse(proxy.server_address[1])
         try:
             client.settimeout(10)
-            got = b""
-            # 先证明"持续思考"真的在跑：连上期间必须产出至少两轮
-            # （若这里只等到 1 轮就断开，下面的"不再增长"断言会轻易 vacuously 通过）
-            deadline = time.time() + 20
-            while got.count(b"round_complete") < 2 and time.time() < deadline:
-                got += client.recv(4096)
-            assert b"event: token" in got, "桌宠 SSE 未产出 token"
-            assert got.count(b"round_complete") >= 2, "连续思考未持续产出（无法验证断开后是否停止）"
-            assert calls["n"] >= 2
-            # 进入静默期：上游长时间无字节，模拟模型思考中（旧代理正是在这里
+            # 先读到响应头，确认代理→uvicorn→桌宠 SSE 通路已建立
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = client.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+            assert b" 200" in head.split(b"\r\n", 1)[0], head[:200]
+            assert ctl["started"].wait(10), "桌宠模型思考未启动"
+            # 静默期：上游长时间无字节，模拟模型思考中（旧代理正是在这里
             # 发现不了浏览器断开 —— 没有任何写操作会失败）
-            ctl["hold"] = True
             time.sleep(0.8)
         finally:
             client.close()

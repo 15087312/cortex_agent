@@ -312,7 +312,7 @@ async def v2_status(request: Request):
             "kv_memory": orch.kv_memory.stats(),
             "persistent_memory": orch.history_store.stats(),
             "timing_stats": orch.get_timing_summary(),
-            "task_plan": orch.task_checklist.to_dict() if getattr(orch, "task_checklist", None) else None,
+            "task_plan": (lambda _tc: _tc.to_dict() if _tc is not None else None)(getattr(orch, "task_checklist", None)),
             "last_message": getattr(orch, "_last_assistant_message", None),
             "last_reflection": orch._last_reflection.to_dict() if orch._last_reflection else None,
             "audit": orch.session.audit_entries(limit=30),

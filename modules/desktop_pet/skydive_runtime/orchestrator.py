@@ -1062,7 +1062,7 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
             eff_auto = self.auto_execute_default if auto_execute is None else bool(auto_execute)
             self._launch_goal_loop(self.session.generation, auto_execute=eff_auto)
 
-    def _launch_goal_loop(self, gen: int, *, auto_execute: bool) -> Optional[asyncio.Task]:
+    def _launch_goal_loop(self, gen: int, *, auto_execute: bool = True) -> Optional[asyncio.Task[Any]]:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -1789,7 +1789,11 @@ class SkydiveOrchestrator(SkydiveFastExecutorMixin, SkydiveActionExecutorMixin, 
                     periodic_check = executed_in_loop > 0 and (executed_in_loop % 4 == 0)
                     if unverified_soft or periodic_check:
                         trig = "bg_unverified" if unverified_soft else "bg_periodic_4"
-                        note = str(ver.get("reason") or "") if unverified_soft else f"Periodic async critic check at step {executed_in_loop}"
+                        note = (
+                            str(ver.get("reason") or "")
+                            if unverified_soft and isinstance(ver, dict)
+                            else f"Periodic async critic check at step {executed_in_loop}"
+                        )
                         bg_t = asyncio.create_task(
                             self._bg_mid_task_reflect(
                                 gen=gen,

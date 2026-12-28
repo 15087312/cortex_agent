@@ -14,7 +14,7 @@ import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple
 
 from modules.database.risk_repo import RiskRepository, get_risk_repo
 from modules.thinking.risk.budget import RiskBudgetTracker, TurnBudget, TurnBudgetExhausted
@@ -63,10 +63,11 @@ def _resolve_supervisors(spec: RunSpec) -> tuple[List[MemberSpec], List[str]]:
         selected: List[MemberSpec] = []
         seen_members: set[str] = set()
         for sid in cfg.supervisor_ids:
-            m = by_id.get(sid)
-            if m is None:
+            found = by_id.get(sid)
+            if found is None:
                 missing.append(sid)
                 continue
+            m = found
             if m.member_id in seen_members:
                 continue
             seen_members.add(m.member_id)
@@ -109,6 +110,7 @@ class RiskModelCaller(Protocol):
         user_input: str,
         board_posts: List[Dict[str, Any]],
         interjections: List[Dict[str, Any]],
+        on_delta: Optional[Callable[[str], Any]] = None,
         meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
@@ -120,6 +122,7 @@ class RiskModelCaller(Protocol):
         round_no: int,
         question: str,
         board_posts: List[Dict[str, Any]],
+        dm_receipts: Optional[List[Dict[str, Any]]] = None,
         meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
@@ -132,6 +135,7 @@ class RiskModelCaller(Protocol):
         reports: List[Dict[str, Any]],
         missing_members: List[str],
         board_posts: List[Dict[str, Any]],
+        private_receipts: Optional[List[Dict[str, Any]]] = None,
         meter: Optional[TurnBudget] = None,
     ) -> ModelTurnResult: ...
 
@@ -143,6 +147,7 @@ class RiskModelCaller(Protocol):
         board_posts: List[Dict[str, Any]],
         stop_reason: str,
         meter: Optional[TurnBudget] = None,
+        on_delta: Optional[Callable[[str], Any]] = None,
     ) -> ModelTurnResult: ...
 
 
@@ -823,15 +828,15 @@ async def run_risk_session(
                                 )
                         return member.member_id, None
 
+                sup_results: List[Tuple[str, Optional[Dict[str, Any]]]] = []
                 if round_dispatch_mode == "sequential":
-                    sup_results = []
                     for _m in round_members:
                         if active.cancel_event.is_set():
                             sup_results.append((_m.member_id, None))
                             continue
                         sup_results.append(await _run_member(_m, live_board=True))
                 else:
-                    sup_results = await asyncio.gather(*[_run_member(_m, live_board=False) for _m in round_members])
+                    sup_results.extend(await asyncio.gather(*[_run_member(_m, live_board=False) for _m in round_members]))
                 reports: List[Dict[str, Any]] = []
                 report_refs: Dict[str, str] = {}
                 missing_members: List[str] = []

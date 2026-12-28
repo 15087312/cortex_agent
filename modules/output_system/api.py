@@ -286,7 +286,7 @@ async def ui_screenshot(
 ):
     """截图"""
     try:
-        region = (x, y, width, height) if all(v is not None for v in [x, y, width, height]) else None
+        region = (x, y, width, height) if x is not None and y is not None and width is not None and height is not None else None
         screenshot = ui_interactor.capture_screen(region)
         
         if screenshot:

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from modules.desktop_pet.skydive_runtime.access import DiveError
 from utils.logger import setup_logger
+from utils.catch_log import catching
 
 logger = setup_logger("skydive_primitives")
 
@@ -180,11 +181,9 @@ def _grab_screen_image() -> Image.Image:
 
     last_exc: Optional[Exception] = None
     if sys.platform == "win32":
-        try:
+        with catching(lambda _exc: logger.debug("[_grab_screen_image] Windows DPI 感知设置跳过: %s", _exc)):
             from modules.desktop_pet.skydive_runtime.coords import ensure_windows_dpi_awareness
             ensure_windows_dpi_awareness()
-        except Exception as _exc:
-            logger.debug("[_grab_screen_image] Windows DPI 感知设置跳过: %s", _exc)
     for attempt in range(2):
         try:
             return ImageGrab.grab().convert("RGB")
@@ -265,12 +264,10 @@ AI_EVENT_USER_DATA_TAG = 0x534B5944  # "SKYD"：写入 CGEvent field 42 (kCGEven
 def _tag_ai_event(Quartz: Any, ev: Any) -> None:
     if ev is None:
         return
-    try:
+    with catching(lambda _exc: logger.debug("[_tag_ai_event] 写入 CGEventSourceUserData 失败: %s", _exc)):
         Quartz.CGEventSetIntegerValueField(
             ev, Quartz.kCGEventSourceUserData, AI_EVENT_USER_DATA_TAG
         )
-    except Exception as _exc:
-        logger.debug("[_tag_ai_event] 写入 CGEventSourceUserData 失败: %s", _exc)
 
 
 def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool:
@@ -320,10 +317,8 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
             except Exception:
                 if posted_down:
-                    try:
+                    with catching(lambda _retry_exc: logger.debug("[_macos_instant_warp_click] 重试释放鼠标左键失败: %s", _retry_exc)):
                         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
-                    except Exception as _retry_exc:
-                        logger.debug("[_macos_instant_warp_click] 重试释放鼠标左键失败: %s", _retry_exc)
                 raise
             if double and st == 1:
                 time.sleep(0.005)
@@ -332,7 +327,7 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
         logger.debug("[_macos_instant_warp_click] 瞬移点击失败 (%s, %s): %s", sx, sy, _exc)
         return False
     finally:
-        try:
+        with catching(lambda _restore_exc: logger.debug("[_macos_instant_warp_click] 归位物理光标失败: %s", _restore_exc)):
             Quartz.CGWarpMouseCursorPosition(orig_pt)
             Quartz.CGAssociateMouseAndMouseCursorPosition(True)
             move_back = Quartz.CGEventCreateMouseEvent(
@@ -341,8 +336,6 @@ def _macos_instant_warp_click(sx: int, sy: int, *, double: bool = False) -> bool
             if move_back is not None:
                 _tag_ai_event(Quartz, move_back)
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, move_back)
-        except Exception as _restore_exc:
-            logger.debug("[_macos_instant_warp_click] 归位物理光标失败: %s", _restore_exc)
 
 
 def _chunk_utf16_text(text: str, max_units: int = 16) -> List[str]:
@@ -539,7 +532,7 @@ def _windows_paste_unicode_text(text: str, input_controller: Any) -> bool:
             time.sleep(0.25)
         return ok_paste
     finally:
-        try:
+        with catching(lambda _exc: logger.debug("[_windows_paste_unicode_text] 恢复原剪贴板失败: %s", _exc)):
             cur_seq = int(user32.GetClipboardSequenceNumber())
             if wrote_seq is not None and cur_seq != wrote_seq:
                 pass  # 粘贴期间用户/其他程序改写了剪贴板，绝不覆盖新内容
@@ -551,8 +544,6 @@ def _windows_paste_unicode_text(text: str, input_controller: Any) -> bool:
                         user32.EmptyClipboard()
                 finally:
                     user32.CloseClipboard()
-        except Exception as _exc:
-            logger.debug("[_windows_paste_unicode_text] 恢复原剪贴板失败: %s", _exc)
 
 
 def _paste_unicode_text(text: str, input_controller: Any) -> bool:
@@ -603,7 +594,7 @@ def _paste_unicode_text(text: str, input_controller: Any) -> bool:
             time.sleep(0.35)
         return ok_paste
     finally:
-        try:
+        with catching(lambda _exc: logger.debug("[_paste_unicode_text] 恢复原剪贴板失败: %s", _exc)):
             # 仅当剪贴板未被用户在粘贴期间改写时才恢复旧内容
             if wrote_change_count is not None and callable(getattr(pb, "changeCount", None)) and int(pb.changeCount()) != wrote_change_count:
                 pass
@@ -618,8 +609,6 @@ def _paste_unicode_text(text: str, input_controller: Any) -> bool:
                             ni.setData_forType_(ns_data, t_str)
                         restored.append(ni)
                     pb.writeObjects_(restored)
-        except Exception as _exc:
-            logger.debug("[_paste_unicode_text] 恢复原剪贴板失败: %s", _exc)
 
 
 def execute(frame: Frame, decision: Decision, cancelled: Callable[[], bool]) -> None:

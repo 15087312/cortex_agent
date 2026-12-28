@@ -14,19 +14,19 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 # 能力名 → 提供者（工厂 callable，惰性调用返回实际服务）
-_capabilities: Dict[str, Callable[..., Any]] = {}
+_capabilities: Dict[str, Optional[Callable[..., Any]]] = {}
 _capabilities_lock = threading.RLock()
 
 
 # @link:block FnInfraToolManagerServiceRegistryRegisterCapability_9cc5b9 = Structure
-def register_capability(name: str, provider: Callable[..., Any]) -> None:
+def register_capability(name: str, provider: Optional[Callable[..., Any]]) -> None:
     """注册一项业务能力。provider 为无参 callable，返回实际服务/实例。
 
     重复注册会覆盖旧实现（用于测试 mock 或热替换）。装配层的注册是不可逆的

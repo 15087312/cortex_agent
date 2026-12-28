@@ -343,6 +343,8 @@ def _synth_real_speech(voice: str, text: str, out_path: str, fmt: str = "wav") -
 )
 def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatch):
     """完整端到端：浏览器同款 audio/webm;codecs=opus 真实人声注册 → 同人异句识别放行 → 异人同句识别拦截 → PerceptionPool 真实落池。"""
+    if sys.modules.get("torch", "present") is None:
+        pytest.skip("测试会话按 tests/conftest.py::block_real_native_libs 屏蔽了 torch，无法加载真实 resemblyzer")
     import wave
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -483,13 +485,23 @@ def test_e2e_voiceprint_real_human_voices_http_and_pipeline(tmp_path, monkeypatc
 # E2E #3: 主动视觉情境感知（真实 macOS 截屏 PNG + 真实 TCP Vision 服务解码 + 真实 PerceptionPool）
 # ═════════════════════════════════════════════════════════════════════════════
 
+@pytest.mark.skipif(
+    sys.platform != "darwin",
+    reason="真实截屏验证依赖 macOS ImageGrab/screencapture 屏幕捕获",
+)
 @pytest.mark.asyncio
-async def test_e2e_proactive_vision_real_screenshot_and_pool(monkeypatch):
-    """按需视觉理解：真实截屏 → 真实 ImageAnalyzer 通过 TCP 发 base64 PNG → 服务端用 Pillow 解码验证真实像素。"""
+async def test_e2e_proactive_vision_real_screenshot_and_pool(tmp_path, monkeypatch):
+    """按需视觉理解：真实 macOS 截屏 → Skydive 标准化 JPEG → 真实 TCP 视觉服务解码验证像素。"""
     from config.settings import settings
-    from infra.data_process.core.image_analyzer import ImageAnalyzer
-    import infra.data_process.core.image_analyzer as ia_mod
+    from modules.desktop_pet.store import PetStore
     from infra.tool_manager.tools.perception_tools import understand_screen
+
+    # 隔离桌宠配置库：避免本机持久化的 OpenRouter 配置抢占 VISION_API_*，
+    # 导致 understand_screen 走真实远端而非本地抓包服务器。
+    store = PetStore(str(tmp_path / "pet_vision.db"))
+    monkeypatch.setattr(PetStore, "_instance", store)
+    monkeypatch.delenv("SKYDIVE_FAST_VISION_MODEL", raising=False)
+    monkeypatch.delenv("SKYDIVE_DEEP_VISION_MODEL", raising=False)
 
     decoded_dims: Dict[str, Any] = {}
 
@@ -505,37 +517,27 @@ async def test_e2e_proactive_vision_real_screenshot_and_pool(monkeypatch):
         decoded_dims["size"] = im.size
         decoded_dims["format"] = im.format
         decoded_dims["bytes"] = len(raw_bytes)
-        return {
-            "choices": [{
-                "message": {"content": f"真实截屏已接收（{im.size[0]}x{im.size[1]} {im.format}）：当前为开发环境桌面"},
-                "finish_reason": "stop",
-            }]
-        }
+        return _sse_text_chunks(
+            f"真实截屏已接收（{im.size[0]}x{im.size[1]} {im.format}）：当前为开发环境桌面"
+        )
 
     server = LocalLLMServer([handle_vision])
-    orig_default = ia_mod._default_analyzer
-    try:
-        async with server:
-            monkeypatch.setattr(settings, "VISION_BACKEND", "api")
-            monkeypatch.setattr(settings, "VISION_API_URL", server.base_url)
-            monkeypatch.setattr(settings, "VISION_API_KEY", "test-vision-key")
-            monkeypatch.setattr(settings, "VISION_API_MODEL", "e2e-vision-model")
-            monkeypatch.setattr(settings, "VISION_API_FORMAT", "openai")
-            ia_mod._default_analyzer = ImageAnalyzer()
-            await ia_mod._default_analyzer.initialize()
-            assert ia_mod._default_analyzer.model_type == "openai"
+    async with server:
+        monkeypatch.setattr(settings, "VISION_BACKEND", "api")
+        monkeypatch.setattr(settings, "VISION_API_URL", server.base_url)
+        monkeypatch.setattr(settings, "VISION_API_KEY", "test-vision-key")
+        monkeypatch.setattr(settings, "VISION_API_MODEL", "e2e-vision-model")
+        monkeypatch.setattr(settings, "VISION_API_FORMAT", "openai")
 
-            res = await understand_screen(focus="桌面窗口")
-            desc = res.get("understanding", "")
+        res = await understand_screen(focus="桌面窗口")
+        desc = res.get("understanding", "")
 
-            # 真实截屏像素与尺寸验证（非假字节）
-            assert decoded_dims["bytes"] > 2000
-            w, h = decoded_dims["size"]
-            assert 200 <= w <= 1920 and h >= 100, f"真实截屏尺寸异常: {(w, h)}"
-            assert f"{w}x{h}" in desc
-            assert len(server.requests) == 1
-    finally:
-        ia_mod._default_analyzer = orig_default
+        # 真实截屏像素与尺寸验证（非假字节）
+        assert decoded_dims["bytes"] > 2000
+        w, h = decoded_dims["size"]
+        assert 200 <= w <= 1920 and h >= 100, f"真实截屏尺寸异常: {(w, h)}"
+        assert f"{w}x{h}" in desc
+        assert len(server.requests) == 1
 
 
 # ═════════════════════════════════════════════════════════════════════════════

@@ -14,6 +14,8 @@ API 端点：
 9. /database - 数据库状态
 10. /resources - 资源状态
 """
+import subprocess
+import sqlite3
 from fastapi import APIRouter, HTTPException, Query, Path
 from datetime import datetime
 from pathlib import Path as FilePath
@@ -76,7 +78,7 @@ def _recent_api_requests(limit: int = 50) -> list:
         store = ApiLogStore.get_instance()
         store.flush()
         return store.query(limit=limit, include_body=False)
-    except (sqlite3.Error, ImportError, OSError) as e:
+    except (sqlite3.Error, ImportError, OSError, RuntimeError) as e:
         logger.warning(f"读取 API 请求日志失败，仪表盘将显示空列表: {e}")
         return []
 

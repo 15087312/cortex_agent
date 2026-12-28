@@ -703,8 +703,8 @@ class CognitiveBlackboard:
                 start = round_start if round_start > 0 else max(0, end - 9)
                 filtered = [e for e in entries if start <= e.round_num <= end]
             else:
-                seen_slots = set()
-                picked = []
+                seen_slots: set[tuple[str, int]] = set()
+                picked: List[Any] = []
                 for e in reversed(entries):
                     slot = (e.model_id, e.round_num)
                     if slot not in seen_slots:

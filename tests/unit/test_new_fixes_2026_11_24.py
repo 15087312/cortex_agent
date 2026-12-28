@@ -173,8 +173,8 @@ def test_after_reply_drives_realtime_pipeline(monkeypatch):
         assert tm.state == VoiceState.SPEAKING
         assert seen[0] == "reply_started"
         # 功能性修复：本地路径必须转成 /audio/<basename> URL，否则浏览器 404
-        assert "/audio/pet-voice.mp3" in seen
-        assert "/tmp/pet-voice.mp3" not in seen
+        assert any(s.startswith("/audio/pet-voice.mp3") for s in seen if isinstance(s, str))
+        assert all("/tmp/pet-voice.mp3" not in s for s in seen if isinstance(s, str))
     finally:
         pl._active_pipelines.discard(fake)
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from config.settings import settings
 from utils.logger import setup_logger
+from utils.catch_log import catching
 
 logger = setup_logger("pet_engine")
 
@@ -28,22 +29,18 @@ class PetContextMixin:
     async def build_context(self, query: str = "") -> str:
         """上下文：时间/用户身份 + 感知环境（仅自主探索开启时）+ 桌宠独立记忆（不用全局事件库）"""
         extras = []
-        try:
+        with catching(lambda _swallowed_err: logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")):
             from datetime import datetime
             from config.settings import settings as _cfg
             extras.append(f"【当前时间】{datetime.now().strftime('%Y-%m-%d %H:%M')}")
             extras.append(f"【对话对象】{getattr(_cfg, 'USER_NAME', '用户') or '用户'}")
-        except Exception as _swallowed_err:
-            logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
         # 自主探索关闭时不采集屏幕/窗口/剪贴板等感知内容，避免隐私被动注入上下文。
         if self.config.get("self_exploration_enabled", False):
-            try:
+            with catching(lambda _swallowed_err: logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")):
                 from modules.thinking.context.sources.perception_source import PerceptionSource
                 frag = await PerceptionSource().collect()
                 if frag and getattr(frag, "content", ""):  # type: ignore[arg-type]
                     extras.append(frag.content)
-            except Exception as _swallowed_err:
-                logger.warning(f"[build_context] 上下文片段获取失败，prompt 将缺少该部分: {_swallowed_err}")
         try:
             from modules.desktop_pet.skydive_runtime.pet_memory import SkydivePetMemory
             from modules.desktop_pet.store import PetStore
@@ -110,12 +107,10 @@ class PetContextMixin:
     def _release_shared_sck(self) -> None:
         """释放桌宠对共享 ScreenCaptureKit 单实例的引用（若 Skydive 仍在运行则不中断它）。"""
         self._sck_stream = None
-        try:
+        with catching(lambda exc: logger.debug("[Pet] 释放共享 ScreenCaptureKit 引用失败: %s", exc)):
             from modules.desktop_pet.skydive_runtime.native_capture import release_shared_sck_stream
 
             release_shared_sck_stream(self._PET_SCK_OWNER)
-        except Exception as exc:
-            logger.debug("[Pet] 释放共享 ScreenCaptureKit 引用失败: %s", exc)
 
     def _get_pet_rolling_visual(self, max_images: int = 3):
         rv = getattr(self, "_pet_rolling_visual", None)
@@ -185,7 +180,7 @@ class PetContextMixin:
 
             img = None
             frame_ts = time.time()
-            try:
+            with catching(lambda _sck_err: logger.debug(f"[Pet] 共享 ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")):
                 with lock:
                     sck = self._acquire_shared_sck(max_width=max(1152, int(max_width)))
                 if sck is not None and sck.running:
@@ -196,8 +191,6 @@ class PetContextMixin:
                             img = pkt.image.convert("RGB")
                             if getattr(pkt, "timestamp", 0):
                                 frame_ts = float(pkt.timestamp)
-            except Exception as _sck_err:
-                logger.debug(f"[Pet] 共享 ScreenCaptureKit 抓帧跳过，回落默认截图: {_sck_err}")
 
             if img is None:
                 from utils.screen_capture import capture_screen_bytes
@@ -353,10 +346,8 @@ class PetContextMixin:
         from infra.model.base_model import ChatMessage
 
         cfg = {}
-        try:
+        with catching(lambda _exc: logger.warning("[Pet] 读取桌宠配置失败，使用默认人设")):
             cfg = self.config
-        except Exception:
-            logger.warning("[Pet] 读取桌宠配置失败，使用默认人设")
 
         history = []
         try:
@@ -461,7 +452,7 @@ class PetContextMixin:
 # @link:block FnModulesDesktopPetPetEngineEmitReply_5140bb = Structure
     async def emit_reply(self, reply: str) -> None:
         """广播回复（统一推送出口；历史已由 save_pair 持久化，不重复落库）"""
-        try:
+        with catching(lambda e: logger.warning(f"[Pet] 广播回复失败，前端看不到回复气泡: {e}", exc_info=True)):
             from modules.thinking.frontend_channel import push_content
             await push_content(
                 "pet",
@@ -472,8 +463,6 @@ class PetContextMixin:
                 data={"session_id": "pet"},
                 persist=False,
             )
-        except Exception as e:
-            logger.warning(f"[Pet] 广播回复失败，前端看不到回复气泡: {e}", exc_info=True)
 
 # @link:block FnModulesDesktopPetPetEngineAfterReply_0aef08 = Structure
     async def _after_reply(self, reply: str, user_turn: bool = True) -> None:
@@ -520,7 +509,7 @@ class PetContextMixin:
         notify_tts_ready: Any = None
         notify_tts_finished: Any = None
         realtime_active = False
-        try:
+        with catching(lambda e: logger.warning(f"[Pet] 实时语音通知不可用: {e}")):
             from modules.desktop_pet.voice.pipeline import (
                 notify_reply_started, notify_tts_ready, notify_tts_finished,
                 has_active_pipeline,
@@ -528,8 +517,6 @@ class PetContextMixin:
             notify_reply_started()
             # 全双工连接存在时音频只经 WS 推给浏览器播放，避免本地 afplay 双播放
             realtime_active = has_active_pipeline()
-        except Exception as e:
-            logger.warning(f"[Pet] 实时语音通知不可用: {e}")
 
         if tts_text:
             try:

@@ -400,7 +400,9 @@ class ToolPermissionController:
                     for k, v in rt.items()
                     if isinstance(v, dict)
                 }
-        except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        except (ImportError, AttributeError, TypeError, ValueError):
+            role_tools = {}
+        except OSError:
             role_tools = {}
 
         with _AI_NARROWED_LOCK:

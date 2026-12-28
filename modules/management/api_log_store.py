@@ -100,7 +100,7 @@ class ApiLogStore:
                 except (OSError, RuntimeError, AttributeError, ValueError) as e:
                     logger.warning(f"[ApiLog] 停止时最终 flush 失败，日志可能丢失: {e}")
                 self._conn.close()
-        except (sqlite3.Error, OSError) as e:
+        except (sqlite3.Error, OSError, RuntimeError) as e:
             logger.warning(f"[ApiLog] 关闭连接失败: {e}")
         self._conn = None  # type: ignore[assignment]
 
@@ -179,7 +179,7 @@ class ApiLogStore:
                 or (now - self._last_prune_ts) >= _PRUNE_INTERVAL_S
             ):
                 self._prune_locked(now=now)
-        except (sqlite3.Error, OSError) as e:
+        except (sqlite3.Error, OSError, RuntimeError) as e:
             logger.warning(f"[ApiLog] 写入失败: {e}")
             # 失败回填但限制上限，防止持久化故障时内存无限增长
             merged = batch + self._queue
@@ -226,7 +226,7 @@ class ApiLogStore:
                     pass
             self._last_prune_ts = now_ts
             self._rows_since_prune = 0
-        except (sqlite3.Error, OSError) as e:
+        except (sqlite3.Error, OSError, RuntimeError) as e:
             logger.warning(f"[ApiLog] 保留清理失败: {e}")
         return deleted
 

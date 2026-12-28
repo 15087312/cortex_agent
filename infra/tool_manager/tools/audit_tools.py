@@ -114,7 +114,7 @@ def verify_integrity(path: Optional[str] = None) -> Dict[str, Any]:
             return {"warning": "未找到 Git 仓库，完整性验证基于文件修改时间"}
         modified = [l[3:] for l in (r.stdout or "").strip().split("\n") if l.strip()]
         return {"success": True, "git_changes": len(modified), "modified_files": modified[:20], "status": "modified" if modified else "clean"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+    except Exception as e:
         return {"error": f"验证失败: {e}"}
 
 

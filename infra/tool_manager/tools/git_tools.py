@@ -29,7 +29,9 @@ def _run_git(args: list, workdir: Optional[str] = None) -> Dict[str, Any]:
         return {"error": f"git 命令超时（{GIT_TIMEOUT}秒）", "success": False}
     except FileNotFoundError:
         return {"error": "git 未安装或不在 PATH 中", "success": False}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+    except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+        return {"error": str(e), "success": False}
+    except (ValueError, TypeError) as e:
         return {"error": str(e), "success": False}
 
 

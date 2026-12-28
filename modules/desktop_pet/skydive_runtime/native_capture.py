@@ -46,7 +46,7 @@ class NativeFramePacket:
     display_id: int = 0
 
 
-def _read_exact(stream: io.BufferedIOBase, n: int) -> Optional[bytes]:
+def _read_exact(stream: Any, n: int) -> Optional[bytes]:
     """从可能短读的管道/非缓冲流中循环读取精确 n 字节；遇 EOF 返回 None。"""
     if n <= 0:
         return b""
@@ -61,7 +61,7 @@ def _read_exact(stream: io.BufferedIOBase, n: int) -> Optional[bytes]:
     return b"".join(chunks) if len(chunks) > 1 else chunks[0]
 
 
-def parse_framed_packet(stream: io.BufferedIOBase) -> Optional[NativeFramePacket]:
+def parse_framed_packet(stream: Any) -> Optional[NativeFramePacket]:
     """从二进制流读取一帧 `[4B meta_len][meta JSON][4B jpeg_len][JPEG]` 数据包。"""
     hdr = _read_exact(stream, 4)
     if hdr is None:
@@ -216,6 +216,7 @@ class ScreenCaptureKitStream:
         self._stdin_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._reader: Optional[threading.Thread] = None
+        self._stderr_reader: Optional[threading.Thread] = None
         self._running = False
         self._latest: Optional[NativeFramePacket] = None
         self._frames_received: int = 0

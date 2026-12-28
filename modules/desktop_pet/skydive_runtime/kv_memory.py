@@ -560,7 +560,11 @@ class PostActionReflector:
     ) -> Tuple[str, str, float]:
         t0 = time.perf_counter()
         if self._dual_llm is not None and (messages_override is not None or memory is not None):
-            msgs = messages_override if messages_override is not None else memory.to_openai_messages()
+            if messages_override is not None:
+                msgs = messages_override
+            else:
+                assert memory is not None
+                msgs = memory.to_openai_messages()
             res = await self._dual_llm.call_slow_reflect(msgs)
             if record_usage and memory is not None:
                 memory.record_usage(res.usage)

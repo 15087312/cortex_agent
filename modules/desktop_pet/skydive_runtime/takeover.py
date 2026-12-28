@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable, Iterator, Optional, Tuple
 
 from utils.logger import setup_logger
+from utils.catch_log import catching
 
 logger = setup_logger("skydive_takeover")
 
@@ -58,31 +59,25 @@ def release_specific_inputs(buttons: list[str], modifiers: list[str]) -> None:
     """精确释放 AI 自己曾按下的鼠标按钮与修饰键，避免误松开用户正在按住的键。"""
     if not buttons and not modifiers:
         return
-    try:
+    with catching(lambda _exc: logger.warning("[release_specific_inputs] 释放指定键鼠输入失败: %s", _exc)):
         import pyautogui
 
         for btn in buttons:
             try:
                 pyautogui.mouseUp(button=btn, _pause=False)
             except TypeError:
-                try:
+                with catching(lambda _exc: logger.warning("[release_specific_inputs] 释放鼠标按键 %s 失败: %s", btn, _exc)):
                     pyautogui.mouseUp(button=btn)
-                except Exception as _exc:
-                    logger.warning("[release_specific_inputs] 释放鼠标按键 %s 失败: %s", btn, _exc)
             except Exception as _exc:
                 logger.warning("[release_specific_inputs] 释放鼠标按键 %s 失败: %s", btn, _exc)
         for key in modifiers:
             try:
                 pyautogui.keyUp(key, _pause=False)
             except TypeError:
-                try:
+                with catching(lambda _exc: logger.warning("[release_specific_inputs] 释放修饰键 %s 失败: %s", key, _exc)):
                     pyautogui.keyUp(key)
-                except Exception as _exc:
-                    logger.warning("[release_specific_inputs] 释放修饰键 %s 失败: %s", key, _exc)
             except Exception as _exc:
                 logger.warning("[release_specific_inputs] 释放修饰键 %s 失败: %s", key, _exc)
-    except Exception as _exc:
-        logger.warning("[release_specific_inputs] 释放指定键鼠输入失败: %s", _exc)
 
 
 def release_held_inputs() -> None:
@@ -307,17 +302,13 @@ class UserTakeoverMonitor:
             self._triggered_count += 1
             if t0 is not None:
                 self._last_takeover_latency_ms = (now - t0) * 1000.0
-        try:
+        with catching(lambda _exc: logger.warning("[_notify_non_pausing] 释放键鼠回调失败: %s", _exc)):
             self._release_fn()
-        except Exception as _exc:
-            logger.warning("[_notify_non_pausing] 释放键鼠回调失败: %s", _exc)
         with self._lock:
             if not self._running or self._generation != trigger_gen:
                 return False
-        try:
+        with catching(lambda e: logger.warning(f"[SkydiveTakeover] 非暂停回调异常: {e}")):
             self._on_takeover(reason)
-        except Exception as e:
-            logger.warning(f"[SkydiveTakeover] 非暂停回调异常: {e}")
         return True
 
     def _trigger(
@@ -356,10 +347,8 @@ class UserTakeoverMonitor:
                         loop.call_soon_threadsafe(task.cancel)
                     except RuntimeError:
                         pass
-        try:
+        with catching(lambda _exc: logger.warning("[_trigger] 释放键鼠回调失败: %s", _exc)):
             self._release_fn()
-        except Exception as _exc:
-            logger.warning("[_trigger] 释放键鼠回调失败: %s", _exc)
         # P0 第二处竞态防护：若在 _release_fn() 释放键鼠期间调用方已 stop/start 重启监听，
         # generation 已变化，旧回调必须立即放弃，绝不能暂停重启后的新会话
         with self._lock:
@@ -368,10 +357,8 @@ class UserTakeoverMonitor:
                     f"[SkydiveTakeover] 释放键鼠期间监听已变更 (trigger_gen={trigger_gen}, cur={self._generation})，丢弃旧回调"
                 )
                 return False
-        try:
+        with catching(lambda e: logger.warning(f"[SkydiveTakeover] Esc 暂停回调异常: {e}")):
             self._on_takeover(reason)
-        except Exception as e:
-            logger.warning(f"[SkydiveTakeover] Esc 暂停回调异常: {e}")
         return True
 
     def handle_event_tap(
@@ -410,12 +397,10 @@ class UserTakeoverMonitor:
             self._tap_run_loop = None
             self._tap_enabled = False
         if rl is not None:
-            try:
+            with catching(lambda _exc: logger.debug("[_stop_event_tap] 停止 EventTap RunLoop 跳过: %s", _exc)):
                 import Quartz  # type: ignore
 
                 Quartz.CFRunLoopStop(rl)
-            except Exception as _exc:
-                logger.debug("[_stop_event_tap] 停止 EventTap RunLoop 跳过: %s", _exc)
 
     def _run_macos_event_tap(self, gen: int) -> None:
         """macOS 原生 Quartz EventTap：仅监听 Esc 键按下（kVK_Escape=53），绝不拦截鼠标或其它按键。"""
@@ -442,10 +427,8 @@ class UserTakeoverMonitor:
             ):
                 tap_obj = tap_ref["tap"]
                 if tap_obj is not None:
-                    try:
+                    with catching(lambda _exc: logger.debug("[_run_macos_event_tap] 重新启用 EventTap 失败: %s", _exc)):
                         Quartz.CGEventTapEnable(tap_obj, True)
-                    except Exception as _exc:
-                        logger.debug("[_run_macos_event_tap] 重新启用 EventTap 失败: %s", _exc)
                 return event
             if event_type != Quartz.kCGEventKeyDown:
                 return event
@@ -505,10 +488,8 @@ class UserTakeoverMonitor:
                 if item is None:
                     break
                 kind, udata = item
-                try:
+                with catching(lambda _exc: logger.debug("[_tap_consumer] 处理 Esc 事件失败: %s", _exc)):
                     self.handle_event_tap(kind, udata, expected_generation=gen)
-                except Exception as _exc:
-                    logger.debug("[_tap_consumer] 处理 Esc 事件失败: %s", _exc)
 
         consumer = threading.Thread(target=_tap_consumer, daemon=True, name="skydive-esc-consumer")
         consumer.start()
@@ -531,19 +512,13 @@ class UserTakeoverMonitor:
         except Exception as _exc:
             logger.debug("[_run_macos_event_tap] Esc EventTap RunLoop 退出: %s", _exc)
         finally:
-            try:
+            with catching(lambda _exc: logger.debug("[_run_macos_event_tap] 禁用 EventTap 失败: %s", _exc)):
                 Quartz.CGEventTapEnable(tap, False)
-            except Exception as _exc:
-                logger.debug("[_run_macos_event_tap] 禁用 EventTap 失败: %s", _exc)
             if rl is not None and source is not None:
-                try:
+                with catching(lambda _exc: logger.debug("[_run_macos_event_tap] 移除 EventTap Source 失败: %s", _exc)):
                     Quartz.CFRunLoopRemoveSource(rl, source, Quartz.kCFRunLoopCommonModes)
-                except Exception as _exc:
-                    logger.debug("[_run_macos_event_tap] 移除 EventTap Source 失败: %s", _exc)
-            try:
+            with catching(lambda _exc: logger.debug("[_run_macos_event_tap] 释放 EventTap MachPort 失败: %s", _exc)):
                 Quartz.CFMachPortInvalidate(tap)
-            except Exception as _exc:
-                logger.debug("[_run_macos_event_tap] 释放 EventTap MachPort 失败: %s", _exc)
             try:
                 ev_q.put_nowait(None)
             except _queue.Full:
@@ -682,10 +657,8 @@ class HeldInputLedger:
             self._buttons.clear()
             self._modifiers.clear()
         if release_fn is not None and (released_buttons or released_modifiers):
-            try:
+            with catching(lambda _exc: logger.warning("[release_all] 释放全部按键回调失败: %s", _exc)):
                 release_fn(released_buttons, released_modifiers)
-            except Exception as _exc:
-                logger.warning("[release_all] 释放全部按键回调失败: %s", _exc)
         return {
             "released_buttons": released_buttons,
             "released_modifiers": released_modifiers,

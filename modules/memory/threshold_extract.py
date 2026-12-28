@@ -633,7 +633,9 @@ def _normalize_extracted_owner(raw_owner: str) -> str:
             booted = _identity_provider()
             if booted is not None and hasattr(booted, "get_identities"):
                 identities = booted.get_identities() or {}
-        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
+        except (ImportError, AttributeError, TypeError, ValueError):
+            identities = {}
+        except RuntimeError:
             identities = {}
 
     for tpl_key, tpl in identities.items():
@@ -664,7 +666,9 @@ def _normalize_extracted_owner(raw_owner: str) -> str:
                 distinct_owners = {str(r[0] or "").strip() for r in rows if str(r[0] or "").strip()}
                 if len(distinct_owners) == 1:
                     return next(iter(distinct_owners))
-    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+    except (ImportError, AttributeError, TypeError, ValueError):
+        pass
+    except (OSError, RuntimeError):
         pass
     return cleaned
 

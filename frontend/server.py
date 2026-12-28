@@ -239,19 +239,24 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             chunks: "_queue.Queue" = _queue.Queue()
 
             def _pump_upstream():
-                try:
-                    while not closing.is_set():
-                        chunk = resp.read1(4096)
-                        if not chunk:
-                            break
-                        chunks.put(chunk)
-                except (http.client.HTTPException, OSError, ValueError, TypeError, AttributeError) as e:
+                def _report_read_error(e):
                     # 浏览器主动断连触发 finally 关闭 resp/conn 时，HTTPResponse.read1
                     # 可能因 fp 已被置空抛出 AttributeError("'NoneType' object has no attribute 'close'")，
                     # 属于正常收尾，不再向已断开的浏览器发送错误帧或打印误报警告。
                     if not closing.is_set():
                         print(f"[WARN] SSE 上游读取失败，浏览器将收到错误帧: {e}", file=_sys.stderr)
                         chunks.put(f'event: error\ndata: {{"error": "上游读取失败: {e}"}}\n\n'.encode())
+
+                try:
+                    while not closing.is_set():
+                        chunk = resp.read1(4096)
+                        if not chunk:
+                            break
+                        chunks.put(chunk)
+                except (http.client.HTTPException, OSError, ValueError, TypeError) as e:
+                    _report_read_error(e)
+                except AttributeError as e:
+                    _report_read_error(e)
                 finally:
                     chunks.put(None)  # 结束哨兵
 

@@ -403,7 +403,7 @@ class SkydivePetMemory:
         terms = self._extract_query_terms(query)
         matched: List[Dict[str, Any]] = []
         if terms:
-            scored: List[tuple[int, int, Dict[str, Any]]] = []
+            scored: List[tuple[float, int, Dict[str, Any]]] = []
             for idx, f in enumerate(facts):
                 txt = str(f.get("text") or "").lower()
                 kw_blob = " ".join(str(k).lower() for k in (f.get("keywords") or []))

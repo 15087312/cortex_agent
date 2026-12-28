@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -75,7 +75,7 @@ class KeyframeSelector:
         exclude_regions: Optional[List[Tuple[int, int, int, int]]],
     ) -> np.ndarray:
         """构建 36×64 有效权重掩码：被排除的桌宠/虚拟指针/动画区域置 0。"""
-        mask = np.ones((self.GRID_H, self.GRID_W), dtype=np.float32)
+        mask: Any = np.ones((self.GRID_H, self.GRID_W), dtype=np.float32)
         if not exclude_regions:
             return mask
         iw, ih = max(1, int(image_size[0])), max(1, int(image_size[1]))

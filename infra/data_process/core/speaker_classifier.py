@@ -179,7 +179,7 @@ def _kaldi_fbank_80(wav: np.ndarray, sr: int = 16000) -> np.ndarray:
     frames[:, 1:] -= 0.97 * frames[:, :-1]
     frames[:, 0] *= 0.03
 
-    n = np.arange(frame_len, dtype=np.float32)
+    n: Any = np.arange(frame_len, dtype=np.float32)
     povey = (0.5 - 0.5 * np.cos(2.0 * np.pi * n / (frame_len - 1))) ** 0.85
     frames *= povey[None, :]
 
@@ -195,7 +195,7 @@ def _kaldi_fbank_80(wav: np.ndarray, sr: int = 16000) -> np.ndarray:
     fft_freqs = np.arange(n_fft // 2 + 1, dtype=np.float64) * (sr / n_fft)
     fft_mels = _hz2mel(fft_freqs)
 
-    fb = np.zeros((num_bins, n_fft // 2 + 1), dtype=np.float32)
+    fb: Any = np.zeros((num_bins, n_fft // 2 + 1), dtype=np.float32)
     for b in range(num_bins):
         left = low_mel + b * mel_delta
         center = left + mel_delta

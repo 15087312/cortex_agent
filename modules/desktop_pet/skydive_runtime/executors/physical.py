@@ -102,7 +102,7 @@ class PhysicalExecutor:
         item: ScheduledAction,
         *,
         image: Image.Image,
-        window: Tuple[Optional[str], Optional[str]],
+        window: Tuple[Optional[str], ...],
         cancelled: Callable[[], bool],
     ) -> ExecutionResult:
         if cancelled():
@@ -144,7 +144,7 @@ class PhysicalExecutor:
 
         # C2：Skydive 2.x 内部统一使用 (app, title)，调用 V1 legacy_execute 前还原为 WindowDetector 原生 (title, app)
         if len(window) >= 2:
-            v1_window: Tuple[Optional[str], Optional[str]] = (window[1], window[0])
+            v1_window: Tuple[Optional[str], ...] = (window[1], window[0])
         else:
             v1_window = window
         frame = Frame(image=image, window=v1_window)

@@ -929,12 +929,15 @@ async def _stream_sse(
                         break
                 except (OSError, RuntimeError) as _exc:
                     logger.debug("[_stream_sse] 检测客户端断连失败: %s", _exc)
-            if task.done() and queue.empty() and stream_queue.empty():
+            if task.done() and queue.empty() and (stream_queue is None or stream_queue.empty()):
                 break
             event = None
             try:
                 event = queue.get_nowait()              # 调度事件优先，保序
             except asyncio.QueueEmpty:
+                if stream_queue is None:
+                    await asyncio.sleep(0.05)
+                    continue
                 try:
                     event = stream_queue.get_nowait()   # 工具/流式/投影/待办
                 except asyncio.QueueEmpty:
@@ -944,6 +947,16 @@ async def _stream_sse(
                 continue
             seen.append(event)
             seq_val = event.get("_replay_seq")
+            if seq_val is None:
+                from modules.database.session_events import DURABLE_TYPES as _DURABLE_TYPES
+                _durable_only = str(event.get("type") or "") in _DURABLE_TYPES
+            else:
+                _durable_only = False
+            if _durable_only:
+                # 兼容只带 _seq 的持久帧：落在已补发水位内则去重，但不触发缺口回放
+                _seq_only = event.get("_seq")
+                if isinstance(_seq_only, int) and 0 < _seq_only <= replayed_max_seq:
+                    continue
             if isinstance(seq_val, int) and seq_val > 0:
                 if seq_val <= replayed_max_seq:
                     continue
@@ -976,7 +989,8 @@ async def _stream_sse(
         yield {"event": "error", "data": json.dumps(err, ensure_ascii=False)}
     finally:
         # 客户端断开/正常结束都要注销，否则残留队列会让后续帧一直没人接
-        connection_manager.unsubscribe_stream(session_id, stream_queue)
+        if stream_queue is not None:
+            connection_manager.unsubscribe_stream(session_id, stream_queue)
         # SSE 只是另一路出口：若该会话仍有 WS（或其它 SSE）连接，用户仍可应答，
         # 不能因为这一路断开就拒绝审批/取消提问。最后一个出口断开才清理。
         if not connection_manager.has_active_export(session_id):

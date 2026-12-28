@@ -133,7 +133,8 @@ def scan_dependencies() -> Dict[str, Any]:
             r = subprocess.run(tool, capture_output=True, text=True, timeout=120)
             if r.returncode != 127:
                 return {"success": True, "tool": tool[0], "stdout": r.stdout[:10000], "stderr": r.stderr[:5000], "vulnerable": r.returncode != 0}
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError): continue
+        except (OSError, subprocess.SubprocessError, RuntimeError): continue
+        except (ValueError, TypeError): continue
     return {"error": "未安装 pip-audit 或 safety，请先安装 (pip install pip-audit)"}
 
 

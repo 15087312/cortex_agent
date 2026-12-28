@@ -321,7 +321,7 @@ class RollingVisualContext:
         self,
         image: Image.Image,
         *,
-        window: Tuple[Optional[str], Optional[str]] = (None, None),
+        window: Tuple[Optional[str], ...] = (None, None),
         timestamp: Optional[float] = None,
         summary: str = "",
     ) -> RollingFrameRecord:
@@ -829,8 +829,8 @@ async def _default_deep_vision_plan(
 
     analyzer = await get_default_analyzer()
     storyboard_jpeg: Optional[bytes] = context.get("storyboard_jpeg")
-    rolling_jpegs = [
-        b for b in (context.get("rolling_jpegs") or [])
+    rolling_jpegs: List[bytes] = [
+        bytes(b) for b in (context.get("rolling_jpegs") or [])
         if isinstance(b, (bytes, bytearray)) and b
     ]
     extra_images: List[bytes] = list(rolling_jpegs[:2])
@@ -1016,7 +1016,7 @@ class HybridPlanner:
         action_image: Image.Image,
         jpeg: bytes,
         kv_memory: Any,
-        window: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        window: Optional[Tuple[Optional[str], ...]] = None,
         memory_context: Optional[Dict[str, Any]] = None,
         last_verification: Optional[VerificationReport] = None,
         thinking_frames: Optional[List[Any]] = None,
@@ -1086,7 +1086,7 @@ class HybridPlanner:
         goal: str,
         action_image: Image.Image,
         kv_memory: Any,
-        window: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        window: Optional[Tuple[Optional[str], ...]] = None,
         existing_checklist: Optional[TaskChecklist] = None,
         revision_reason: str = "",
         commit_to_kv: bool = True,
@@ -1155,7 +1155,7 @@ class HybridPlanner:
         goal: str,
         action_image: Image.Image,
         kv_memory: Any,
-        window: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        window: Optional[Tuple[Optional[str], ...]] = None,
         memory_context: Optional[Dict[str, Any]] = None,
         max_actions: int = 4,
         jpeg_bytes: Optional[bytes] = None,
@@ -1237,7 +1237,7 @@ class HybridPlanner:
         history: Optional[List[Dict[str, Any]]] = None,
         memory_context: Optional[Dict[str, Any]] = None,
         last_verification: Optional[VerificationReport] = None,
-        window: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        window: Optional[Tuple[Optional[str], ...]] = None,
         thinking_frames: Optional[List[Any]] = None,
         max_actions: int = 4,
         checklist_block: str = "",
@@ -1246,6 +1246,7 @@ class HybridPlanner:
         """Fast 模式 SSE 边生成边吐出 PlanStep，供 Orchestrator 并发 executor_worker 立即执行。"""
         if self._dual_llm is None:
             raise RuntimeError("stream_fast_plan requires DualModeVisionLLM")
+        dual_llm = self._dual_llm
         jpeg = jpeg_bytes if jpeg_bytes is not None else _encode_jpeg(action_image)
         t0 = time.monotonic()
         user_prompt, kv_frame, valid_think_frames, candidate_msgs = self._build_fast_kv_turn(
@@ -1263,7 +1264,7 @@ class HybridPlanner:
         parser = IncrementalActionStreamParser(max_actions=max_actions)
         raw_chunks: List[str] = []
         emitted_count = 0
-        cfg = self._dual_llm._resolve_config()
+        cfg = dual_llm._resolve_config()
         model_name = cfg.get("fast_model") or "fast_vision"
 
         def _make_step(parsed: Dict[str, Any], idx: int) -> PlanStep:
@@ -1285,7 +1286,7 @@ class HybridPlanner:
                     "model": model_name,
                     "mode": "fast_no_think_stream",
                     "stream_index": idx,
-                    "ttft_ms": self._dual_llm.last_ttft_ms,
+                    "ttft_ms": dual_llm.last_ttft_ms,
                     "elapsed_ms": elapsed_ms,
                     "thinking_frames_attached": len(valid_think_frames),
                     "image_count": kv_memory.stats().get("active_images", 1) + 1 + len(valid_think_frames),
@@ -1299,7 +1300,7 @@ class HybridPlanner:
 
         stream_succeeded = False
         try:
-            async with aclosing(self._dual_llm.stream_fast_action(candidate_msgs)) as deltas:
+            async with aclosing(dual_llm.stream_fast_action(candidate_msgs)) as deltas:
                 async for delta in deltas:
                     raw_chunks.append(delta)
                     for obj in parser.feed(delta):
@@ -1318,7 +1319,7 @@ class HybridPlanner:
                     extra_frames=valid_think_frames,
                     tag="fast_action_turn",
                 )
-                kv_memory.record_usage(self._dual_llm.last_usage)
+                kv_memory.record_usage(dual_llm.last_usage)
                 kv_memory.append_assistant(full_text or "{}", tag="fast_action_reply")
                 kv_memory.prune_old_images(keep_recent_frames=2)
 
@@ -1332,7 +1333,7 @@ class HybridPlanner:
                     extra_frames=valid_think_frames,
                     tag="fast_action_turn",
                 )
-                kv_memory.record_usage(self._dual_llm.last_usage)
+                kv_memory.record_usage(dual_llm.last_usage)
                 kv_memory.append_assistant(full_text or "{}", tag="fast_action_reply")
                 kv_memory.prune_old_images(keep_recent_frames=2)
             yield _make_step(validated, 1)
@@ -1348,7 +1349,7 @@ class HybridPlanner:
         last_verification: Optional[VerificationReport] = None,
         rolling_context: Optional[RollingVisualContext] = None,
         kv_memory: Optional[Any] = None,
-        window: Optional[Tuple[Optional[str], Optional[str]]] = None,
+        window: Optional[Tuple[Optional[str], ...]] = None,
         thinking_frames: Optional[List[Any]] = None,
         checklist_block: str = "",
         jpeg_bytes: Optional[bytes] = None,
@@ -1413,7 +1414,8 @@ class HybridPlanner:
         # 移植自 MiniSkydive：Fast（关思考）直连 DualModeVisionLLM + 共享 KV-Cache 多轮前缀，
         # 无论常规步还是纠错步均保持同一不可变 Message 0 前缀，吃满服务端 Prompt/KV-Cache；
         # 复杂决策通过 action="escalate" 或 done 触发 Slow（低思考）反思器。
-        if not raw and use_dual_kv:
+        dual_llm = self._dual_llm
+        if not raw and use_dual_kv and dual_llm is not None and kv_memory is not None:
             if use_deep and not fallback_reason:
                 fallback_reason = "dual_kv_fast_path"
             try:
@@ -1429,7 +1431,7 @@ class HybridPlanner:
                     allow_multi_action=False,
                     checklist_block=checklist_block,
                 )
-                llm_res = await self._dual_llm.call_fast_action(candidate_msgs)
+                llm_res = await dual_llm.call_fast_action(candidate_msgs)
                 raw = parse_v2_decision(llm_res.content, action_image.size)
                 kv_memory.append_user(
                     user_prompt,
@@ -1481,7 +1483,8 @@ class HybridPlanner:
             tier = "fast_vision_fallback" if use_deep else "fast_vision"
 
         elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        embedded_meta = raw.get("_model_meta") if isinstance(raw.get("_model_meta"), dict) else {}
+        raw_embedded_meta = raw.get("_model_meta")
+        embedded_meta: Dict[str, Any] = raw_embedded_meta if isinstance(raw_embedded_meta, dict) else {}
         model_meta = dict(embedded_meta)
         model_meta.update(
             {

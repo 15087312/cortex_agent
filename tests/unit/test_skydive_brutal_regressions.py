@@ -539,6 +539,7 @@ async def test_streaming_fast_step_rechecks_gen_and_marks_partial_timeout():
             region_offset=(0, 0),
             timestamp=time.time(),
         )
+        orch.vision._last_mock_window = af.window
         res = await orch._run_streaming_fast_step(
             af=af,
             gen=sess.generation,

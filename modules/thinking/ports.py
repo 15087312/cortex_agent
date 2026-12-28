@@ -24,7 +24,7 @@ class GuidancePort(Protocol):
     """生成前专家指导提供者。"""
 
 # @link:block FnModulesThinkingPortsRun_be8b60 = Structure
-    async def run(self, user_input: str, owner_id: str = "large_primary") -> Dict[str, Any]:
+    async def run(self, user_input: str, owner_id: str = "large_primary", session_id: str = "") -> Dict[str, Any]:
         """为当前用户输入返回专家指导。"""
 
 

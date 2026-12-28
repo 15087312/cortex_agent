@@ -168,8 +168,8 @@ class ActionTimingRecorder:
         s = sorted(vals)
         return {
             "count": len(s),
-            "p50": round(_percentile(s, 0.5), 2) if s else None,
-            "p95": round(_percentile(s, 0.95), 2) if s else None,
+            "p50": round(float(_percentile(s, 0.5) or 0.0), 2) if s else None,
+            "p95": round(float(_percentile(s, 0.95) or 0.0), 2) if s else None,
         }
 
     def summarize_pipeline(self) -> Dict[str, Any]:
@@ -201,10 +201,10 @@ class ActionTimingRecorder:
                 "count": len(items),
                 "timeout_rate": round(timeouts / len(items), 4),
                 "interrupt_rate": round(interrupts / len(items), 4),
-                "ack_median_s": round(_percentile(acks, 0.5), 4) if acks else None,
-                "first_change_median_s": round(_percentile(changes, 0.5), 4) if changes else None,
-                "first_change_p95_s": round(_percentile(changes, 0.95), 4) if changes else None,
-                "settled_median_s": round(_percentile(settled, 0.5), 4) if settled else None,
+                "ack_median_s": round(float(_percentile(acks, 0.5) or 0.0), 4) if acks else None,
+                "first_change_median_s": round(float(_percentile(changes, 0.5) or 0.0), 4) if changes else None,
+                "first_change_p95_s": round(float(_percentile(changes, 0.95) or 0.0), 4) if changes else None,
+                "settled_median_s": round(float(_percentile(settled, 0.5) or 0.0), 4) if settled else None,
             }
         if action_kind is None:
             out["pipeline"] = self.summarize_pipeline()

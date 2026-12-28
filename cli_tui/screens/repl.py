@@ -25,6 +25,7 @@ from ..widgets.status_line import StatusLine
 from ..widgets.debug_panel import DebugPanel
 from ..widgets.tool_panel import ToolPanel
 from ..widgets.command_suggestions import CommandSuggestions
+from utils.catch_log import catching
 
 logger = setup_logger("tui_repl")
 
@@ -351,7 +352,7 @@ class REPL(Screen):
                 logger.info(f"[TUI] 安全审批事件: tool={tool}, request_id={request_id}")
 
                 # 重建审批组件为标准安全审批选项
-                try:
+                with catching(lambda e: logger.error(f"[TUI] 安全审批组件显示失败: {e}", exc_info=True)):
                     self._approval_widget.rebuild_options(
                         new_options=[
                             {"label": "Yes, approve", "value": "yes"},
@@ -366,16 +367,12 @@ class REPL(Screen):
                     self._approval_widget.add_class("visible")
                     self._approval_widget.focus_index = 0
                     self._approval_widget.focus()
-                except Exception as e:
-                    logger.error(f"[TUI] 安全审批组件显示失败: {e}", exc_info=True)
                 return
             elif parsed["kind"] == "pending_clear":
                 # 待办已清空（请求被应答 / 断线清理）→ 收起审批面板，避免僵尸按钮
                 self.state.pending_security_review = None
-                try:
+                with catching(lambda e: logger.debug(f"[TUI] 收起审批面板失败: {e}")):
                     self._approval_widget.remove_class("visible")
-                except Exception as e:
-                    logger.debug(f"[TUI] 收起审批面板失败: {e}")
 
             elif parsed["kind"] == "security":
                 action = parsed.get("action", "")
@@ -399,7 +396,7 @@ class REPL(Screen):
                     f"  建议: {_MODE_LABELS.get(suggested, suggested)}"
                 )
                 # 重建审批选择器选项
-                try:
+                with catching(lambda e: logger.error(f"[TUI] 模式切换组件显示失败: {e}", exc_info=True)):
                     self._approval_widget.rebuild_options(
                         new_options=[
                             {"label": f"Yes, switch to {suggested}", "value": f"approve:{suggested}"},
@@ -415,8 +412,6 @@ class REPL(Screen):
                     self._approval_widget.add_class("visible")
                     self._approval_widget.focus_index = 0
                     self._approval_widget.focus()
-                except Exception as e:
-                    logger.error(f"[TUI] 模式切换组件显示失败: {e}", exc_info=True)
 
             elif parsed["kind"] == "user_intent_request":
                 # 大模型询问用户意图
@@ -428,7 +423,7 @@ class REPL(Screen):
                     ml.write(f"[dim]{context}[/dim]")
                 ml.write(f"\n[bold cyan]❓ {question}[/bold cyan]")
                 # 重建审批选择器选项
-                try:
+                with catching(lambda e: logger.error(f"[TUI] 用户意图组件显示失败: {e}", exc_info=True)):
                     self._approval_widget.rebuild_options(
                         new_options=[
                             {"label": opt, "value": opt} for opt in options[:5]
@@ -441,8 +436,6 @@ class REPL(Screen):
                     self._approval_widget.add_class("visible")
                     self._approval_widget.focus_index = 0
                     self._approval_widget.focus()
-                except Exception as e:
-                    logger.error(f"[TUI] 用户意图组件显示失败: {e}", exc_info=True)
 
         if msg_type == "message" and event_name == "assistant_message":
             if content:
@@ -504,7 +497,7 @@ class REPL(Screen):
 
 # @link:block FnCliTuiScreensReplActionHistoryBack_0e05ac = Structure
     def action_history_back(self):
-        try:
+        with catching(lambda e: logger.debug("History back failed: %s", e)):
             inp = self.query_one(PromptInput)
             if inp.has_focus:
                 val = inp.history_back()
@@ -512,12 +505,10 @@ class REPL(Screen):
                     inp.text = val
                     last_line = val.split('\n')[-1]
                     inp.cursor_location = (val.count('\n'), len(last_line))
-        except Exception as e:
-            logger.debug("History back failed: %s", e)
 
 # @link:block FnCliTuiScreensReplActionHistoryForward_7f6d8a = Structure
     def action_history_forward(self):
-        try:
+        with catching(lambda e: logger.debug("History forward failed: %s", e)):
             inp = self.query_one(PromptInput)
             if inp.has_focus:
                 val = inp.history_forward()
@@ -528,8 +519,6 @@ class REPL(Screen):
                         inp.cursor_location = (val.count('\n'), len(last_line))
                     else:
                         inp.cursor_location = (0, 0)
-        except Exception as e:
-            logger.debug("History forward failed: %s", e)
 
 # @link:block FnCliTuiScreensReplActionAppQuit_4a9cfa = Structure
     def action_app_quit(self):
@@ -754,10 +743,8 @@ class REPL(Screen):
             event.prevent_default()
         elif event.key == "escape":
             self._suggestions._dismiss()
-            try:
+            with catching(lambda e: logger.debug("Could not refocus input after escape: %s", e)):
                 self.query_one(PromptInput).focus()
-            except Exception as e:
-                logger.debug("Could not refocus input after escape: %s", e)
             event.stop()
             event.prevent_default()
 
@@ -836,7 +823,7 @@ class REPL(Screen):
 
         # 注入已编辑的对话历史（来自 .opencode/edits/）
         injected = ""
-        try:
+        with catching(lambda e: logger.debug("读取编辑历史失败: %s", e)):
             from cli_tui.services.cordex_store import read_edit_history
             edits = read_edit_history(self.state.session_id)
             if edits:
@@ -849,8 +836,6 @@ class REPL(Screen):
                         history_lines.append(f"  [{idx}] {modified}")
                 if len(history_lines) > 1:
                     injected = "\n".join(history_lines) + "\n\n"
-        except Exception as e:
-            logger.debug("读取编辑历史失败: %s", e)
 
         full_text = injected + text
         if ml:
@@ -894,7 +879,7 @@ class REPL(Screen):
         if not ml:
             return
 
-        try:
+        with catching(lambda e: logger.debug("Failed to load event memory (non-critical): %s", e)):
             from modules.memory import EventStore
             store = EventStore.get_instance()
             total = store.count_events()
@@ -903,8 +888,6 @@ class REPL(Screen):
                 ml.write(f"[dim]📚 事件记忆: {total} 条[/dim]")
                 for ev in recent:
                     ml.write(f"  [dim]• [{ev.type}] {ev.fact[:80]}[/dim]")
-        except Exception as e:
-            logger.debug("Failed to load event memory (non-critical): %s", e)
 
     # ── 命令处理 ──
 
@@ -951,28 +934,24 @@ class REPL(Screen):
             self.state.show_tools = not self.state.show_tools
             state_str = "开" if self.state.show_tools else "关"
             self.notify(f"工具面板: {state_str}", timeout=1)
-            try:
+            with catching(lambda e: logger.debug("Failed to toggle tool panel visibility: %s", e)):
                 tool_col = self.query_one("#tool-col")
                 if self.state.show_tools:
                     tool_col.add_class("visible")
                 else:
                     tool_col.remove_class("visible")
                 tool_col.refresh(layout=True)
-            except Exception as e:
-                logger.debug("Failed to toggle tool panel visibility: %s", e)
         elif cmd.action == "debug":
             self.state.debug_enabled = not self.state.debug_enabled
             state_str = "开" if self.state.debug_enabled else "关"
             self.notify(f"调试面板: {state_str}", timeout=1)
-            try:
+            with catching(lambda e: logger.debug("Failed to toggle debug panel visibility: %s", e)):
                 debug_col = self.query_one("#debug-col")
                 if self.state.debug_enabled:
                     debug_col.add_class("visible")
                 else:
                     debug_col.remove_class("visible")
                 debug_col.refresh(layout=True)
-            except Exception as e:
-                logger.debug("Failed to toggle debug panel visibility: %s", e)
         elif cmd.action == "thinking":
             self.state.show_thinking = not self.state.show_thinking
             state_str = "开" if self.state.show_thinking else "关"
@@ -1367,10 +1346,8 @@ class REPL(Screen):
         # 如果建议框可见，ESC 只关闭建议框
         if self._suggestions and self._suggestions.styles.display != "none":
             self._suggestions._dismiss()
-            try:
+            with catching(lambda e: logger.debug("Could not refocus input after dismissing suggestions: %s", e)):
                 self.query_one(PromptInput).focus()
-            except Exception as e:
-                logger.debug("Could not refocus input after dismissing suggestions: %s", e)
             return
 
         if not self.state.processing:

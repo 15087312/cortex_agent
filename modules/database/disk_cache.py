@@ -117,6 +117,9 @@ class DiskCache:
         except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache delete 失败: {e}")
             return False
+        except RuntimeError as e:
+            logger.error(f"diskcache delete 失败: {e}")
+            return False
     
 # @link:block FnModulesDatabaseDiskCacheExists_67aadf = Structure
     def exists(self, key: str, prefix: str = "cache") -> bool:
@@ -177,6 +180,9 @@ class DiskCache:
         except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache lrange 失败: {e}")
             return []
+        except RuntimeError as e:
+            logger.error(f"diskcache lrange 失败: {e}")
+            return []
     
 # @link:block FnModulesDatabaseDiskCacheHset_97a39e = Structure
     def hset(self, key: str, field: str, value: Any, prefix: str = "hash") -> bool:
@@ -216,6 +222,9 @@ class DiskCache:
         except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
             logger.error(f"diskcache hget 失败: {e}")
             return default
+        except RuntimeError as e:
+            logger.error(f"diskcache hget 失败: {e}")
+            return default
     
 # @link:block FnModulesDatabaseDiskCacheHgetall_9ec353 = Structure
     def hgetall(self, key: str, prefix: str = "hash") -> Dict:
@@ -230,6 +239,9 @@ class DiskCache:
                 data = self._memory_store.get(full_key, {})
                 return data.get("data", {})
         except (TypeError, ValueError, KeyError, AttributeError, IndexError) as e:
+            logger.error(f"diskcache hgetall 失败: {e}")
+            return {}
+        except RuntimeError as e:
             logger.error(f"diskcache hgetall 失败: {e}")
             return {}
     

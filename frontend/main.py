@@ -8,6 +8,7 @@
 
 import sys
 import http.client
+from contextlib import suppress
 import os
 import subprocess
 import urllib.error
@@ -573,12 +574,10 @@ class MainWindow(QMainWindow):
         app.paletteChanged.connect(self._on_palette_change)
 
     def eventFilter(self, obj, event):
-        try:
+        with suppress(Exception):
             from PyQt6.QtCore import QEvent
             if event.type() == QEvent.Type.ApplicationActivate and not self.isVisible():
                 self._restore_from_tray()
-        except Exception:
-            pass
         return super().eventFilter(obj, event)
 
     def _setup_window(self):
@@ -774,17 +773,13 @@ class MainWindow(QMainWindow):
                 )
                 self.browser.setHtml(err_html)
         self.browser.loadFinished.connect(_on_loaded)
-        try:
+        with suppress(Exception):
             self.browser.renderProcessTerminated.connect(
                 lambda *_args: self.browser.setUrl(QUrl(self._url))
             )
-        except Exception:
-            pass
-        try:
+        with suppress(Exception):
             from PyQt6.QtGui import QColor
             self.browser.page().setBackgroundColor(QColor(_window_bg(self._app)))
-        except Exception:
-            pass
         self.browser.page()._trusted_ui = QUrl(self._url)
         self.browser.page()._host_window = self
         self.browser.setUrl(QUrl(self._url))
@@ -942,10 +937,8 @@ class MainWindow(QMainWindow):
 
     def _quit_app(self):
         global _active_main_window
-        try:
+        with suppress(Exception):
             self._settings.setValue("window/geometry", self.saveGeometry())
-        except Exception:
-            pass
         self.close_risk_private_panes()
         if _active_main_window is self:
             _active_main_window = None
@@ -1175,14 +1168,12 @@ def _pid_looks_like_backend(pid: int) -> bool:
     if not _pid_alive(pid):
         return False
     if os.name == "nt":
-        try:
+        with suppress(Exception):
             import psutil
 
             cmd = " ".join(psutil.Process(pid).cmdline() or []).lower()
             if cmd:
                 return any(k in cmd for k in ("uvicorn", "api.main", "cortex"))
-        except Exception:
-            pass
         return True
     try:
         import subprocess as _sp

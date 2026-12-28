@@ -16,6 +16,7 @@ from typing import Any, List, Optional, Tuple
 from dataclasses import dataclass
 from .input_controller import input_controller
 from utils.logger import setup_logger
+from utils.catch_log import catching
 
 logger = setup_logger("ui_interactor")
 
@@ -94,7 +95,7 @@ class UIInteractor:
     @staticmethod
     def _screen_scale(image_data: bytes) -> float:
         """截图会被缩放到 1280px 宽，检测坐标需换算回真实屏幕坐标才能点准"""
-        try:
+        with catching(lambda e: logger.warning(f"屏幕缩放比例计算失败，按 1.0 处理，点击坐标可能偏移: {e}")):
             from PIL import Image
             import pyautogui
             with Image.open(io.BytesIO(image_data)) as img:
@@ -102,25 +103,19 @@ class UIInteractor:
             real_width = pyautogui.size().width
             if shot_width > 0 and real_width > shot_width:
                 return real_width / shot_width
-        except Exception as e:
-            logger.warning(f"屏幕缩放比例计算失败，按 1.0 处理，点击坐标可能偏移: {e}")
         return 1.0
 
     def _init_dependencies(self) -> None:
         """初始化依赖"""
         if self.controller is None:
-            try:
+            with catching(lambda e: logger.warning(f"无法初始化输入控制器: {e}")):
                 from modules.output_system.input_controller import InputController
                 self.controller = InputController()
-            except Exception as e:
-                logger.warning(f"无法初始化输入控制器: {e}")
         
         if self.image_analyzer is None:
-            try:
+            with catching(lambda e: logger.warning(f"无法初始化图像分析器: {e}")):
                 from infra.data_process.core.image_analyzer import ImageAnalyzer
                 self.image_analyzer = ImageAnalyzer()
-            except Exception as e:
-                logger.warning(f"无法初始化图像分析器: {e}")
     
 # @link:block FnModulesOutputSystemUiInteractorCaptureScreen_2152ef = Structure
     def capture_screen(self, region: Tuple[int, int, int, int] = None) -> Optional[bytes]:
@@ -140,7 +135,7 @@ class UIInteractor:
         from utils.screen_capture import SCREENSHOT_ENABLED
         if not SCREENSHOT_ENABLED:
             return None
-        try:
+        with catching(lambda e: logger.error(f"查找图像失败: {e}")):
             import pyautogui
             
             location = pyautogui.locateOnScreen(template_path, confidence=confidence)
@@ -148,8 +143,6 @@ class UIInteractor:
             if location:
                 center = pyautogui.center(location)
                 return (center.x, center.y)
-        except Exception as e:
-            logger.error(f"查找图像失败: {e}")
         return None
     
 # @link:block FnModulesOutputSystemUiInteractorFindAllElementsByImage_743d5c = Structure
@@ -163,14 +156,12 @@ class UIInteractor:
         if not SCREENSHOT_ENABLED:
             return []
         results = []
-        try:
+        with catching(lambda e: logger.error(f"查找图像失败: {e}")):
             import pyautogui
             
             for location in pyautogui.locateAllOnScreen(template_path, confidence=confidence):
                 center = pyautogui.center(location)
                 results.append((center.x, center.y))
-        except Exception as e:
-            logger.error(f"查找图像失败: {e}")
         return results
     
 # @link:block FnModulesOutputSystemUiInteractorDetectUiElements_29c7e8 = Structure
@@ -187,7 +178,7 @@ class UIInteractor:
         if image_data is None or self.image_analyzer is None:
             return []
 
-        try:
+        with catching(lambda e: logger.error(f"检测UI元素失败: {e}")):
             analyzer = self.image_analyzer
             if hasattr(analyzer, "initialize") and not getattr(analyzer, "_initialized", True):
                 await analyzer.initialize()
@@ -225,8 +216,6 @@ class UIInteractor:
                 elements.append(element)
 
             return elements
-        except Exception as e:
-            logger.error(f"检测UI元素失败: {e}")
         return []
     
 # @link:block FnModulesOutputSystemUiInteractorClickElement_8dc2fb = Structure

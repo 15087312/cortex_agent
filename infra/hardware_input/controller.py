@@ -235,7 +235,7 @@ class PyAutoGUIController(HardwareInputController):
         try:
             self._controller.write(text, interval=interval)
             return True
-        except (OSError, UnicodeError, ValueError, TypeError) as e:
+        except Exception as e:
             logger.error(f"文本输入失败: {e}")
             return False
     
@@ -396,7 +396,7 @@ class SerialController(HardwareInputController):
         try:
             self._serial.write(f"{command}\n".encode())
             return True
-        except (OSError, UnicodeError, ValueError, TypeError) as e:
+        except Exception as e:
             logger.error(f"发送命令失败: {e}")
             return False
     

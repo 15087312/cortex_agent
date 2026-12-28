@@ -262,8 +262,10 @@ async def test_model_factory_destroy_closes_async_client():
     ident = ModelIdentity(model_id="large_leak_test", name="测试", tier="large", role="orchestrator")
     f._register(ident, client)
     assert f.destroy("large_leak_test") is True
-    if _closing_tasks:
-        await asyncio.gather(*list(_closing_tasks))
+    loop = asyncio.get_running_loop()
+    pending = [t for t in _closing_tasks if t.get_loop() is loop]
+    if pending:
+        await asyncio.gather(*pending)
     client.close.assert_awaited_once()
 
 

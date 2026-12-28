@@ -336,7 +336,7 @@ def build_roster_from_settings(settings_obj: Any = None) -> Tuple[MemberSpec, ..
         if tier not in ("supervisor", "expert"):
             continue
         try:
-            is_active = bool(settings_obj.get_agent_active(key))
+            is_active = bool(settings_obj.get_agent_active(key)) if settings_obj is not None else True
         except Exception:
             is_active = True
         if not is_active:

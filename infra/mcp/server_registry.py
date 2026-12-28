@@ -10,7 +10,7 @@ from dataclasses import replace as _replace_dataclass
 import json
 import os
 import sys
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from utils.logger import setup_logger
 
@@ -108,7 +108,7 @@ def _resolve_mcp_script_path(config: MCPServerConfig) -> Optional[MCPServerConfi
     if not resolved_path:
         return None
 
-    updates = {}
+    updates: Dict[str, Any] = {}
     if resolved_path != arg0:
         updates["args"] = [resolved_path] + list(config.args[1:])
     if config.command in ("python", "python3") and resolved_path.endswith(".py") and sys.executable:

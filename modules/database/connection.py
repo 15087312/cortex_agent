@@ -14,7 +14,7 @@ from typing import Any
 
 logger = setup_logger("database")
 
-Base = declarative_base()
+Base: Any = declarative_base()
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 

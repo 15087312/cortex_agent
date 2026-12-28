@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import suppress
 import re
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from infra.tool_manager.tool_registry import ToolRegistry
 from utils.logger import setup_logger
+from utils.catch_log import catching
 
 logger = setup_logger("pet_interaction_tools")
 
@@ -114,40 +116,33 @@ def resolve_sticker(sticker_id: str) -> Optional[Dict[str, Any]]:
 def _resolve_active_session_id(explicit_sid: str = "") -> str:
     if explicit_sid:
         return str(explicit_sid).strip()
-    try:
-        from modules.thinking.probes.probe_tools import get_current_session_id
-        sid = get_current_session_id()
+    with suppress(Exception):
+        from infra.memory_scope import get_memory_access_context
+        ctx = get_memory_access_context()
+        sid = getattr(ctx, "session_id", "")
         if sid:
             return str(sid)
-    except Exception:
-        pass
-    try:
-        from modules.thinking.stream_thinking_system import get_stream_thinking_system
-        sys_inst = get_stream_thinking_system()
+    with suppress(Exception):
+        from modules.thinking.api_stream import get_thinking_system
+        sys_inst = get_thinking_system()
         sessions = getattr(sys_inst, "sessions", None) or {}
         if sessions:
             return next(reversed(list(sessions.keys())))
-    except Exception:
-        pass
     return ""
 
 
 def _emit_pet_sse(event: str, payload: Dict[str, Any]) -> None:
-    try:
+    with catching(lambda exc: logger.debug("[pet_interaction] 广播桌宠 SSE (%s) 跳过: %s", event, exc)):
         from modules.desktop_pet.pet_engine import get_running_pet_engine
         eng = get_running_pet_engine()
         if eng is not None and hasattr(eng, "_emit_pet_event"):
             eng._emit_pet_event(event, payload)
-    except Exception as exc:
-        logger.debug("[pet_interaction] 广播桌宠 SSE (%s) 跳过: %s", event, exc)
 
 
 def _broadcast_pet_action_payload(payload: Dict[str, Any]) -> None:
-    try:
+    with catching(lambda exc: logger.debug("[pet_interaction] 广播桌宠动作窗口事件跳过: %s", exc)):
         from modules.desktop_pet.api import _broadcast_pet_window_event
         _broadcast_pet_window_event(payload)
-    except Exception as exc:
-        logger.debug("[pet_interaction] 广播桌宠动作窗口事件跳过: %s", exc)
     _emit_pet_sse("pet_action", payload)
 
 
@@ -163,7 +158,7 @@ def _persist_and_push_chat_event(
     if not session_id:
         return False
     saved = False
-    try:
+    with catching(lambda exc: logger.debug("[pet_interaction] 持久化会话 %s 消息失败: %s", event, exc)):
         from modules.database.session_repo import get_session_repo
         repo = get_session_repo()
         if repo is not None:
@@ -176,10 +171,8 @@ def _persist_and_push_chat_event(
             if msg_id:
                 data["message_id"] = msg_id
             saved = True
-    except Exception as exc:
-        logger.debug("[pet_interaction] 持久化会话 %s 消息失败: %s", event, exc)
 
-    try:
+    with catching(lambda exc: logger.debug("[pet_interaction] 推送主会话 %s 事件跳过: %s", event, exc)):
         from modules.thinking.api_stream import connection_manager
         from modules.thinking.stream_thinking_system import _build_event
         env = _build_event(
@@ -192,11 +185,9 @@ def _persist_and_push_chat_event(
         )
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(connection_manager.send_event(session_id, env))
+            loop.create_task(connection_manager.send_json(session_id, env))
         except RuntimeError:
-            asyncio.run(connection_manager.send_event(session_id, env))
-    except Exception as exc:
-        logger.debug("[pet_interaction] 推送主会话 %s 事件跳过: %s", event, exc)
+            asyncio.run(connection_manager.send_json(session_id, env))
     return saved
 
 
@@ -447,11 +438,9 @@ def pet_send_popup(
                 OverlayCommand(kind="dialog_hide", payload={"source": "skydive"}, ttl_ms=0).to_dict()
             )
         else:
-            try:
+            with catching(lambda exc: logger.debug("[pet_interaction] 广播文字弹窗 hide 跳过: %s", exc)):
                 from modules.desktop_pet.api import _broadcast_pet_window_event
                 _broadcast_pet_window_event({"type": "pet_popup", "mode": "hide", "ts": time.time()})
-            except Exception as exc:
-                logger.debug("[pet_interaction] 广播文字弹窗 hide 跳过: %s", exc)
         _emit_pet_sse("popup", {"mode": "hide", "target": clean_target, "ts": time.time()})
         return {"success": True, "data": {"mode": "hide", "target": clean_target}}
 
@@ -473,11 +462,9 @@ def pet_send_popup(
         cmd = OverlayCommand(kind="dialog_message", payload=payload, ttl_ms=ttl)
         get_session_manager().broadcast_overlay(cmd.to_dict())
     else:
-        try:
+        with catching(lambda exc: logger.debug("[pet_interaction] 广播文字弹窗 SSE 跳过: %s", exc)):
             from modules.desktop_pet.api import _broadcast_pet_window_event
             _broadcast_pet_window_event({"type": "pet_popup", "mode": "show", **payload, "ts": time.time()})
-        except Exception as exc:
-            logger.debug("[pet_interaction] 广播文字弹窗 SSE 跳过: %s", exc)
     _emit_pet_sse("popup", {**payload, "mode": "show", "ts": time.time()})
     os_sent = _send_os_notification(clean_title or "Cortex", clean_text) if os_notify else False
     return {"success": True, "data": {**payload, "mode": "show", "os_notified": os_sent}}
@@ -530,11 +517,9 @@ def pet_send_voice(
         data=voice_payload,
     )
     _emit_pet_sse("voice_message", {**voice_payload, "ts": time.time()})
-    try:
+    with suppress(Exception):
         from modules.desktop_pet.voice.pipeline import notify_tts_ready
         notify_tts_ready(signed_url)
-    except Exception:
-        pass
     if play_local:
         try:
             if sys.platform == "darwin":

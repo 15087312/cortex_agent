@@ -713,7 +713,9 @@ def kill_process(pid: int, force: bool = False) -> Dict[str, Any]:
         return {"error": f"进程 {pid} 不存在"}
     except PermissionError:
         return {"error": f"无权限杀死进程 {pid}（只能杀死当前用户进程）"}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as e:
+        return {"error": f"杀死进程失败: {e}"}
+    except TypeError as e:
         return {"error": f"杀死进程失败: {e}"}
 
 
