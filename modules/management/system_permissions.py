@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from utils.logger import setup_logger
 
@@ -615,7 +615,7 @@ def get_all_permissions_status() -> Dict[str, Dict[str, Any]]:
 
 
 def request_permissions(names: List[str]) -> Dict[str, Dict[str, Any]]:
-    handlers = {
+    handlers: Dict[str, Callable[[], Dict[str, Any]]] = {
         "microphone": request_microphone,
         "screen_recording": request_screen_recording,
         "accessibility": request_accessibility,

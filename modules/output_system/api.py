@@ -102,8 +102,15 @@ async def speech_output(text: str = Body(..., embed=True, min_length=1, max_leng
         from modules.output_system.tts import TTSEngine
         from config.settings import settings
         engine = TTSEngine()
-        audio_path = await engine.synthesize(text)
-        if not audio_path and engine.enabled and getattr(settings, "OUTPUT_TTS_BACKEND", "local") == "local":
+        local = engine.enabled and settings.OUTPUT_TTS_BACKEND == "local"
+        audio_path = None
+        if local and engine.language.lower().split("-", 1)[0] == "zh":
+            # 与桌宠共用本地模型、音色和缓存。未安装或未选中 Qwen 时保留原有顺序。
+            from modules.desktop_pet.voice import tts as _local_tts
+            audio_path = await asyncio.to_thread(_local_tts._synth_qwen3, text)
+        if not audio_path:
+            audio_path = await engine.synthesize(text)
+        if not audio_path and local:
             # edge-tts 受限/403 时回退本地神经或系统语音（Kokoro → Piper → say）
             from modules.desktop_pet.voice import tts as _local_tts
             for _fn in (_local_tts._synth_kokoro, _local_tts._synth_piper, _local_tts._synth_say):

@@ -1098,8 +1098,8 @@ class ModelRunner(
                         or (
                             self.blackboard is not None
                             and hasattr(self.blackboard, "get_resume_checkpoint")
-                            and getattr(self, "_delegation_id", "")
-                            and self.blackboard.get_resume_checkpoint(getattr(self, "_delegation_id", ""))
+                            and (getattr(self, "_delegation_id", None) or "")
+                            and self.blackboard.get_resume_checkpoint(getattr(self, "_delegation_id", None) or "")
                         )
                     )
                     update_instance(

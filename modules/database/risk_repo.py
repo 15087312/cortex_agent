@@ -821,7 +821,7 @@ class RiskRepository:
                     RiskActionRecord,
                     RiskAutonomyUsageRecord,
                 ):
-                    s.query(model).filter(model.run_id.in_(run_ids)).delete(synchronize_session=False)
+                    s.query(model).filter(getattr(model, "run_id").in_(run_ids)).delete(synchronize_session=False)
                 count = (
                     s.query(RiskRunRecord)
                     .filter(RiskRunRecord.session_id == session_id)

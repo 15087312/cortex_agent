@@ -41,6 +41,7 @@ class SkydiveFastExecutorMixin:
     if TYPE_CHECKING:
         _cmd_batch_seq: int
         _consecutive_waits: int
+        _last_verification: Optional[VerificationReport]
         command_stream: Any
         frame_buffer: Any
         frame_fence: Any
@@ -443,6 +444,7 @@ class SkydiveFastExecutorMixin:
                     executor=last_res.executor,
                     expected_effect=last_step.expected_effect,
                 )
+                assert verification is not None
                 self._last_verification = verification
                 post_img = after_af.image
                 if (

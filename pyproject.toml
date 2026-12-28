@@ -63,6 +63,9 @@ voice = [
     # 本地语音识别（STT）— 依赖 torch，单独放在 voice extra
     "openai-whisper>=20231117",
     "torch>=2.1.0",
+    # 本地中文语音合成（Qwen3-TTS）
+    "mlx-audio==0.4.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "soundfile>=0.12.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [project.scripts]

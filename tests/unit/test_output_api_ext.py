@@ -99,6 +99,42 @@ def test_speech_output_no_audio(client, mock_io):
     assert r.json()["data"]["audio_url"] is None
 
 
+@pytest.mark.parametrize(
+    "language,backend,enabled,qwen_result,expected",
+    [
+        ("zh", "local", True, "serena.wav", "serena.wav"),
+        ("zh-CN", "local", True, None, "edge.mp3"),
+        ("zh", "api", True, "serena.wav", "cloud.mp3"),
+        ("en", "local", True, "serena.wav", "edge.mp3"),
+        ("zh", "local", False, "serena.wav", None),
+    ],
+)
+def test_speech_output_qwen_routing(
+    client, mock_io, monkeypatch, language, backend, enabled, qwen_result, expected
+):
+    from config.settings import settings
+    from modules.desktop_pet.voice import tts as pet_tts
+    from modules.output_system.tts import TTSEngine
+
+    monkeypatch.setattr(settings, "OUTPUT_TTS_LANGUAGE", language)
+    monkeypatch.setattr(settings, "OUTPUT_TTS_BACKEND", backend)
+    monkeypatch.setattr(settings, "OUTPUT_TTS_ENABLED", enabled)
+    qwen = MagicMock(return_value=qwen_result)
+    edge = MagicMock(return_value="edge.mp3")
+    cloud = MagicMock(return_value="cloud.mp3")
+    monkeypatch.setattr(pet_tts, "_synth_qwen3", qwen)
+    monkeypatch.setattr(TTSEngine, "_synthesize_edge", edge)
+    monkeypatch.setattr(TTSEngine, "_synthesize_api", cloud)
+
+    response = _post(client, "/output/speech", json={"text": "你好"})
+    assert response.status_code == 200
+    url = response.json()["data"]["audio_url"]
+    assert (url.split("?", 1)[0] if url else None) == (f"/audio/{expected}" if expected else None)
+    assert qwen.called == (enabled and backend == "local" and language.startswith("zh"))
+    assert edge.called == (expected == "edge.mp3")
+    assert cloud.called == (expected == "cloud.mp3")
+
+
 def test_speech_output_error(client, mock_io):
     engine = MagicMock()
     engine.synthesize = AsyncMock(side_effect=RuntimeError("no tts"))

@@ -30,6 +30,7 @@ class SkydiveActionExecutorMixin:
         auto_execute_default: bool
         capture_timeout_s: float
         cursor_click_anim_s: float
+        _last_verification: Optional[VerificationReport]
         frame_buffer: Any
         history_store: Any
         kv_memory: Any
@@ -106,6 +107,7 @@ class SkydiveActionExecutorMixin:
         display_generation: Optional[int] = None,
         config: Optional[Dict[str, Any]] = None,
         source_tag: str = "",
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """Skydive 单一动作授权与派发网关：统一覆盖 generation、max_steps、隐私/坐标校验、审批与执行。"""
         cs = getattr(self, "command_stream", None)
@@ -420,6 +422,7 @@ class SkydiveActionExecutorMixin:
                 executor=res.executor,
                 expected_effect=step.expected_effect,
             )
+            assert verification is not None
             self._last_verification = verification
             # 移植自 MiniSkydive：在操作后画面绘制红色十字准星标注落点，写入滚动上下文与 KV 记忆供下一步校准
             post_img_for_memory = after_af.image

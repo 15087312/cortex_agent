@@ -182,7 +182,7 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
         if action in ("set_state", "revoke_state", "update_collab"):
             if scope != "global" or not active_ctx or not active_ctx.session_id:
                 return _out({"error": "结构化记忆需要主对话会话身份", "denied": True})
-            payload = json.loads(data) if isinstance(data, str) else data
+            payload = json.loads(data) if isinstance(data, str) else data  # type: ignore[arg-type]
             if not isinstance(payload, dict):
                 return _out({"error": "data 需要 JSON 对象"})
             if action == "update_collab":
@@ -255,7 +255,7 @@ def memory_manage(action: str = "", scope: str = "", owner_id: str = "",
                 "causal_node_ids": node_ids,
             }
             if scope == "global" and active_ctx:
-                options = json.loads(data) if isinstance(data, str) else data or {}
+                options = json.loads(data) if isinstance(data, str) else data or {}  # type: ignore[arg-type]
                 if not isinstance(options, dict):
                     return _out({"error": "data 需要 JSON 对象"})
                 visibility = options.get("scope", "owner")

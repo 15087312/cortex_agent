@@ -257,12 +257,16 @@ class RunnerControlHandlersMixin:
         try:
             did = str(args.get("delegation_id", "") or "").strip()
             raw_limit = args.get("context_limit")
-            try:
-                limit = int(raw_limit) if raw_limit not in (None, "") else 0
-                if limit:
-                    limit = max(100, min(3000, limit))
-            except (TypeError, ValueError):
+            limit: int
+            if raw_limit is None or raw_limit == "":
                 limit = 0
+            else:
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    limit = 0
+            if limit:
+                limit = max(100, min(3000, limit))
             if not did:
                 return "【查询失败】缺少 delegation_id 参数。"
             if not limit:

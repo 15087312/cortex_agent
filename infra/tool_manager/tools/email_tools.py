@@ -59,7 +59,11 @@ def _read_bool(key: str, default: bool) -> bool:
 # @link:block FnInfraToolManagerToolsEmailToolsReadInt_a1c404 = Structure
 def _read_int(key: str, default: int) -> int:
     env_val = os.environ.get(key)
-    raw = env_val.strip() if (env_val is not None and env_val.strip()) else getattr(_settings(), key, default)
+    if env_val is not None and env_val.strip():
+        raw: Any = env_val.strip()
+    else:
+        val = getattr(_settings(), key, None)
+        raw = default if val is None else val
     try:
         return int(raw)
     except (TypeError, ValueError):

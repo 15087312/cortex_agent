@@ -7,9 +7,10 @@ pynput>=1.7.6
 pyautogui>=0.9.54
 pyserial>=3.5
 
-# 本地 TTS 合成后端（Kokoro → Piper → macOS say → edge-tts）。
-# 权重不随 pip 发布，需放到 data/models/（见 modules/desktop_pet/voice/tts.py）；
-# 缺失时自动回退到下一个后端，不影响核心功能。
+# Apple Silicon 上优先用本机缓存的 Qwen3-TTS，模型权重不随 pip 发布。
+mlx-audio==0.4.4; sys_platform == "darwin" and platform_machine == "arm64"
+soundfile>=0.12.1; sys_platform == "darwin" and platform_machine == "arm64"
+# Kokoro / Piper 从 data/models/ 读取权重，不可用时继续回退。
 kokoro>=0.7.4
 piper-tts>=1.8.0
 misaki[zh]>=0.7.4

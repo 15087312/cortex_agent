@@ -1,0 +1,82 @@
+float seg(V p,V a,V b){V l=b-a;return length(p-a-l*sat(dot(p-a,l)/dot(l,l)));}
+C ether(V p,float t,bool hero){
+ float heat=max(max(ss(2.54,2.7,t)*ss(5.8,5.1,t),ss(23.93,24.12,t)*ss(40.,39.,t)),ss(85.,85.4,t)*ss(88.5,88.2,t));
+ float violet=ss(39.95,40.1,t)*ss(58.9,58.2,t);
+ C a=mix(mix(mint,C(.35,.36,1.),violet),C(1.,.245,.068),heat);
+ C b=mix(sky,C(1.,.71,.23),heat);float time=t*.28;
+ V q=p-V(.74*cos(time*.72),.2*sin(t*.46));
+ C c=C(.00041,.0013,.0027)+a*.007*bell(length(q*V(.76,1.2)))+b*.006*bell(length((p+V(1.,.8))*V(.68,1.7)));
+ if(t>72.33&&t<85.34)return dark;
+ float w=hero?.97:.21;
+ if(t>49.97&&t<52.)w=1.;
+ if(t>88.45)q=p-V(0,.31);
+ float spiral=ss(49.94,50.5,t)*ss(52.15,51.7,t);
+ V body=rot(q,-.53+.38*sin(time));
+ V st=V(body.x,body.y*(1.1+.5*sin(time)));
+ float ph=atan2(st.y,st.x);
+ float radius=length(st);
+ float r=radius+.145*sin(ph*2.+t*.52)+.057*cos(ph*3.+time);
+ float f=.76+.16*sin(time*2.)+.19*spiral*cos(3.*t);
+ float da=r-f;
+ float pos=.5+.5*sin(2.*ph+t*.71+da*6.);
+ C hair=mix(a,b,pos);
+ float h=ss(.32,.98,pos);
+ float pl=ss(.0,.12,da)*ss(.8,.16,da);
+ float phase=da*34.+.5*sin(ph*3.+t);
+ float rays=pow(sat(.5+.5*cos(phase*5.)),15.);
+ float band=sq(.5+.5*cos(phase));
+ c+=w*hair*(.014*bell(da*5.)+(.035+.19*h)*pl*(band*.35+.47*rays)*(.32+.68*h)+(.42+1.6*h)*bell((da-.006)*245.)*(.09+.91*h));
+ c+=w*mix(hair,snow,.75)*bell((da+.018)*480.)*h*.39;
+ c+=w*b*(.14*bell((da-.031)*101.)+.027*bell((da+.082)*34.))*h;
+ c+=w*.055*a*pl*band*h;
+ if(hero||spiral>.01){
+   c+=.7*dust(rot(p,time*.12),t*.19,7.);
+   for(int i=0;i<4;i++){
+    float j=float(i),angle=(time+j*1.57+.4*sin(t*.3+j));
+    V arc=rot(q,angle);arc.y*=1.22+j*.33;
+    float d=length(arc)-1.1-.13*j+.1*sin(j+time);
+    float knee=bell((arc.x-.75)*4.);
+    c+=w*mix(a,gold,sq(j/3.))*(bell(d*275.)*(.09+.93*knee)+.056*bell(d*42.)*knee);
+   }
+ }
+ return c;
+}
+float ch(C w){V p=w.xy;float m=min(seg(p,V(-.66,.01),V(-.18,-.42)),seg(p,V(-.18,-.42),V(.66,.48)))-.128;
+ V v=V(m,abs(w.z)-.137)+.043;return min(max(v.x,v.y),0.)+length(max(v,0.))-.043;}
+C mark(V p,float t,C c){
+ bool later=t>=2.6&&t<5.75;
+ bool close=t>80.;float x=close?t-85.33:t;
+ float u=out(0.,1.26,x);
+ V q=p-V(.82*u,.04*sin(t*2.));float rotY=.28-.15*x+1.23*(1.-u);
+ q=rot(q,.65*(1.-u)+.058*cos(x*2.));
+ float z=.94+1.67*(1.-u);
+ if(later){q.y+=.06;rotY+=.62*ss(2.56,3.8,t);q.x+=(hash(floor(q.y*12.)+floor(t*6.))-.5)*.57*ss(2.6,3.28,t);}
+ C ro=C(0,0,5.),rd=normalize(C(q/z,-5.));ro.xz=rot(ro.xz,rotY);rd.xz=rot(rd.xz,rotY);
+ float d=3.28; C w;
+ for(int k=0;k<41;k++){w=ro+d*rd;float h=ch(w);if(h<.0004)break;d+=h;if(d>6.7)return c;}
+ C e=C(.0008,0,0);C n=normalize(C(ch(w+e.xyy)-ch(w-e.xyy),ch(w+e.yxy)-ch(w-e.yxy),ch(w+e.yyx)-ch(w-e.yyx)));
+ C r=reflect(rd,n);C mat=later||close?C(1.,.21,.055):mint;
+ float fres=pow(1.-abs(dot(n,rd)),2.);
+ C col=mat*(.075+.38*(.5+.5*sin(w.x*5.+w.y+t*2.)))+envMap(r,w,t)*(.21+.8*fres);
+ col+=mat*2.4*bell((abs(w.z)-.084)*116.);
+ col+=snow*.3*bell((w.x-.5*w.y+.72*sin(t*2.))*8.);
+ if(later)col*=ss(5.4,2.7,t)*.79;
+ if(close)col*=.19;
+ return col;
+}
+C glass(V p,float t,float px,texture2d<float> logo){
+ bool many=t>=17.6&&t<20.9;bool tail=t>=88.5;
+ float a=many?t-17.6:(tail?t-88.5:t-5.75);
+ float u=out(0.,1.8,a);
+ V q=p;
+ float z=.592+.025*sin(a*1.52);
+ Form f;f.stacks=many?1:0;f.thick=many?.083:.15;
+ f.sep=many?.19+.48*ss(.05,1.25,a)+.07*sin(a*2.):1.;
+ f.rz=many?.06*sin(a*2.):.15-.057*a;
+ f.rx=many?.97+.18*sin(a*1.4):-.17+.078*a;
+ f.ry=many?-.83+a*.41:.47-.143*a;
+ if(many){q.x-=.837;q.y+=.016;z=.54+.92*(1.-u);f.ry-=1.4*(1.-u);}
+ else if(tail){q.y-=.335;z=.267+1.16*(1.-u);f.ry=-1.5*(1.-u)+.083*cos(a);f.rx=-.52*(1.-u)+.07*sin(a);f.rz=.63*(1.-u);}
+ else {q.x-=.856*out(.04,1.55,a);q.y+=.02-.061*sin(a*1.2);z+=1.73*(1.-u)+.9*ss(9.28,9.7,t);f.ry+=1.12*(1.-u);f.rx-=.73*(1.-u);f.rz-=.63*(1.-u);}
+ C c=ether(p,t,true);
+ if(tail)c=dark+(c-dark)*.44+mint*.022*bell(length(q)*2.1);
