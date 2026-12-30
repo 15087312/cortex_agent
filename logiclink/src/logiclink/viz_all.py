@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from pathlib import Path
+from typing import TypedDict
 
 from .evidence import facts_of
 from .v2_graph import _resolve_edges
@@ -119,6 +120,13 @@ def _layout(mods: dict, edges: dict) -> tuple[list[dict], int, int]:
     return laid, W, H
 
 
+_Edge = TypedDict("_Edge", {"from": str, "to": str, "kind": str, "ev": list[tuple[str, int]]})
+
+
+class _DrawnEdge(_Edge):
+    d: str
+
+
 def render_full_html(decls, cfg, out_path: str | Path, root: Path | None = None) -> Path:
     root = Path(root) if root is not None else Path.cwd()
     mods = _module_map(root, cfg.scan_roots)
@@ -154,7 +162,7 @@ def render_full_html(decls, cfg, out_path: str | Path, root: Path | None = None)
             return "e302"
         return "plain"
 
-    edges_out = []
+    edges_out: list[_Edge] = []
     seen: set[tuple[str, str]] = set()
     for (la, lb) in sorted(real):
         a, b = mods[la]["short"], mods[lb]["short"]
@@ -168,7 +176,7 @@ def render_full_html(decls, cfg, out_path: str | Path, root: Path | None = None)
 
     # geometry
     pos = {n["id"]: (n["x"], n["y"]) for n in laid}
-    ge = []
+    ge: list[_DrawnEdge] = []
     for e in edges_out:
         ax, ay = pos[e["from"]]
         bx, by = pos[e["to"]]
@@ -221,7 +229,7 @@ def render_full_html(decls, cfg, out_path: str | Path, root: Path | None = None)
     for e in ge:
         stats[e["kind"]] += 1
     nodes_json = json.dumps([{k: n[k] for k in ("id", "long", "root", "wired", "x", "y", "w", "h", "layer")} for n in laid], ensure_ascii=False)
-    edges_json = json.dumps([{k: e[k] for k in ("from", "to", "kind", "ev", "d")} for e in ge], ensure_ascii=False)
+    edges_json = json.dumps(ge, ensure_ascii=False)
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
