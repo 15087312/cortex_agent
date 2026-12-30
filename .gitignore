@@ -206,7 +206,4 @@ data/speaker_profiles/
 
 # CortexBench autonomy 实验运行产物（多模型/多轮诊断输出，非精选归档报告；
 # 需要入库的精选报告仍可单独 git add -f）
-/evals/cortexbench/reports/autonomy_*/traces.jsonl
-/evals/cortexbench/reports/autonomy_*/audits/
-/evals/cortexbench/reports/autonomy_*/summary.json
-/evals/cortexbench/reports/autonomy_*/summary.md
+/evals/cortexbench/reports/autonomy_*/

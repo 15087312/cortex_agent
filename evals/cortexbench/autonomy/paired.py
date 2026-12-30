@@ -19,7 +19,7 @@ def protocol_id(task: TaskSpec, cap: float | None, expert_steps: int, extractor,
     """Keep eligibility identical across user conditions, independent of run order."""
     from evals.cortexbench.autonomy.tasks import compute_suite_manifest
 
-    config = [SCORE_VERSION, "closeout-1", compute_suite_manifest([task])["suite_sha256"], cap, expert_steps,
+    config = [SCORE_VERSION, "closeout-2", compute_suite_manifest([task])["suite_sha256"], cap, expert_steps,
               task.public_artifacts, extractor.model_name if extractor else "", settings]
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:20]
 

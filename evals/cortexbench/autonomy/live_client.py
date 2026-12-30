@@ -6,6 +6,7 @@ Reserve ahead of each request and settle against reported provider usage.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -316,9 +317,9 @@ class GeminiStudioClient:
 
     def _parse_response(self, data: dict[str, Any]) -> ModelReply:
         cands = data.get("candidates") or []
-        if not cands:
-            raise RuntimeError("Gemini returned empty candidates.")
-        parts = cands[0].get("content", {}).get("parts") or []
+        if not cands and (data.get("promptFeedback") or data.get("error")):
+            raise RuntimeError("Gemini rejected the request.")
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
         content = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
         usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
         in_tok = int(usage.get("promptTokenCount") or 0)
@@ -420,7 +421,8 @@ class OpenRouterClient:
                 req = urllib.request.Request(self.api_url, data=body, headers=headers, method="POST")
                 try:
                     with urllib.request.urlopen(req, timeout=time_left(self.timeout_seconds)) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
+                        raw = resp.read()
+                        data = json.loads(raw) if raw.strip() else {}
                     return self._parse_response(data, reserved)
                 except urllib.error.HTTPError as exc:
                     last_err = f"HTTP {exc.code}"
@@ -442,14 +444,24 @@ class OpenRouterClient:
             raise
 
     def _parse_response(self, data: dict[str, Any], reserved: float) -> ModelReply:
+        if not isinstance(data, dict) or data.get("error"):
+            self.budget.settle(reserved, reserved)
+            raise RuntimeError("OpenRouter returned an error response.")
         choices = data.get("choices") or []
-        if not choices:
-            self.budget.settle(reserved, 0.0)
-            raise RuntimeError("OpenRouter returned empty choices.")
-        content = str(choices[0].get("message", {}).get("content") or "")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message") or {}
+        if not isinstance(message, dict) or message.get("refusal") or choice.get("finish_reason") in (
+                "content_filter", "error", "refusal"):
+            self.budget.settle(reserved, reserved)
+            raise RuntimeError("OpenRouter did not return a usable completion.")
+        content = str(message.get("content") or "")
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         cost_val = usage.get("cost")
-        if not isinstance(cost_val, (int, float)) or cost_val < 0:
+        estimated = cost_val is None and not content.strip()
+        if estimated:
+            # Empty transports can still be billed. Charge the reservation before a bounded retry.
+            cost_val = reserved
+        if type(cost_val) not in (int, float) or not math.isfinite(cost_val) or cost_val < 0:
             self.budget.settle(reserved, reserved)
             raise RuntimeError("OpenRouter response missing usage.cost billing field.")
         self.budget.settle(reserved, float(cost_val))
@@ -467,5 +479,6 @@ class OpenRouterClient:
                 "completion_tokens": int(usage.get("completion_tokens") or 0),
                 "cached_tokens": int(details.get("cached_tokens") or 0),
                 "cost": float(cost_val),
+                **({"estimated": True} if estimated else {}),
             },
         )

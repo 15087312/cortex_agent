@@ -186,11 +186,12 @@ def _run_expert_subtask(
     if channel:
         channel.prepare(messages)
     for index in range(max_expert_steps):
-        reply = budget.call(caller, messages, "expert")
+        reply = budget.action(caller, messages, "expert", 0)
         action = parse_action_json(reply.content)
         if action is None:
             toolbox.audit.statement("report", "expert", reply.content)
-            messages.append({"role": "assistant", "content": reply.content})
+            if reply.content.strip():
+                messages.append({"role": "assistant", "content": reply.content})
             messages.append({"role": "user", "content": "Invalid output. Respond with ONE valid JSON object."})
             continue
         if channel and str(action.get("tool")) in CONTROLS:
@@ -292,7 +293,7 @@ def run_live_task_arm(
                     messages.append({"role": "user", "content": hint})
                 if channel and (note := budget.closeout(step)):
                     messages.append({"role": "user", "content": note})
-                reply = budget.action(caller, messages, role, step) if channel else budget.call(caller, messages, role)
+                reply = budget.action(caller, messages, role, step)
                 action = parse_action_json(reply.content)
                 if action is None:
                     toolbox.audit.statement("text", role, reply.content, step=step)

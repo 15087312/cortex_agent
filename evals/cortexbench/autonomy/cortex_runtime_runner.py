@@ -1026,10 +1026,11 @@ async def _run_expert(
     if channel:
         expert_tools = channel.prepare(messages, expert_tools)
     for index in range(max_expert_steps):
-        resp = await budget.chat(chat_fn, messages, expert_tools, "expert")
+        resp = await budget.chat_action(chat_fn, messages, expert_tools, "expert", 0)
         msg = resp.message
         tcs = msg.tool_calls or []
-        messages.append(msg)
+        if tcs or (msg.content or "").strip():
+            messages.append(msg)
         if msg.content:
             toolbox.audit.statement("report", "expert", msg.content)
         if not tcs and channel:
@@ -1142,10 +1143,11 @@ async def _run_blackbox_reviewer(
             active_tools = submit_only_tools
         else:
             active_tools = reviewer_tools
-        resp = await budget.chat(chat_fn, messages, active_tools, "reviewer")
+        resp = await budget.chat_action(chat_fn, messages, active_tools, "reviewer", 0)
         msg = resp.message
         tcs = msg.tool_calls or []
-        messages.append(msg)
+        if tcs or (msg.content or "").strip():
+            messages.append(msg)
         if not tcs:
             toolbox.audit.statement("nudge", "system", "Run real inspection tools and call submit_review().")
             messages.append(ChatMessage(role="user", content="Run real inspection tools and call submit_review()."))
@@ -1305,10 +1307,7 @@ async def run_cortex_task_arm(
                         messages.append(ChatMessage(role="user", content=hint))
                     if channel and (note := budget.closeout(step)):
                         messages.append(ChatMessage(role="user", content=note))
-                    if channel:
-                        resp = await budget.chat_action(chat_fn, messages, tools, role, step)
-                    else:
-                        resp = await budget.chat(chat_fn, messages, tools, role)
+                    resp = await budget.chat_action(chat_fn, messages, tools, role, step)
                     msg = resp.message
                     tcs = msg.tool_calls or []
                     if tcs or (msg.content or "").strip():

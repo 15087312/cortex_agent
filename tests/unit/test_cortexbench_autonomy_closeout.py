@@ -92,3 +92,18 @@ def test_empty_replies_still_spend_the_token_and_cost_budget():
     with pytest.raises(LimitReached, match="tokens"):
         budget.action(Empty(), [], "single", 1)
     assert budget.tokens == 10 and budget.model_calls == 1 and budget.cost_usd == 0.01
+
+
+@pytest.mark.parametrize("first", [b"", b'{"choices":[],"usage":{"cost":0.001}}',
+                                    b'{"choices":[{"message":null}],"usage":{"cost":0.001}}'])
+def test_empty_openrouter_response_includes_its_cost_and_can_recover(monkeypatch, first):
+    from io import BytesIO
+    bodies = iter([first, b'{"choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.003}}'])
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: BytesIO(next(bodies)))
+    tracker = BudgetTracker(1)
+    client = OpenRouterClient(api_key="offline", budget=tracker)
+    budget = RunBudget(BudgetSpec(max_model_calls=3), 1)
+    assert budget.action(client, [], "single", 1).content == "ok"
+    assert budget.empty_retries == 1 and budget.model_calls == 2
+    assert tracker.reserved_usd == 0
+    assert tracker.spent_usd == budget.cost_usd == pytest.approx(0.004 if first else 0.005)
