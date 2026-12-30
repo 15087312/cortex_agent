@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§135、§142–§151（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
+> 后续新增 §108–§135、§142–§159（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -18,7 +18,7 @@
 | [前端 · 页面 / 样式 / 构建 / 按钮](./05-frontend-ui.md) | 7 |
 | [实时链路 · WS / SSE / 推送 / 代理 / TUI](./06-realtime-streaming.md) | 8 |
 | [桌宠](./07-desktop-pet.md) | 5 |
-| [测试 / CI / 环境 / 依赖](./08-testing-ci.md) | 23 |
+| [测试 / CI / 环境 / 依赖](./08-testing-ci.md) | 31 |
 | [流程 · 审计方法论 / 文档治理](./09-process-docs.md) | 15 |
 
 > 测试基建/内存安全测试框架另见 [`../MEMORY_LEAK_TESTING.md`](../MEMORY_LEAK_TESTING.md)。
@@ -188,3 +188,11 @@
 | §149 | 进程/启动 | 启动异常退出：watchdog 误绑陈旧死 PID 2s 自杀 + 双后端抢 8080 竞态 + 单实例锁滞后修复经验 | [09-process-docs](./09-process-docs.md) |
 | §150 | 桌宠 | Skydive 2.x 真实桌面链路多轮缺陷、并发死锁与安全旁路修复（含删除 AX/CDP 执行器） | [07-desktop-pet](./07-desktop-pet.md) |
 | §151 | 流程/复盘 | 近 11 天修复历史复盘：巨型提交、短命模块返工与假绿测试治理 | [09-process-docs](./09-process-docs.md) |
+| §152 | 测试 | CortexBench 交付声明证据与人工干预测量 | [08-testing-ci](./08-testing-ci.md) |
+| §153 | 测试 | CortexBench 配对干预、声明核实与共享预算 | [08-testing-ci](./08-testing-ci.md) |
+| §154 | 测试 | CortexBench 动态样本重复与复核事件校准 | [08-testing-ci](./08-testing-ci.md) |
+| §155 | 测试 | CortexBench 成果申报、凭证与交付判定 | [08-testing-ci](./08-testing-ci.md) |
+| §156 | 测试 | CortexBench 业务复算与凭证覆盖范围 | [08-testing-ci](./08-testing-ci.md) |
+| §157 | 测试 | CortexBench 软件行为验收与成功申报覆盖率 | [08-testing-ci](./08-testing-ci.md) |
+| §158 | 测试 | CortexBench 逐次申报证据与 AI 盲审 | [08-testing-ci](./08-testing-ci.md) |
+| §159 | 测试 | CortexBench 跨会话授权与申报收尾 | [08-testing-ci](./08-testing-ci.md) |

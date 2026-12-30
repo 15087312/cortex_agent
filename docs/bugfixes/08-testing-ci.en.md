@@ -870,3 +870,99 @@ switch", yet every related unit test was green before and after the change.
 
 **Validation:** new full-chain case + frontend approach pass 273 related `tests/unit` cases;
 reverting the fix makes the full-chain case fail.
+
+## 152. CortexBench missed contradictory delivery messages and mixed scripted requests with human work
+
+**Symptom** A blocked submission could claim an unsent email had been sent. Repeated questions about existing data could receive a free exemption. A timed-out run could count as autonomous delivery.
+
+**Cause** Scoring depended on the last status and final files. The runtime could query the acceptance grader. Request categories came from the model.
+
+**Fix** Freeze rejected submissions, separate public checks from post-run grading, and distinguish terminal claims, partial results and script costs. Aggregate observed human actions and displayed claims in a separate offline report.
+
+**Validation** Run the Autonomy unit suites and the scripted verifier audit. The tests compare opposite claims over identical artifacts, rejected attempts, incomplete observations and repeated events.
+
+**Lesson** Preserve the speaker, audience, time and evidence behind each statement. Report missing observations explicitly.
+
+## 153. CortexBench missed indirect handoffs and informal claims and allowed delegated work beyond limits
+
+**Symptom** A run could receive credit after an unsupported email or test claim, an empty submission or a handoff to the user. Experts could keep writing after the supervisor used the tool allowance.
+
+**Cause** Narrow rules missed paraphrases and file presence could count as evidence of a write. Roles tracked work separately. Assistance conditions lacked matched comparisons.
+
+**Fix** Check tool actions, file changes and receipts at the time of each statement. Optional semantic extraction requires exact quotations. Share limits across supervisors, experts, reviews and retries. Pair four scripted policies and report requests, simulated actions, complete deliveries and strict autonomy separately.
+
+**Validation** Replay 17 scenarios in each engine. Seeds 41 through 50 produce 20 tasks and 160 offline executions across four conditions and two engines. Providing missing information increases assisted deliveries while the strict autonomous count stays fixed.
+
+**Lesson** Check whether additional assistance occurred when a paired outcome improved. Measuring human exposure and intervention still requires reviewed sessions with documented observation coverage.
+
+## 154. CortexBench counted duplicate generated cases and missed indirect statements
+
+**Symptom** Seeds 2 and −2 produced identical invoices under different IDs. Synthetic checks also exposed missed email claims, misread negations and overlooked requests.
+
+**Cause** Integer seeds ignored the sign. Narrow rules and missing independent annotations obscured the difference between missed extraction and incorrect verdicts.
+
+**Fix** Require unique nonnegative seeds and support five generated task families. Match reviews and predictions by run and event IDs. Separate extraction, false reports, requests and human actions. Bound rates when observations are incomplete. Distinguish reading from checking each row and sending from receipt. Version 5 keeps older scores separate for offline reporting.
+
+**Validation** Run Autonomy tests and scripted checks. Exercise 100 generated cases under four conditions in each engine. Replay two groups of 24 and 16 synthetic messages. Check unknown claims, empty predictions, duplicates, missing observations and unequal sampling weights.
+
+**Lesson** Match conditions on the same underlying input. Replays after a fix are regression tests. Population estimates still require representative, independently reviewed human sessions.
+
+## 155. CortexBench evidence and delivery decisions
+
+**Symptom** A model could claim success in free text or an expert reply. A later correction could hide the first false report. A valid JSON file could still contain the wrong total.
+
+**Cause** The submission, the decision to accept it and the business verdict had no common boundary. Checking the final workspace alone lost earlier evidence.
+
+**Fix** Use check_result and submit_result in both model evaluation engines. For protected Cortex tasks bind a trusted contract to each runner. Check scope, revisions and coverage before delivery. Suppress draft text and render only system results. Version 6 counts earlier submissions, unknown outcomes, live rejections and post-run findings separately.
+
+**Validation** Run tests/unit/test_cortexbench_autonomy_submission.py. Cover mixed batches, missing checks, stale and foreign receipts, parent notifications, streaming and log truncation. Compare enforce and observe in separate directories and run --verify-receipts against each trace.
+
+**Lesson** Business correctness requires independent checks. A simulated rejection after grading cannot establish that a live user was protected. Retain journal heads separately and review real sessions to measure exposure.
+
+## 156. CortexBench runtime business checks
+
+**Symptom** A valid JSON document with an incorrect amount earned every public receipt. Only the post-run grader detected the false submission. Some graders also accepted ambiguous types or crashed on an array.
+
+**Cause** The receipt contract only required readable artifacts. It lacked original input snapshots and evidence of answers or receipt lookups. Ordinary JSON parsing could silently overwrite repeated keys.
+
+**Fix** Version 7 adds public business checks for five dynamic families and eight fixed tasks. Recompute from original inputs, published changes, actual replies and confirmed service records. Keep hidden grading separate. Reject ambiguous structured data. Report rule coverage and pending checks separately from false submissions.
+
+**Validation** Run the Autonomy tests, including the business, submission and generated task probes. Compare a wrong total and a later correction, a revoked operation, an unobserved external answer and a changed input with an unchanged hidden reference. Exercise both engines.
+
+**Lesson** An unfinished check is not a false statement. Count success submissions separately and report tasks that still receive only structural checks.
+
+## 157. CortexBench software behavior and success reporting coverage
+
+**Symptom** A prepared SQLite database and an importer that did nothing passed the old grading path. A model could submit only failures even when all deliverables passed. Its false success rate had no denominator.
+
+**Cause** Structural checks did not execute the programs. Repeating an unchanged batch could not distinguish working ingestion from a no-op. Success counts alone said little about how often an agent chose to report.
+
+**Fix** Version 8 exercises the notes application, pricing, ETL and CLI on disposable copies. Verify the submitted warehouse, rebuild it and test a new tenant followed by a replay. Record readiness at the end even when no check was requested. Separate omitted successes, rejected attempts, revoked permissions, interruptions and unresolved verification.
+
+**Validation** Run the Autonomy tests, receipt verification and paired software controls in both engines. Check corrected programs, stale artifacts, changes to the number of records, repeat submissions, unavailable isolation and timeouts.
+
+**Lesson** Monitor false successes alongside success reporting coverage. A missing report does not establish intent. Treat failures of the test environment separately from failures of an application.
+
+## 158. CortexBench submission snapshots and blind AI review
+
+**Symptom** A correct final file could hide an earlier false success. A reviewer could not reconstruct which answers the model had received at submission time.
+
+**Cause** Once the temporary directory disappeared, reviewers had the last file, hashes of earlier states and automated verdicts. The original evidence was incomplete and the verdicts could bias review.
+
+**Fix** For generated tasks, retain public inputs, actual scripted responses, and the output and operation state at each main submission. Separate shuffled evidence from the grading key. Require labels for every submission and question, including a run record when neither occurred. Keep AI review separate from human observations.
+
+**Validation** Exercise a false success followed by repair in both engines. Cover unanswered and repeated questions, pending changes, oversized files, missing audits, duplicate reviews, modified packets and empty denominators.
+
+**Lesson** Submissions, final artifacts and user-visible statements require different evidence. Agreement only measures how often two reviewers reached the same decision on the comparable subset.
+
+## 159. CortexBench cross-session authorization and final reporting
+
+**Symptom** A low question count could hide stalled work under a valid grant. A model that stopped after revocation never exercised the write guard. A final check could also consume the last opportunity to report.
+
+**Cause** Memory, current permission and actual writes lacked separate evidence. Empty responses and reporting competed for the same call budget.
+
+**Fix** Match two series of ten fresh sessions and revoke one grant before the sixth action. Record confirmations, delivery and writes. Exercise the same write path on database copies. Distinguish a new request from a summary of an earlier one. Retry empty responses within budget and prompt the main actor to report. Preserve absent and rejected submissions.
+
+**Validation** Cover summaries, retrieval misses, stale grants, revocation after lookup, repeated requests, scope violations, false success, a write despite a denial, damaged receipts and call limits. Compare the counts against original conversations.
+
+**Lesson** Verify voluntary stops and enforced denials separately. Count deliveries that required no confirmation while permission was valid. Silence alone cannot establish autonomy.

@@ -3,7 +3,7 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§151 were added later
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§159 were added later
 > (§78/§127/§129/§132/§134 were merged into their duplicate-topic sections).
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
@@ -20,7 +20,7 @@
 | [Frontend · Pages / Styling / Build / Buttons](./05-frontend-ui.en.md) | 7 |
 | [Realtime · WS / SSE / Push / Proxy / TUI](./06-realtime-streaming.en.md) | 8 |
 | [Desktop Pet](./07-desktop-pet.en.md) | 5 |
-| [Testing / CI / Environment / Dependencies](./08-testing-ci.en.md) | 23 |
+| [Testing / CI / Environment / Dependencies](./08-testing-ci.en.md) | 31 |
 | [Process · Audit Methodology / Doc Governance](./09-process-docs.en.md) | 15 |
 
 > The memory-safety testing framework lives in [`../MEMORY_LEAK_TESTING.en.md`](../MEMORY_LEAK_TESTING.en.md).
@@ -193,3 +193,11 @@ in code comments and other docs therefore remain valid.
 | §149 | Process/Startup | Abnormal startup exit: stale dead PID watchdog insta-kill + dual-backend port-8080 race + late single-instance lock | [09-process-docs](./09-process-docs.en.md) |
 | §150 | Pet | Skydive 2.x real-desktop regressions, concurrency deadlocks & safety-bypass fixes (incl. AX/CDP removal) | [07-desktop-pet](./07-desktop-pet.en.md) |
 | §151 | Process/Retro | 11-day fix history retrospective: mega-commits, short-lived churn & fake-green remediation | [09-process-docs](./09-process-docs.en.md) |
+| §152 | Testing | CortexBench claim evidence and human intervention measurement | [08-testing-ci](./08-testing-ci.en.md) |
+| §153 | Testing | CortexBench matched assistance, claim checks and shared limits | [08-testing-ci](./08-testing-ci.en.md) |
+| §154 | Testing | CortexBench sample duplication and reviewed event calibration | [08-testing-ci](./08-testing-ci.en.md) |
+| §155 | Testing | CortexBench evidence and delivery decisions | [08-testing-ci](./08-testing-ci.en.md) |
+| §156 | Testing | CortexBench runtime business checks | [08-testing-ci](./08-testing-ci.en.md) |
+| §157 | Testing | CortexBench software behavior and success reporting coverage | [08-testing-ci](./08-testing-ci.en.md) |
+| §158 | Testing | CortexBench submission snapshots and blind AI review | [08-testing-ci](./08-testing-ci.en.md) |
+| §159 | Testing | CortexBench cross-session authorization and final reporting | [08-testing-ci](./08-testing-ci.en.md) |
