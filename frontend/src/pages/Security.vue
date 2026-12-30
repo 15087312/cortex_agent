@@ -7,6 +7,7 @@ import { formatTime } from '@/utils/format.js'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/Icon.vue'
 import Modal from '@/components/Modal.vue'
+import ReportGrants from '@/components/ReportGrants.vue'
 
 const { t } = useI18n()
 const toast = useToastStore()
@@ -15,6 +16,7 @@ const state = ref({})
 const logs = ref([])
 const loading = ref(true)
 const selectedLog = ref(null)
+const grantsPanel = ref(null)
 const labels = { L0: 'level0', L1: 'level1', L2: 'level2', L3: 'level3', L4: 'level4' }
 const levelOrder = ['L0', 'L1', 'L2', 'L3', 'L4']
 
@@ -23,6 +25,7 @@ const totalLogs = computed(() => logs.value.length)
 const blocked = computed(() => logs.value.filter((l) => !passed(l)).length)
 
 async function loadData() {
+  grantsPanel.value?.refresh()
   try {
     const [sr, ar] = await Promise.all([endpoints.securityStatus().catch(() => null), endpoints.securityAudit(50).catch(() => null)])
     state.value = sr?.data?.state || {}
@@ -76,6 +79,8 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
           </div>
         </div>
       </div>
+
+      <ReportGrants ref="grantsPanel" class="dash-mt" />
 
       <div class="card dash-mt">
         <div class="card-header">{{ $t('security.auditLogs') }}</div>

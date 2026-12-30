@@ -279,6 +279,9 @@ export const endpoints = {
   deleteAuthoredPlugin: (name, forget = true, signal) => request('DELETE', '/plugins/authored/' + encodeURIComponent(name) + '?forget=' + (forget ? 'true' : 'false'), undefined, signal),
 
   securityStatus: (signal) => request('GET', '/security/status', undefined, signal),
+  reportGrants: (signal) => request('GET', '/security/report-grants', undefined, signal),
+  issueReportGrant: (scope, signal) => request('POST', '/security/report-grants', scope, signal),
+  revokeReportGrant: (id, signal) => request('DELETE', '/security/report-grants/' + encodeURIComponent(id), undefined, signal),
   securityAudit: (l, signal) => request('GET', '/security/audit?limit=' + (l || 50), undefined, signal),
   setSecuritySwitch: (l, e, signal) => request('POST', '/security/switch?level=' + encodeURIComponent(l) + '&enable=' + e, undefined, signal),
 
