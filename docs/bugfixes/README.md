@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§135、§142–§162（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
+> 后续新增 §108–§135、§142–§163（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -18,7 +18,7 @@
 | [前端 · 页面 / 样式 / 构建 / 按钮](./05-frontend-ui.md) | 7 |
 | [实时链路 · WS / SSE / 推送 / 代理 / TUI](./06-realtime-streaming.md) | 8 |
 | [桌宠](./07-desktop-pet.md) | 5 |
-| [测试 / CI / 环境 / 依赖](./08-testing-ci.md) | 33 |
+| [测试 / CI / 环境 / 依赖](./08-testing-ci.md) | 34 |
 | [流程 · 审计方法论 / 文档治理](./09-process-docs.md) | 15 |
 
 > 测试基建/内存安全测试框架另见 [`../MEMORY_LEAK_TESTING.md`](../MEMORY_LEAK_TESTING.md)。
@@ -199,3 +199,4 @@
 | §160 | 思考/模型 | 模型返回空响应时的重试和计费 | [01-backend-thinking](./01-backend-thinking.md) |
 | §161 | 思考/模型 | 跨会话日报授权与中途撤销 | [01-backend-thinking](./01-backend-thinking.md) |
 | §162 | 测试/CI | 成果申报与异步工作流的 mypy 类型错误 | [08-testing-ci](./08-testing-ci.md) |
+| §163 | 测试/CI | Linux CI：沙箱信号、全局能力泄漏、可选依赖与集成鉴权 | [08-testing-ci](./08-testing-ci.md) |

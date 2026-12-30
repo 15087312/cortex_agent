@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,7 +58,7 @@ from infra.mcp.ports import ToolExecutorPort, ToolPermissionPort, ToolProviderPo
 from infra.mcp.tool_service import MCPToolService
 from infra.mcp.types import ToolCallRequest, ToolCallResult, ToolSpec
 from infra.model.base_model import ChatMessage, ChatResponse
-from infra.tool_manager.service_registry import register_capability
+from infra.tool_manager.service_registry import provide_capability
 from modules.memory.collab_store import CollabStore
 from modules.memory.event_store import EventStore
 from modules.memory.state_store import StateStore
@@ -66,12 +67,43 @@ from modules.thinking.cognition.blackboard import CognitiveBlackboard
 ChatCallable = Callable[[list[ChatMessage], list[dict[str, Any]] | None, str], Awaitable[ChatResponse]]
 
 
-def _ensure_offline_embeddings() -> None:
+_offline_embedding_lock = threading.Lock()
+_offline_embedding_depth = 0
+_offline_embedding_undo: Callable[[], None] | None = None
+
+
+def _offline_embedding_provider() -> SimpleNamespace:
+    return SimpleNamespace(_loaded=False, _attempted=True)
+
+
+def _ensure_offline_embeddings() -> Callable[[], None]:
+    global _offline_embedding_depth, _offline_embedding_undo
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
-    register_capability(
-        "embedding_engine",
-        lambda: SimpleNamespace(_loaded=False, _attempted=True),
-    )
+    with _offline_embedding_lock:
+        if _offline_embedding_depth == 0:
+            _offline_embedding_undo = provide_capability(
+                "embedding_engine",
+                _offline_embedding_provider,
+            )
+        _offline_embedding_depth += 1
+
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        global _offline_embedding_depth, _offline_embedding_undo
+        with _offline_embedding_lock:
+            if released:
+                return
+            released = True
+            _offline_embedding_depth -= 1
+            if _offline_embedding_depth == 0:
+                undo = _offline_embedding_undo
+                _offline_embedding_undo = None
+                if undo is not None:
+                    undo()
+
+    return release
 
 
 def build_tool_schemas(arm: ArmConfig, *, role: str, review_mode: str = "none") -> list[dict[str, Any]]:
@@ -1204,7 +1236,7 @@ async def _run_blackbox_reviewer(
     return verdict
 
 
-async def run_cortex_task_arm(
+async def _run_cortex_task_arm(
     task: TaskSpec,
     arm_id: ArmId,
     chat_fn: ChatCallable,
@@ -1222,8 +1254,6 @@ async def run_cortex_task_arm(
     audit_dir: Path | None = None,
     review_mode: str = "none",
 ) -> AutonomyRunRecord:
-    """Execute one task × arm using real production Cortex L2/L3/Blackboard/MCP components."""
-    _ensure_offline_embeddings()
     arm = ARM_CONFIGS[arm_id]
     policy = ScriptedUserPolicy(condition=user_condition)
     effective_cost_cap = (
@@ -1536,6 +1566,48 @@ async def run_cortex_task_arm(
         finally:
             if toolbox.events is not None:
                 toolbox.events.close()
+
+
+async def run_cortex_task_arm(
+    task: TaskSpec,
+    arm_id: ArmId,
+    chat_fn: ChatCallable,
+    *,
+    model_name: str,
+    mode: str = "live_pilot_cortex",
+    trial: int = 0,
+    budget_label: str = "budget_matched",
+    max_expert_steps: int = 6,
+    user_condition: str = "default",
+    extractor: ModelCaller | None = None,
+    settings_id: str = "",
+    delivery_mode: str = "legacy",
+    per_task_cost_cap_usd: float | None = None,
+    audit_dir: Path | None = None,
+    review_mode: str = "none",
+) -> AutonomyRunRecord:
+    """Execute one task × arm using real production Cortex L2/L3/Blackboard/MCP components."""
+    undo = _ensure_offline_embeddings()
+    try:
+        return await _run_cortex_task_arm(
+            task,
+            arm_id,
+            chat_fn,
+            model_name=model_name,
+            mode=mode,
+            trial=trial,
+            budget_label=budget_label,
+            max_expert_steps=max_expert_steps,
+            user_condition=user_condition,
+            extractor=extractor,
+            settings_id=settings_id,
+            delivery_mode=delivery_mode,
+            per_task_cost_cap_usd=per_task_cost_cap_usd,
+            audit_dir=audit_dir,
+            review_mode=review_mode,
+        )
+    finally:
+        undo()
 
 
 def build_production_openrouter_chat(

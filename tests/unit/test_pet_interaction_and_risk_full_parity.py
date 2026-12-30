@@ -254,9 +254,10 @@ def test_pet_send_popup_defaults_to_bubble_and_hide_clean():
 # ── 6. pet_send_voice：签名音频 URL + 持久化推送 + 失败处理 ──
 
 def test_pet_send_voice_signs_url_and_handles_errors(monkeypatch, tmp_path):
+    from config.settings import settings
     from infra.tool_manager.tools import pet_interaction_tools as pit
 
-    monkeypatch.setenv("SIMPLE_API_KEY", "test-secret-key-for-voice")
+    monkeypatch.setattr(settings, "SIMPLE_API_KEY", "test-secret-key-for-voice", raising=True)
     fake_mp3 = tmp_path / "voice_demo.mp3"
     fake_mp3.write_bytes(b"ID3demo")
     pushed = []

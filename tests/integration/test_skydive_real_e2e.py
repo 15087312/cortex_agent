@@ -187,17 +187,19 @@ async def test_real_orchestrator_auto_think_loop_timing_and_cancel(tmp_path: Pat
     assert task.cancelled() or task.done()
 
 
-def test_real_fastapi_http_e2e_smoke():
+def test_real_fastapi_http_e2e_smoke(monkeypatch):
     os.environ.setdefault("APP_ENV", "testing")
-    from api.main import _SIMPLE_API_KEY, app
+    import api.main as api_main
 
-    client = TestClient(app)
+    # 显式配置测试密钥，避免 CI 无 .env 时中间件按本机免鉴权放行，测不到 401 分支
+    monkeypatch.setattr(api_main, "_SIMPLE_API_KEY", "integration-smoke-key", raising=True)
+    client = TestClient(api_main.app)
     r_health = client.get("/health")
     assert r_health.status_code == 200, r_health.text
     health_body = r_health.json()
     assert health_body.get("success") is True
 
-    auth_headers = {"X-API-Key": _SIMPLE_API_KEY} if _SIMPLE_API_KEY else {}
+    auth_headers = {"X-API-Key": "integration-smoke-key"}
     r_cfg = client.get("/config", headers=auth_headers)
     assert r_cfg.status_code == 200, r_cfg.text
     cfg_body = r_cfg.json()
@@ -214,8 +216,8 @@ def test_real_fastapi_http_e2e_smoke():
         assert dead_key not in cfg_body["data"], f"dead key leaked: {dead_key}"
 
     # 验证真实鉴权中间件：未授权访问非白名单路径返回 401
-    r_unauth = client.get("/stream/pet/skydive/status")
-    assert r_unauth.status_code in (401, 403), r_unauth.text
+    r_unauth = client.get("/stream/pet/skydive/v2/session/status")
+    assert r_unauth.status_code == 401, r_unauth.text
 
 
 @pytest.mark.asyncio

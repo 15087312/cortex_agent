@@ -4,6 +4,8 @@ import sys
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from modules.output_system.ui_interactor import ClickResult, UIElement, UIInteractor
 
 
@@ -209,8 +211,9 @@ def test_detect_ui_elements_list_bounds_and_screen_scale(monkeypatch):
     Image.new("RGB", (1280, 800)).save(buf, format="PNG")
     ui.capture_screen = lambda: buf.getvalue()
 
-    import pyautogui
-    monkeypatch.setattr(pyautogui, "size", lambda: type("S", (), {"width": 1600, "height": 1000})())
+    pag = types.ModuleType("pyautogui")
+    pag.size = lambda: types.SimpleNamespace(width=1600, height=1000)
+    monkeypatch.setitem(sys.modules, "pyautogui", pag)
 
     els = asyncio.run(ui.detect_ui_elements())
     # scale = 1600 / 1280 = 1.25
@@ -233,8 +236,9 @@ def test_detect_ui_elements_clamps_hallucinated_bounds(monkeypatch):
     Image.new("RGB", (1280, 800)).save(buf, format="PNG")
     ui.capture_screen = lambda: buf.getvalue()
 
-    import pyautogui
-    monkeypatch.setattr(pyautogui, "size", lambda: type("S", (), {"width": 1600, "height": 1000})())
+    pag = types.ModuleType("pyautogui")
+    pag.size = lambda: types.SimpleNamespace(width=1600, height=1000)
+    monkeypatch.setitem(sys.modules, "pyautogui", pag)
 
     els = asyncio.run(ui.detect_ui_elements())
     assert (els[0].x, els[0].y, els[0].width, els[0].height) == (1600, 1000, 0, 0)
@@ -242,8 +246,9 @@ def test_detect_ui_elements_clamps_hallucinated_bounds(monkeypatch):
 
 def test_screen_scale_unavailable(monkeypatch):
     ui = _ui(controller=MagicMock(), analyzer=MagicMock())
-    import pyautogui
-    monkeypatch.setattr(pyautogui, "size", lambda: (_ for _ in ()).throw(RuntimeError("no display")))
+    pag = types.ModuleType("pyautogui")
+    pag.size = lambda: (_ for _ in ()).throw(RuntimeError("no display"))
+    monkeypatch.setitem(sys.modules, "pyautogui", pag)
     assert ui._screen_scale(b"not-an-image") == 1.0
 
 
@@ -323,7 +328,9 @@ def test_find_and_click_detect_error():
     assert "UI 元素检测失败" in r.message
 
 
-def test_type_at_element_clear_first():
+@pytest.mark.parametrize(("platform", "modifier"), [("darwin", "cmd"), ("linux", "ctrl")])
+def test_type_at_element_clear_first(monkeypatch, platform, modifier):
+    monkeypatch.setattr(sys, "platform", platform)
     ctrl = MagicMock()
     ctrl.click.return_value = True
     ctrl.typewrite.return_value = True
@@ -332,7 +339,7 @@ def test_type_at_element_clear_first():
     with patch("time.sleep"):
         ok = ui.type_at_element(el, "你好", clear_first=True)
     assert ok is True
-    ctrl.hotkey.assert_called_with("cmd", "a")
+    ctrl.hotkey.assert_called_with(modifier, "a")
     ctrl.press.assert_called_with("backspace")
     ctrl.typewrite.assert_called_with("你好")
 

@@ -1069,3 +1069,17 @@ app 的用例，都要显式写死更宽的 timeout 并注明理由；排查超�
 **验证**　Python 3.11 下，mypy 2.5.0 和 1.7.1 分别检查 369 个主工程文件和 20 个 LogicLink 文件，均为零错误。287 项关联测试与 156 项 LogicLink 测试通过。依赖图 HTML 修改前后逐字节一致。
 
 **教训**　让静态声明反映调用方实际使用的能力。检查时分别核对 CI 版本和开发依赖版本。LogicLink 会忽略路径中含有 `tests` 目录的项目，测试夹具应使用其他临时目录名。
+
+---
+
+## 163. Linux CI：沙箱信号、全局能力泄漏、可选依赖与集成鉴权（测试/CI）
+
+**现象**　Linux CI 的 Backend tests 与 Coverage gate 在 15 个单测失败，同一提交在 macOS 本地全绿。失败集中在自创工具超时、CortexBench 工作区限制、EmbeddingEngine 单例、桌宠语音、system doctor、屏幕交互与 TUI 用例；单测修复后，集成阶段又暴露 Skydive 真实 HTTP 冒烟测试在无 `.env` 的 CI 环境失败。
+
+**根因**　自创工具沙箱把 `RLIMIT_CPU` 的软硬上限设为相同值，Linux 到时直接发 `SIGKILL`（-9），超时分支只识别 `SIGXCPU`（-24）。CortexBench 运行器把离线 embedding 假实现注册到全局能力表且不恢复，污染后续 `EmbeddingEngine.get_instance()`；并发任务还会互相覆盖撤销记录。bwrap 在 `/tmp` 挂载可写 tmpfs，工作区外路径虽不可读却能新建文件。若干测试依赖本机 `.env`、用户数据库、已下载模型目录（把 `sys._MEIPASS` 误写成环境变量），或直接导入 CI 未安装的可选依赖 pyautogui、textual，并把 macOS 的 `cmd` 快捷键当成全平台行为。Skydive 冒烟测试在 `SIMPLE_API_KEY` 为空时访问不存在的旧路由 `/stream/pet/skydive/status`，本机回环按设计免鉴权放行后返回 404，却断言 401/403。
+
+**修复**　拆分 CPU 软硬上限，让 Linux 先收到 `SIGXCPU`；用带线程锁和引用计数的 `provide_capability` 作用域接管离线 embedding，任务结束或异常时恢复原实现；在 bwrap 绑定工作区后把 `/tmp` 重新挂载为只读；测试显式注入桌宠配置、`SIMPLE_API_KEY` 与 `sys._MEIPASS`，用假模块替代 pyautogui，按平台参数化快捷键断言，并用 `pytest.importorskip` 跳过缺少 textual 的 TUI 用例。Skydive 冒烟测试改为注入测试 API 密钥，请求现有 `/stream/pet/skydive/v2/session/status` 并严格断言未授权返回 401。
+
+**验证**　在干净导出且屏蔽可选依赖、隔离 `HOME` 的临时副本中，目标回归用例 54 项（52 通过、2 项按环境跳过）通过；全量单测 7759 通过、6 跳过、7 排除，覆盖率 80.01%（门禁 70%）通过；记忆与恢复回归 560 项通过；集成测试 435 通过、1 跳过、6 排除；恢复用例 24/24。主工程 mypy 369 个文件 0 error，LogicLink mypy 与 156 项单测、strict 与 seam catalogue 检查通过。
+
+**教训**　本地全绿不代表 CI 全绿：跨平台原语语义、沙箱挂载权限、进程内全局能力表和可选依赖都必须在测试边界显式隔离；恢复全局状态时要覆盖并发与异常退出路径。

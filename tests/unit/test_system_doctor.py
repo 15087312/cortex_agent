@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """system doctor 自检单测 — 外部条件全部可控注入，不依赖真实环境。"""
 
+import sys
+
 import pytest
 
 
@@ -28,7 +30,7 @@ def healthy_env(monkeypatch, tmp_path):
     emb = tmp_path / "emb" / "data" / "memory" / "embeddings" / "models"
     emb.mkdir(parents=True)
     (emb / "m.bin").write_bytes(b"x")
-    monkeypatch.setenv("_MEIPASS", str(tmp_path / "emb"))
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "emb"), raising=False)
     return _real
 
 

@@ -62,6 +62,7 @@ def test_unknown_slash_command_does_not_exit_tui():
 
 def test_approval_select_arrow_enter_custom_and_escape():
     """Falsifies dead arrow/enter/tab/esc keys and empty custom-reason submission."""
+    pytest.importorskip("textual", reason="需要安装 textual 才能运行 TUI 交互测试")
     from cli_tui.widgets.approval_select import ApprovalSelect
 
     confirmed = []
@@ -120,6 +121,7 @@ def test_approval_select_arrow_enter_custom_and_escape():
 
 def test_tool_panel_and_debug_panel_render_rich_tables_without_crashing():
     """Falsifies ToolPanel TypeError and DebugPanel '<rich.table.Table object>' output."""
+    pytest.importorskip("textual", reason="需要安装 textual 才能运行 TUI 交互测试")
     from rich.console import Console
     from cli_tui.state import AppState
     from cli_tui.widgets.debug_panel import DebugPanel

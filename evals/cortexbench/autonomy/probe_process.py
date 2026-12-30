@@ -55,7 +55,10 @@ def _isolate(work: Path, executable: str) -> list[str]:
         for folder in roots:
             if Path(folder).exists():
                 args.extend(("--ro-bind", folder, folder))
-        return [*args, "--bind", str(work), str(work), "--chdir", str(work), "--"]
+        # Only the workspace copy stays writable; the rest of /tmp must not
+        # become an unobserved scratch area inside the sandbox.
+        return [*args, "--bind", str(work), str(work), "--remount-ro", "/tmp",
+                "--chdir", str(work), "--"]
     raise ProbeUnavailable("isolation_unavailable")
 
 

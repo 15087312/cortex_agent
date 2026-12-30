@@ -139,9 +139,17 @@ def test_after_reply_drives_realtime_pipeline(monkeypatch):
     """PetEngine 回复真实驱动实时语音状态机（验证 import 路径与三个通知）"""
     import modules.desktop_pet.voice.tts as tts_mod
     from modules.desktop_pet.pet_engine import PetEngine
+    from modules.desktop_pet.store import PetStore
     from modules.desktop_pet.voice import pipeline as pl
     from modules.desktop_pet.voice.turn_manager import TurnManager, VoiceState
 
+    # 隔离用户桌宠配置：语音总开关默认关闭，测试需显式打开才能进入 TTS 路径
+    monkeypatch.setattr(
+        PetStore, "get_instance",
+        classmethod(lambda cls: SimpleNamespace(
+            get_config=lambda: {"voice_enabled": True, "auto_speak": False}
+        )),
+    )
     monkeypatch.setattr(tts_mod, "synthesize", lambda text: "/tmp/pet-voice.mp3", raising=False)
 
     seen = []

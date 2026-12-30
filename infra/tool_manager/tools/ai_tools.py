@@ -221,7 +221,9 @@ try:
     import resource
     cpu_limit = max(1, int(float(sys.argv[1])))
     try:
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
+        # Keep hard limit above soft: equal limits make Linux deliver SIGKILL
+        # instead of SIGXCPU when the CPU budget is exhausted.
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit + 2))
     except (ValueError, OSError) as exc:
         sys.stderr.write(f"[ai_tools] RLIMIT_CPU not enforced: {exc}\n")
     mem_limit = int(sys.argv[2])
