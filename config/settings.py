@@ -159,6 +159,8 @@ class Settings(BaseSettings):
     # 由 resolve_model_tier 按目录条目的 env_key 回退读取；定义成字段才能从
     # ~/.cortex/settings.json 覆盖 .env。当前接入 Numes 免费/无审查模型。
     NUMES_API_KEY: str = ""
+    # xship 网关的统一密钥（与所有模型共用同一密钥）
+    XSHIP_API_KEY: str = ""
     OPENROUTER_API_KEY: str = Field(default="", repr=False, exclude=True)
 
     # 中模型（必须在 .env 或 ~/.cortex/settings.json 中配置）

@@ -341,6 +341,16 @@ CATALOG: dict[str, "ProviderSpec | None"] = {
         supports_reasoning=True,
         doc="Numes 聚合网关（OpenAI 兼容，含 deepseek / claude / gpt / glm 等 150+ 模型，模型名带命名空间如 deepseek/deepseek-v4-pro）",
     ),
+    "xship": ProviderSpec(
+        name="xship",
+        base_url="https://ai.xship.top/v1",
+        api_format="openai",
+        default_model="gemini-neon:free",
+        env_key="XSHIP_API_KEY",
+        aliases=["xship-gateway", "xship"],
+        supports_reasoning=True,
+        doc="xship 聚合网关（OpenAI 兼容，含 Claude / GPT / Gemini 等多协议模型）",
+    ),
 }
 
 #: 名称 → 别名映射（含中文别名），用于宽松匹配

@@ -406,6 +406,26 @@ class TestUserConfig:
             "api_key": "sk-numes-test-key",
         }
 
+    def test_load_user_config_xship_provider_key(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("XSHIP_API_KEY", raising=False)
+        cfg = {
+            "LARGE_MODEL_PROVIDER": "xship",
+            "LARGE_MODEL_NAME": "gemini-neon:free",
+            "LARGE_MODEL_API_URL": "",
+            "LARGE_MODEL_API_KEY": "",
+            "XSHIP_API_KEY": "sk-xship-test-key",
+        }
+        s = _new_settings(tmp_path, monkeypatch, user_config=cfg)
+        assert s.XSHIP_API_KEY == "sk-xship-test-key"
+        tier = s.resolve_model_tier("large")
+        assert tier == {
+            "provider": "xship",
+            "base_url": "https://ai.xship.top/v1",
+            "api_format": "openai",
+            "model": "gemini-neon:free",
+            "api_key": "sk-xship-test-key",
+        }
+
     def test_load_user_config_missing_file(self, tmp_path, monkeypatch):
         s = _new_settings(tmp_path, monkeypatch)
         (tmp_path / ".cortex" / "settings.json").unlink()

@@ -340,3 +340,15 @@ def test_is_reasoning_object_gateway_non_registry():
     assert not is_reasoning_object_gateway("https://api.groq.com/openai/v1")
     assert not is_reasoning_object_gateway("")
 
+
+
+def test_catalog_xship_entry():
+    """xship 已注册进 catalog：base_url / api_format / env_key / supports_reasoning"""
+    from config.providers.catalog import get_spec
+    spec = get_spec("xship")
+    assert spec is not None
+    assert spec.name == "xship"
+    assert spec.base_url == "https://ai.xship.top/v1"
+    assert spec.api_format == "openai"
+    assert spec.env_key == "XSHIP_API_KEY"
+    assert spec.supports_reasoning is True
