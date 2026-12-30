@@ -1,0 +1,199 @@
+id: "college_emotion_analysis"
+name: "情感分析（大学生版）"
+version: "1.0.0"
+description: >
+  把一段聊天记录/表白/争吵原文，拆成「事实 → 情绪 → 需求 → 回复建议」四步。
+  先用 code 节点做客观量化（消息条数、双方字数比、疑问句与冷场词密度），
+  再让模型基于这些数字做判断，避免模型凭感觉空谈。
+  最后给出可复制的回复草稿（低/中/高三档强度）。
+
+# 模型分层：分析用 chat，起草用 chat，保证一致性与低成本
+tiers:
+  analyst:
+    description: "情感分析师：冷静、不站队、只基于证据"
+    model: "deepseek-chat"
+    provider: "openai"
+    max_concurrency: 2
+  writer:
+    description: "回复起草人：说人话、不油腻、可复制"
+    model: "deepseek-chat"
+    provider: "openai"
+    max_concurrency: 2
+
+config:
+  default_tier: "analyst"
+  role: "assistant"
+
+variables:
+  chat_log:
+    type: "string"
+    required: true
+    description: "聊天/对话原文，建议每行一条，可带「我:」「TA:」前缀"
+  my_goal:
+    type: "string"
+    required: false
+    default: "想知道对方现在什么态度，以及我该怎么回"
+    description: "你这次想达成的目标"
+  relation_stage:
+    type: "string"
+    required: false
+    default: "暧昧期"
+    enum: ["初识", "暧昧期", "恋爱中", "冷战/吵架", "分手后"]
+    description: "目前关系阶段"
+
+entry: "measure"
+
+nodes:
+  # ── 1. 客观量化：把主观问题变成可比较的数字 ──
+  measure:
+    type: "code"
+    inputs:
+      chat_log: "${chat_log}"
+    code: |
+      # 注意：code 节点禁止 import，re/json/math/datetime 已直接注入
+      raw = chat_log or ""
+      lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+
+      me_chars = ta_chars = 0
+      me_count = ta_count = 0
+      questions = 0
+      cold_words = 0
+      warm_words = 0
+
+      COLD = ["随便", "都行", "哦", "嗯", "呵呵", "在忙", "再说", "无所谓", "困了", "睡了"]
+      WARM = ["哈哈", "想你", "开心", "下次", "一起", "好呀", "期待", "晚安", "抱抱"]
+
+      for ln in lines:
+          body = re.sub(r'^\s*(我|me|ME)\s*[:：]', '', ln)
+          is_me = bool(re.match(r'^\s*(我|me|ME)\s*[:：]', ln))
+          is_ta = bool(re.match(r'^\s*(TA|ta|他|她|对方)\s*[:：]', ln))
+          if is_ta:
+              body = re.sub(r'^\s*(TA|ta|他|她|对方)\s*[:：]', '', ln)
+          n = len(body)
+          if is_me:
+              me_count += 1; me_chars += n
+          elif is_ta:
+              ta_count += 1; ta_chars += n
+          if "?" in body or "？" in body:
+              questions += 1
+          cold_words += sum(body.count(w) for w in COLD)
+          warm_words += sum(body.count(w) for w in WARM)
+
+      total_chars = me_chars + ta_chars
+      ratio = round(me_chars / ta_chars, 2) if ta_chars else None
+
+      # 判读：谁更主动、有没有冷场信号
+      signals = []
+      if ratio is not None:
+          if ratio >= 2.0:
+              signals.append("我方字数是对手 %.1f 倍，明显更主动/更用力" % ratio)
+          elif ratio <= 0.5:
+              signals.append("对方字数是我方 %.1f 倍，对方更主动" % (1 / ratio))
+          else:
+              signals.append("双方字数接近（我方/对方 = %s），投入度大致均衡" % ratio)
+      if cold_words >= 3:
+          signals.append("出现 %d 次冷场词（哦/嗯/随便等），对方可能在降温或敷衍" % cold_words)
+      if warm_words >= 3:
+          signals.append("出现 %d 次暖场词，关系温度不低" % warm_words)
+      if questions == 0:
+          signals.append("全程没有问句，缺乏对彼此的好奇/推进抓手")
+      if ta_count == 0:
+          signals.append("未能识别对方发言，请按「我: / TA:」格式重发以提高准确度")
+
+      output = {
+          "line_count": len(lines),
+          "my_messages": me_count,
+          "their_messages": ta_count,
+          "my_chars": me_chars,
+          "their_chars": ta_chars,
+          "char_ratio_me_over_them": ratio,
+          "question_marks": questions,
+          "cold_word_hits": cold_words,
+          "warm_word_hits": warm_words,
+          "signals": signals,
+      }
+    output: "facts"
+    on_success: "analyze"
+
+  # ── 2. 事实 + 情绪 + 需求分析（基于上面的数字） ──
+  analyze:
+    type: "model"
+    tier: "analyst"
+    identity: "analyst"
+    custom_system: |
+      你是一位冷静、克制、不给虚假希望的情感分析师。
+      铁律：
+      1. 只依据用户给出的原文与客观统计，不脑补未出现的情节。
+      2. 区分「事实」「你的解读」「对方可能的心理」，三者不得混为一谈。
+      3. 不做道德评判，不劝分也不劝和，只给可验证的观察与可执行的选择。
+      4. 如果证据不足以下结论，直接说证据不足，不要编。
+    input:
+      text: |
+        关系阶段：${relation_stage}
+        我的目标：${my_goal}
+
+        【客观统计】
+        总行数：${facts.line_count}；我方发言 ${facts.my_messages} 条 / 对方 ${facts.their_messages} 条
+        我方字数 ${facts.my_chars} / 对方字数 ${facts.their_chars}
+        问句数：${facts.question_marks}；冷场词 ${facts.cold_word_hits} 次；暖场词 ${facts.warm_word_hits} 次
+
+        【程序判读信号】
+        ${facts.signals}
+
+        【对话原文】
+        ${chat_log}
+
+        请按以下结构输出（用 Markdown，简洁有力）：
+        ## 一、客观事实
+        ## 二、对方当前态度的证据链
+        （每条结论后面用括号标注依据来自哪句话或哪个数字）
+        ## 三、我方的处境与风险
+        ## 四、接下来 3 个可选动作
+        （每个动作写清：做什么、可能结果、风险）
+        ## 五、下一步该怎么走
+    output: "analysis"
+    on_success: "draft"
+
+  # ── 3. 回复草稿：三档强度，可直接复制 ──
+  draft:
+    type: "model"
+    tier: "writer"
+    identity: "writer"
+    custom_system: |
+      你是帮人写聊天回复的写手。要求：
+      - 说人话，像真人微信聊天，不像客服或情话大全。
+      - 不用「宝贝」「亲爱的」这类称呼（除非原文里已出现）。
+      - 不油腻、不卑微、不阴阳怪气。
+      - 每条不超过 60 字，可直接复制发送。
+      输出三档：稳妥档（不推进也不退）、试探档（轻推一步）、直接档（明确表达）。
+    input:
+      text: |
+        关系阶段：${relation_stage}
+        我的目标：${my_goal}
+
+        【分析师结论】
+        ${analysis}
+
+        请给出三档回复草稿。每档格式：
+        **稳妥档**：`<可直接复制的文字>`
+        说明：<为什么这么写，一句话>
+        （试探档、直接档同理）
+
+        最后补一段「## 别做什么」，列出 2-3 个此时最容易踩的坑。
+    output: "drafts"
+    on_success: "report"
+
+  # ── 4. 汇总输出 ──
+  report:
+    type: "text"
+    text_action: "concat"
+    text_args:
+      items: ["${analysis}", "${drafts}"]
+      separator: "\n\n---\n\n"
+    output: "final_report"
+    on_success: "done"
+
+  done:
+    type: "end"
+    end_mode: "variable"
+    return_value: "final_report"

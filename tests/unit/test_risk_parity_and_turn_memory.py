@@ -10,63 +10,74 @@ import pytest
 
 
 # ── 1. Mutation tool coverage ──
-def test_mutation_tools_cover_side_effect_tools_and_exclude_readonly():
+@pytest.mark.asyncio
+async def test_mutation_tools_cover_side_effect_tools_and_exclude_readonly(tmp_path):
     from infra.tool_manager import ToolManager
     from infra.tool_manager.tool_registry import ToolRegistry
+    from modules.plugins.cortexflow import start_cortexflow_plugin, stop_cortexflow_plugin
     from modules.security_system.tool_security_gate import ToolSecurityGate
 
     ToolManager()
-    mut = ToolRegistry.get_mutation_tools()
-    must_be_mut = {
-        "write_text_file",
-        "cortexflow_create_workflow",
-        "cortexflow_update_workflow",
-        "cortexflow_delete_workflow",
-        "cortexflow_rollback_workflow",
-        "cortexflow_run",
-        "cortexflow_resume",
-        "cortexflow_cancel",
-        "browser_execute",
-        "browser_click",
-        "browser_type",
-        "browser_select",
-        "browser_open",
-        "ui_find_and_click",
-        "ui_type_at_element",
-        "http_post",
-    }
-    missing = must_be_mut - mut
-    assert not missing, f"副作用工具漏出 get_mutation_tools: {missing}"
+    await start_cortexflow_plugin(db_path=tmp_path / "cf.db", sync_host_model=False)
+    try:
+        mut = ToolRegistry.get_mutation_tools()
+        must_be_mut = {
+            "write_text_file",
+            "cortexflow_create_workflow",
+            "cortexflow_update_workflow",
+            "cortexflow_delete_workflow",
+            "cortexflow_rollback_workflow",
+            "cortexflow_run",
+            "cortexflow_resume",
+            "cortexflow_cancel",
+            "browser_execute",
+            "browser_click",
+            "browser_type",
+            "browser_select",
+            "browser_open",
+            "ui_find_and_click",
+            "ui_type_at_element",
+            "http_post",
+        }
+        missing = must_be_mut - mut
+        assert not missing, f"副作用工具漏出 get_mutation_tools: {missing}"
 
-    readonly = {"browser_snapshot", "browser_text", "browser_wait", "ui_hover_element", "cortexflow_list_versions"}
-    false_pos = readonly & mut
-    assert not false_pos, f"只读工具不应被误标为 mutation: {false_pos}"
+        readonly = {"browser_snapshot", "browser_text", "browser_wait", "ui_hover_element", "cortexflow_list_versions"}
+        false_pos = readonly & mut
+        assert not false_pos, f"只读工具不应被误标为 mutation: {false_pos}"
 
-    hp = ToolRegistry.get_tool("http_post")
-    assert hp is not None and hp.risk_level == "MEDIUM" and hp.category == "mutation"
+        hp = ToolRegistry.get_tool("http_post")
+        assert hp is not None and hp.risk_level == "MEDIUM" and hp.category == "mutation"
 
-    gate = ToolSecurityGate(lite_model=None)
-    for tname in ("cortexflow_create_workflow", "cortexflow_delete_workflow", "browser_execute", "ui_find_and_click", "http_post"):
-        assert gate._is_eligible_workspace_write_grant(tname, "/ws/proj") is False
+        gate = ToolSecurityGate(lite_model=None)
+        for tname in ("cortexflow_create_workflow", "cortexflow_delete_workflow", "browser_execute", "ui_find_and_click", "http_post"):
+            assert gate._is_eligible_workspace_write_grant(tname, "/ws/proj") is False
+    finally:
+        await stop_cortexflow_plugin()
 
 
 @pytest.mark.asyncio
-async def test_plan_mode_blocks_workflow_and_http_post_mutations():
+async def test_plan_mode_blocks_workflow_and_http_post_mutations(tmp_path):
     from infra.tool_manager import ToolManager
+    from modules.plugins.cortexflow import start_cortexflow_plugin, stop_cortexflow_plugin
     from modules.security_system.tool_security_gate import ToolSecurityGate
 
     ToolManager()
-    gate = ToolSecurityGate(lite_model=None)
-    with (
-        patch.object(ToolSecurityGate, "_execution_mode", new="plan"),
-        patch("modules.security_system.tool_permission_controller.get_tool_permission_controller") as mp,
-    ):
-        mp.return_value.check_execution_permission.return_value = (True, "ok")
-        mp.return_value.policy_version = "v1"
-        for tname in ("cortexflow_create_workflow", "cortexflow_delete_workflow", "http_post", "browser_execute"):
-            ok, reason = await gate.check(tname, {}, "large", "large_primary", session_id="sp")
-            assert ok is False, f"plan 模式必须拦截 {tname}"
-            assert "plan" in reason
+    await start_cortexflow_plugin(db_path=tmp_path / "cf.db", sync_host_model=False)
+    try:
+        gate = ToolSecurityGate(lite_model=None)
+        with (
+            patch.object(ToolSecurityGate, "_execution_mode", new="plan"),
+            patch("modules.security_system.tool_permission_controller.get_tool_permission_controller") as mp,
+        ):
+            mp.return_value.check_execution_permission.return_value = (True, "ok")
+            mp.return_value.policy_version = "v1"
+            for tname in ("cortexflow_create_workflow", "cortexflow_delete_workflow", "http_post", "browser_execute"):
+                ok, reason = await gate.check(tname, {}, "large", "large_primary", session_id="sp")
+                assert ok is False, f"plan 模式必须拦截 {tname}"
+                assert "plan" in reason
+    finally:
+        await stop_cortexflow_plugin()
 
 
 # ── 2. Risk mode: evidence_rule + image passthrough ──

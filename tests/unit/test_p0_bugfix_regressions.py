@@ -244,11 +244,9 @@ def test_non_llm_secrets_are_protected_in_sensitive_setup_and_vault():
     from infra.secret_store import FIELDS as VAULT_FIELDS
     from modules.management.sensitive_setup import SENSITIVE_CONFIG_KEYS, URL_TO_KEY_BINDING
 
-    for key in ("EMAIL_SMTP_PASSWORD", "CORTEXFLOW_PASSWORD", "CORTEXFLOW_TOKEN"):
-        assert key in SENSITIVE_CONFIG_KEYS
-        assert key in VAULT_FIELDS
+    assert "EMAIL_SMTP_PASSWORD" in SENSITIVE_CONFIG_KEYS
+    assert "EMAIL_SMTP_PASSWORD" in VAULT_FIELDS
     assert URL_TO_KEY_BINDING["EMAIL_SMTP_HOST"] == "EMAIL_SMTP_PASSWORD"
-    assert URL_TO_KEY_BINDING["CORTEXFLOW_URL"] == "CORTEXFLOW_PASSWORD"
 
 
 @pytest.mark.asyncio

@@ -93,11 +93,9 @@ class Settings(BaseSettings):
         "SEARCH_ENGINE_PRIORITY",    # 搜索引擎优先级（逗号分隔）
         "SEARXNG_URL",               # 自部署 searXNG 实例地址
 
-        # ── CortexFlow 工作流引擎 ──
-        "CORTEXFLOW_URL",            # 工作流服务地址
-        "CORTEXFLOW_USERNAME",       # 登录账号（换取 JWT）
-        "CORTEXFLOW_PASSWORD",
-        "CORTEXFLOW_TOKEN",          # 或直接给现成 token
+        # ── CortexFlow 内置工作流引擎插件 ──
+        "CORTEXFLOW_PLUGIN_ENABLED", # 启动时是否自动挂载内置 CortexFlow 插件
+        "CORTEXFLOW_DB_PATH",        # 内置 CortexFlow SQLite 路径（留空默认 data/cortexflow.db）
 
         # ── 邮件通知（AI 给主人发邮件，收件人锁定为 EMAIL_OWNER_TO）──
         "EMAIL_ENABLED", "EMAIL_SMTP_HOST", "EMAIL_SMTP_PORT", "EMAIL_SMTP_USE_SSL",
@@ -1096,14 +1094,12 @@ class Settings(BaseSettings):
     SEARCH_EXA_KEY: str = ""
     SEARCH_BOCHA_KEY: str = ""
 
-    # ── CortexFlow 工作流引擎 ─────────────────────────────
-    # 外部工作流编排服务地址（写成 http://host:9000 即可，工具会自动补 /api）
-    CORTEXFLOW_URL: str = "http://127.0.0.1:9000"
-    # 认证：cortexflow 默认开启 JWT 登录。填账号密码由工具自动换取并缓存 token；
-    # 或直接填现成 token。服务端以 CORTEXFLOW_DISABLE_AUTH=1 运行时三者都可留空。
-    CORTEXFLOW_USERNAME: str = ""
-    CORTEXFLOW_PASSWORD: str = ""
-    CORTEXFLOW_TOKEN: str = ""
+    # ── CortexFlow 内置工作流引擎插件 ─────────────────────
+    # 设为 True 时后端启动自动挂载 CortexFlowPlugin，向模型提供 15 个 cortexflow_* 工具。
+    # 设为 False 时也可通过 POST /plugins/builtin/cortexflow/start 按需启停。
+    CORTEXFLOW_PLUGIN_ENABLED: bool = False
+    # SQLite 持久化路径；留空默认 <project_root>/data/cortexflow.db
+    CORTEXFLOW_DB_PATH: str = ""
 
     # ── 邮件通知（send_owner_email 工具，仅可发往主人预设邮箱）──
     EMAIL_ENABLED: bool = True

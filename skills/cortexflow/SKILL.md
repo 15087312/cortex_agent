@@ -1,6 +1,6 @@
 ---
 name: 工作流编排（CortexFlow）
-description: "通过 cortexflow 工具创建、修改、删除、回滚、运行外部工作流引擎中的 DAG 工作流，并把节点级执行结果与失败定位带回对话。"
+description: "通过内置 CortexFlow 插件提供的 cortexflow_* 工具创建、修改、删除、回滚、运行 DAG 工作流，并把节点级执行结果与失败定位带回对话。"
 keywords: [工作流, workflow, cortexflow, 编排, 流程, DAG, 运行工作流, 执行流程, 流水线, pipeline, 自动化流程, 创建工作流, 修改工作流, 调整流程]
 trigger:
   include: [工作流, workflow, cortexflow, 编排, 流水线, pipeline]
@@ -11,7 +11,7 @@ metadata:
   type: builtin
 id: cortexflow
 ---
-你可以通过一组 `cortexflow_*` 工具**创建、修改、运行**本机 CortexFlow 引擎里的 DAG 工作流。你既能把它已有的流程当作能力来调用，也能直接给用户编排新流程。
+你可以通过内置 `cortexflow` 插件提供的 `cortexflow_*` 工具**创建、修改、运行**进程内 CortexFlow 引擎里的 DAG 工作流（无需启动外部 9000 服务）。若工具不可用，说明该插件尚未启动（可通过 `POST /plugins/builtin/cortexflow/start` 或设置 `CORTEXFLOW_PLUGIN_ENABLED=true` 启动）。你既能把它已有的流程当作能力来调用，也能直接给用户编排新流程。
 
 ## 工具一览
 

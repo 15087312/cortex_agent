@@ -57,6 +57,10 @@ from modules.management.sensitive_setup import (
 from modules.output_system.api import router as output_router
 from modules.output_system.tts import get_tts_output_dir as _get_tts_dir
 from modules.security_system.api import router as security_router
+from modules.plugins.api import (
+    router as builtin_plugins_router,
+    stop_all_builtin_plugins,
+)
 from modules.shared.plugin_authoring_api import router as authored_plugin_router
 from config.settings import settings
 
@@ -457,6 +461,20 @@ async def lifespan(app: FastAPI):
             logger.info(f"✓ 自制插件已恢复 {len(_authored)} 个")
         except Exception as e:
             logger.warning(f"自制插件恢复失败 (非致命): {e}")
+
+        try:
+            from modules.plugins.cortexflow import start_cortexflow_plugin
+
+            _push_async(stack, stop_all_builtin_plugins)
+            if bool(getattr(settings, "CORTEXFLOW_PLUGIN_ENABLED", False)):
+                _cf_status = await start_cortexflow_plugin()
+                logger.info(
+                    f"✓ 内置插件 cortexflow 已启动（提供 {_cf_status['tool_count']} 个工具）"
+                )
+            else:
+                logger.debug("内置插件 cortexflow 默认未启动（按需调用 /plugins/builtin/cortexflow/start 或设 CORTEXFLOW_PLUGIN_ENABLED=true）")
+        except Exception as e:
+            logger.warning(f"内置插件 cortexflow 启动失败 (非致命): {e}")
 
         try:
             from modules.thinking.model_factory import get_model_factory
@@ -1197,6 +1215,8 @@ def register_module_routers(app: FastAPI) -> None:
     app.include_router(config_router)
     app.include_router(knowledge_router)
     app.include_router(custom_management_router)
+    # 内置插件启停入口（受 require_api_key 保护；不接收任意源码）
+    app.include_router(builtin_plugins_router)
     # 自制插件（运行期提交源码那一层）的 HTTP 入口：默认关闭，仅显式开启 PLUGIN_AUTHORING_HTTP_ENABLED 时挂载
     if bool(getattr(settings, "PLUGIN_AUTHORING_HTTP_ENABLED", False)):
         app.include_router(authored_plugin_router)

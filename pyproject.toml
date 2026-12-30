@@ -111,4 +111,5 @@ exclude = [
     "_mptlibs/",
     "dist/",
     "build/",
+    "modules/plugins/cortexflow/engine/",
 ]

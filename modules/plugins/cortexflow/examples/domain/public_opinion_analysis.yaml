@@ -1,0 +1,277 @@
+id: "public_opinion_analysis"
+name: "舆情分析（事件版）"
+version: "1.0.0"
+description: >
+  输入一个事件/话题和一批舆情素材（评论、帖子、报道摘录），
+  工作流做四件事：① 用 code 节点量化情绪与立场分布 ② 识别争议焦点与对立阵营
+  ③ 分离「事实 / 观点 / 情绪 / 带节奏」四类信息 ④ 给出应对建议与风险预警。
+  可选：填 live_topic 后自动抓取中新网滚动新闻作为补充素材（抓不到不影响分析）。
+
+tiers:
+  analyst:
+    description: "舆情分析师：只依据给定素材，区分事实与观点"
+    model: "deepseek-chat"
+    provider: "openai"
+    max_concurrency: 2
+  strategist:
+    description: "应对策略顾问：给可执行动作与风险预警"
+    model: "deepseek-chat"
+    provider: "openai"
+    max_concurrency: 2
+
+config:
+  default_tier: "analyst"
+  role: "assistant"
+
+variables:
+  topic:
+    type: "string"
+    required: true
+    description: "事件/话题名称，如「某品牌食品安全事件」"
+  materials:
+    type: "string"
+    required: true
+    description: "舆情素材正文：评论/帖子/报道摘录，一行一条，可带来源标注"
+  live_topic:
+    type: "string"
+    required: false
+    default: ""
+    description: "可选：填关键词后自动抓取中新网滚动新闻补充素材（留空则跳过）"
+  my_position:
+    type: "string"
+    required: false
+    default: "旁观者"
+    enum: ["当事方", "竞品/同行", "投资者", "媒体", "普通网友", "旁观者"]
+    description: "你在这件事里的身份，影响建议角度"
+  concern:
+    type: "string"
+    required: false
+    default: "想了解舆论走向和风险"
+    description: "你最关心什么"
+
+entry: "fetch_live"
+
+nodes:
+  # ── 1. 可选：抓取实时新闻补充素材 ──
+  fetch_live:
+    type: "branch"
+    mode: "expression"
+    conditions:
+      - when: "${live_topic}"
+        goto: "fetch_news"
+      # 不抓取时也要经过 merge_news，保证 merged.materials 一定存在
+      - otherwise: "merge_news"
+
+  fetch_news:
+    type: "http_request"
+    method: "GET"
+    url: "https://www.chinanews.com.cn/rss/scroll-news.xml"
+    timeout: 15
+    # 抓不到不要让整个流程失败——舆情素材以用户提供的为准
+    fail_on_error: false
+    output: "news_raw"
+    on_success: "merge_news"
+
+  # 把抓到的 RSS 正文抽取标题，合并进素材（抓取失败则原样透传）
+  merge_news:
+    type: "code"
+    inputs:
+      materials: "${materials}"
+      news_raw: "${news_raw}"
+    code: |
+      # 注意：code 节点白名单里没有 Exception，不能用 try/except；
+      # 这里全部用「先判空再处理」，保证抓取失败时安全降级为纯用户素材。
+      base = materials or ""
+      raw = news_raw if isinstance(news_raw, dict) else {}
+      body = raw.get("body")
+      body = body if isinstance(body, str) else ""
+
+      # httpx 会按 Content-Type 正确解码（该源声明 utf-8 即按 utf-8 解），
+      # 这里不要再做任何重解码——多余的转码会把中文标题打碎成数字与符号。
+      titles = re.findall(r'<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>', body)
+      titles = [t.strip() for t in titles if t and t.strip()]
+      # 前两个通常是频道名/图片标题，无新闻价值，跳过
+      titles = titles[2:22]
+
+      extra = "\n".join("[实时新闻] " + t for t in titles)
+      merged = base if not extra else (base + "\n" + extra)
+      output = {"materials": merged, "added": len(titles)}
+    output: "merged"
+    on_success: "quantify"
+
+  # ── 2. 量化：情绪倾向 / 立场分布 / 极端化程度 ──
+  quantify:
+    type: "code"
+    inputs:
+      materials: "${merged.materials}"
+    code: |
+      raw = materials or ""
+      lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+
+      POS = ["支持","赞同","点赞","优秀","赞","好事","厉害了","给力","感谢","值得","点赞"]
+      NEG = ["抵制","垃圾","恶心","愤怒","失望","坑","差","烂","骗","退钱","举报","恶心","愤怒","翻车","塌房"]
+      NEU = ["围观","看看","不了解","路过","等后续","中立","客观","先看看"]
+      # 带节奏/煽动性表达
+      AGIT = ["都这样","早就知道","肯定又","绝对","全都是","必须严惩","不转不是","带节奏","水军","洗地","跪久"]
+      # 事实性表达特征（时间/数字/来源）
+      FACT_HINTS = ["据","报道","公告","数据显示","月","日","年","%","％","官方","通报","声明"]
+
+      pos = neg = neu = agit = 0
+      fact_lines = 0
+      extreme = 0
+      for ln in lines:
+          p = sum(1 for w in POS if w in ln)
+          n = sum(1 for w in NEG if w in ln)
+          u = sum(1 for w in NEU if w in ln)
+          a = sum(1 for w in AGIT if w in ln)
+          f = sum(1 for w in FACT_HINTS if w in ln)
+          pos += p; neg += n; neu += u; agit += a
+          if f > 0:
+              fact_lines += 1
+          if a > 0 or (n > 0 and p > 0):
+              extreme += 1
+
+      total = len(lines) or 1
+      neg_ratio = round(neg / total, 2)
+
+      # 情绪基调判定
+      if neg > pos * 2:
+          tone = "负面主导"
+      elif pos > neg * 2:
+          tone = "正面主导"
+      elif neg == 0 and pos == 0:
+          tone = "情绪中性/信息不足"
+      else:
+          tone = "情绪对立"
+
+      # 极化程度
+      polar = round(extreme / total, 2)
+      if polar >= 0.5:
+          polar_level = "高度极化"
+      elif polar >= 0.25:
+          polar_level = "中度极化"
+      else:
+          polar_level = "相对温和"
+
+      signals = []
+      signals.append("共 %d 条素材，负面词命中 %d 次、正面 %d 次、中立 %d 次" % (total, neg, pos, neu))
+      signals.append("情绪基调：%s；极化程度：%s（%d/%d 条含煽动或对立表达）" % (tone, polar_level, extreme, total))
+      if agit >= 3:
+          signals.append("⚠ 煽动性表达命中 %d 次，存在带节奏/情绪裹挟迹象" % agit)
+      if fact_lines == 0:
+          signals.append("⚠ 全部素材均无事实性要素（时间/数据/来源），几乎都是情绪与观点")
+      else:
+          signals.append("含事实性要素的素材 %d/%d 条，事实密度偏低" % (fact_lines, total) if fact_lines < total * 0.3 else "含事实性要素 %d/%d 条，事实与观点大致可分" % (fact_lines, total))
+      if total < 5:
+          signals.append("⚠ 样本量仅 %d 条，以下结论可靠性有限，建议补充素材" % total)
+
+      output = {
+          "total": total,
+          "pos_hits": pos, "neg_hits": neg, "neu_hits": neu,
+          "agit_hits": agit, "fact_lines": fact_lines,
+          "neg_ratio": neg_ratio,
+          "tone": tone,
+          "polarization": polar,
+          "polar_level": polar_level,
+          "signals": signals,
+      }
+    output: "stats"
+    on_success: "analyze"
+
+  # ── 3. 结构化分析：争议焦点 + 阵营 + 信息分层 ──
+  analyze:
+    type: "model"
+    tier: "analyst"
+    identity: "analyst"
+    custom_system: |
+      你是一位舆情分析师，服务于需要判断舆论走向的人。
+      铁律：
+      1. 严格区分四类信息：【事实】【观点】【情绪】【疑似带节奏】。每条素材归入其中一类，不得混淆。
+      2. 事实必须能追溯到具体来源或数据；无法追溯的一律归为观点或情绪。
+      3. 不做道德站队，不判断谁对谁错，只描述舆论结构。
+      4. 样本不足时明确指出结论不可靠。
+    input:
+      text: |
+        【事件】${topic}
+        【我的身份】${my_position}
+        【我的关注点】${concern}
+
+        【程序量化结果】
+        素材总数：${stats.total}
+        负面词命中 ${stats.neg_hits} / 正面 ${stats.pos_hits} / 中立 ${stats.neu_hits}
+        情绪基调：${stats.tone}
+        极化程度：${stats.polar_level}（${stats.polarization}）
+        含事实性要素：${stats.fact_lines} 条
+        判读信号：${stats.signals}
+
+        【舆情素材原文】
+        ${merged.materials}
+
+        请输出（Markdown）：
+        ## 一、事件的事实基线
+        （目前能确认的客观事实有哪些，每条注明来源；无法确认的直接说无法确认）
+        ## 二、舆论情绪结构
+        （引用上面的量化数字，说明负面/正面/中立各占什么位置）
+        ## 三、争议焦点
+        （列出 2-4 个真正的分歧点，而不是表面争吵）
+        ## 四、阵营与话术
+        （有哪些立场群体，各自的核心话术是什么，是否存在明显的带节奏特征）
+        ## 五、信息分层清单
+        用表格把关键素材分为【事实】【观点】【情绪】【疑似带节奏】四类
+        ## 六、对「${my_position}」的含义
+        （这个身份应该注意什么、有没有被误伤或卷入的风险）
+    output: "analysis"
+    on_success: "advise"
+
+  # ── 4. 应对建议与风险预警 ──
+  advise:
+    type: "model"
+    tier: "strategist"
+    identity: "strategist"
+    custom_system: |
+      你是舆情应对顾问。基于前面的分析给出建议。
+      要求：
+      - 建议必须具体到「做什么、什么时候、谁来做、怎么判断有效」。
+      - 明确区分「现在就该做」和「先不要做」——很多时候按兵不动才是对的。
+      - 不提供水军、控评、删帖等操纵舆论的建议；可以建议澄清与沟通。
+      - 对不确定性直言。
+    input:
+      text: |
+        【事件】${topic}
+        【我的身份】${my_position}
+        【关注点】${concern}
+
+        【量化数据】
+        情绪基调 ${stats.tone}；极化 ${stats.polar_level}；素材 ${stats.total} 条
+        信号：${stats.signals}
+
+        【分析结论】
+        ${analysis}
+
+        请输出：
+        ## 一、当前阶段判断
+        （舆论处于萌芽 / 发酵 / 高峰 / 消退 的哪个阶段，依据是什么）
+        ## 二、未来 3-7 天走向预判
+        （给出最可能、最坏、最好三种情形及各自的触发条件）
+        ## 三、现在就做的三件事
+        ## 四、先不要做的三件事
+        ## 五、风险预警
+        （列出需要盯住的信号：出现什么就说明要升级应对）
+        ## 六、一句话建议
+    output: "advice"
+    on_success: "report"
+
+  # ── 5. 汇总 ──
+  report:
+    type: "text"
+    text_action: "concat"
+    text_args:
+      items: ["${analysis}", "${advice}"]
+      separator: "\n\n---\n\n"
+    output: "final_report"
+    on_success: "done"
+
+  done:
+    type: "end"
+    end_mode: "variable"
+    return_value: "final_report"
