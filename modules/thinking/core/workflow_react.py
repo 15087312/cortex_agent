@@ -265,13 +265,16 @@ class ReActInferenceNode(StreamingNode):
                 "usage": None,
             })()
 
-        content = getattr(response.message, "content", None) or "".join(partial_parts)
-        tool_calls = getattr(response.message, "tool_calls", None) or []
-        reasoning = getattr(response.message, "reasoning_content", "") or "".join(reasoning_parts)
+        message = getattr(response, "message", None)
+        content = getattr(message, "content", None) or "".join(partial_parts)
+        tool_calls = getattr(message, "tool_calls", None) or []
+        reasoning = getattr(message, "reasoning_content", "") or "".join(reasoning_parts)
 
         if gate is not None:
             if active_gate(runner) is not gate:
                 raise asyncio.CancelledError
+            if not content.strip() and not tool_calls:
+                gate.record("empty_response", turn=turn)
             if content:
                 import hashlib
                 gate.record("suppressed_text", digest=hashlib.sha256(content.encode()).hexdigest())
@@ -308,6 +311,7 @@ class ReActInferenceNode(StreamingNode):
         return {
             "messages": messages,
             "current_content": content,
+            "empty_response": not tool_calls and not (getattr(message, "content", None) or "".join(partial_parts)).strip(),
             "current_reasoning": reasoning,
             "current_tool_calls": tool_calls,
             "last_max_tokens": effective_max_tokens,
@@ -341,6 +345,13 @@ class ReActToolDispatchNode(StreamingNode):
         # 受限回合由外部调度器判定报告有效性，不触发主管委派或空响应重试。
         scoped = state.get("scoped_executor") is not None
         if not scoped and (gate := active_gate(runner)) is not None:
+            if not tool_calls and state.get("empty_response"):
+                if turn + 1 < max_turns and empty_retry_count < 1:
+                    return {"messages": messages, "empty_retry_count": empty_retry_count + 1,
+                            "is_finished": False, "needs_retry": True}
+                runner._last_generation_failed = True
+                runner._last_generation_error = "模型未返回正文或工具调用"
+                return {"is_finished": True, "final_output": "模型未返回可核验的申报。", "needs_retry": False}
             decision = dispatch_result(runner, gate, tool_calls, messages, turn, max_turns)
             if decision is not None:
                 return decision

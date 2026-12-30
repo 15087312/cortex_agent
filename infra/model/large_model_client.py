@@ -17,6 +17,22 @@ from infra.tool_manager.service_registry import get_capability
 logger = get_logger(__name__)
 
 
+def _empty_reply(reply: ChatResponse) -> bool:
+    msg = reply.message
+    return (not msg.tool_calls and not (msg.content or "").strip()
+            and reply.finish_reason not in ("content_filter", "refusal", "safety", "error"))
+
+
+def _combined_usage(previous, current):
+    if not previous:
+        return current
+    combined = dict(current or {})
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens", "cost"):
+        if isinstance(previous.get(key), (int, float)):
+            combined[key] = (combined.get(key) or 0) + previous[key]
+    return combined
+
+
 # @link:block LARGE_Client_Guard = Guard
 class LargeModelClient(BaseModelClient):
     """大模型调用客户端 — 支持 DashScope / OpenAI 两种 API 格式"""
@@ -98,7 +114,7 @@ class LargeModelClient(BaseModelClient):
             system_prompt: 系统提示词（必填）。单次调用不注入默认 agent 人设，
                 调用方必须显式给出本次任务的身份/指令；缺失时抛 TypeError。
             fallback_to_reasoning: content 为空时是否用 reasoning_content 兜底。
-                默认 False：思考过程不冒充正式输出，content 为空即返回空（§51）。
+                默认 False。无正文时在剩余请求次数内重试，耗尽后返回空（§51）。
         """
         if not system_prompt:
             raise TypeError("generate() 的 system_prompt 为必填参数，不能为空")
@@ -172,55 +188,29 @@ class LargeModelClient(BaseModelClient):
                                 )
                                 logger.debug(f"[generate] API response keys: {data.keys()}")
 
-                                # Anthropic 格式响应
+                                choices = data.get("choices") or []
+                                choice = choices[0] if choices else {}
+                                message = choice.get("message") or {}
                                 if self._api_format == "anthropic":
-                                    content_blocks = data.get("content", [])
-                                    if content_blocks:
-                                        # 合并所有 text block
-                                        texts = [b.get("text", "") for b in content_blocks if b.get("type") == "text"]
-                                        return "\n".join(texts) if texts else ""
-                                    return ""
-
-                                # Gemini 原生格式：candidates[].content.parts[]
-                                if self._api_format == "gemini":
-                                    parsed = self._provider.parse_response(data)
-                                    content = parsed.get("content") or ""
-                                    logger.debug(f"[generate] Gemini content length: {len(content)}")
+                                    content = "\n".join(b.get("text", "") for b in data.get("content") or []
+                                                        if b.get("type") == "text")
+                                elif self._api_format == "gemini":
+                                    content = self._provider.parse_response(data).get("content") or ""
+                                else:
+                                    content = message.get("content") or ""
+                                    if not content.strip() and fallback_to_reasoning:
+                                        content = extract_reasoning_text(message) or ""
+                                if content.strip():
                                     return content
-
-                                # OpenAI/DashScope 格式响应
-                                choices = data.get("choices", [])
-                                logger.debug(f"[generate] choices count: {len(choices)}")
-                                if choices:
-                                    message = choices[0].get("message", {})
-                                    content = message.get("content", "")
-
-                                    # 默认不兜底：思考过程（reasoning_content/reasoning）不冒充正式输出
-                                    if not content and fallback_to_reasoning:
-                                        reasoning = extract_reasoning_text(message)
-                                        if reasoning:
-                                            content = reasoning
-                                            logger.debug(f"[generate] 使用 reasoning: {len(content)} 字符")
-
-                                    logger.debug(f"[generate] content length: {len(content) if content else 0}")
-                                    return content
-                                logger.warning(f"[generate] Empty choices array in response: {data}")
-                                return ""
-                            except ValueError as je:
-                                # JSON parsing failed, try to read as text
-                                logger.warning(f"[generate] JSON decode failed (Content-Type: {content_type}), trying text fallback: {je}")
-                                try:
-                                    text = await response.text()
-                                    logger.warning(f"[generate] Response body: {text[:200]}")
-                                    # If it's HTML or error message, treat as error
-                                    if text.strip().startswith("<"):
-                                        raise Exception("Got HTML response instead of JSON")
-                                    # If we got text that looks like error, return empty and retry
+                                if (message.get("tool_calls") or message.get("refusal") or data.get("error")
+                                        or choice.get("finish_reason") in ("content_filter", "refusal", "error")):
                                     return ""
-                                except Exception as e:
-                                    # If even text reading fails, return empty and retry
-                                    logger.warning(f"读取大模型响应文本失败: {e}")
-                                    return ""
+                            except ValueError:
+                                logger.warning("[generate] 无法解析模型响应，未使用原始响应正文")
+                            if attempt < max_retries:
+                                logger.warning("[generate] 无正文，重试当前请求 (%d/%d)", attempt, max_retries)
+                                continue
+                            return ""
                         else:
                             # Non-200 status - try to get error details
                             # Always use text() first to avoid ContentTypeError from aiohttp
@@ -332,6 +322,7 @@ class LargeModelClient(BaseModelClient):
         max_retries = kwargs.get("max_retries", 2)
         last_error = None
 
+        prior_usage = None
         with get_tracer().span(
             "gen_ai.chat",
             kind="client",
@@ -370,6 +361,14 @@ class LargeModelClient(BaseModelClient):
                                 json.dumps(data, ensure_ascii=False),
                                 tokens=(parsed_resp.usage.get("total_tokens", 0) if isinstance(parsed_resp.usage, dict) else 0),
                             )
+                            choices = data.get("choices") or []
+                            msg = (choices[0].get("message") or {}) if choices else {}
+                            parsed_resp.usage = _combined_usage(prior_usage, parsed_resp.usage or data.get("usage"))
+                            if (attempt < max_retries and _empty_reply(parsed_resp)
+                                    and not msg.get("refusal") and not data.get("error")):
+                                prior_usage = parsed_resp.usage
+                                logger.warning("[chat] 无正文及工具调用，重试当前请求 (%d/%d)", attempt, max_retries)
+                                continue
                             return parsed_resp
                         else:
                             error_text = await response.text()
@@ -482,6 +481,7 @@ class LargeModelClient(BaseModelClient):
         max_retries = kwargs.get("max_retries", 2)
         last_error = None
 
+        prior_usage = None
         with get_tracer().span(
             "gen_ai.chat_stream",
             kind="client",
@@ -555,6 +555,15 @@ class LargeModelClient(BaseModelClient):
                             resp_text,
                             tokens=(usage.get("total_tokens", 0) if isinstance(usage, dict) else 0),
                         )
+                        if result is None:
+                            if not emitted_any and attempt < max_retries:
+                                continue
+                            return None
+                        result.usage = _combined_usage(prior_usage, result.usage)
+                        if not emitted_any and attempt < max_retries and _empty_reply(result):
+                            prior_usage = result.usage
+                            logger.warning("[chat_stream] 空流，重试当前请求 (%d/%d)", attempt, max_retries)
+                            continue
                         return result
 
                 except Exception as e:
@@ -1049,6 +1058,9 @@ class LargeModelClient(BaseModelClient):
 
         # ── OpenAI / Anthropic / Gemini 格式：由 Provider 统一解析 ──
         if fmt in ("openai", "anthropic", "gemini"):
+            if fmt == "openai" and data.get("choices") and data["choices"][0].get("message") is None:
+                first = data["choices"][0]
+                return ChatResponse(ChatMessage("assistant", ""), first.get("finish_reason") or "stop", data.get("usage"))
             parsed = self._provider.parse_response(data)
             tool_calls_raw = parsed.get("tool_calls")
             tool_calls = None

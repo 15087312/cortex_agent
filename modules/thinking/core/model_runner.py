@@ -1860,7 +1860,11 @@ class ModelRunner(
                         max_tokens=client.max_tokens,
                         system_prompt=system_prompt,
                     )
-                    return result if isinstance(result, str) else str(result)
+                    if isinstance(result, str) and result.strip():
+                        return result
+                    self._last_generation_failed = True
+                    self._last_generation_error = "模型未返回可用正文"
+                    return "[模型调用失败: 模型未返回可用正文]"
                 except Exception as e:
                     last_error = e
                     if attempt < self.GENERATE_RETRIES - 1:
