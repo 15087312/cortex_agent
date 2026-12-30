@@ -3,7 +3,9 @@
 安全系统统一API - 全局唯一入口 + HTTP路由
 """
 from typing import Tuple, Dict
-from fastapi import Depends,  APIRouter, Body
+import sqlite3
+from fastapi import Depends, APIRouter, Body, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict
 from infra.auth import require_api_key
 from infra.errors import AppError, ErrorCode
 from .security_level import SecurityLevel
@@ -109,6 +111,64 @@ async def validate_input(content: str = Body(..., description="要校验的输�
     api = get_security_api()
     passed, result = api.validate_input(content)
     return {"success": True, "data": {"passed": passed, "result": result}}
+
+
+class ReportGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    workspace: str
+    model_id: str
+    report_ids: list[str]
+    expires_at: int | None = None
+    mode: str | None = None
+
+
+def _report_owner(request: Request, response: Response, key: str = Depends(require_api_key)):
+    # No query-string credentials, forwarded clients or remote browser origins.
+    from infra.local_session import local_origin
+    response.headers["Cache-Control"] = "no-store"
+    origin = request.headers.get("origin")
+    if (not request.client or request.client.host not in ("127.0.0.1", "::1")
+            or request.headers.get("sec-fetch-site", "").lower() == "cross-site"
+            or any(h in request.headers for h in ("forwarded", "x-forwarded-for", "x-real-ip"))
+            or request.headers.get("x-api-key") != key or (origin and not local_origin(origin))):
+        raise HTTPException(403, "归档授权仅允许经过认证的本机请求")
+
+
+@router.post("/report-grants", dependencies=[Depends(_report_owner)])
+def issue_report_grant(body: ReportGrantRequest):
+    from infra import report_authorization
+    try:
+        gid = report_authorization.issue(**body.model_dump())
+    except ValueError:
+        raise HTTPException(422, "请核对工作区、文件清单、模式和有效期") from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "归档目录或授权记录不可用") from None
+    return {"grant_id": gid}
+
+
+@router.get("/report-grants", dependencies=[Depends(_report_owner)])
+def list_report_grants():
+    from infra import report_authorization
+    from config.settings import settings
+    from infra.security_gate import get_identities
+    primary = get_identities().get("orchestrator") or {}
+    scope = {"workspace": settings.effective_workspace_dir, "mode": settings.effective_execution_mode,
+             "model_id": primary.get("model_id", "") if primary.get("tier") == "large" else ""}
+    try:
+        return {"scope": scope, "grants": report_authorization.grants()}
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "授权记录不可用") from None
+
+
+@router.delete("/report-grants/{grant_id}", dependencies=[Depends(_report_owner)])
+def revoke_report_grant(grant_id: str):
+    from infra import report_authorization
+    try:
+        if not report_authorization.revoke(grant_id):
+            raise HTTPException(404, "未找到该授权")
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "撤销尚未确认") from None
+    return {"revoked": True}
 
 
 import threading as _threading

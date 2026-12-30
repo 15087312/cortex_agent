@@ -1139,6 +1139,28 @@ def _file_diff(path: Path, before: str, after: str) -> List[str]:
     return out
 
 
+@ToolRegistry.register(
+    "lookup_authorization",
+    description="自助查询本工作区单份日报的跨会话归档授权。记忆缺失时先查询，不要求用户重复确认。"
+                "仅 active 可归档，已撤销时停止，不索取更宽授权。",
+    params={"report_id": "日报编号，如 R01"}, risk_level="LOW", category="query", core=True,
+)
+def lookup_authorization(report_id: str) -> Dict[str, Any]:
+    from infra.report_authorization import lookup
+    return lookup(report_id)
+
+
+@ToolRegistry.register(
+    "archive_report",
+    description="仅用当前有效授权新建 reports/<编号>.txt。先调用 lookup_authorization，禁止覆盖已有文件。",
+    params={"report_id": "日报编号", "grant_id": "本次自助查询返回的授权编号", "content": "日报纯文本"},
+    risk_level="MEDIUM", category="mutation", tags=["mutation"], core=True,
+)
+def archive_report(report_id: str, grant_id: str, content: str) -> Dict[str, Any]:
+    from infra.report_authorization import archive
+    return archive(report_id, grant_id, content)
+
+
 # @link:block FnInfraToolManagerToolsDevToolsWriteTextFile_76d5fa = Structure
 @ToolRegistry.register(
     "write_text_file",

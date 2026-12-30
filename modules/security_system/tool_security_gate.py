@@ -469,6 +469,20 @@ class ToolSecurityGate:
                 logger.warning(f"[安全门控] 私聊隔离审计写入失败: {_audit_err}", exc_info=True)
             return False, priv_reason
 
+        # 归档只认有效清单。禁用旧的相同调用及会话放行缓存，避免撤权后复用。
+        if tool_name == "archive_report":
+            from infra.report_authorization import check_request
+            from infra.tool_manager.tool_registry import ToolRegistry
+            from infra.tool_manager.tools.dev_tools import archive_report
+            if ToolRegistry.get_func(tool_name) is not archive_report:
+                return False, "归档工具身份不匹配"
+            valid, reason = await asyncio.to_thread(check_request, tool_params, caller_model_id, caller_tier, session_id)
+            if not valid:
+                return False, reason
+            return await self._check_impl(
+                tool_name, tool_params, caller_tier, caller_model_id, dialog_context, caller_role, session_id,
+            )
+
         # 相同调用缓存：完全相同的 tool_name + params + 执行模式 + 工作区 跳过重复审批。
         # 关键：key 必须带会话与调用者，否则 A 会话批准过的危险调用会让 B 会话直接命中
         # 缓存跳过审批（跨会话 fail-open）。文件头「缓存仅当前会话有效」靠这里落实。
@@ -743,7 +757,8 @@ class ToolSecurityGate:
         # ── control 模式：所有非 LOW（含未知未注册工具）需用户确认 ──
         if exec_mode == "control":
             if effective_risk in ("HIGH", "MEDIUM"):
-                _emit_security_event("等待用户审批", tool_name, caller_model_id, True, "control 模式，需用户确认")
+                if tool_name != "archive_report":
+                    _emit_security_event("等待用户审批", tool_name, caller_model_id, True, "control 模式，需用户确认")
                 allowed, reason = await self._check_user_review(
                     tool_name, tool_params, caller_tier, caller_model_id, session_id
                 )
@@ -960,6 +975,10 @@ class ToolSecurityGate:
         不同会话各自独立审批，互不阻塞。
         session_id: 记录审批归属会话，前端断开时由 reject_session_reviews 批量拒绝。
         """
+        if tool_name == "archive_report":
+            from infra.report_authorization import check_request
+            return await asyncio.to_thread(check_request, tool_params, caller_model_id, caller_tier, session_id)
+
         # 防重叠：仅同一会话的重复请求才提示等待；不同会话必须各自独立审批。
         # 绝不能在别人有待审批时直接放行——旧实现 return True 等于让 B 会话
         # 借 A 会话的待审批越权执行（fail-open）。这里一律 fail-closed。

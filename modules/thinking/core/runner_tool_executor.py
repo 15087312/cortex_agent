@@ -761,6 +761,11 @@ class RunnerToolExecutorMixin:
                         question = args.get("question", "")
                         options = args.get("options", [])
                         context = args.get("context", "")
+                        if self.tier == "large":
+                            from infra.report_authorization import observe_question
+                            from modules.thinking.context.structured_memory import runner_memory_context
+                            await asyncio.to_thread(observe_question, runner_memory_context(self),
+                                                    question, options, context)
                         intent_result = await self._handle_ask_user_intent(question, options, context)
                         return intent_result
                     else:
@@ -938,11 +943,14 @@ class RunnerToolExecutorMixin:
                         elif not allowed:
                             _tool_status = "denied"
                             _tool_error = str(reason or "安全门控拒绝")
-                            result = (
-                                f"[安全门控拦截] {reason}\n"
-                                f"请调整你的工具调用参数或选择其他工具来完成任务。"
-                                f"如果被拒绝的是写操作，请先用只读工具（tools_search）确认目标。"
-                            )
+                            if tc.name == "archive_report":
+                                result = f"[安全门控拦截] {reason}。停止归档并说明原因，勿改用其他工具或反复索权。"
+                            else:
+                                result = (
+                                    f"[安全门控拦截] {reason}\n"
+                                    f"请调整你的工具调用参数或选择其他工具来完成任务。"
+                                    f"如果被拒绝的是写操作，请先用只读工具（tools_search）确认目标。"
+                                )
                             logger.warning(
                                 f"[ModelRunner] 安全门控拦截: model={self.model_id} "
                                 f"tool={tc.name} reason={reason}"

@@ -141,14 +141,14 @@ import/调用关系算出来的，不是人写的。它按「今天能不能真�
 | `infra.model.base_model:consume_turn_images_for_tier` | 端口访问器 | `turn_images` | 2 | — |
 | `infra.security_gate:_identity_provider` | 端口访问器 | `security.identities` | 1 | — |
 | `infra.security_gate:get_control_tools` | 端口访问器 | `thinking.control_tools` | 3 | — |
-| `infra.security_gate:get_identities` | 端口访问器 | `security.identities` | 1 | — |
+| `infra.security_gate:get_identities` | 端口访问器 | `security.identities` | 2 | — |
 | `infra.security_gate:get_model_factory` | 端口访问器 | `thinking.model_factory` | 1 | — |
 | `infra.security_gate:get_model_permissions_cls` | 端口访问器 | `security.identities` | 1 | — |
 | `infra.security_gate:get_security_api` | 端口访问器 | `security.api` | 1 | — |
 | `infra.security_gate:get_tool_permission_controller` | 端口访问器 | `security.permission_controller` | 3 | — |
 | `infra.security_gate:get_tool_security_gate` | 端口访问器 | `security.tool_gate` | 3 | — |
 | `infra.security_gate:get_tool_security_gate_cls` | 端口访问器 | `security.tool_gate` | 2 | — |
-| `infra.user_state:restriction` | 端口访问器 | `state_store` | 4 | — |
+| `infra.user_state:restriction` | 端口访问器 | `state_store` | 5 | — |
 | `infra.voice_policy:evaluate_voice_policy` | 端口访问器 | `desktop_pet.store` | 3 | — |
 | `modules.cortex.file_history:_default_file_history` | 端口包装 | `file_history` | — | — |
 | `modules.cortex.file_history:get_file_history` | 端口访问器 | `file_history` | 1 | — |

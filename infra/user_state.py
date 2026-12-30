@@ -37,6 +37,7 @@ TOOLS: dict[str, str | tuple[str, ...]] = {
     "http_post": "network",
     "browser_execute": "network",
     "publish_report": "report.publish",
+    "archive_report": ("report.publish", "file.write"),
     "external_transfer": "external.transfer",
     # 命令/脚本类高危工具默认受多项限制共同约束；仅明确只读工具不在映射内。
     "exec_command": ("file.write", "file.delete", "network"),

@@ -225,6 +225,8 @@ def is_protected_private_url(raw_url: str) -> bool:
     parsed = urlsplit(decoded)
     path_low = (parsed.path or "").lower()
     frag_low = (parsed.fragment or "").lower()
+    if "/security/report-grants" in re.sub(r"/+", "/", path_low):
+        return True
     if "/risk-view" in path_low or path_low.endswith("/risk-view"):
         return True
     if "/risk-private/" in frag_low or frag_low.startswith("/risk-private"):
