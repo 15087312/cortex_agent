@@ -1441,10 +1441,12 @@ class WorkflowThinker:
         from modules.thinking.core.result_channel import active_gate, finalize_result
         runner = getattr(self, "_runner_ref", None)
         gate = active_gate(runner)
-        if gate is not None and real_pending:
-            return ""
         if gate is not None:
-            self._last_control_decision = finalize_result(runner, error=error is not None)
+            if real_pending:
+                return ""
+            decision: ThinkingControlDecision = finalize_result(runner, error=error is not None)
+            self._last_control_decision = decision
+            final_summary = decision.result_summary
         elif self._tier == "large" and real_pending:
             self.logger.info(f"[最终整合] 大模型有 {len(real_pending)} 个待处理委托，跳过最终合成")
         elif self._last_control_decision and self._last_control_decision.result_summary:
@@ -1478,8 +1480,8 @@ class WorkflowThinker:
             else:
                 self.logger.warning("[最终整合] 兜底合成失败，回退候选结果")
 
-        final_summary = (self._last_control_decision.result_summary if gate is not None
-                         else self._select_final_result(results, self._last_control_decision))
+        if gate is None:
+            final_summary = self._select_final_result(results, self._last_control_decision)
         metadata: Dict[str, Any] = {
             "rounds": len(results),
             "has_final_synthesis": final_synthesis is not None,

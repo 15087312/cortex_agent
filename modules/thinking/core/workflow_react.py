@@ -344,7 +344,7 @@ class ReActToolDispatchNode(StreamingNode):
 
         # 受限回合由外部调度器判定报告有效性，不触发主管委派或空响应重试。
         scoped = state.get("scoped_executor") is not None
-        if not scoped and (gate := active_gate(runner)) is not None:
+        if not scoped and runner is not None and (gate := active_gate(runner)) is not None:
             if not tool_calls and state.get("empty_response"):
                 if turn + 1 < max_turns and empty_retry_count < 1:
                     return {"messages": messages, "empty_retry_count": empty_retry_count + 1,

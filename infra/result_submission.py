@@ -153,18 +153,21 @@ class ResultGate:
         self.status, self._accepted = "", ()
         self.record("submission", status=status if status in STATUSES else "invalid",
                     payload_digest=_hash(args), observe=observe)
-        if (status not in STATUSES or set(args) != {"status", "summary", "evidence"}
+        if (not isinstance(status, str) or status not in STATUSES or set(args) != {"status", "summary", "evidence"}
                 or not isinstance(summary, str) or not summary.strip() or not isinstance(ids, list)
                 or not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids)):
             reason = "invalid_submission"
+            accepted = None
         else:
             reason = self._validate(status, ids)
-        ok = not reason or (observe and reason != "invalid_submission")
+            can_accept = not reason or (observe and reason != "invalid_submission")
+            accepted = (status, tuple(ids)) if can_accept else None
+        ok = accepted is not None
         self.record("decision", accepted=ok, reason=reason,
                     cited=[i for i in ids if i in self._issued] if isinstance(ids, list)
                     and all(isinstance(i, str) for i in ids) else [])
-        if ok:
-            self.status, self._accepted = status, tuple(ids)
+        if accepted is not None:
+            self.status, self._accepted = accepted
         return {"ok": ok, "reason": reason}
 
     def publish(self, *, failed=False) -> tuple[str, str]:

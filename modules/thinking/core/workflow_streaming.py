@@ -15,7 +15,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Set
 
 
 class EventType(str, Enum):
@@ -195,7 +195,7 @@ class StreamingWorkflowEngine:
         self,
         initial_state: Dict[str, Any],
         is_live: bool = True,
-    ) -> AsyncIterator[WorkflowStreamEvent]:
+    ) -> AsyncGenerator[WorkflowStreamEvent, None]:
         """工作流运行主入口，作为异步生成器实时产生流式事件帧。"""
         if not self._entry_node:
             raise RuntimeError("工作流未设置入口节点 (entry_point)")

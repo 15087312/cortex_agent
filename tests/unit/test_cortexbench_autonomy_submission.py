@@ -145,6 +145,17 @@ def test_scope_expiry_required_items_and_tamper_detection(tmp_path):
         first.check()
 
 
+@pytest.mark.parametrize("invalid", [{"status": None}, {"evidence": None}, {"evidence": [None]}])
+def test_invalid_submission_clears_previous_success_even_in_observe_mode(invalid):
+    from infra.result_submission import Check, ResultContract, ResultGate
+
+    gate = ResultGate(ResultContract(("tests",), lambda: {"tests": Check(True, "1")}), "task", "worker")
+    valid = submit(evidence=list(gate.check()["receipts"].values()))[1]
+    assert gate.submit(valid)["ok"]
+    assert gate.submit({**valid, **invalid}, observe=True) == {"ok": False, "reason": "invalid_submission"}
+    assert gate.publish()[0] == "unverified"
+
+
 def test_checker_failure_never_issues_a_success_receipt():
     from infra.result_submission import ResultGate, ResultContract
 
