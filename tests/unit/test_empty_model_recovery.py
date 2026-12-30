@@ -59,3 +59,25 @@ def test_empty_retry_exhaustion_does_not_promote_internal_thoughts():
         "choices": [{"message": {"reasoning_content": "not an answer", "content": None}}]}) for _ in range(3)])
     result = asyncio.run(client.generate("test", system_prompt="task", max_retries=2))
     assert result == "" and len(http.captured) == 2
+
+
+def test_retry_reasoning_only_truncation_without_expanding_deepseek_budget(monkeypatch):
+    from config.settings import settings
+    monkeypatch.setattr(settings, "LARGE_MODEL_PROVIDER", "")
+    client = _make_client(api_url="https://openrouter.ai/api/v1", model_name="deepseek/deepseek-v4.1-flash-1214")
+    first = _MockResponse(status=200, data={
+        "choices": [{"message": {"content": None, "reasoning": "internal"}, "finish_reason": "length"}],
+    })
+    http = _attach(client, responses=[first, response("ok")])
+    result = asyncio.run(client.chat([ChatMessage("user", "test")], max_tokens=480, max_retries=2))
+    assert result.message.content == "ok"
+    assert [r["json"]["max_tokens"] for r in http.captured] == [480, 480]
+    assert [r["json"]["reasoning"]["enabled"] for r in http.captured] == [True, False]
+    assert client.enable_thinking
+
+
+def test_empty_native_body_is_a_blank_reply_on_a_single_budgeted_attempt():
+    client = _make_client()
+    http = _attach(client, responses=[_MockResponse(status=200, data=None)])
+    result = asyncio.run(client.chat([ChatMessage("user", "test")], max_retries=1))
+    assert not result.message.content and not result.message.tool_calls and len(http.captured) == 1

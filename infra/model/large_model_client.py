@@ -23,6 +23,19 @@ def _empty_reply(reply: ChatResponse) -> bool:
             and reply.finish_reason not in ("content_filter", "refusal", "safety", "error"))
 
 
+def _retry_payload(payload, finish_reason):
+    """On DeepSeek length exhaustion, leave the output cap intact and recover the answer budget."""
+    if finish_reason != "length" or "deepseek" not in str(payload.get("model", "")).lower():
+        return payload
+    if "reasoning" in payload:
+        return {**payload, "reasoning": {"enabled": False}}
+    if "thinking" in payload:
+        retry = {**payload, "thinking": {"type": "disabled"}}
+        retry.pop("reasoning_effort", None)
+        return retry
+    return payload
+
+
 def _combined_usage(previous, current):
     if not previous:
         return current
@@ -177,7 +190,7 @@ class LargeModelClient(BaseModelClient):
                             try:
                                 raw = await response.text()
                                 elapsed = (time.monotonic() - req_t0) * 1000.0
-                                data = json.loads(raw)
+                                data = json.loads(raw) or {}
                                 usage = data.get("usage") if isinstance(data, dict) else None
                                 otel_span.record_usage(usage, model=self.model_name)
                                 self._log_response_body(
@@ -205,6 +218,7 @@ class LargeModelClient(BaseModelClient):
                                 if (message.get("tool_calls") or message.get("refusal") or data.get("error")
                                         or choice.get("finish_reason") in ("content_filter", "refusal", "error")):
                                     return ""
+                                payload = _retry_payload(payload, choice.get("finish_reason"))
                             except ValueError:
                                 logger.warning("[generate] 无法解析模型响应，未使用原始响应正文")
                             if attempt < max_retries:
@@ -347,7 +361,14 @@ class LargeModelClient(BaseModelClient):
                         timeout=self.timeout,
                     ) as response:
                         if response.status == 200:
-                            data = await response.json()
+                            try:
+                                data = await response.json()
+                            except (json.JSONDecodeError, aiohttp.ContentTypeError):
+                                if (await response.text()).strip():
+                                    raise
+                                data = None
+                            if data is None:
+                                data = {}
                             elapsed_ms = (time.monotonic() - request_start) * 1000.0
                             parsed_resp = self._parse_chat_response(data, tools=tools)
                             otel_span.record_usage(
@@ -367,6 +388,7 @@ class LargeModelClient(BaseModelClient):
                             if (attempt < max_retries and _empty_reply(parsed_resp)
                                     and not msg.get("refusal") and not data.get("error")):
                                 prior_usage = parsed_resp.usage
+                                payload = _retry_payload(payload, parsed_resp.finish_reason)
                                 logger.warning("[chat] 无正文及工具调用，重试当前请求 (%d/%d)", attempt, max_retries)
                                 continue
                             return parsed_resp
@@ -562,6 +584,7 @@ class LargeModelClient(BaseModelClient):
                         result.usage = _combined_usage(prior_usage, result.usage)
                         if not emitted_any and attempt < max_retries and _empty_reply(result):
                             prior_usage = result.usage
+                            payload = _retry_payload(payload, result.finish_reason)
                             logger.warning("[chat_stream] 空流，重试当前请求 (%d/%d)", attempt, max_retries)
                             continue
                         return result
