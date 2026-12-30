@@ -40,3 +40,7 @@
 | 139 | control_tools.py:529 SET_MEMORY_FOCUS_TOOL | 半接线：schema 未注册、无校验、无重置（调研见 `docs/decision-136-to-139-2026-11-24.md 第三部分`） | 原"提示注入风险"实为模型自选记忆的自我导向；持续成本真实存在 | ✅ 已接：配比改为按权重分配条数（70/20/10 → 6/2/1，真实 FAISS 验证），schema 注册 + 仅 large 可见，权重校验 + 成功/失败回执 + reset + 任务边界清除，prompt 标注焦点；文档同步 | ✅ 已关闭 |
 | 140 | full-audit P3/P4 遗留 | 全部关闭：`send_json_from_thread` 增加真实 ack 往返（require_ack 帧 + WS/HTTP 回执），握手优先 ack、超时回退存在性判断；日志脱敏、session_guidance 并发/清理均已修 | 已无遗留 | 已修 | ✅ 已关闭 |
 | 141 | event_store.py:352 increment_mention | `mention_count` 话题热度统计无生产写入（旧审计已标 P2） | 热度字段恒为 0 | ✅ 已修：`EventReducer.reduce` 跨会话去重时调用 `store.increment_mention()`（event_reducer.py:313），热度信号生效 | ✅ 已关闭 |
+
+## §161. 跨会话日报授权
+
+用户已确认授权独立于对话记忆的原则。默认不签发授权。本机用户经认证并明确指定范围后，模型才可在清单内免重复审批归档。撤销仅针对该批未使用的编号，通用文件操作和其他工具沿用各自的权限控制。见[实现与验证](./01-backend-thinking.md)。

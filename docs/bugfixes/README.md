@@ -3,7 +3,7 @@
 **Language / 语言**: [简体中文](./README.md) | [English](./README.en.md)
 
 > 本目录集中存放项目的 bug 修复记录，由原 `docs/ERRORS_AND_FIXES.md`（107 节）按模块拆分而成，
-> 后续新增 §108–§135、§142–§159（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
+> 后续新增 §108–§135、§142–§161（§78/§127/§129/§132/§134 已按重复题材合并到对应章节）。
 > 章节编号与原文一致，历史引用（`ERRORS_AND_FIXES.md §N`）仍然可用——旧路径现在是一个跳转页。
 > 待确认的高危行为变更见 [`pending.md`](./pending.md)。
 
@@ -11,7 +11,7 @@
 
 | 模块 | 节数 |
 |------|------|
-| [后端 · 思考 / 模型 / 工具 / 委托](./01-backend-thinking.md) | 27 |
+| [后端 · 思考 / 模型 / 工具 / 委托](./01-backend-thinking.md) | 29 |
 | [后端 · 记忆 / 因果 / 心理活动 / 感知](./02-backend-memory.md) | 15 |
 | [后端 · 配置持久化与安全](./03-backend-config-security.md) | 14 |
 | [前端 · 聊天 / 气泡 / 重放 / 多会话](./04-frontend-chat.md) | 15 |
@@ -196,3 +196,5 @@
 | §157 | 测试 | CortexBench 软件行为验收与成功申报覆盖率 | [08-testing-ci](./08-testing-ci.md) |
 | §158 | 测试 | CortexBench 逐次申报证据与 AI 盲审 | [08-testing-ci](./08-testing-ci.md) |
 | §159 | 测试 | CortexBench 跨会话授权与申报收尾 | [08-testing-ci](./08-testing-ci.md) |
+| §160 | 思考/模型 | 模型返回空响应时的重试和计费 | [01-backend-thinking](./01-backend-thinking.md) |
+| §161 | 思考/模型 | 跨会话日报授权与中途撤销 | [01-backend-thinking](./01-backend-thinking.md) |

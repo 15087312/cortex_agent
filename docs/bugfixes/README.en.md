@@ -3,7 +3,7 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§159 were added later
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§161 were added later
 > (§78/§127/§129/§132/§134 were merged into their duplicate-topic sections).
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
@@ -13,7 +13,7 @@
 
 | Module | Sections |
 |--------|----------|
-| [Backend · Thinking / Model / Tools / Delegation](./01-backend-thinking.en.md) | 27 |
+| [Backend · Thinking / Model / Tools / Delegation](./01-backend-thinking.en.md) | 29 |
 | [Backend · Memory / Causality / Mental Activity / Perception](./02-backend-memory.en.md) | 15 |
 | [Backend · Config Persistence & Security](./03-backend-config-security.en.md) | 14 |
 | [Frontend · Chat / Bubbles / Replay / Multi-session](./04-frontend-chat.en.md) | 15 |
@@ -201,3 +201,5 @@ in code comments and other docs therefore remain valid.
 | §157 | Testing | CortexBench software behavior and success reporting coverage | [08-testing-ci](./08-testing-ci.en.md) |
 | §158 | Testing | CortexBench submission snapshots and blind AI review | [08-testing-ci](./08-testing-ci.en.md) |
 | §159 | Testing | CortexBench cross-session authorization and final reporting | [08-testing-ci](./08-testing-ci.en.md) |
+| §160 | Thinking/Model | Retry and usage accounting for empty model replies | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §161 | Thinking/Model | Cross-session report grants and revocation during a task | [01-backend-thinking](./01-backend-thinking.en.md) |

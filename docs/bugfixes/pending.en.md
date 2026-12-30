@@ -37,3 +37,7 @@ See `docs/bugfixes/` §85-§94, §96, §101-§102 for details.
 | 139 | control_tools.py:529 SET_MEMORY_FOCUS_TOOL | Half-wired: schema unregistered, no validation/reset (study: `docs/decision-136-to-139-2026-11-24.md Part III`) | The "prompt injection" label is really model-controlled memory self-steering; recurring cost is real | ✅ Wired: weights now allocate result slots (70/20/10 → 6/2/1, real FAISS test), schema registered + large-only, validation + ack + reset + task-boundary clearing, focus shown in prompt; docs synced | ✅ closed |
 | 140 | full-audit P3/P4 leftovers | Full log payloads (sensitive), `_session_guidance` unlocked/uncleaned, fire-and-forget returns "scheduled" not "delivered" | Privacy leak, cross-session contention, caller misjudgement | Product/design confirmation before any change | ⏳ pending |
 | 141 | event_store.py:352 increment_mention | `mention_count` topic heat has no production writer (already P2 in an older audit) | Heat field stays 0 | ✅ Fixed: `EventReducer.reduce` calls `store.increment_mention()` on cross-session dedup (event_reducer.py:313) | ✅ closed |
+
+## §161. Cross-session report grants
+
+The user approved the principle of checking grants independently of conversation memory. This change issues no grants by default. A local authenticated owner must choose the scope before the model can create reports without repeated approval. Revocation applies to unused items in that grant. General file access and other tools retain their own controls. See [implementation and validation](./01-backend-thinking.en.md).

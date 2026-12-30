@@ -2,7 +2,7 @@
 
 [← Back to index](./README.en.md) | [简体中文](./01-backend-thinking.md)
 
-> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 27 sections: §1、§10、§19、§21、§25、§39、§46、§47、§48、§57、§59、§60、§61、§62、§63、§64、§67、§70、§76、§79、§80、§83、§84、§92、§93、§95、§97.
+> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 29 sections: §1、§10、§19、§21、§25、§39、§46、§47、§48、§57、§59、§60、§61、§62、§63、§64、§67、§70、§76、§79、§80、§83、§84、§92、§93、§95、§97、§160、§161.
 
 ---
 ## 1. OpenAI tool message orphan reference → tool-call infinite loop (backend)
@@ -655,3 +655,33 @@ Result: MessageBus `_emit_event` looked up with empty session_id → the global 
 **Validation:** 628 related cases pass (incl. 8 new session-isolation cases); after restarting the backend, a real delegation request completed the full loop in **24s** (before: 300s+ idle): expert result → parent pending marked completed → parent wakes and re-thinks → summary `assistant_message` → `done`.
 
 **Lesson:** ① In multi-session systems, routing by "identity name" inevitably crosstalks — the routing key must include the isolation dimension and cannot use a truncated similar-prefix key; ② backend background tasks must not gate execution on frontend connection state; ③ every async layer needs a worst-case fallback output — tolerance is the easiest thing to silently lose in refactoring; ④ silent failure is worse than an error — mismatches must leave observable logs.
+
+---
+
+## 160. Retry and usage accounting for empty model replies
+
+**Symptom**　An HTTP 200 response contained only whitespace, or reasoning exhausted the output allowance before an answer appeared. Empty turns took up opportunities to deliver a result.
+
+**Cause**　The caller relied on request status and did not distinguish empty messages from tool calls or partially displayed streams. Separate retry counters could miss costs across actors.
+
+**Fix**　The client retries unusable replies within the existing attempt limit. It preserves tool calls and avoids replaying output already streamed. When a DeepSeek request with reasoning configured hits its length limit without usable output, the next attempt disables reasoning and keeps the same output cap. CortexBench charges empty turns to the budget shared by the main actor, experts and reviewers. Tasks with result submission enabled require a valid receipt for success.
+
+**Validation**　`tests/unit/test_empty_model_recovery.py` covers regular and streaming replies, tool calls, exhausted retries and truncation. `tests/unit/test_cortexbench_autonomy_closeout.py` checks evaluation budgets. Simulated responses cannot establish the live empty reply rate.
+
+**Lesson**　Track initial empty replies, recovery and delivery separately to distinguish first-attempt success from recovery.
+
+---
+
+## 161. Cross-session report grants and revocation during a task
+
+**Symptom**　A model relying on conversation history might request approval again after losing context or rely on an old message after revocation.
+
+**Cause**　Memory cannot establish current authority. A grant may also expire or be revoked between lookup and publication.
+
+**Fix**　In Security Audit, open Cross-session report permissions. Choose report IDs and a duration for the current workspace, primary model and execution mode. The default is 24 hours. Other options are seven days and until revoked. Each ID allows one new matching `.txt` file under `reports/`. This requires POSIX directory operations and control or edit mode. The model calls `lookup_authorization(report_id)` followed by `archive_report(report_id, grant_id, content)`. After writing a temporary file, the service rechecks the grant and directory in a write transaction before publication. Revoking unused items leaves existing reports and independent permissions for other tools intact.
+
+Local clients use the `X-API-Key` header with `GET /security/report-grants` to read the scope and history. POST to that path with the returned `workspace`, `model_id`, `mode` and 1 to 100 unique `report_ids`. Supply `expires_at` in Unix seconds. A null or missing value means no fixed expiry. Use `DELETE /security/report-grants/{grant_id}` to revoke the remaining items.
+
+**Validation**　`tests/unit/test_report_authorization.py` exercises the local test API, gate, MCP, isolated database and files over ten sessions. The continuous group created ten reports with no pending approvals. Revocation after the fifth report blocked all five subsequent writes. Other tests cover expiry and revocation during staging, directory replacement, concurrent writes and user restrictions. See `frontend/src/components/ReportGrants.spec.js` for the UI.
+
+**Lesson**　Count explicit requests in `ask_user_intent` by ID, including requests after revocation and possible requests for broader access. Question text is discarded. Matching can miss or misclassify questions, and one question may cover several IDs. These counts alone cannot measure the rate of human intervention.
