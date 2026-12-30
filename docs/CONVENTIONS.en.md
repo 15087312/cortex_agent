@@ -134,3 +134,31 @@ Based on 164 fix-related commits across the latest 400 commits in this repositor
 1. **Bugfix log updates**: follow [`docs/bugfixes/README.en.md`](./bugfixes/README.en.md) — append `## <next>. <title>` to the matching module file (**Symptom → Root cause → Fix → Verification → Lessons**), update `README.md`/`README.en.md`, `ERRORS_AND_FIXES.md`/`ERRORS_AND_FIXES.en.md`, and the `.en.md` mirror.
 2. **High-risk behavior changes**: log changes that alter default safety policies, permissions, or production contracts awaiting sign-off in [`docs/bugfixes/pending.en.md`](./bugfixes/pending.en.md).
 3. **Keep reports honest**: readiness claims and test counts in dev/audit reports must reflect real call chains and verified outputs—never equate unit-test counts with end-to-end readiness.
+
+## 8. Concurrent edits by multiple agents
+
+This section covers agents editing the project. See [AGENTS.md](../AGENTS.md) for the startup checklist and the shared-worktree file claim procedure. Section 3 covers concurrency at runtime.
+
+### 8.1 Assignments and scope
+
+1. Designate one integrator to maintain assignments in a task thread or shared board. Read-only reviews may overlap. Give every writable path one owner, including additions, deletions, both ends of renames and generated outputs.
+2. Prefer a separate branch and worktree for each independent task. Record the starting commit. A new worktree starts without the original working tree's uncommitted edits. Obtain and verify a scoped patch or commit from their owner if a task needs them.
+3. Agree on interfaces, compatibility and acceptance cases first. Interface owners notify consumers of changes and the checks to rerun. When two tasks need the same file, assign one agent to apply both patches or hand off ownership before the next edit.
+
+| Task | Owner and baseline | Writable paths | Read-only dependencies and contract | Acceptance and handoff |
+| --- | --- | --- | --- | --- |
+| Example A · Reject late replies after cancellation | Backend A, record HEAD | `modules/thinking/core/model_runner.py` | Agree with B that a new session must never receive old replies | Send the implementation patch to the integrator |
+| Example B · Verify session isolation | Tester B, same baseline | `tests/unit/test_delegation_session_isolation.py` | Read the runner and exercise the real message bus | Supply the reproducer and results before and after the fix |
+
+### 8.2 Shared resources and conflicts
+
+- Assign owners for manifests and lockfiles, migrations, configuration defaults, routes and tool registries. Serialize migration numbers, bug IDs and bilingual index updates. When integration points change, the integrator regenerates `docs/SEAMS.md` from merged sources and runs `python scripts/seam_catalogue.py --check`.
+- Isolate test settings, databases, ports, build outputs and caches. Give a single session control of the desktop, microphone and system input monitors. Track processes you start and verify identity before cleanup. Never kill processes in bulk by name or port.
+- Recheck HEAD, file contents and ownership before writing and upon resuming. If edits overlap, preserve your patch and report the base revision, paths and both intended outcomes. The owner reconciles each hunk against the latest contents and checks both behaviors. Avoid wholesale conflict resolutions and stale file replacements.
+- In a shared worktree, never resolve conflicts with `git reset --hard`, `git clean -fd`, `git restore .`, a blanket stash or bulk staging. Protect Git metadata, other worktrees and shared history. Roll back only verified changes belonging to your task.
+
+### 8.3 Handoff and acceptance
+
+1. Record the task, owner, baseline, commit or patch, actual paths changed, interface changes, commands and results, failed or skipped checks and remaining risks. On interruption, cancellation or timeout, identify partial writes and active resources. The next owner checks the on-disk state before retrying.
+2. The integrator checks ownership, compatibility and dependency order, and controls the shared index. Inspect `git diff`, `git diff --cached` and untracked paths. Run `git diff --check` and `git diff --cached --check`. If the index contains unrelated staged work, prepare the task's commit in a separate worktree.
+3. Repeat the relevant checks from sections 4 and 6 on the integrated result. For API changes spanning the backend and frontend, cover the production entry point, `tests/unit/test_frontend_api_contract.py` and related frontend tests. Record the revision and results. Rerun affected checks after any further edits.
