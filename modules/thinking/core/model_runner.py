@@ -255,6 +255,7 @@ class ModelRunner(
         task_id: str = "",
         return_to_model_id: str = "",
         return_to_session_id: str = "",
+        result_contract=None,
     ) -> None:
         """启动思考循环（asyncio Task，非阻塞）"""
         if self._running:
@@ -269,6 +270,9 @@ class ModelRunner(
 
         self._task_description = task_description
         self._task_id = task_id or f"task_{uuid.uuid4().hex[:12]}"
+        from modules.thinking.core.result_channel import bind_result_gate
+        self._result_gate = bind_result_gate(self, result_contract)
+        self._last_generation_failed = False
         self._operation_sequence = 0
         self._operation_namespace = ""
         self._return_to_model_id = return_to_model_id
@@ -850,6 +854,10 @@ class ModelRunner(
 # @link:block FnModulesThinkingCoreModelRunnerSavePartialResult_6693e7 = Structure
     async def _save_partial_result(self):
         """取消时保存已有的部分思考输出"""
+        from modules.thinking.core.result_channel import active_gate
+        if (gate := active_gate(self)) is not None:
+            gate.record("interrupted")
+            return
         try:
             if not self._thinker:
                 return
@@ -923,6 +931,13 @@ class ModelRunner(
                 except Exception as e:
                     logger.warning(f"[ModelRunner] 获取最终快照失败: {e}")
                     final_thought = ""
+
+            from modules.thinking.core.result_channel import active_gate, finalize_result
+            if active_gate(self) is not None:
+                if self._count_pending_delegations():
+                    return
+                control_decision = finalize_result(self)
+                final_thought = control_decision.result_summary
 
             if not final_thought:
                 logger.warning(
@@ -1819,6 +1834,12 @@ class ModelRunner(
             # ── 判断是否可以使用原生工具调用 ──
             if self._supports_native_tool_chat(client):
                 return await self._generate_with_tools(system_prompt, prompt, client)
+
+            from modules.thinking.core.result_channel import active_gate
+            if (gate := active_gate(self)) is not None:
+                gate.record("unsupported_client")
+                self._last_generation_failed = True
+                return "任务需要支持原生工具的模型。"
 
             # ── 传统 generate() ──
             last_error = None

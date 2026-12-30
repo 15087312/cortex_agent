@@ -13,12 +13,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
+from dataclasses import replace
 import inspect
 import json
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from infra.model.base_model import ChatMessage
+from infra.result_submission import INSTRUCTION, result_tools
+from modules.thinking.core.result_channel import active_gate, dispatch_result
 from modules.thinking.core.workflow_streaming import (
     EventType,
     NodeContext,
@@ -115,6 +119,9 @@ class ReActInferenceNode(StreamingNode):
         model_id = state.get("model_id", "")
         user_prompt = state.get("user_prompt", "")
         runner = self.runner_ref
+        gate = active_gate(runner)
+        if gate is not None:
+            tools = result_tools(tools)
         base_msg_count = int(state.get("base_msg_count") or 0)
 
         if runner is not None:
@@ -163,6 +170,8 @@ class ReActInferenceNode(StreamingNode):
             nonlocal reasoning_streamed
             if not chunk:
                 return
+            if gate is not None:
+                return
             reasoning_streamed = True
             reasoning_parts.append(chunk)
             if runner is not None and hasattr(runner, "_push_reasoning_delta"):
@@ -177,6 +186,8 @@ class ReActInferenceNode(StreamingNode):
             if runner is not None and hasattr(runner, "activity") and runner.activity:
                 runner.activity.touch("stream")
             partial_parts.append(chunk)
+            if gate is not None:
+                return
             current_full = "".join(partial_parts)
             if runner is not None:
                 runner._current_streaming_content = current_full
@@ -199,8 +210,15 @@ class ReActInferenceNode(StreamingNode):
             or getattr(self.client, "max_tokens", 40000)
             or 40000
         )
+        outbound = messages
+        if gate is not None:
+            instruction = "Task-specific terminal protocol supersedes continue_thinking and text output. " + INSTRUCTION
+            if messages and messages[0].role == "system" and isinstance(messages[0].content, str):
+                outbound = [replace(messages[0], content=messages[0].content + "\n" + instruction), *messages[1:]]
+            else:
+                outbound = [ChatMessage(role="system", content=instruction), *messages]
         kwargs = {
-            "messages": messages,
+            "messages": outbound,
             "tools": tools,
             "max_tokens": effective_max_tokens,
             "max_retries": 2,
@@ -222,7 +240,7 @@ class ReActInferenceNode(StreamingNode):
                         _sid,
                         _sys_text,
                         tools,
-                        messages=messages,
+                        messages=outbound,
                         mode="agent",
                         turn=turn,
                     )
@@ -251,6 +269,13 @@ class ReActInferenceNode(StreamingNode):
         tool_calls = getattr(response.message, "tool_calls", None) or []
         reasoning = getattr(response.message, "reasoning_content", "") or "".join(reasoning_parts)
 
+        if gate is not None:
+            if active_gate(runner) is not gate:
+                raise asyncio.CancelledError
+            if content:
+                import hashlib
+                gate.record("suppressed_text", digest=hashlib.sha256(content.encode()).hexdigest())
+            content = reasoning = ""
         if runner is not None:
             if hasattr(runner, "_record_usage"):
                 runner._record_usage(getattr(response, "usage", None))
@@ -315,6 +340,10 @@ class ReActToolDispatchNode(StreamingNode):
 
         # 受限回合由外部调度器判定报告有效性，不触发主管委派或空响应重试。
         scoped = state.get("scoped_executor") is not None
+        if not scoped and (gate := active_gate(runner)) is not None:
+            decision = dispatch_result(runner, gate, tool_calls, messages, turn, max_turns)
+            if decision is not None:
+                return decision
         if scoped and not tool_calls:
             return {"is_finished": True, "final_output": content, "needs_retry": False}
 
@@ -805,12 +834,13 @@ class ReActSubflow:
         for attempt in range(max_retries):
             try:
                 final_state: Dict[str, Any] = {}
-                async for ev in self.engine.run_stream(dict(initial_state)):
-                    if ev.event == EventType.WORKFLOW_END.value:
-                        final_state = ev.payload.get("final_state") or {}
-                    elif ev.event == EventType.NODE_ERROR.value:
-                        err_msg = ev.payload.get("error", "ReAct 节点执行失败")
-                        raise RuntimeError(err_msg)
+                async with aclosing(self.engine.run_stream(dict(initial_state))) as stream:
+                    async for ev in stream:
+                        if ev.event == EventType.WORKFLOW_END.value:
+                            final_state = ev.payload.get("final_state") or {}
+                        elif ev.event == EventType.NODE_ERROR.value:
+                            err_msg = ev.payload.get("error", "ReAct 节点执行失败")
+                            raise RuntimeError(err_msg)
 
                 if final_state.get("is_finished"):
                     return final_state.get("final_output", "") or final_state.get("current_content", "")

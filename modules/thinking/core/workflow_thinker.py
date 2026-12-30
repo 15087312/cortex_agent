@@ -1438,7 +1438,14 @@ class WorkflowThinker:
             if k != "natural_delegation" and v.get("status") == "pending"
         }
         final_synthesis: Optional[Dict[str, Any]] = None
-        if self._tier == "large" and real_pending:
+        from modules.thinking.core.result_channel import active_gate, finalize_result
+        runner = getattr(self, "_runner_ref", None)
+        gate = active_gate(runner)
+        if gate is not None and real_pending:
+            return ""
+        if gate is not None:
+            self._last_control_decision = finalize_result(runner, error=error is not None)
+        elif self._tier == "large" and real_pending:
             self.logger.info(f"[最终整合] 大模型有 {len(real_pending)} 个待处理委托，跳过最终合成")
         elif self._last_control_decision and self._last_control_decision.result_summary:
             self.logger.info("[最终整合] 模型已提供 result_summary，跳过最终合成")
@@ -1471,7 +1478,8 @@ class WorkflowThinker:
             else:
                 self.logger.warning("[最终整合] 兜底合成失败，回退候选结果")
 
-        final_summary = self._select_final_result(results, self._last_control_decision)
+        final_summary = (self._last_control_decision.result_summary if gate is not None
+                         else self._select_final_result(results, self._last_control_decision))
         metadata: Dict[str, Any] = {
             "rounds": len(results),
             "has_final_synthesis": final_synthesis is not None,

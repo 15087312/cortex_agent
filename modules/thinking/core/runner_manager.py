@@ -48,11 +48,13 @@ class ModelRunnerManager:
     }
 
     # @link:block FnModulesThinkingCoreModelRunnerInit_aa3630 = Structure
-    def __init__(self, session_id: str = "", blackboard: Any = None, turn_context: Any = None):
+    def __init__(self, session_id: str = "", blackboard: Any = None, turn_context: Any = None,
+                 *, result_contract_factory=None):
         from modules.thinking.communication.interface import get_message_bus_port
 
         self.blackboard = blackboard
         self.turn_context = turn_context
+        self.result_contract_factory = result_contract_factory
         self.session_id = session_id or str(uuid.uuid4())
         from modules.thinking.communication.addressing import runner_manager_channel
 
