@@ -201,10 +201,21 @@ def test_search_ddg_html_regex_fallback():
     assert r[0]["title"] == "结果1"
 
 
-def test_search_ddg_html_rate_limited():
-    with patch("requests.post", return_value=_Resp(status=202)):
-        with pytest.raises(Exception):
-            ws._search_ddg_html("python", 5)  # 202 限流应抛 HTTPError
+@pytest.mark.parametrize("search,method,status", [
+    (ws._search_ddg_html, "post", 202),
+    (ws._search_ddg_lite, "post", 202),
+    (ws._search_ddg_api, "get", 202),
+    (ws._search_sogou, "get", 429),
+    (ws._search_bing_cn, "get", 503),
+    (ws._search_baidu, "get", 403),
+])
+def test_search_http_error_preserves_response(search, method, status):
+    response = requests.Response()
+    response.status_code = status
+    with patch.object(requests, method, return_value=response):
+        with pytest.raises(requests.HTTPError, match=f"^HTTP {status}$") as exc:
+            search("python", 5)
+    assert exc.value.response is response
 
 
 def test_search_ddg_html_http_error_400():

@@ -324,7 +324,7 @@ def _search_ddg_html(query: str, limit: int) -> List[Dict[str, str]]:
     )
     # 202 = 限流页面（无搜索结果），当作失败让 fallback 接管
     if resp.status_code == 202 or resp.status_code >= 400:
-        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}")
+        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
     resp.raise_for_status()
     results = _parse_html_results(resp.text, limit)
     if not results:
@@ -343,7 +343,7 @@ def _search_ddg_lite(query: str, limit: int) -> List[Dict[str, str]]:
         allow_redirects=True,
     )
     if resp.status_code == 202 or resp.status_code >= 400:
-        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}")
+        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
     resp.raise_for_status()
     results = _parse_html_results(resp.text, limit)
     if not results:
@@ -361,7 +361,7 @@ def _search_ddg_api(query: str, limit: int) -> List[Dict[str, str]]:
         timeout=SEARCH_TIMEOUT,
     )
     if resp.status_code == 202 or resp.status_code >= 400:
-        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}")
+        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
     resp.raise_for_status()
     data = resp.json()
     results = []
@@ -451,7 +451,7 @@ def _search_sogou(query: str, limit: int) -> List[Dict[str, str]]:
         allow_redirects=True,
     )
     if resp.status_code >= 400:
-        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}")
+        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
 
     # 检查验证码
     if "antispider" in resp.url.lower() or "验证码" in resp.text[:2000]:
@@ -567,7 +567,7 @@ def _search_bing_cn(query: str, limit: int) -> List[Dict[str, str]]:
         allow_redirects=True,
     )
     if resp.status_code >= 400:
-        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}")
+        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
 
     # 检查是否被重定向到验证码页面
     if "captcha" in resp.url.lower() or "challenge" in resp.url.lower():
@@ -670,7 +670,7 @@ def _search_baidu(query: str, limit: int) -> List[Dict[str, str]]:
         allow_redirects=True,
     )
     if resp.status_code >= 400:
-        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}")
+        raise requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
 
     # 优先用 HTMLParser
     parser = _BaiduParser()
