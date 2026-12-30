@@ -162,6 +162,24 @@ def test_openai_build_request_numes_uses_reasoning_object():
     assert body_effort["reasoning"] == {"effort": "high"}
 
 
+def test_openai_build_request_xship_uses_reasoning_object():
+    """xship 网关使用 reasoning 对象传递推理强度（xhigh 等），不误用 DeepSeek 原生字段"""
+    p = OpenAIProvider("k", "https://ai.xship.top/v1", "gemini-neon:free")
+    body = p.build_request(
+        [{"role": "user", "content": "hi"}], max_tokens=10, temperature=0.5,
+        reasoning_effort="xhigh",
+    )
+    assert body["reasoning"] == {"effort": "xhigh"}
+    assert "thinking" not in body
+    assert "reasoning_effort" not in body
+
+    body_off = p.build_request(
+        [{"role": "user", "content": "hi"}], max_tokens=10, temperature=0.5,
+        enable_thinking=False, reasoning_effort="xhigh",
+    )
+    assert body_off["reasoning"] == {"enabled": False}
+
+
 def test_openai_build_request_deepseek_native_keeps_thinking():
     """DeepSeek 原生端点仍使用 thinking 字段"""
     p = OpenAIProvider("k", "https://api.deepseek.com/v1", "deepseek-chat")
@@ -303,3 +321,22 @@ def test_anthropic_stream_line():
     p = AnthropicProvider("k", "u", "m")
     r = p.parse_stream_line('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"加"}}')
     assert r == {"content": "加"}
+
+
+# ── 统一 reasoning 对象网关判定（config.providers.base.is_reasoning_object_gateway）──
+
+def test_is_reasoning_object_gateway_registry():
+    """OpenRouter / Numes / xship 的 base_url 都判为 reasoning 对象网关"""
+    from config.providers.base import is_reasoning_object_gateway
+    assert is_reasoning_object_gateway("https://openrouter.ai/api/v1")
+    assert is_reasoning_object_gateway("https://api.numes.ai/api/v1")
+    assert is_reasoning_object_gateway("https://ai.xship.top/v1")
+
+
+def test_is_reasoning_object_gateway_non_registry():
+    """DeepSeek / Groq 等原生字段网关不判为 reasoning 对象网关"""
+    from config.providers.base import is_reasoning_object_gateway
+    assert not is_reasoning_object_gateway("https://api.deepseek.com/v1")
+    assert not is_reasoning_object_gateway("https://api.groq.com/openai/v1")
+    assert not is_reasoning_object_gateway("")
+

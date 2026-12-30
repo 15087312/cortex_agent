@@ -4,7 +4,7 @@ OpenAI 兼容 API 适配器 (DeepSeek / Groq / OpenRouter 等)
 """
 from typing import Dict, Any, List, Optional
 import json
-from config.providers.base import ProviderBase, extract_reasoning_text
+from config.providers.base import ProviderBase, extract_reasoning_text, is_reasoning_object_gateway
 
 
 class OpenAIProvider(ProviderBase):
@@ -58,10 +58,10 @@ class OpenAIProvider(ProviderBase):
         model_lower = (self.model_name or "").lower()
         is_deepseek = "deepseek" in model_lower
         is_openrouter = "openrouter" in (self.base_url or "").lower()
-        # 聚合网关（OpenRouter / Numes）统一使用 reasoning 对象。
-        # Numes 对 DeepSeek 直接发原生 thinking 会命中不可用上游（反复 429），
-        # 改发 reasoning 才能稳定路由并返回 reasoning 字段。
-        is_reasoning_gateway = is_openrouter or "api.numes.ai" in (self.base_url or "").lower()
+        # 聚合网关（OpenRouter / Numes / xship）统一使用 reasoning 对象。
+        # 判定统一入口：config.providers.base.is_reasoning_object_gateway
+        # （集中登记的 reasoning 对象网关主机集合）。
+        is_reasoning_gateway = is_reasoning_object_gateway(self.base_url)
 
         # OpenRouter 聚合网关：用户可在设置页指定上游供应商（供应商提供模型算力/托管
         # 的 party，如 DeepInfra / Together / Groq）。以 provider.order 路由偏好发送，

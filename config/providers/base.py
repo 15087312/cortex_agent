@@ -43,6 +43,22 @@ def extract_reasoning_text(message: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
+# 统一的"reasoning 对象"网关主机集合（OpenRouter / Numes / xship 等聚合/兼容网关）。
+# 这些网关不支持 DeepSeek 原生 thinking / reasoning_effort 字段，统一使用
+# reasoning: {enabled, effort} 传递推理强度，且响应里推理在 reasoning / reasoning_details。
+REASONING_OBJECT_GATEWAY_HOSTS = frozenset({
+    "openrouter.ai",
+    "api.numes.ai",
+    "ai.xship.top",
+})
+
+
+def is_reasoning_object_gateway(base_url: str) -> bool:
+    """判断 base_url 是否属于使用 reasoning 对象传递推理强度的聚合/兼容网关。"""
+    base = (base_url or "").lower()
+    return any(host in base for host in REASONING_OBJECT_GATEWAY_HOSTS)
+
+
 @dataclass
 class ProviderSpec:
     """供应商目录条目（opencode 风格）
