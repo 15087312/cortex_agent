@@ -1,4 +1,6 @@
-# 《白鹿清单》制作工程
+# Cortex《一句话之后》制作工程
+
+[横版封面](../assets/iris-cover.jpg) · 94 秒。片中「白鹿清单」是用来验证跨会话记忆和桌面操作的交接单名称。
 
 从 cortex-film 目录运行。当前剪辑依赖本机 work/final、work/recall、work/iris 中的原始录制和声音。原始素材以及导出文件未加入版本库。交付文件清单、测试边界及素材说明见 export/iris/README.md。
 

@@ -1,4 +1,4 @@
-// Iris / 白鹿清单. Layout coordinates are 1920x1080. All UI is sampled from native captures.
+// Iris / 一句话之后. Layout coordinates are 1920x1080. All UI is sampled from native captures.
 #include <sstream>
 constexpr int GOLD=0xffc078, LILAC=0xbbb6ff, LIGHTBLUE=0x89caff;
 const S real="final/edit/",cap="recall/frames/",here="iris/";
