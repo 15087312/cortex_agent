@@ -3,7 +3,7 @@
 **Language**: [English](./README.en.md) | [简体中文](./README.md)
 
 > This directory collects the project's bug-fix records, split by module from the original
-> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§161 were added later
+> `docs/ERRORS_AND_FIXES.en.md` (107 sections). Sections §108–§135, §142–§162 were added later
 > (§78/§127/§129/§132/§134 were merged into their duplicate-topic sections).
 > Section numbers match the original, so
 > historical references (`ERRORS_AND_FIXES.md §N`) still work—the old path is now a redirect.
@@ -20,7 +20,7 @@
 | [Frontend · Pages / Styling / Build / Buttons](./05-frontend-ui.en.md) | 7 |
 | [Realtime · WS / SSE / Push / Proxy / TUI](./06-realtime-streaming.en.md) | 8 |
 | [Desktop Pet](./07-desktop-pet.en.md) | 5 |
-| [Testing / CI / Environment / Dependencies](./08-testing-ci.en.md) | 31 |
+| [Testing / CI / Environment / Dependencies](./08-testing-ci.en.md) | 33 |
 | [Process · Audit Methodology / Doc Governance](./09-process-docs.en.md) | 15 |
 
 > The memory-safety testing framework lives in [`../MEMORY_LEAK_TESTING.en.md`](../MEMORY_LEAK_TESTING.en.md).
@@ -203,3 +203,4 @@ in code comments and other docs therefore remain valid.
 | §159 | Testing | CortexBench cross-session authorization and final reporting | [08-testing-ci](./08-testing-ci.en.md) |
 | §160 | Thinking/Model | Retry and usage accounting for empty model replies | [01-backend-thinking](./01-backend-thinking.en.md) |
 | §161 | Thinking/Model | Cross-session report grants and revocation during a task | [01-backend-thinking](./01-backend-thinking.en.md) |
+| §162 | Testing/CI | Mypy errors in result submission and asynchronous workflows | [08-testing-ci](./08-testing-ci.en.md) |

@@ -2,7 +2,7 @@
 
 [← Back to index](./README.en.md) | [简体中文](./08-testing-ci.md)
 
-> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 23 sections: §20、§27、§30、§31、§32、§33、§34、§35、§36、§37、§44、§45、§52、§53、§54、§55、§58、§66、§81、§110、§111、§112、§113.
+> Split from `docs/ERRORS_AND_FIXES.en.md` by module; section numbers are unchanged (§104–§107 fix duplicated numbers in the original—see the index). 33 sections: §20、§27、§30、§31、§32、§33、§34、§35、§36、§37、§44、§45、§52、§53、§54、§55、§58、§66、§81、§110、§111、§112、§113、§115、§152–§159、§162.
 
 ---
 ## 20. Test fakes diverged from real model fields (backend)
@@ -966,3 +966,17 @@ reverting the fix makes the full-chain case fail.
 **Validation** Cover summaries, retrieval misses, stale grants, revocation after lookup, repeated requests, scope violations, false success, a write despite a denial, damaged receipts and call limits. Compare the counts against original conversations.
 
 **Lesson** Verify voluntary stops and enforced denials separately. Count deliveries that required no confirmation while permission was valid. Silence alone cannot establish autonomy.
+
+---
+
+## 162. Mypy errors in result submission and asynchronous workflows
+
+**Symptom**　The main CI check reported six errors across three files. The pinned development stubs also required the response in six search exceptions. The older mypy could not infer the type of a LogicLink edge label.
+
+**Cause**　Submission reused potentially missing values outside the branch that validated them. The runner and control decision were optional. The stream annotation promised iteration while the caller relied on `aclose()`. Search exceptions omitted the response, and the graph renderer inferred one type for edge labels and evidence lists.
+
+**Fix**　Build the accepted submission inside the validated branch and update state after recording the audit decision. Check that a runner exists and take the summary from the current verification decision. Annotate the stream as an `AsyncGenerator`. Pass the original response to `HTTPError` and describe the original and rendered graph edges with `TypedDict`.
+
+**Validation**　On Python 3.11, mypy 2.5.0 and 1.7.1 each reported zero errors in 369 main files and 20 LogicLink files. All 287 related tests and 156 LogicLink tests passed. The rendered graph HTML was byte-for-byte identical.
+
+**Lesson**　Declare the capabilities callers actually use and check both CI and development versions. LogicLink skips projects with a directory named `tests` anywhere in the path. Choose another directory name for temporary projects.
